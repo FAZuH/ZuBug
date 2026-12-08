@@ -1,0 +1,178 @@
+---
+name: hackerone-report-format
+description: >-
+  HackerOne-specific submission package: the FORM.md sections that map to the
+  Description and Impact fields, steps to reproduce, evidence zip, severity,
+  and the private filing checklist. Use for HackerOne reports. Generic draft,
+  approval, and compliance process: @submit-report; form-text rules:
+  DRAFT_GUIDELINES.md; the separate compliance file is
+  `.scratch/COMPLIANCE.md`.
+  Triggers: HackerOne report format, HackerOne submission package, HackerOne
+  Description/Impact fields, paste-ready HackerOne report, evidence bundle.
+---
+
+# HackerOne report format
+
+One finding, one package, two pasted HackerOne fields. `FORM.md` is canonical:
+its sections map to the Description and Impact fields. Everything the filer
+needs is in the receipt and `.scratch/` and is never pasted.
+
+## Package layout
+
+```
+<finding>/
+  FORM.md                       paste-ready Description and Impact text
+  NOTES.md                      human reviewer notes
+  POC.mp4 -> .scratch/video/final.mp4
+  .scratch/
+    REPORT.md                   internal engineering record, never submitted
+    COMPLIANCE.md               vendor/platform checklist, never pasted
+    POC.md, POC-RECEIPT.md       independent verification
+    DRAFT.md, DRAFT-RECEIPT.md  local packet
+    evidence/                   raw transcripts, outputs, searches
+    <slug>-evidence.zip         attachment bundle
+    <slug>-evidence.zip.sha256
+```
+
+There is no legacy per-field layout and no second form copy. `FORM.md` is the
+only form file.
+
+## What goes where
+
+| File | Holds | Does not hold |
+|---|---|---|
+| `FORM.md` Description | tested line, Summary, PoC contents, Steps to reproduce, Scope/limits/duplicates, Remediation | policy-clause tables, screenshots of the form, anything the filer must decide |
+| `FORM.md` Impact | what the attacker concretely reads, writes, executes, or deletes | restated root cause, restated caveats |
+| `NOTES.md` | payout band with downside, severity justification, CWE alternatives, counterarguments, review notes | hashes, receipts, tool output |
+| `.scratch/COMPLIANCE.md` | one row per vendor and platform clause | anything pasted |
+| `.scratch/REPORT.md` | the full internal record | submission text |
+
+The test for the split: a triager who opens only the Description and Impact must
+be able to reproduce and judge the finding. A paragraph that only helps the
+filer belongs in `REPORT.md`.
+
+## Description shape
+
+1. **Tested line.** `<date> on <package>@<version> (npm latest|tag), <runtime>,
+   <platform>`.
+2. **Summary.** Mechanism in the first two sentences, then impact, then the
+   delivery path or precondition, then affected code with line ranges and a
+   GitHub permalink.
+3. **PoC contents.** Table of fixture files and roles, plus the few lines of code
+   that matter. State that secrets are synthetic and how they were generated.
+4. **Steps to reproduce.** Numbered, one command block per step, each followed by
+   `Printed:` and the literal output. Include the negative control as its own
+   step. Steps are action-only; analysis goes in Scope/limits.
+5. **Scope, limits, duplicates.** One paragraph on why the defect is the
+   target's, one on what is not affected, one listing the closest public
+   reports and why each is different.
+6. **Remediation.** Three or four numbered fixes, each naming the function and
+   the check. Optional for the program, worth a bonus at most.
+
+## Impact shape
+
+Three to four bullets, each an outcome:
+
+- what the victim loses (execution, data, key, deletion);
+- the configuration that makes it real;
+- one sentence on the ruled-out alternative (for example, "an authenticated
+  session was not attempted because the host runs no sshd").
+
+No bullet may claim more than the PoC showed. If a chain needs a step that was
+not run, that step is a limitation in the Description, not an impact bullet.
+
+## Writing rules
+
+`DRAFT_GUIDELINES.md` in @submit-report owns them: introduce every test,
+self-contained text, evidence over argument, no private lab details (store
+paths included), target/VRT/severity honesty, shape, pre-save checklist.
+HackerOne-specific additions:
+
+- No hostnames, real usernames, private lab paths, or internal session IDs in
+  the pasted fields. Use `<path>`, `$HOME`, `127.0.0.1`, and role names
+  (`victim`, `worker-2`).
+- Every quoted output must come from a run you can repeat. Paraphrased output is
+  a defect.
+- State the version you tested and the version the program calls stable. Canary
+  or RC results need the supersession rule checked first.
+- One root cause per report. Two sinks of the same defect are one report.
+
+## Severity
+
+- One vector, one score, both formats when they differ: give CVSS 4.0 (what most
+  programs now score) and the 3.1 equivalent.
+- Justify every non-obvious metric in one line each, and never round up. An
+  overstated vector invites a downgrade that costs more than the inflation
+  gained.
+- Pick the CWE by mechanism, not effect. Link following is CWE-59 even when the
+  outcome is a write outside the tree (CWE-22): the fix follows the mechanism.
+
+## Evidence bundle
+
+- Evidence ZIP at `.scratch/<slug>-evidence.zip` plus
+  `<slug>-evidence.zip.sha256`, built from `.scratch/evidence/`.
+- One outer zip containing the PoC zip(s) plus an index that states what each
+  archive proves and the exact commands.
+- `sha256sum` every entry; record the outer zip's size and hash in
+  `REPORT.md`.
+- Zip the PoC, never `node_modules` or the browser binary.
+- Build the archive deterministically: stage a sorted file list, hash every
+  payload before zipping, fix mtimes (1980-01-01), then `zip -X` and hash the
+  archive.
+- Verify the bundle after any edit. A stale hash in the report is worse than no
+  hash.
+
+## Platform mechanics
+
+- **Severity calculator.** Use the CVSS version the form shows and record it.
+  Editing severity after the fact opens a reason field: state the vector, then
+  one line per metric. The audit entry is visible to triage.
+- **Weakness picker.** It searches CWE and CAPEC and splits common CWEs into
+  sub-buckets (DOM / Generic / Reflected / Stored for CWE-79 are examples). Pick
+  by mechanism, one best match; a serializer or encoding defect usually maps to
+  Generic.
+- **Title.** Capped at 150 characters. Trim the title, never the substance.
+- **Attachments.** A processed attachment survives a page reload server-side;
+  the text fields do not. Keep the pasted text somewhere safe.
+- **Signal banner.** The report page shows a banner when the account is below
+  the program floor. Submitting below it consumes a trial report. An
+  uncalculated Signal does not meet even a `-1.0` floor.
+- **Scope.** Take it from `structured_scopes` in the API, not the policy page's
+  CSV export: the CSV can be incomplete or stale.
+- **Payment.** A team-level `offers_bounties` flag is unreliable. Require policy
+  text plus at least one scope row with `bounty: true` (HackerOne API:
+  `eligible_for_bounty`).
+- **Archived assets.** An archived repo can still be an eligible scope row. A
+  finding there is in scope, but expect it to be closed as unmaintained.
+
+### Bugcrowd
+
+Bugcrowd's scope table renders client-side. A server-side fetch of the brief
+page returns the shell, not the targets, so enumerate scope from an
+authenticated browser session. There is no published account-level Signal gate;
+each engagement's policy gates submission.
+
+## Pre-submit gates
+
+1. Duplicate search, signed in: H1 reports for the asset, GitHub advisories,
+   issues, PRs, NVD, OSV. Record what you searched, not only what you found.
+2. Current release check: `npm view <pkg> version` (or the release page), plus
+   the `main` file you are citing. Say which commit you checked and when.
+3. Patch check: if a fix exists on `main` but not in the release, the finding is
+   likely ineligible; confirm the tag.
+4. Compliance: write or verify the separate `.scratch/COMPLIANCE.md` from
+   @submit-report; one row per vendor/platform clause. This file does not
+   duplicate that table.
+5. Scope and bounty status re-read live, not from memory (see Platform
+   mechanics).
+
+## Anti-patterns
+
+| Pattern | Why it fails |
+|---|---|
+| Policy essay inside the Description | Triagers read the claim, not the defence; it reads as one. |
+| "Impact: RCE" with no execution transcript | Unverified claim, the report lands in Needs More Info. |
+| Payload variants of one root cause filed separately | Duplicate by root cause; the second is closed with no payout. |
+| Steps with prose narration between commands | Cannot be pasted into a shell; reviewers skip them. |
+| Screenshot-only evidence for a CLI finding | Not reproducible, not accepted as a PoC artifact. |
+| A hash that no longer matches the zip | Kills trust in the whole package. |

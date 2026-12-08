@@ -1,0 +1,17 @@
+flowchart LR
+    hunter --> poc
+    poc -->|PASS| pocv["poc-video"]
+    poc -->|"BLOCKED / NEEDS_APPROVAL"| orch["orchestrator + user"]
+    orch -->|approval| poc
+    orch -->|rework| hunter
+    poc -->|NEGATIVE| closed["hunt closed-negative"]
+    pocv --> vr["video-review"]
+    vr -->|REWORK| pocv
+    vr -->|PASS| drafter
+    drafter --> critic
+    critic -->|REWORK| drafter
+    critic -->|REWORK| pocv
+    critic -->|REWORK| poc
+    critic -->|REWORK| hunter
+    critic -->|READY| user["USER REVIEW"]
+    user -->|user submits| done["submitted"]

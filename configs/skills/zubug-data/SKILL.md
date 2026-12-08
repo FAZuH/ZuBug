@@ -1,0 +1,79 @@
+---
+name: zubug-data
+description: >-
+  The ZuBug data store and its only writer, the `zb` CLI. Use to look up a
+  program's policy, scope and gate state, resume a hunt, and record hunts,
+  findings and ledger entries. Triggers: program policy, scope, gate check,
+  ledger, prior findings, hunt record, finding record, resume work.
+---
+
+# ZuBug data
+
+Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).
+`zb` is the only writer; agents read plain files with `rg` and `jq`. The
+workspace (`AGENTS.md`, agent and skill files) is installed by the operator
+with `zb install`; never edit the installed copies.
+
+## Resume and overview
+
+```bash
+zb status                          # open/blocked hunts, findings by state, gate attention
+zb status --since 2000-01-01 --json
+zb config show
+```
+
+## Read
+
+```bash
+p=$(zb path --program example)      # absolute program dir, exits 1 if missing
+jq '.state, .offers_bounties' "$p/program.json"
+jq '.scope[] | select(.bounty) | .asset' "$p/program.json"
+rg -i 'out of scope' "$p/policy.md"
+zb program show example              # pretty JSON through the CLI
+zb gate check example --json         # records the check: PASS (0), BLOCKED (2), RULED_OUT (3)
+zb ledger search 'cache poisoning'  # prior work, all fields
+zb path --finding <slug>            # also --hunt, --platform, --vendor, --ledger
+zb hunt list --state open --program example
+```
+
+Never guess a record path: ask `zb path` first. `rg` is fine for text; use `jq`
+for JSON.
+
+A program in state `ineligible` was already checked and ruled out. `zb gate
+check` records the check and reports `RULED_OUT` (exit 3) with the reason: do
+not re-check the team.
+
+## Write
+
+Only through `zb`. Never create, edit or delete store files with an editor, a
+shell redirect or `git`.
+
+```bash
+zb program set example state=open
+zb program set example 'scope=[{"asset": "api.example.com", "bounty": true}]'
+zb hunt add lane1 --program example --asset api.example.com
+zb hunt add lane2 --program example --batch batch-a --date 2000-01-01
+zb hunt set lane1 state=blocked summary='waiting on account'
+zb finding new hackerone/example/cache-poison --title 'Cache poisoning' --hunt lane1
+zb finding set cache-poison state=poc
+zb hunt link lane1 cache-poison
+zb ledger add --target example/api --verdict rejected --reason 'duplicate'
+zb policy fetch example
+zb doctor
+```
+
+Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. `set`
+takes `key=value`; dotted keys set nested fields; values that are valid JSON
+are stored as JSON. Every program, finding and hunt `set` appends an event to
+the program's `events.jsonl`, which is append-only.
+
+`zb import records` is operator-only: agents never run it.
+
+## Never in the store
+
+No credentials, API keys, cookies, session IDs, OTPs, tokens, private keys or
+personal data. No source clones or build output: those go to `$ZUBUG_CACHE`
+(default `~/.cache/zubug`). `zb` refuses secret-looking records and `zb doctor`
+reports them.
+
+Run `zb --help` or `zb <command> --help` for the full CLI reference.

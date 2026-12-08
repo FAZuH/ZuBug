@@ -1,0 +1,175 @@
+---
+name: zubug-workflow
+description: >-
+  Orchestrator workflow for a ZuBug hunt: pipeline and stage owners, routing,
+  rework caps, receipts and templates, state machines, and the pre-review
+  evidence gate. Use when orchestrating a hunt, routing lanes, reading a
+  receipt, handling rework, or resuming work.
+  Triggers: orchestrate a hunt, route lanes, pipeline, rework, receipts,
+  finding states, resume a hunt.
+---
+
+# ZuBug workflow
+
+The orchestrator loads this skill first. You route, approve and verify. You
+never fill a form and never submit.
+
+## Pipeline
+
+`hunter -> poc -> poc-video -> video-review -> drafter -> critic -> USER REVIEW -> user submits`
+
+A lane is a hunt: one `hunt.json` under `hunts/<YYYY-MM-DD>-<slug>/`. The
+agents say lane; the store and `zb` say hunt; they are the same record.
+
+| Stage | Owner | Produces |
+|---|---|---|
+| Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
+| Verify | poc | `POC.md`, `POC-RECEIPT.md`; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |
+| Record | poc-video | `.scratch/video/final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`, top-level `POC.mp4` symlink. |
+| Video gate | video-review | `.scratch/video/review/<round>/REVIEW.md`: `PASS` or `REWORK`. |
+| Packet | drafter | `.scratch/DRAFT.md` and a draft receipt. |
+| Review | critic | `.scratch/critic/<round>/CRITIQUE.md`: `VERDICT: READY` or `VERDICT: REWORK <stage>`. |
+| Decision | user | Reads `FORM.md`, `NOTES.md`, `POC.mp4`; pastes and submits. |
+
+`NEGATIVE` from the poc closes the hunt as `closed-negative`; the package does
+not go to the critic. `BLOCKED` or `NEEDS_APPROVAL` goes to the user with an
+approval packet.
+
+Finding directory in the store:
+
+```text
+findings/<platform>/<handle>/<slug>/
+├── finding.json          zb-owned
+├── FORM.md
+├── NOTES.md
+├── POC.mp4 -> .scratch/video/final.mp4
+└── .scratch/
+```
+
+The top level holds only those entries. `.scratch/` holds every agent
+artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
+`COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`, `handoff.md`, `evidence/`,
+`video/`, `critic/`. The human reviewer opens only `FORM.md`, `NOTES.md` and
+`POC.mp4`.
+
+## Delegation
+
+- Every `subagent` call passes `background: true`. If you need the result
+  before continuing, end the turn and handle the notification.
+- Never sleep, poll or wait for a background job in the same turn.
+- Every handoff is `.scratch/handoff.md` from the template, at most 300 words.
+- Every return is a receipt: `STATE`, one line, evidence paths, and what only
+  the user can provide. No raw logs, no transcript dumps.
+- Batch gate requests into one user prompt with approval packets, not one
+  interrupt at a time.
+
+## Rework caps
+
+- Two rework attempts per lane. A third failure closes or blocks the hunt and
+  goes to the user.
+- Critic rounds are `.scratch/critic/<round>/CRITIQUE.md`, `01`, `02`, `03`,
+  never overwritten. Round `03` with `REWORK` is the cap.
+- Video review rounds are `.scratch/video/review/<round>/REVIEW.md`, `01`,
+  `02`, `03`, never overwritten. Round `03` with `REWORK` is the cap.
+- Derive every rework count from those round directories on disk, never from a
+  receipt: each attempt overwrites the receipt.
+- A reassignment names the stage it replaces.
+
+## Receipts and templates
+
+Installed path: `.agents/skills/zubug-workflow/templates/`.
+
+| Template | Filled by |
+|---|---|
+| `handoff.md` | every lane |
+| `approval-packet.md` | every gate request |
+| `poc-receipt.md` | poc |
+| `video-receipt.md` | poc-video |
+| `draft-receipt.md` | drafter |
+| `report.md` | hunter, as `.scratch/REPORT.md` |
+
+## Orchestrator verification
+
+Before the critic or the user decision, verify the receipts against the
+artifacts:
+
+- hashes and lengths match `FORM.md`;
+- target and VRT match the in-scope asset;
+- attachments and scans are as recorded;
+- the PoC rules checklist has no `fail` and no outstanding approval;
+- video review is `PASS`;
+- Submit was not clicked.
+
+Record the packet path. Reject a receipt that does not match the artifact.
+
+## States
+
+- Finding states: `references/finding.mmd`.
+- Hunt states and the program gate: `references/hunt.mmd`.
+- Pipeline and rework edges: `references/pipeline.mmd`.
+
+Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`hunt.json`, `notes.md`; an
+optional `batch` field groups related hunts). `finding.json` and
+`hunt.json` hold the state; `zb` is the only writer. Check the gate with
+`zb gate check <program>`; a team-level `offers_bounties` flag is not proof
+of payment.
+
+### Recording stage state
+
+Only the orchestrator records stage state: stage agents return a receipt and
+cannot set records. After verifying a receipt, run the matching command:
+
+| Stage outcome / receipt | Orchestrator command |
+|---|---|
+| Hunt starts or resumes | `zb hunt set <hunt> state=open` |
+| hunter hands off a candidate | `zb finding set <finding> state=poc` |
+| poc `PASS` | `zb finding set <finding> state=poc_verified` |
+| poc `NEGATIVE` | `zb hunt set <hunt> state=closed-negative` |
+| poc `BLOCKED` / `NEEDS_APPROVAL` | `zb hunt set <hunt> state=blocked summary='<gate>'` |
+| video-review `PASS` | `zb finding set <finding> state=verified` |
+| drafter packet written | `zb finding set <finding> state=draft` |
+| critic `READY` | `zb finding set <finding> state=reportable` |
+| user submits | `zb finding set <finding> state=submitted report_id=<id> submitted=<date>` |
+| platform closes as duplicate | `zb finding set <finding> state=duplicate duplicate_of=<id>` |
+| platform closes with no pay | `zb finding set <finding> state=informative` (or `not_applicable`) |
+| platform pays | `zb finding set <finding> state=resolved payout=<amount>` |
+| release fixes it | `zb finding set <finding> state=stale` |
+| hunt ends positive / duplicate | `zb hunt set <hunt> state=closed-positive` (or `closed-duplicate`) |
+| finding attached to its hunt | `zb hunt link <hunt> <finding>` |
+| prior work recorded | `zb ledger add --target <target> --verdict <finding\|rejected\|duplicate\|provisional> --reason '<why>'` |
+
+State values are the `zb` enums; a bad value is refused. Every `set` appends
+an event to the program's `events.jsonl`.
+
+## Form and notes
+
+`FORM.md` is the only form text: paste-ready, self-contained, no comments or
+internal notes. @submit-report `DRAFT_GUIDELINES.md` owns the rules;
+@hackerone-report-format owns the HackerOne shape. `NOTES.md` is human-facing
+only: payout band with downside, severity justification, CWE alternatives,
+counterarguments. Notes are never pasted into the form.
+
+## Before review
+
+The evidence gate is owned by the agents, not restated here:
+
+- hunter package and form: the `hunter` agent;
+- PoC and rules: the `poc` agent;
+- video: the `video-review` agent;
+- adversarial review: the `critic` agent.
+
+No item may be skipped. A missing item is a blocking defect.
+
+## Notifications
+
+Use @finding-notify for the one notification of a verified finding. Send only
+when the critic is READY and the payout band is above `payout_gate` from
+`zb config show`. Never notify provisional, below-gate, pending or blocked
+findings. Never claim a submission.
+
+## Resume
+
+`zb status` shows open hunts, findings by state, blocked items and gate
+checks due; `zb hunt list --state open` lists the open hunts. Continue from
+the recorded state, not from memory: run `zb status`, find the record, then
+use the table in Recording stage state.

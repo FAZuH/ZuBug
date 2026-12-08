@@ -11,7 +11,7 @@ Return this to the orchestrator with `final.mp4`. Do not paste the transcript.
 - Payload / command, matched to `FORM.md`:
 - Scripted keystrokes disclosed (`yes` / `no`):
 - Forbidden-string scan (command, hits):
-- Output paths (`final.mp4`, `NOTES.md`, `REVIEW.md`):
+- Output paths (`final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`):
 - `POC.mp4` symlink target:
-- Rework count:
+- Rework count (REWORK verdicts in `.scratch/video/review/*/REVIEW.md`):
 - Verdict: `video_ready` | `blocked`

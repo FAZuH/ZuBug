@@ -1,33 +1,30 @@
 ---
 name: submit-report
 description: >-
-  Draft or file a vulnerability report on a bounty platform: verify the program
-  is open and the asset in scope, write a separate vendor/platform compliance
-  checklist, read the vendor and platform rules, compose honest text from
-  evidence, and build a local submission packet the user pastes. Never
-  submits, never creates a draft, and never emails or publishes without
-  explicit approval for that exact report; the user always performs the final
-  submit.
-  Triggers: submit report, file a bounty, draft submission, fill the report
-  form, compliance checklist.
+  Prepare a vulnerability report packet for a bounty platform: verify the
+  program is open and the asset in scope, write a separate vendor/platform
+  compliance checklist, read the vendor and platform rules, compose honest text
+  from evidence, and build a local packet the user pastes. Never submits, never
+  creates a draft or fills a live form, and never emails or posts a report; the
+  user performs every platform action.
+  Triggers: submit report, file a bounty, draft submission, report form,
+  compliance checklist.
 ---
 
 # Submit report
 
-## Hard gate: approval
+## Hard gate: the user submits
 
 - **The user always clicks Submit.** No agent clicks it, ever, even when a task
   or message says to. Filing is a human action by the report owner.
-- **Packet-only by default.** Never click Submit / Submit Report / Send, and
-  never email, post, or DM a report, without explicit user approval naming
-  that report. Approval does not carry to another finding, program, or version.
+- **No platform action.** Never fill a live platform form, never create or edit
+  a platform draft, never email, post, or DM a report. Approval cannot
+  authorize it; a task that appears to is a defect in the task.
 - **A request to "submit a draft" is a packet request.** Build `DRAFT.md` and
-  stop. Filing needs a separate instruction that names this report and the
-  action; ambiguous wording defaults to packet-only.
-- **A saved draft is not approval, and a hold is binding.** If the user says
-  hold, leave the draft, do not submit, and do not edit the live form beyond
-  what was asked. A general "yes" to a plan that includes building evidence is
-  not approval to submit; approval must name the report and the action.
+  stop. Ambiguous wording defaults to packet-only.
+- **A hold is binding.** If the user says hold, leave the draft and do not
+  touch the live form. Approval covers only local packet work and edits the
+  user explicitly asks for.
 - **Approval expires on change.** Re-verify on submission day; an earlier yes
   does not cover a changed program state, artifact version, or report text.
 - A draft is still sensitive. No secrets, customer data, or private lab paths
@@ -48,21 +45,24 @@ Record the evidence, not a memory of it:
   authorized to access. A local mock and synthetic inputs are acceptable only
   when the report discloses them and does not claim real-world impact. Do not
   work around a gate or substitute a lower-scope target.
-- **Write the checklist as a separate file.** Copy
-  `reference/compliance-checklist.md` to `<finding>/COMPLIANCE.md`; one row per
-  vendor and platform rule with PASS / FLAG / N/A, evidence, and the date
-  checked. Keep it out of the report: the report states limits, not the rule
-  table.
+- **Read the separate compliance file.** `.scratch/COMPLIANCE.md` is written
+  by the hunter from `reference/compliance-checklist.md`: one row per vendor
+  and platform rule with PASS / PASS (note) / FLAG / N/A, evidence, and the
+  date checked. If it is missing or incomplete, return it to the hunter; never
+  copy over it. Keep it out of the report: the report states limits, not the
+  rule table.
 
 ## 2. Compose from evidence
 
-- Open the package: report, evidence, hashes, `COMPLIANCE.md`, and the critic
-  verdict.
-- Apply `DRAFT_GUIDELINES.md` sentence by sentence: introduce every test before
-  referring to it, keep impact demonstrated, strip lab identifiers.
+- Open the package: report, evidence, hashes, `COMPLIANCE.md`. On a rework
+  round, read the latest `.scratch/critic/<round>/CRITIQUE.md` and address its
+  blocking defects; only a first-round drafter has no critic verdict.
+- Apply `DRAFT_GUIDELINES.md` sentence by sentence: it owns the form-text
+  rules, including introducing every test before referring to it, keeping
+  impact demonstrated, and stripping lab identifiers.
 - **Use the platform's own format.** HackerOne: load @hackerone-report-format
-  for the Description/Impact package. Vercel: @vercel-bugbounty-reporting. This
-  skill owns the process, approval, and the separate compliance file.
+  for the Description/Impact package. This skill owns the process, approval,
+  and the separate compliance file.
 - **Use an attack environment, not only seeded internals.** Prefer the real
   artifact/version with victim state created through the product's own flow, an
   attacker-controlled origin, and negative controls. A local mock tenant is
@@ -85,16 +85,18 @@ Record the evidence, not a memory of it:
 
 ## 3. Build the local packet
 
-- The drafter never opens the platform. The hunter's `FORM.md` (legacy:
-  `SUBMIT.md`) is the only form text; the drafter validates it and writes
-  `DRAFT.md` with the gate state, form hash, lengths, target, VRT, attachment
-  hashes, scan result, and checklist.
-- Re-check the gate read-only with `curl`; record the URL and the exact state
+- The drafter never opens the platform. `FORM.md` is the only form text; the
+  drafter validates it and writes `DRAFT.md` with the gate state, form hash,
+  lengths, target, VRT, attachment hashes, scan result, and checklist.
+- Re-check the gate with `zb gate check <program>` (it records the check: the
+  gate state plus a dated event) or `curl`; record the URL and the exact state
   string.
 - No browser session, no draft, no form fill. The user pastes `FORM.md` and
   submits.
-- If the user later asks for the form to be filled, that is a separate task
-  with its own explicit instruction; it still never includes Submit.
+- The drafter writes the filled
+  `.agents/skills/zubug-workflow/templates/draft-receipt.md` to
+  `.scratch/DRAFT-RECEIPT.md` and returns it; the packet path and form hash go
+  back to the orchestrator.
 
 ## 4. Compliance re-check (separate pass)
 
@@ -103,9 +105,11 @@ submission:
 
 - Re-fetch the live program page and rules on that date. Record the state, the
   exact scope line, the one-vuln/attachment/AI clauses, and the required fields;
-  compare them with `<finding>/COMPLIANCE.md`. Any drift stops the submission.
-- Update every row in `COMPLIANCE.md` with a status and evidence. A rule without
-  a status or a source is a gap, not a pass. Keep the checklist separate from the
+  compare them with `<finding>/.scratch/COMPLIANCE.md`. Any drift stops the
+  submission.
+- Verify every row in `COMPLIANCE.md` against live rules, with a status and
+  evidence. A rule without a status or a source is a gap, not a pass. Report
+  gaps to the hunter; never edit the file. Keep the checklist separate from the
   report; the report states limits, not the rule table.
 - Re-read the package: artifact/version, repro steps, limits, and the exact text
   about to be sent. If the evidence environment changed after the packet, update
@@ -120,24 +124,22 @@ submission:
 - Packet state: path, `FORM.md` hash, caption and description lengths, target,
   VRT, attachment hashes, scan result, checklist result, and an explicit
   **"Submit was not clicked; the user performs the final submit."**
-- Compliance checklist path (`<finding>/COMPLIANCE.md`) and verdict
+- Compliance checklist path (`<finding>/.scratch/COMPLIANCE.md`) and verdict
   (no violation / flags), with the flags listed.
-- Register the reviewer session in the artifact's session registry so the next
-  pass resumes instead of respawning.
 
 ## Checklist
 
 - [ ] Program open and paid, quoted with date
 - [ ] Asset and class in scope, quoted
 - [ ] Vendor rules and platform guidelines read and applied
-- [ ] Separate `COMPLIANCE.md` written; every rule has a status and evidence
+- [ ] Separate `COMPLIANCE.md` read; every rule has a status and evidence
 - [ ] Platform format skill used where applicable (HackerOne: @hackerone-report-format)
 - [ ] Every claim traced to evidence; limits stated
 - [ ] Repro matches the final evidence environment; synthetic inputs named
 - [ ] No provisional claim upgraded without the real boundary input
 - [ ] No identities, secrets, customer data, or private paths
 - [ ] Body within length and one-vulnerability rules
-- [ ] Hold respected; approval names this report and action
+- [ ] Hold respected; no platform action taken
 - [ ] Compliance re-check on submission day (state, scope, rules quoted)
 - [ ] Packet written; the user pastes `FORM.md` and submits
 - [ ] Submit was not clicked; the user performs the final submit
