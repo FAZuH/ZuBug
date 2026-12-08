@@ -1,0 +1,346 @@
+# zb: bug-bounty data store
+
+`zb` owns writes, validation and path lookup for a plain-file bug-bounty data
+store. Agents read the store with `rg`, `jq`, `sed` and `find`; `zb` is the
+only writer of JSON records.
+
+`tools/zb.py` is one Python file, standard library only. It runs with
+`uv run` (PEP 723 header) or with `python3 tools/zb.py`.
+
+## Store and workspace
+
+The store holds data. The workspace is the directory agents work in. They are
+separate.
+
+```text
+<store>/                          $ZUBUG_DATA, default ~/.local/share/zubug
+├── .zubug                        {"version": 1, "role": "store"}
+├── config.json                   {workspace, payout_gate, installed, releases}
+├── configs/
+│   ├── releases/<release>/       {AGENTS.md, agents/, skills/, bin/zb}
+│   └── current -> releases/<release>
+├── platforms/<platform>.json
+├── vendors/<vendor>.json
+├── programs/<platform>/<handle>/{program.json, policy.md, notes.md, events.jsonl}
+├── hunts/<YYYY-MM-DD>-<slug>/{hunt.json, notes.md}
+├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, .scratch/}
+├── ledger.jsonl
+└── archive/
+
+<workspace>/                      ~/Work/ZuBug
+├── .zubug                        {"role": "workspace", "store": "<store>"}
+├── AGENTS.md                     -> <store>/configs/current/AGENTS.md
+├── .opencode/agents              -> <store>/configs/current/agents
+└── .agents/skills                -> <store>/configs/current/skills
+```
+
+The workspace never links to the repo. A repo edit reaches agents only after
+the next `zb install`.
+
+## Root
+
+Resolution order, first match wins:
+
+1. `--root PATH` on the command line
+2. `$ZUBUG_DATA`
+3. nearest ancestor of the current directory containing a `.zubug` marker:
+   a store marker means that directory; a workspace marker means its `store`
+4. `~/.local/share/zubug`
+
+Old store markers `{"version": 1}` are still read as stores. `zb init`
+creates the root, the store marker and the data layout.
+
+## Records
+
+Required keys are marked `*`. Extra keys are allowed and preserved.
+
+| Record | Fields |
+|---|---|
+| platform | `id*`, `name*`, `url`, `notes` |
+| vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
+| program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, instruction}`, `payout{}`, `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
+| hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `legacy{}`, `scan_exempt[]` |
+| ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
+| events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
+
+Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
+records that keeps the old workspace coordinates during a migration:
+`{path*, state, date_source, batch, notes}` where `path` is the old relative
+path, `state` is the old state verbatim, and `date_source` is
+`written|mtime|wave|null`. Unknown `legacy` keys are rejected. References:
+
+- Program ref: `platform/handle`, or a bare `handle` when it is unique. An
+  ambiguous bare handle is an error that lists the candidates.
+- Finding ref: `platform/handle/slug`, or a bare slug when it is unique.
+- Hunt ref: `<YYYY-MM-DD>-<slug>`, or a bare slug when it is unique.
+
+## Commands
+
+```bash
+zb init                                   # create store marker and layout
+zb path                                   # print the store root
+zb path --program example                  # also --vendor, --platform, --hunt,
+                                          # --finding, --ledger; exits 1 if missing
+
+zb platform add hackerone --name HackerOne --url https://hackerone.com
+zb platform show hackerone
+zb platform list
+
+zb vendor add example --name Example --domain example.com --domain example.net
+zb vendor show example
+zb vendor set example 'programs=["hackerone/example"]'
+zb vendor list
+
+zb program add hackerone/example --name Example --vendor example --state open
+zb program show example                    # pretty JSON
+zb program set example offers_bounties=true 'tags=["web"]' gate.state=pass
+zb program set example state=ineligible --reason "team rejects all reports"
+zb program list --platform hackerone --state open
+zb program list --state ineligible
+
+zb hunt add lane1 --program example --asset api.example.com --pin abc123
+zb hunt add lane2 --program example --date 2000-01-01 --batch batch-a
+zb hunt show lane2                       # or the full ref: 2000-01-01-lane2
+zb hunt set lane1 state=blocked summary="waiting on account"
+zb hunt link lane1 cache-poison
+zb hunt list --state open --program example --batch batch-a
+
+zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
+  --hunt lane1 --state provisional
+zb finding show cache-poison
+zb finding set cache-poison state=poc severity=medium cwe=CWE-349
+zb finding list --program example --state poc
+
+zb ledger add --target example/api --verdict rejected --reason "known duplicate" \
+  --cwe CWE-79
+zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
+zb ledger search "cache poisoning"        # case-insensitive, all fields
+zb ledger search CWE-79 --field cwe --json
+
+zb policy show example                     # policy.md path and metadata
+zb policy fetch example                    # H1 GraphQL when no --url
+zb policy fetch example --url https://example.com/policy
+
+zb gate check example                      # exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
+zb gate check example --json --max-age-days 7
+
+zb import policies .scratch/policies --platform hackerone
+zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
+zb import records .scratch/old-workspace.jsonl --dry-run
+zb import records .scratch/old-workspace.jsonl --update
+zb import records .scratch/old-workspace.jsonl --json
+zb doctor                                 # exit 1 on errors
+zb doctor --json
+```
+
+`set` takes `key=value` pairs. Dotted keys set nested fields
+(`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
+otherwise it is a string. The resulting record is validated. Every program,
+finding and hunt `set` appends an event to the owning program's
+`events.jsonl`; finding events carry `"finding": "<slug>"`.
+
+`state=ineligible` marks a real team that was checked and ruled out. It
+requires `--reason TEXT` and appends a `ruled_out` event holding the reason.
+
+`list` prints one tab-separated line per record. `--json` prints the full
+records as a JSON array.
+
+## Import records
+
+`zb import records FILE.jsonl [--dry-run] [--update] [--src-root DIR] [--json]`
+migrates an old workspace. One JSON object per line:
+
+```json
+{"kind": "program", "record": {"platform": "...", "handle": "...", "state": "open"},
+ "events": [{"ts": "...", "event": "import"}],
+ "files": {"policy.md": "old/acme/policy.md"}}
+```
+
+- `kind`: `platform|vendor|program|hunt|finding|ledger|archive`; `record` is
+  the normalized record and is omitted for `archive`.
+- `events` (program only): event lines appended to the program's
+  `events.jsonl`, deduped by full content.
+- `files`: destination relative to the record directory -> source path
+  (relative to `--src-root` or absolute). Allowed destinations: finding
+  `FORM.md`, `NOTES.md`, `.scratch/**`; program `policy.md`, `notes.md`,
+  `archive/**`; `archive` entries anywhere under `<store>/archive/**`.
+
+Every line is validated first: shape, schema, enums, refs to the store or an
+earlier line, and file sources. Any invalid line reports every error with its
+line number and nothing is written. Write a program before its hunts and
+findings: forward refs to later lines are rejected.
+
+Import is idempotent. An identical record or file is `unchanged`; a different
+one is a `conflict` that aborts the run unless `--update` is given. Ledger
+rows dedup on `(fingerprint, ref)`; with `--update` a changed row is appended,
+never rewritten. Findings with `hunt` set are linked into the hunt. Sources
+that are symlinks, larger than 2 MB, binary or secret-looking are refused;
+copied files keep their source mtime. `--dry-run` does the full validation and
+reports the outcome without writing.
+
+The summary has one line per kind with `created`, `updated`, `unchanged` and
+`conflict` counts, then files (`copied`, `unchanged`, `conflict`) and events
+(`appended`, `unchanged`). `--json` prints it as an object.
+
+## Config and status
+
+```bash
+zb config show
+zb config set payout_gate=1000
+```
+
+`workspace` is managed by `zb install` and `zb workspace move`; `config set`
+refuses it.
+
+`config.json` holds:
+
+```json
+{
+  "workspace": "<abs path or null>",
+  "payout_gate": "<string or null>",
+  "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
+  "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}]
+}
+```
+
+`zb status [--since DATE] [--json]` is read-only. It prints open and blocked
+hunts, findings grouped by state, findings submitted or resolved since
+`DATE`, programs whose last gate check is older than 30 days or `BLOCKED`,
+the payout gate, and a count of ineligible programs (never each one).
+
+`zb gate check` records the check on the program (`gate` state and
+`checked_at`) and appends a `gate_check` event; that dated record is what
+staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` and 3 on
+`RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
+reason without checking policy.
+
+## Install and workspace
+
+```bash
+uv run tools/zb.py install ~/Work/ZuBug     # first time: run the repo copy
+zb install                                 # later: ~/.local/bin/zb exists
+zb install --repo ~/Projects/ZuBug          # repo default: parent of tools/
+zb install --allow-dirty                    # release id gets a -dirty suffix
+zb install --rollback                      # repoint current to the previous release
+zb install --cache ~/.cache/zubug
+
+zb workspace show
+zb workspace check                         # exit 1 on problems
+zb workspace check --repo ~/Projects/ZuBug # also compare the release commit
+zb workspace move ~/Work/ZuBug2
+```
+
+The first install creates the workspace, so its target must be absent or
+empty. That install also links `zb` into `~/.local/bin`, so only the first
+run needs the repo copy (`uv run tools/zb.py ...`, or `./tools/zb.py` through
+its uv shebang).
+
+`zb install` refuses a repo with changes under `configs/` or
+`tools/zb.py` unless `--allow-dirty` is given. It copies `configs/` into a
+staging directory, renders `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}` and
+`{{ZUBUG_WORKSPACE}}`, copies `tools/zb.py` to `bin/zb`, renames the
+staging directory to `releases/<release>` and makes it read-only. The release
+id is `<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps
+`configs/current` atomically and repairs the workspace links and marker.
+
+`zb workspace check` checks the pointer, the workspace, the three links, the
+workspace marker, the rendered `{{ZUBUG_WORKSPACE}}` text and the installed
+commit against the repo HEAD. `zb workspace move` re-renders the active
+release with the new workspace path; `zb install --rollback` re-renders the
+release it rolls back to, so the check stays green after a move.
+
+## Agent recipes
+
+```bash
+# Scope and policy for one program
+p=$(zb path --program example)
+jq '.scope[] | select(.bounty)' "$p/program.json"
+rg -i 'out of scope' "$p/policy.md"
+
+# Is the program open and paid before a PoC?
+zb gate check example --json | jq -r '.result, (.reasons[]?)'
+
+# Have I worked this before?
+zb ledger search 'cache poisoning'
+zb ledger search example --field target --json
+
+# Resume a hunt
+h=$(zb path --hunt lane1)
+jq '.state, .findings' "$h/hunt.json"
+
+# What changed on a program?
+tail -n 5 "$p/events.jsonl" | jq -c '{ts, event, data}'
+```
+
+Read via `zb path` plus `jq`/`rg`. Write only through `zb`.
+
+## Write rules
+
+- JSON records: written to `<dir>/.zb-tmp-<random>`, flushed, `fsync`ed, then
+  `os.replace`d over the target. Never `/tmp`.
+- JSONL appends: exclusive `fcntl.flock`, one write of `line + "\n"`. History is
+  never rewritten.
+- Any record whose keys or string values look like secrets is refused. Key
+  prefixes (`sk-`, `sk_live_`, `ghp_`, `AKIA` and the like) count only at the
+  start of a token, including after a `%XX`, `\n` or `\uXXXX` escape, so a slug
+  such as `helpdesk-web-widget` is not a secret.
+- Errors and warnings show a user or file value as at most its first 4
+  characters and its length. Record refs, paths, field names and enum names are
+  printed in full when they are shaped like one: no spaces or line breaks in a
+  ref or field name (100 characters), printable in a path (300). URLs lose their
+  credentials and query string.
+
+## Scan exemptions
+
+`zb doctor` flags secret-looking key names (`password`, `cookie`, ...) in lab
+evidence even when the values are synthetic. A finding can exempt one file:
+
+```json
+"scan_exempt": [
+  {"path": ".scratch/evidence/run.json", "sha256": "<64 hex>", "reason": "synthetic lab values"}
+]
+```
+
+Set it with `zb finding set <ref> 'scan_exempt=[...]'` or in the import record.
+
+- All three keys are required and non-empty. `path` is relative to the finding
+  directory, must be under `.scratch/`, and appears once. No globs.
+- It silences key-name hits only, and only while the file's SHA-256 matches.
+  Value patterns (key prefixes, private-key headers, JWTs) still apply.
+- A changed file is flagged again, with a `stale scan_exempt` message. A
+  missing file is a warning.
+- `zb import records` warns when an exemption's hash does not match the file the
+  same line copies to that path. Import itself checks values, not key names.
+
+Under a finding's `.scratch/`, a file that does not parse (a harness log with a
+JSON name, for example) is a warning in `doctor` and import, not an error:
+
+- `.json`: the whole file is scanned as plain text with the value patterns. Key
+  names are not checked.
+- `.jsonl`: lines that parse keep the key-name and value checks. Only the bad
+  lines are scanned as plain text. One warning per file names them.
+
+A matched value is still an error.
+
+## Never in the store
+Credentials, API keys, cookies, session IDs, OTPs, bearer tokens, private keys
+or personal data. `zb` refuses secret-looking records and `zb doctor` reports
+them. Source clones and build output go to `$ZUBUG_CACHE`
+(default `~/.cache/zubug`), never the store.
+
+## Doctor
+
+Errors (exit 1): invalid JSON or JSONL (except unparsed `.scratch/` evidence,
+see Scan exemptions), missing required key, bad enum, dangling
+refs (`program.vendor`, `vendor.programs`, `hunt.program`, `hunt.findings`,
+`finding.program`, `finding.hunt`), secret-looking keys or values in any
+`.json`/`.jsonl`/`.md` (the `archive/` tree reports warnings instead and
+program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
+`.zb-tmp-*` files, broken `POC.mp4` symlinks, a bad `config.json` shape, a
+missing or broken `configs/current`, writable release directories, and broken
+workspace links or marker.
+
+Warnings: no workspace configured, policy snapshot older than 30 days, program
+without `policy.md`, unexpected entries in a finding directory, unparsed
+`.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
