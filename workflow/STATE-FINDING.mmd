@@ -1,0 +1,19 @@
+stateDiagram-v2
+    direction TB
+    [*] --> provisional: candidate fingerprinted
+    provisional --> poc: hunter hands off PoC candidate<br/>plus repro notes
+    poc --> poc_verified: rules checklist pass/NA<br/>fresh-env repro + control<br/>POC.md + receipt written
+    poc --> blocked: rule conflict or<br/>non-reproduction
+    blocked --> poc: approval obtained
+    poc_verified --> verified: repro on exact version<br/>negative controls pass<br/>artifact hashes
+    verified --> reportable: critic READY<br/>duplicate sweep recorded<br/>form check passes
+    reportable --> submitted: report ID<br/>attachment hash matches
+    submitted --> duplicate: duplicate-of ID recorded
+    submitted --> resolved: paid
+    submitted --> informative: closed, no action
+    verified --> stale: release fixes it
+    reportable --> stale: release fixes it
+    duplicate --> [*]
+    resolved --> [*]
+    informative --> [*]
+    stale --> [*]
