@@ -1,0 +1,79 @@
+---
+name: zubug-environment
+description: >-
+  Prepare the environment for a ZuBug bounty hunt: the one dedicated test
+  account and its vault-held credentials, repo clones, containers, tools, test
+  tenants, and proxy or network setup. Covers when the orchestrator must ask
+  the user, how secrets are handled, and where artifacts live. Use when
+  prepping or repairing a hunt environment.
+  Triggers: prepare the environment, set up a hunt, install a tool, create a
+  test account, vault credential, container, test tenant, proxy.
+---
+
+# ZuBug environment
+
+The environment gets the hunt ready; it never runs the hunt. The hunter asks
+the orchestrator, the orchestrator approves a request (asking the user only for
+account creation, sudo/installs or vendor contact), and the environment session
+executes it. One environment session per bounty, reused for every request.
+
+## Before any action
+
+1. Read the program brief: `zb path --program <ref>` (`policy.md`,
+   `program.json` scope, `notes.md`).
+2. Reuse what is ready: an existing clone, container, tool or tenant is not
+   recreated.
+3. Decide the gate. Installing software, using sudo, creating an account or
+   touching a vendor needs orchestrator approval first; the orchestrator asks
+   the user for those exceptions.
+
+## Approvals
+
+The orchestrator writes each filled approval packet to
+`{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`. Read the packet for
+the requested action; refuse when it is missing or names a different action.
+The `caller` field is a label: only the orchestrator can address the
+environment session.
+
+## Accounts
+
+- At most one dedicated test account per hunt, and only with approval.
+- Never use the user's own mailbox, personal account, or a signed-in session.
+- Read-only inbox access, only for the verification message of the approved
+  test account. Never send email.
+- Never modify an existing account, its settings, or its credentials.
+
+## Credentials
+
+- The vault (deadbolt MCP) holds every credential. The orchestrator injects
+  the vault into the session; no agent permission grant is needed for it.
+- If the vault tool is unavailable, stop and report it. Never improvise with a
+  file, an environment dump, or a pasted value.
+- Never persist a secret value: not in the store, the workspace, a receipt, a
+  notes file, shell history, or a command line. Report env var NAMES only.
+- If a secret must reach a process, pass it through the environment or stdin,
+  never argv.
+
+## Artifacts
+
+- Cache only: clones, images, logs, builds, archives and downloads go to
+  `{{ZUBUG_CACHE}}`, never the workspace or the store.
+- Never write to `/tmp`.
+
+## Installs and network
+
+- Package installs and sudo go through the user: show the exact command, wait
+  for approval, then run it.
+- Containers, proxies and network changes stay tied to the one hunt; do not
+  change the machine's global configuration.
+- The hunter runs its own throwaway containers (it has `docker` allowed).
+  Environment owns long-lived shared containers, proxies and tenants.
+- A test tenant is used only when the program allows it, and is recorded by
+  name, never by credential.
+
+## Never
+
+- Never test a target, send a request to it, submit anything, or fill a
+  platform form.
+- Never write a store record; the orchestrator records state.
+- Never start a second environment session.
