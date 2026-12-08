@@ -82,7 +82,7 @@ not run, that step is a limitation in the Description, not an impact bullet.
 - Plain declarative prose. No em dashes, no marketing adjectives, no "it is
   important to note".
 - No hostnames, real usernames, private lab paths, or internal session IDs in
-  the pasted files. Use `/tmp/...`, `$HOME`, `127.0.0.1`, and role names
+  the pasted files. Use `<path>`, `$HOME`, `127.0.0.1`, and role names
   (`victim`, `worker-2`).
 - Synthetic secrets only: generate a throwaway key or token for the PoC and say
   so. Never paste a credential that can authenticate anywhere.
