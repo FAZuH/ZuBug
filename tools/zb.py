@@ -247,21 +247,32 @@ def redact(text: str) -> str:
     return text
 
 
+SCAN_MAX_DEPTH = 100
+_NO_KEY = object()
+
+
 def scan_secrets(value, location: str = "", keys: bool = True) -> list[str]:
     hits: list[str] = []
-    if isinstance(value, dict):
-        for key in sorted(value, key=str):
-            child = f"{location}.{name_text(key)}" if location else name_text(key)
-            if keys and key_looks_secret(key):
-                hits.append(f"secret-looking key: {child}")
-            hits.extend(scan_secrets(value[key], child, keys))
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            hits.extend(scan_secrets(item, f"{location}[{index}]", keys))
-    elif isinstance(value, str):
-        found = value_looks_secret(value)
-        if found:
-            hits.append(f"secret-looking value at {location or '<value>'}: {mask_value(found)}")
+    stack: list[tuple[object, str, int, object]] = [(value, location, 0, _NO_KEY)]
+    while stack:
+        current, where, depth, key = stack.pop()
+        if key is not _NO_KEY and keys and key_looks_secret(key):
+            hits.append(f"secret-looking key: {where}")
+        if depth >= SCAN_MAX_DEPTH:
+            continue
+        if isinstance(current, dict):
+            for entry in sorted(current, key=str, reverse=True):
+                child = f"{where}.{name_text(entry)}" if where else name_text(entry)
+                stack.append((current[entry], child, depth + 1, entry))
+        elif isinstance(current, list):
+            for index in range(len(current) - 1, -1, -1):
+                stack.append((current[index], f"{where}[{index}]", depth + 1, _NO_KEY))
+        elif isinstance(current, str):
+            found = value_looks_secret(current)
+            if found:
+                hits.append(
+                    f"secret-looking value at {where or '<value>'}: {mask_value(found)}"
+                )
     return hits
 
 
