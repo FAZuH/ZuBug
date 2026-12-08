@@ -1,54 +1,72 @@
-stateDiagram-v2
-    direction TB
+flowchart TD
+    Start(("Start"))
+    End((("Submitted")))
 
-    [*] --> Scout
+    Scout["Scout<br/>Discovery, scope, novelty check"]
+    Dup{"Duplicate?"}
+    GateTest{"Approved<br/>to test?"}
+    Prep["Environment prep<br/>and mission brief"]
+    GateMission{"Mission<br/>approved?"}
 
-    state "Discovery, scope, and novelty check" as Scout
-    state "Approved to test?" as GateTest
-    state "Environment prep and mission brief" as Prep
-    state "Mission approved?" as GateMission
-    state "Hunter: package, FORM.md, NOTES.md, PoC candidate" as Hunter
-    state "PoC verifier: rules gate, fresh rerun, negative control" as PocVerify
-    state "Approval needed?" as GateApproval
-    state "PoC video: real capture, notes, receipt" as VideoCapture
-    state "Video review: checklist pass?" as VideoReview
-    state "Drafter: local packet and receipt" as DraftPacket
-    state "Critic: counterarguments, claims, receipts" as Critic
-    state "User review: FORM.md, NOTES.md, POC.mp4" as UserReview
-    state "Discard / re-task / cooldown" as Reject
-    state "Stop or re-scope" as Stop
+    Hunter[["Hunter<br/>package, FORM.md, NOTES.md, PoC candidate"]]
+    PocVerify[["PoC verifier<br/>rules gate, fresh rerun, negative control"]]
+    PocVerdict{"Verdict?"}
+    GateApproval{"Approval<br/>needed?"}
 
-    Scout --> GateTest
-    Scout --> Reject : duplicate
-    GateTest --> Stop : no
-    GateTest --> Prep : yes
+    VideoCapture[["PoC video<br/>real capture, notes, receipt"]]
+    VideoReview{"Video review:<br/>checklist pass?"}
+
+    DraftPacket[["Drafter<br/>local packet and receipt"]]
+    Critic[["Critic<br/>counterarguments, claims, receipts"]]
+    CriticVerdict{"Critic<br/>verdict?"}
+    UserReview{"User review<br/>FORM.md, NOTES.md, POC.mp4"}
+
+    Reject(["Discard / re-task / cooldown"])
+    Stop(["Stop or re-scope"])
+
+    Start --> Scout
+    Scout --> Dup
+    Dup -->|yes| Reject
+    Dup -->|no| GateTest
+
+    GateTest -->|no| Stop
+    GateTest -->|yes| Prep
     Prep --> GateMission
-    GateMission --> Stop : no
-    GateMission --> Hunter : yes
-    Hunter --> PocVerify : candidate + repro notes
-    PocVerify --> GateApproval : rule conflict or interaction
-    GateApproval --> PocVerify : approval obtained
-    GateApproval --> Reject : denied
-    PocVerify --> Reject : FAIL or no impact
-    PocVerify --> VideoCapture : PASS
-    VideoCapture --> VideoReview : final.mp4 + receipt
-    VideoReview --> VideoCapture : REWORK (max 2)
-    VideoReview --> DraftPacket : PASS
-    DraftPacket --> Critic
-    Critic --> Hunter : REWORK finding
-    Critic --> PocVerify : REWORK PoC
-    Critic --> VideoCapture : REWORK video
-    Critic --> UserReview : READY
-    UserReview --> Reject : no
-    UserReview --> [*] : user submits
+    GateMission -->|no| Stop
+    GateMission -->|yes| Hunter
 
+    Hunter -->|candidate + repro notes| PocVerify
+    PocVerify --> PocVerdict
+    PocVerdict -->|rule conflict / interaction| GateApproval
+    PocVerdict -->|FAIL / no impact| Reject
+    PocVerdict -->|PASS| VideoCapture
+    GateApproval -->|approval obtained| PocVerify
+    GateApproval -->|denied| Reject
+
+    VideoCapture -->|final.mp4 + receipt| VideoReview
+    VideoReview -->|REWORK, max 2| VideoCapture
+    VideoReview -->|PASS| DraftPacket
+
+    DraftPacket --> Critic
+    Critic --> CriticVerdict
+    CriticVerdict -->|REWORK finding| Hunter
+    CriticVerdict -->|REWORK PoC| PocVerify
+    CriticVerdict -->|REWORK video| VideoCapture
+    CriticVerdict -->|READY| UserReview
+
+    UserReview -->|no| Reject
+    UserReview -->|yes, submits| End
+
+    classDef terminal fill:#e8eaf6,stroke:#3949ab,color:#1a237e
     classDef process fill:#e3f2fd,stroke:#1565c0,color:#0d47a1
     classDef agent fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
     classDef gate fill:#fff3e0,stroke:#ef6c00,color:#e65100
+    classDef decision fill:#fffde7,stroke:#f9a825,color:#6d4c00
     classDef dead fill:#f1f3f5,stroke:#adb5bd,color:#495057
 
+    class Start,End terminal
     class Scout,Prep process
-    class GateTest,GateMission,GateApproval gate
-    class Hunter,PocVerify,VideoCapture,VideoReview,DraftPacket,Critic agent
-    class UserReview gate
+    class Hunter,PocVerify,VideoCapture,DraftPacket,Critic agent
+    class GateTest,GateMission,GateApproval,UserReview gate
+    class Dup,PocVerdict,VideoReview,CriticVerdict decision
     class Reject,Stop dead
