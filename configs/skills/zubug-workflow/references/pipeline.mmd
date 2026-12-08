@@ -1,4 +1,13 @@
 flowchart LR
+    Scout["Scout<br/>discovery, scope, novelty (scout)"] --> Dup{"Duplicate?"}
+    Dup -->|yes| Reject["Discard / re-task"]
+    Dup -->|no| GateTest{"Approved to test?"}
+    GateTest -->|no| Stop["Stop or re-scope"]
+    GateTest -->|yes| Prep["Environment prep<br/>and mission brief (environment)"]
+    Prep --> GateMission{"Mission approved?"}
+    GateMission -->|no| Stop
+    GateMission -->|yes| hunter
+
     hunter --> poc
     poc -->|PASS| pocv["poc-video"]
     poc -->|"BLOCKED / NEEDS_APPROVAL"| orch["orchestrator + user"]

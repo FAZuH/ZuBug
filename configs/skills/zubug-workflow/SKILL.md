@@ -16,13 +16,24 @@ never fill a form and never submit.
 
 ## Pipeline
 
-`hunter -> poc -> poc-video -> video-review -> drafter -> critic -> USER REVIEW -> user submits`
+`scout -> ENV PREP -> hunter -> poc -> poc-video -> video-review -> drafter -> critic -> USER REVIEW -> user submits`
+
+Two gates run before hunting, both orchestrator decisions so unattended runs
+keep moving. GateTest after scout: `zb gate check <program>` returns PASS (the
+orchestrator runs it; it records the event), the scout novelty verdict is
+`new` or `variant`, and a policy snapshot exists (`zb policy fetch` first if
+missing). GateMission after ENV PREP: the environment receipt has no Blocked
+item the mission needs. The user is asked only for the existing exceptions
+(account creation, sudo/installs, poc NEEDS_APPROVAL, vendor contact), batched
+per the delegation rule. No target is tested before both gates pass.
 
 A lane is a hunt: one `hunt.json` under `hunts/<YYYY-MM-DD>-<slug>/`. The
 agents say lane; the store and `zb` say hunt; they are the same record.
 
 | Stage | Owner | Produces |
 |---|---|---|
+| Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, novelty verdict, 1-3 candidates. |
+| Prep | environment | Environment receipt: ready items with locations, env var names, blocked items, what only the user can provide. |
 | Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
 | Verify | poc | `POC.md`, `POC-RECEIPT.md`; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |
 | Record | poc-video | `.scratch/video/final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`, top-level `POC.mp4` symlink. |
@@ -62,6 +73,12 @@ artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
   the user can provide. No raw logs, no transcript dumps.
 - Batch gate requests into one user prompt with approval packets, not one
   interrupt at a time.
+- `scout` runs first, before any hunter lane. The orchestrator takes GateTest
+  from its receipt.
+- `environment` is one session reused for the whole bounty: address it by
+  `sessionID`, never spawn a second one.
+- A hunter environment request goes to the orchestrator, which forwards it to
+  the environment session; the hunter never addresses environment directly.
 
 ## Rework caps
 
@@ -87,6 +104,10 @@ Installed path: `.agents/skills/zubug-workflow/templates/`.
 | `video-receipt.md` | poc-video |
 | `draft-receipt.md` | drafter |
 | `report.md` | hunter, as `.scratch/REPORT.md` |
+
+Approval packets live at `{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`:
+the orchestrator writes the filled packet there, and the environment session
+reads it. Extra files under a hunt directory are tolerated by the store.
 
 ## Orchestrator verification
 
