@@ -7,7 +7,7 @@ lane=${1:?usage: package_evidence.sh <lane-dir> [outdir]}
 dir=$(realpath "$lane")
 name=$(basename "$dir")
 ts=$(date -u +%Y%m%dT%H%M%SZ)
-out=${2:-/home/fazuh/Work/BugBounty/hunt/evidence}
+out=${2:-hunt/evidence}
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 
