@@ -44,7 +44,7 @@ exist there; it is the per-program enumeration that is missing.
 
 ## What blocks a Bugcrowd shift
 
-1. No account session on this machine. Sign-in is a user step (email verification; KYC only
+1. No account session in the workspace. Sign-in is a user step (email verification; KYC only
    at payout).
 2. Bugcrowd's report form and VRT differ from HackerOne's template; a package format would
    need writing before the first filing.

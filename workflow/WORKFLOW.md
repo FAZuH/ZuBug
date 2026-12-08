@@ -111,8 +111,9 @@ Nextcloud and Discourse passed the team flag while paying nothing.
   approval.
 - One canonical evidence bundle per finding, named in its
   `submission/README.md`. `hunt/evidence/` is rebuild history, not a citation.
-- Local instances only. Never a cloud or customer system. Lab hosts are
-  `fazuh-id-2` or this machine; `fazuh-sg-1` is retired.
+- Local instances only. Never a cloud or customer system. Lab hosts are the
+  local machine or an approved lab host; the retired second host is never
+  reused.
 - Every candidate gets a fingerprint, including the rejected ones, in
   `../ledger/LEDGER.md`.
 - Brief a lane with the exact repo URL from the scope. A bare name resolved to

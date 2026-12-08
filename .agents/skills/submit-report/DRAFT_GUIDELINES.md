@@ -81,7 +81,7 @@ Use placeholders: `<artifact>`, `<host>`, `<account>`, `<path>`.
 Scan before saving:
 
 ```
-rg -n '/home/|~/|hunt/|\.scratch/|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|fazuh' FORM.md
+rg -n "/home/|~/|hunt/|\.scratch/|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|$USER" FORM.md
 ```
 
 ## 5. Test account
