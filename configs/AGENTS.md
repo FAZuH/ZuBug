@@ -22,7 +22,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   contact. Never modify an existing account, never use the user's mailbox or
   signed-in sessions. Read-only inbox access only for an approved test
   account's verification message. Never send email. At most one new dedicated
-  test account per hunt, only with approval. Environment and account setup runs
+  target/vendor test account per hunt, only with approval. Environment and account setup runs
   through the `environment` agent: the hunter asks the orchestrator, the
   orchestrator approves (asking the user for those exceptions), and the
   environment agent executes it in one reused session.

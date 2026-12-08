@@ -99,13 +99,23 @@ frame path. Any fail blocks `PASS`.
 - No internal IDs, lane names, private IPs, home paths, session IDs, or
   credentials visible.
 - Plain screen, no title card or overlaid description.
-- All panes present at t=0.
+- All panes present at t=0, each with its role prompt.
 - Setup actions visible: container entry or session start is not cut in already
   connected.
 - Payload and command match `FORM.md`.
 - Scripted keystrokes disclosed in the capture notes.
 - Forbidden-string scan clean.
 - Video plays end to end; duration and frame count match the receipt.
+- Display setup in the receipt matches the panes (resolution, geometry).
+- Raw capture and trim in the receipt match `capture.log` (source, start,
+  end).
+- Full decode passes (`ffmpeg -v error -i final.mp4 -f null -`).
+- Contact sheet of at least four frames (start, setup, request, response)
+  extracted and read.
+- No lane name or internal ID in the file name or container metadata.
+- Cleanup recorded: no service process, listener, container, test account or
+  shared directory.
+- Thumbnail exists and shows the response and the marker.
 
 Extract sample frames with `ffmpeg` when a visual claim needs checking.
 

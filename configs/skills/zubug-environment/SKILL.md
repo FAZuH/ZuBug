@@ -37,7 +37,8 @@ environment session.
 
 ## Accounts
 
-- At most one dedicated test account per hunt, and only with approval.
+- At most one dedicated target/vendor test account per hunt, and only with
+  approval.
 - Never use the user's own mailbox, personal account, or a signed-in session.
 - Read-only inbox access, only for the verification message of the approved
   test account. Never send email.
@@ -68,6 +69,10 @@ environment session.
   change the machine's global configuration.
 - The hunter runs its own throwaway containers (it has `docker` allowed).
   Environment owns long-lived shared containers, proxies and tenants.
+- On request, environment prepares the capture lab for a PoC video (role
+  accounts, scoped sudo rules or the role panes, shared directory, display)
+  and removes it afterwards; the video agent runs the unprivileged parts
+  (clients, xterm, recorder, xdotool).
 - A test tenant is used only when the program allows it, and is recorded by
   name, never by credential.
 
