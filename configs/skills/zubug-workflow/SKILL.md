@@ -79,6 +79,8 @@ artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
   `sessionID`, never spawn a second one.
 - A hunter environment request goes to the orchestrator, which forwards it to
   the environment session; the hunter never addresses environment directly.
+- The user's finding review runs in `review-desk` (primary), not here: it ranks
+  and explains findings; the user decides and submits.
 
 ## Rework caps
 
