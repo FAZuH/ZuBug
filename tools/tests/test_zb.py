@@ -796,6 +796,21 @@ class SecretRefusalTests(ZbTestCase):
                 self.assertEqual(path.read_bytes(), before)
 
 
+class SecretScanDepthTests(ZbTestCase):
+    def test_deeply_nested_json_does_not_hit_the_recursion_limit(self):
+        value = {}
+        for _ in range(5000):
+            value = {"nested": value}
+        self.assertEqual(zb.scan_secrets(value), [])
+
+    def test_secrets_within_the_depth_cap_are_still_found(self):
+        value = {"password": "hunter2"}
+        for _ in range(50):
+            value = {"nested": value}
+        hits = zb.scan_secrets(value)
+        self.assertTrue(any("secret-looking key" in hit for hit in hits), hits)
+
+
 class ScanExemptTests(ZbTestCase):
     BODY = json.dumps({"sessionId": "lab-run-1", "password": "NOT-A-REAL-PASSWORD"})
 
