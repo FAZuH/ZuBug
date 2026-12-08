@@ -1,3 +1,4 @@
 .scratch/
-.tmp/
 *.pid
+__pycache__/
+.ruff_cache/
