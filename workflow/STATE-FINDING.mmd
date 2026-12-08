@@ -5,7 +5,10 @@ stateDiagram-v2
     poc --> poc_verified: rules checklist pass/NA<br/>fresh-env repro + control<br/>POC.md + receipt written
     poc --> blocked: rule conflict or<br/>non-reproduction
     blocked --> poc: approval obtained
-    poc_verified --> verified: repro on exact version<br/>negative controls pass<br/>artifact hashes
+    poc_verified --> poc_video: PoC PASS<br/>capture starts
+    poc_video --> video_review: final.mp4 + notes + receipt<br/>POC.mp4 symlink
+    video_review --> poc_video: REWORK (max 2)
+    video_review --> verified: video PASS<br/>repro on exact version<br/>negative controls pass<br/>artifact hashes
     verified --> reportable: critic READY<br/>duplicate sweep recorded<br/>form check passes
     reportable --> submitted: report ID<br/>attachment hash matches
     submitted --> duplicate: duplicate-of ID recorded

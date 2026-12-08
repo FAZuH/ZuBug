@@ -26,10 +26,31 @@ Your goal is a genuinely new, reportable finding—not a repeat of something you
 
 The orchestrator does not fill report forms. It routes, approves and verifies.
 
-1. The `hunter` agent (`.opencode/agents/hunter.md`) writes `REPORT.md`, `FORM.md`
-   (the single form text plus chosen target and VRT; legacy packages use
-   `SUBMIT.md`) and `COMPLIANCE.md` in the finding package. The hunter owns every
-   claim and hands off a PoC candidate plus repro notes in `handoff.md`.
+Pipeline: `hunter -> poc -> poc-video -> video-review -> drafter -> critic ->
+USER REVIEW -> user submits`, with REWORK loops back to the responsible stage,
+capped at two attempts per lane. No agent clicks Submit.
+
+Finding directory:
+
+```text
+hunt/<program>/<finding>/
+├── .scratch/
+├── FORM.md
+├── NOTES.md
+└── POC.mp4 -> .scratch/video/final.mp4
+```
+
+`.scratch/` holds every agent artifact: builds, logs, raw captures, `REPORT.md`,
+`POC.md`, `DRAFT.md`, receipts, compliance, rules, handoff, repair notes and
+`video/`. `FORM.md` is paste-ready form text. `NOTES.md` is human-facing
+analysis that does not fit in the form. The human reviewer opens only
+`FORM.md`, `NOTES.md` and `POC.mp4`.
+
+1. The `hunter` agent (`.opencode/agents/hunter.md`) writes the finding package
+   in `.scratch/`, plus top-level `FORM.md` (the single form text plus chosen
+   target and VRT; legacy packages use `SUBMIT.md`) and `NOTES.md`. The hunter
+   owns every claim and hands off a PoC candidate plus repro notes in
+   `.scratch/handoff.md`.
 2. The `poc` agent (`.opencode/agents/poc.md`, always `background: true`) is the
    independent verifier, never the finder. **Vendor-rules gate:** before any PoC
    action it reads and records the applicable vendor and platform rules
@@ -43,27 +64,38 @@ The orchestrator does not fill report forms. It routes, approves and verifies.
    hand the orchestrator an `.agents/templates/approval-packet.md`. Never
    improvise around a rule; never submit, never contact a vendor. It hardens and
    runs the PoC in a fresh environment with a negative control and a clean
-   rerun, then writes only `POC.md` and `POC-RECEIPT.md`.
-3. The `drafter` agent (`.opencode/agents/drafter.md`, always `background: true`)
+   rerun, then writes only `POC.md` and `POC-RECEIPT.md`. `FAIL` closes the lane;
+   `BLOCKED` goes to the orchestrator and user.
+3. The `poc-video` agent (`.opencode/agents/poc-video.md`, always
+   `background: true`) starts only after a PoC `PASS`. It records the verified
+   PoC on camera, writes `.scratch/video/final.mp4`, notes and receipt, and
+   creates the top-level `POC.mp4` symlink.
+4. The `video-review` agent (`.opencode/agents/video-review.md`, always
+   `background: true`) checks the video against the review checklist before the
+   human sees it. It returns `PASS` or `REWORK` back to `poc-video`.
+5. The `drafter` agent (`.opencode/agents/drafter.md`, always `background: true`)
    loads @submit-report, re-checks the live gate read-only, validates `FORM.md`
    against `DRAFT_GUIDELINES.md`, and writes `DRAFT.md`, the local packet and
-   receipt. It never opens the platform, never creates a draft, and never fills a
-   form. PoC evidence from a `PASS` receipt may be attached.
-4. The drafter returns a fixed receipt: gate state, form hash, caption and
+   receipt into `.scratch/`. It never opens the platform, never creates a draft,
+   and never fills a form. PoC evidence from a `PASS` receipt may be attached.
+6. The drafter returns a fixed receipt: gate state, form hash, caption and
    description lengths, target label, VRT id and label, attachment count and
    hashes, forbidden-string scan, checklist result, deviations, and the line
    "Submit was not clicked; the user performs the final submit."
-5. The orchestrator verifies the receipts against `FORM.md`, `POC.md` and the
-   package: hashes and lengths match, target and VRT match, attachments and scan
-   as recorded, the PoC rules checklist has no `fail` and no outstanding
-   approval, Submit not clicked. It records the packet path.
-6. A critic reviews **both** the hunter package (`REPORT.md`, `FORM.md`,
-   `COMPLIANCE.md`), the PoC artifact and receipt (`POC.md`, `POC-RECEIPT.md`),
-   and the drafter packet receipt before the user's submission decision. It
-   checks vendor-rules compliance as well as claim fidelity. A clean hunt does
-   not excuse an overstated form; a clean form or PoC does not excuse an
-   overstated hunt.
-7. **Submission gate.** A saved draft is not a request to file. Phrases like
+7. The orchestrator verifies the receipts against `FORM.md`, `POC.md`, the
+   video receipt and the package: hashes and lengths match, target and VRT
+   match, attachments and scan as recorded, the PoC rules checklist has no
+   `fail` and no outstanding approval, video review is `PASS`, Submit not
+   clicked. It records the packet path.
+8. The `critic` (`.opencode/agents/critic.md`, always `background: true`)
+   reviews the hunter package (`REPORT.md`, `FORM.md`, `COMPLIANCE.md`,
+   `NOTES.md`), the PoC artifact and receipt (`POC.md`, `POC-RECEIPT.md`), the
+   video artifact and receipt, and the drafter packet receipt before the user's
+   submission decision. It tries to invalidate the finding from every angle it
+   can construct, not just one. It checks vendor-rules compliance as well as
+   claim fidelity. A clean hunt does not excuse an overstated form; a clean form
+   or PoC does not excuse an overstated hunt.
+9. **Submission gate.** A saved draft is not a request to file. Phrases like
    "submit a draft", "file a draft" or "send it" are ambiguous and default to
    draft work. Filing requires a separate, explicit instruction that names the
    report (id or exact title) and the action ("submit"/"file"). **The user
@@ -74,11 +106,54 @@ The orchestrator does not fill report forms. It routes, approves and verifies.
 Fallback: if no drafter session can be started, the orchestrator may build the
 packet itself, but must say so and keep the same receipt.
 
+## EVIDENCE AND POC
+
+- PoC setup follows the nuance of the vulnerability. Container choice, network
+  mode, listener address, and tooling are case-specific, not global rules.
+- Keep the PoC close to default configuration. Add config files, arguments, or
+  UI settings only when the vulnerability needs them, and state why.
+- Keep build and capture scratch in the finding's `.scratch/`. Never write to
+  `/tmp`. Use `GOTMPDIR`/`TMPDIR` for Go and `CGO_ENABLED=0` when building a
+  static Linux binary.
+- Claims that a behaviour is intended are checked by the critic against
+  repository docs, the program page, and issues, with exact wording.
+
+## FORM AND REPORT WRITING
+
+- Strip build provenance from the form: binary hash, rebuild hash, config hash,
+  patched-file hashes. Keep those in the evidence package.
+- Keep exactly one commit hash as the affected version. No lane IDs or internal
+  names in pasted text.
+- Apply @terse and @report-hygiene to every form: no boilerplate, no duplicated
+  controls, no first person, no em dashes, no fabricated detail, no `<paste>` or
+  `0:xx` placeholders.
+- Finding-specific framing, such as which defect is primary, stays with the
+  hunter and critic, not the general workflow.
+- `FORM.md` is the paste-ready submission file. Name it when asked which file to
+  submit. Put only form content in it: no comments, no first person, no
+  internal notes.
+- Use simpler terms, omit details the vendor can verify themselves, and keep the
+  text easy to read without making it simplistic.
+- Keep the payload and command in the form identical to the payload and command
+  in the PoC.
+- Verify a claim against documentation before writing it into the form. Correct
+  an overclaim immediately when the user challenges it.
+
+## HUMAN NOTES
+
+- Analysis that does not belong in `FORM.md` goes in top-level `NOTES.md` for
+  the human reviewer.
+- Contents: payout band estimate with the realistic downside, severity
+  justification, CWE category and alternatives, counterarguments, and review
+  notes.
+- Write in terse, simple terms. No agent notes, receipts, hashes, or tool output.
+- `FORM.md` stays paste-ready. Notes are never pasted into the form.
+
 ## DELEGATION PROTOCOLS
 
-- Every lane writes `hunt/<lane>/handoff.md` from `.agents/templates/handoff.md`,
-  at most 300 words. The orchestrator reads the handoff, not `REPORT.md`, unless a
-  decision needs the detail.
+- Every lane writes `.scratch/handoff.md` in its finding directory from
+  `.agents/templates/handoff.md`, at most 300 words. The orchestrator reads the
+  handoff, not `REPORT.md`, unless a decision needs the detail.
 - Every subagent return is a receipt: STATE, one line, evidence paths, and what
   only the user can provide. No raw logs, no transcript dumps.
 - Every gate request uses `.agents/templates/approval-packet.md`. The orchestrator
@@ -104,7 +179,8 @@ so it fills whenever several lanes download or build at once. The rule:
 **never write to `/tmp`.**
 
 - All lane scratch (clone trees, venvs, downloads, Wine prefixes, emulation
-  dirs) goes under `<lane-root>/.tmp/` or the lane's own work dir.
+  dirs, build and capture scratch) goes under `<finding-root>/.scratch/` or the
+  lane's own work dir.
 - Lanes must not run `rm -rf /tmp/...` on shared dirs; clean up their own
   scratch when done and never touch a dir another lane owns.
 - Before a download larger than ~500 MB, check `df -h /home` and stream it

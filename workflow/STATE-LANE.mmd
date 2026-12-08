@@ -11,8 +11,11 @@ stateDiagram-v2
         poc --> verified: vendor rules pass<br/>fresh-env repro + control
         poc --> blocked: rule conflict or<br/>non-reproduction
         blocked --> poc: approval obtained
+        state "video review" as video_review
         state "handed off" as handed_off
-        verified --> handed_off: package built<br/>critic READY
+        verified --> video_review: capture recorded<br/>POC.mp4 symlink
+        video_review --> verified: REWORK (max 2)
+        video_review --> handed_off: video PASS<br/>package built<br/>critic READY
         negative --> [*]
         blocked --> [*]
         handed_off --> [*]

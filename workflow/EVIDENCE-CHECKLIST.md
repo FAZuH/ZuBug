@@ -29,8 +29,19 @@ submit.
 - [ ] Negative control: a fixed build, patched version, or alternate tenant shows no fault.
 - [ ] Re-run from a clean state with identical output.
 - [ ] Tier A (commands, pinned version/digest, crash or sanitizer signature, control, fresh rerun, hashes) or tier B (request sequence, auth state, expected vs observed, control, fresh rerun); otherwise `needs_validation`.
-- [ ] `POC.md` and `POC-RECEIPT.md` written into the finding package; receipt verdict `PASS`.
+- [ ] `POC.md` and `POC-RECEIPT.md` written into `.scratch/`; receipt verdict `PASS`.
 - [ ] Nothing submitted, no platform draft, no vendor contact.
+
+## Video (after PoC PASS)
+- [ ] Real screen capture, not a render or edited composite.
+- [ ] Plain screen: no title card, no overlaid description.
+- [ ] All panes open before frame one; container entry or session setup typed on camera.
+- [ ] Attacker and victim roles named; attacker commands pasted; payload and job named.
+- [ ] Payload and command identical to `FORM.md`.
+- [ ] No internal IDs, lane names, private IPs, home paths, session IDs, or credentials.
+- [ ] Scripted keystrokes disclosed in `.scratch/video/NOTES.md`.
+- [ ] `video-review` returned `PASS` in `.scratch/video/REVIEW.md`.
+- [ ] `.scratch/video/final.mp4`, receipt, and top-level `POC.mp4` symlink present; symlink resolves.
 
 ## Eligibility
 - [ ] Not fixed on the project's development branches.
@@ -47,8 +58,10 @@ submit.
 - [ ] No global negative ("no issue covers this") without naming what was searched.
 
 ## Package
-- [ ] Private evidence ZIP under `evidence/` with logs, commands, screenshots.
+- [ ] Private evidence ZIP under `.scratch/evidence/` with logs, commands, screenshots.
 - [ ] `sha256sum` recorded next to the ZIP.
+- [ ] `FORM.md` at the finding top level, paste-ready, no comments or internal notes.
+- [ ] `NOTES.md` at the finding top level: band estimate with downside, severity justification, CWE category and alternatives, counterarguments, review notes. No hashes, receipts, or tool output.
 - [ ] Report draft in plain English, no exaggeration.
 - [ ] Proposed CWE and conservative CVSS.
 - [ ] Realistic payout range from the program page.

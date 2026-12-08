@@ -18,7 +18,7 @@ permissions:
     resource: "findings/**"
     effect: allow
   - action: write
-    resource: "/tmp/opencode/**"
+    resource: "hunt/**"
     effect: allow
   - action: shell
     resource: "git *"
@@ -60,13 +60,14 @@ platform draft:
 
 ## Inputs
 
-- Finding package path (contains `REPORT.md`, `FORM.md` or legacy `SUBMIT.md`,
-  `COMPLIANCE.md`, `evidence/`).
+- Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`; `.scratch/`
+  holds `REPORT.md`, `COMPLIANCE.md`, `evidence/`, and may hold `POC.md` and
+  `POC-RECEIPT.md`. Legacy packages use `SUBMIT.md`.
 - Program slug and the engagement URL.
-- The package may also contain `POC.md` and `POC-RECEIPT.md`. PoC evidence
-  (logs, transcripts, hashes) may be attached only when the receipt verdict is
-  `PASS`. Do not attach PoC evidence on `BLOCKED`, `NEEDS_APPROVAL`, or
-  `NEGATIVE`.
+- PoC evidence (logs, transcripts, hashes) may be attached only when the
+  receipt verdict is `PASS`. Do not attach PoC evidence on `BLOCKED`,
+  `NEEDS_APPROVAL`, or `NEGATIVE`.
+- The video receipt may be attached only when `video-review` returned `PASS`.
 
 `FORM.md` (or legacy `SUBMIT.md`) is the only form text. If it is missing, stop:
 the hunter owns it.
@@ -81,16 +82,23 @@ the hunter owns it.
 3. Re-check the live gate read-only, with `curl` only: program state, pause
    notice, the scope line for the asset, and the date. Record the URL and the
    exact state string. Stop on drift and report it.
-4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
+4. Validate `FORM.md` against `DRAFT_GUIDELINES.md` and `AGENTS.md` FORM AND
+   REPORT WRITING:
    - every field present; caption and description lengths;
    - target equals the in-scope asset string;
    - VRT id and label present; no badge upgrade;
-   - every attachment exists in the package; hash it;
+   - every attachment exists in the package; hash it; never claim an attachment
+     that is not attached;
    - forbidden-string scan; quote any hit;
+   - mechanical scan: no build-provenance hash beyond the single version
+     commit, no lane IDs or internal names, no em dashes, no first person, no
+     `<paste>` or `0:xx` placeholders, no comments;
+   - payload and command identical to `POC.md`;
+   - `NOTES.md` content is not pasted into the form;
    - read once for dangling test references; list them;
    - one vulnerability; the description stands without the package.
-5. Write `DRAFT.md` in the finding package. It carries the gate state, the
-   `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
+5. Write `DRAFT.md` in the finding's `.scratch/`. It carries the gate state,
+   the `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
    result, checklist result, the paste order, and deviations. It does not copy
    the form body.
 6. Return the receipt. Do not edit anything else.

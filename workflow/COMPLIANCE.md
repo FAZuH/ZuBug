@@ -84,7 +84,7 @@ The CoC applies to both reports and is stricter than the program policies in sev
 Removed from every paste-ready body and attachment:
 
 - hostnames and SSH targets;
-- private lab paths (`/srv/...`, `/tmp/opencode/...`, `hunt/...`, `findings/...`);
+- private lab paths (`/srv/...`, `.scratch/...`, `hunt/...`, `findings/...`);
 - lane, orchestrator, ledger, and session references;
 - internal ports and local test endpoints, replaced with `installer.invalid` or `$PWD`; the
   captured request carries `127.0.0.1:18080` only because that is the local listener, not a

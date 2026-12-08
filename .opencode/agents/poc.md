@@ -20,9 +20,6 @@ permissions:
   - action: write
     resource: "hunt/**"
     effect: allow
-  - action: write
-    resource: "/tmp/opencode/**"
-    effect: allow
   - action: shell
     resource: "git *"
     effect: allow
@@ -140,12 +137,15 @@ allowed set, stop before running it.
 1. Take the hunter's PoC candidate and repro notes. Harden them into a
    deterministic PoC: pinned version, digest, or commit; exact commands; exact
    expected and observed output.
-2. Run in a fresh environment: an isolated container, a local source checkout,
+2. Use default configuration. Add config files, arguments, or UI settings only
+   when the vulnerability needs them, and record why. Show both sides of any
+   conditional: the result with the flag or config and without it.
+3. Run in a fresh environment: an isolated container, a local source checkout,
    or a dedicated test tenant. No shared or production system.
-3. Require a negative control: a fixed build, a patched version, or an alternate
+4. Require a negative control: a fixed build, a patched version, or an alternate
    tenant shows no fault under the same steps.
-4. Rerun from a clean state and confirm identical output.
-5. Choose the tier from the bug class:
+5. Rerun from a clean state and confirm identical output.
+6. Choose the tier from the bug class:
    - **Tier A** where the class allows: commands, pinned version or digest,
      crash or sanitizer signature, negative control, fresh rerun, hashes.
    - **Tier B** for web, logic, or auth-chain bugs: request sequence, auth
@@ -155,8 +155,8 @@ allowed set, stop before running it.
 
 ## Writes
 
-Write only `POC.md` and `POC-RECEIPT.md` into the finding package. Never edit
-`REPORT.md`, `FORM.md`, `COMPLIANCE.md`, `DRAFT.md`, or evidence.
+Write only `POC.md` and `POC-RECEIPT.md` into the finding's `.scratch/`. Never
+edit `REPORT.md`, `FORM.md`, `COMPLIANCE.md`, `DRAFT.md`, or evidence.
 
 `POC.md` sections, in order:
 
@@ -184,8 +184,7 @@ logs, no transcript dumps.
 
 - The rules checklist gates everything. A single `fail`, an unread source, or
   an approval outstanding means no `PASS` verdict.
-- Scratch under the finding package's `.tmp/` or `hunt/<lane>/.tmp`, never
-  `/tmp`.
+- Scratch under the finding's `.scratch/`, never `/tmp`.
 - The browse MCP is shared: close only your own tab. Never call `tabs_cleanup`
   or `session_reset`. Assert `page.url()` and title before typing.
 - Never submit, never create a platform draft, never contact the vendor. The

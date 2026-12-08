@@ -10,6 +10,8 @@ Three state machines, recorded in docs and not enforced by code. Diagrams:
 | `provisional` | `03-provisional/` | Partial proof. Not citable as a vulnerability. |
 | `poc` | `03-provisional/` | Rules sources recorded with dates and hashes; rules checklist derived; hunter's PoC candidate and repro notes in hand. No directory bucket of its own. |
 | `poc_verified` | `03-provisional/` | Deterministic PoC run in a fresh environment with negative control and clean rerun; tier A or B evidence; `POC.md` and `POC-RECEIPT.md` written; every rules item `pass` or `NA`; no approval outstanding. No directory bucket of its own. |
+| `poc_video` | `03-provisional/` | PoC `PASS`; real screen capture recorded, `.scratch/video/final.mp4`, notes and receipt written, `POC.mp4` symlink created. |
+| `video_review` | `03-provisional/` | Video checked against the checklist with evidence. `PASS` advances; `REWORK` returns to `poc_video`, capped at two attempts per lane. |
 | `verified` | `02-verified/` | Repro on the exact version, negative controls, artifact hashes. |
 | `reportable` | `02-verified/` | Verified, plus `critic` READY, a recorded duplicate sweep, and a packet check. |
 | `draft` | `02-verified/` | Local packet built (`DRAFT.md`); no platform draft is required. A platform draft id or report id, if the user creates one, is recorded in `README.md` frontmatter. |
@@ -34,11 +36,40 @@ orchestrator obtains approval.
 Bucket names encode proof and retention, not program status. Submission and
 triage never move a package; only the closing outcome does.
 
-`provisional → poc → poc_verified → verified` is the proof chain. `poc → blocked`
-on a rule conflict or non-reproduction; `blocked → poc` when the orchestrator
-obtains the approval the receipt asked for. `poc` and `poc_verified` are index
-states whose artifacts are `POC.md` and `POC-RECEIPT.md`; neither adds a
-directory bucket.
+`provisional → poc → poc_verified → poc_video → video_review → verified` is
+the proof chain. `poc → blocked` on a rule conflict or non-reproduction;
+`blocked → poc` when the orchestrator obtains the approval the receipt asked
+for. `poc`, `poc_verified`, `poc_video` and `video_review` are index states
+whose artifacts live in `.scratch/`; none adds a directory bucket.
+
+## Pipeline and finding directory
+
+```text
+hunter -> poc -> poc-video -> video-review -> drafter -> critic -> USER REVIEW -> user submits
+   ^          |          ^              ^            ^              ^
+   +- REWORK -+----------+-- REWORK ----+            +-- REWORK ----+
+```
+
+`FAIL` at `poc` closes the lane. `BLOCKED` goes to the orchestrator and the
+user. Rework is capped at two attempts per lane. No agent clicks Submit.
+
+```text
+hunt/<program>/<finding>/
+├── .scratch/
+├── FORM.md
+├── NOTES.md
+└── POC.mp4 -> .scratch/video/final.mp4
+```
+
+- `.scratch/` holds agent artifacts: builds, logs, raw captures, `REPORT.md`,
+  `POC.md`, `DRAFT.md`, receipts, compliance, rules, handoff, repair notes and
+  `video/`.
+- `FORM.md` contains only paste-ready form text.
+- `NOTES.md` contains human-facing analysis that does not fit in the form:
+  band estimate with downside, severity justification, CWE category and
+  alternatives, counterarguments, review notes.
+- `POC.mp4` is a relative symlink so the directory can move between machines.
+- The human reviewer opens only `FORM.md`, `NOTES.md` and `POC.mp4`.
 
 Single index: the Contents table in `../findings/README.md`. Its `State` column is
 the one to update first. The per-finding `Status:` line and the ledger row

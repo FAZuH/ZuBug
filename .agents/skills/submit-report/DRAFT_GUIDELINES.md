@@ -70,7 +70,7 @@ the submission is not ready.
 
 Forbidden in the form text and every attachment member:
 
-- absolute paths (`/home/...`, `~/...`), repo paths (`hunt/...`, `.tmp/...`);
+- absolute paths (`/home/...`, `~/...`), repo paths (`hunt/...`, `.scratch/...`);
 - machine hostnames, container names, tailnet or private IPs;
 - tenant subdomains you own, except the program-issued test account;
 - session ids (`ses_...`), internal report ids, internal URLs;
@@ -81,7 +81,7 @@ Use placeholders: `<artifact>`, `<host>`, `<account>`, `<path>`.
 Scan before saving:
 
 ```
-rg -n '/home/|~/|hunt/|\.tmp/|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|fazuh' FORM.md
+rg -n '/home/|~/|hunt/|\.scratch/|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|fazuh' FORM.md
 ```
 
 ## 5. Test account
