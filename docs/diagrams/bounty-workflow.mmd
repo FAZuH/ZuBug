@@ -2,22 +2,22 @@ flowchart TD
     Start(("Start"))
     End((("Submitted")))
 
-    Scout["Scout<br/>Discovery, scope, novelty check"]
+    Scout["<b>scout</b><br/>Discovery, scope, and novelty check"]
     Dup{"Duplicate?"}
     GateTest{"Approved<br/>to test?"}
-    Prep["Environment prep<br/>and mission brief"]
+    Prep["<b>environment</b><br/>Prep and mission brief"]
     GateMission{"Mission<br/>approved?"}
 
-    Hunter[["Hunter<br/>package, FORM.md, NOTES.md, PoC candidate"]]
-    PocVerify[["PoC verifier<br/>rules gate, fresh rerun, negative control"]]
+    Hunter[["<b>hunter</b><br/>package, FORM.md, NOTES.md, PoC candidate"]]
+    PocVerify[["<b>poc</b><br/>rules gate, fresh rerun, negative control"]]
     PocVerdict{"Verdict?"}
     GateApproval{"Approval<br/>needed?"}
 
-    VideoCapture[["PoC video<br/>real capture, notes, receipt"]]
+    VideoCapture[["<b>poc-video</b><br/>real capture, notes, receipt"]]
     VideoReview{"Video review:<br/>checklist pass?"}
 
-    DraftPacket[["Drafter<br/>local packet and receipt"]]
-    Critic[["Critic<br/>counterarguments, claims, receipts"]]
+    DraftPacket[["<b>drafter</b><br/>local packet and receipt"]]
+    Critic[["<b>critic</b><br/>counterarguments, claims, receipts"]]
     CriticVerdict{"Critic<br/>verdict?"}
     UserReview{"User review<br/>FORM.md, NOTES.md, POC.mp4"}
 
@@ -34,6 +34,7 @@ flowchart TD
     Prep --> GateMission
     GateMission -->|no| Stop
     GateMission -->|yes| Hunter
+    Hunter -.->|env request via orchestrator| Prep
 
     Hunter -->|candidate + repro notes| PocVerify
     PocVerify --> PocVerdict
@@ -58,15 +59,13 @@ flowchart TD
     UserReview -->|yes, submits| End
 
     classDef terminal fill:#e8eaf6,stroke:#3949ab,color:#1a237e
-    classDef process fill:#e3f2fd,stroke:#1565c0,color:#0d47a1
     classDef agent fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
     classDef gate fill:#fff3e0,stroke:#ef6c00,color:#e65100
     classDef decision fill:#fffde7,stroke:#f9a825,color:#6d4c00
     classDef dead fill:#f1f3f5,stroke:#adb5bd,color:#495057
 
     class Start,End terminal
-    class Scout,Prep process
-    class Hunter,PocVerify,VideoCapture,DraftPacket,Critic agent
+    class Scout,Prep,Hunter,PocVerify,VideoCapture,DraftPacket,Critic agent
     class GateTest,GateMission,GateApproval,UserReview gate
     class Dup,PocVerdict,VideoReview,CriticVerdict decision
     class Reject,Stop dead
