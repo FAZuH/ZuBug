@@ -1,0 +1,49 @@
+stateDiagram-v2
+    direction LR
+
+    state "Hunt" as Hunt {
+        [*] --> open
+        state "closed-positive" as closed_positive
+        state "closed-negative" as closed_negative
+        state "closed-duplicate" as closed_duplicate
+        open --> blocked: gate shut or rule conflict
+        blocked --> open: gate opens / approval obtained
+        open --> closed_positive: package handed off
+        open --> closed_negative: surfaces exhausted
+        open --> closed_duplicate: root cause already reported
+        closed_positive --> [*]
+        closed_negative --> [*]
+        closed_duplicate --> [*]
+    }
+
+    state "Program gate" as Program {
+        state "program: open" as p_open
+        state "program: paused" as p_paused
+        state "program: closed" as p_closed
+        state "program: unknown" as p_unknown
+        state "program: ineligible" as p_ineligible
+        state "gate: PASS" as g_pass
+        state "gate: BLOCKED" as g_blocked
+        state "gate: RULED_OUT" as g_ruled_out
+        state "trial-only" as trial_only
+        [*] --> p_open
+        p_open --> p_paused
+        p_paused --> p_open: resumes (not ineligible)
+        p_open --> p_closed
+        p_closed --> p_open: reopens
+        p_open --> p_unknown
+        p_unknown --> p_open: resolved
+        p_open --> p_ineligible: ruled out
+        p_open --> g_pass: paid, asset in scope,<br/>policy current
+        p_open --> g_blocked: unpaid, out of scope,<br/>stale policy
+        p_paused --> g_blocked: paused is not ineligible
+        p_closed --> g_blocked
+        p_unknown --> g_blocked
+        p_ineligible --> g_ruled_out: reported, never re-checked
+        g_blocked --> g_pass: gate fixed / approval obtained
+        g_pass --> fileable: IDV clear<br/>Signal threshold met
+        g_pass --> trial_only: Signal below threshold<br/>trial report available
+        fileable --> [*]
+        trial_only --> [*]
+        g_ruled_out --> [*]
+    }

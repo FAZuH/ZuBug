@@ -1,4 +1,4 @@
-# Handoff — <lane> / <finding>
+# Handoff: <hunt> / <finding>
 
 Keep this under 300 words. The orchestrator reads this, not `REPORT.md`.
 

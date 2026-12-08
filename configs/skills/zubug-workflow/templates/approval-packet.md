@@ -1,4 +1,4 @@
-# Approval packet — <lane>
+# Approval packet: <hunt>
 
 One packet per gate. The orchestrator forwards these together.
 

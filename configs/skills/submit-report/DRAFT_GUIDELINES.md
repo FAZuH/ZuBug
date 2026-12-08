@@ -1,7 +1,7 @@
-# Draft guidelines — submission text
+# Draft guidelines: submission text
 
-Binding for the `hunter` who writes `FORM.md` and the `drafter` who fills the
-form. The triager reads only the form text and the attachments. Anything else
+Binding for the `hunter` who writes `FORM.md` and the `drafter` who validates
+it. The triager reads only the form text and the attachments. Anything else
 does not exist for them.
 
 ## 0. Hard stop
@@ -47,7 +47,7 @@ understand or reproduce, sanitized. Remove what only identifies our lab.
 
 - Every claim is supported by text in the description, a command in the
   reproduction section, or an attachment.
-- No "see the package", no `REPORT.md`, no `hunt/` paths, no internal IDs.
+- No "see the package", no `REPORT.md`, no store paths, no internal IDs.
 - The triager cannot run our tree. Inline the commands and the trimmed output,
   or attach a minimal bundle.
 
@@ -70,7 +70,9 @@ the submission is not ready.
 
 Forbidden in the form text and every attachment member:
 
-- absolute paths (`/home/...`, `~/...`), repo paths (`hunt/...`, `.scratch/...`);
+- absolute paths (`/home/...`, `~/...`), repo paths (`hunt/...`,
+  `findings/...`, `hunts/...`, `.scratch/...`), store paths
+  (`$ZUBUG_DATA`, `{{ZUBUG_WORKSPACE}}`);
 - machine hostnames, container names, tailnet or private IPs;
 - tenant subdomains you own, except the program-issued test account;
 - session ids (`ses_...`), internal report ids, internal URLs;
@@ -81,7 +83,7 @@ Use placeholders: `<artifact>`, `<host>`, `<account>`, `<path>`.
 Scan before saving:
 
 ```
-rg -n "/home/|~/|hunt/|\.scratch/|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|$USER" FORM.md
+rg -n "/home/|~/|hunt/|findings/|hunts/|\.scratch/|ZUBUG_DATA|{{ZUBUG_WORKSPACE}}|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|$USER" FORM.md
 ```
 
 ## 5. Test account
