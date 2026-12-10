@@ -352,7 +352,7 @@ export default {
               type: "object",
               description: "One finding to notify about",
               properties: {
-                title: { type: "string", description: "Finding title" },
+                title: { type: "string", description: "Plain-language title: in general terms, what an attacker can do and the impact; no internal details the reader would not know (no endpoint paths, parameter names, function or class names, internal IDs, or target-system file paths)" },
                 id: { type: "string", description: "Finding reference, e.g. hunt finding ref" },
                 severity: { type: "string", description: "critical|high|medium|low|info (case-insensitive)" },
                 score: { type: "number", description: "CVSS score" },
@@ -362,7 +362,7 @@ export default {
                 platform: { type: "string", description: "Platform, e.g. HackerOne" },
                 handle: { type: "string", description: "Program handle, e.g. gitlab" },
                 program_state: { type: "string", description: "Program state, e.g. open, paid" },
-                summary: { type: "string", description: "Finding description" },
+                summary: { type: "string", description: "Plain-language summary for a reader who does not know this program or asset: general impact only, e.g. 'an attacker can read files they should not be able to reach'; leave out internal details that mean nothing without internal knowledge (no endpoint paths, parameter names, function or class names, internal IDs, or target-system file paths)" },
                 evidence: { type: "string", description: "Evidence is the finding directory relative to the top-level hunting root (the directory containing hunts/ and findings/), e.g. findings/<platform>/<handle>/<finding>; not the evidence file inside it, never relative to the finding directory itself, never absolute" },
                 next_step: { type: "string", description: "Next step, e.g. submit-decision text" },
               },
