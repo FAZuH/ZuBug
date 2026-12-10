@@ -14,7 +14,9 @@ description: >-
 
 Call the `discord-notify` tool with ONE argument, `finding`, an object with
 the fields below. The plugin builds the message: a plain-text line
-`<score> <Severity> (CVSS <ver>) | Band: <band> | <Platform>/<handle> (<state>)`,
+`<score> <Severity> (CVSS <ver>) | <band payout range> | <Platform>/<handle> (<state>)`
+(the plain line carries the payout range only; the plugin strips a leading
+band label such as `High;` there to avoid duplicating the severity),
 an embed with severity color (critical dark red, high red, medium yellow, low
 green), fields Severity/Band/Finding/Program/Evidence/Next (Next only
 when `next_step` is passed), footer
@@ -92,8 +94,8 @@ recorded; `next_step` omitted: the next step is the obvious submit decision):
 }
 ```
 
-The plugin renders this as the plain-text line `7.1 High (CVSS 4.0) | Band:
-High; $5,000-$15,000 | HackerOne/example-program (open, paid)` plus the embed
+The plugin renders this as the plain-text line `7.1 High (CVSS 4.0) |
+$5,000-$15,000 | HackerOne/example-program (open, paid)` plus the embed
 (Severity/Band/Finding/Program/Evidence, no Next field because `next_step`
 is omitted, footer "OpenCode Agent",
 username "ZuBug", no mentions or pings).
