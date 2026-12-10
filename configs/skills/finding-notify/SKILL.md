@@ -14,7 +14,7 @@ description: >-
 
 Call the `discord-notify` tool with ONE argument, `finding`, an object with
 the fields below. The plugin builds the message: a plain-text line
-`<score> <Severity> (CVSS <ver>) | <band payout range> | [<Platform>](<program url>)/<handle> (<state>)`
+`<score> <Severity> (CVSS <ver>) | <band payout range> | <Platform>/<handle> (<state>)`
 (the plain line carries the payout range only; the plugin strips a leading
 band label such as `High;` there to avoid duplicating the severity),
 an embed with severity color (critical dark red, high red, medium yellow, low
@@ -63,12 +63,12 @@ Field guidance that still applies, adapted to the object:
 - **Finding**: `summary` packs the measured impact into one line; `title`
   names the defect and consequence. Keep both free of filler.
 - **Program**: `platform`, `handle` and `program_state` as plain values.
-  The plugin linkifies the platform to the actual program URL when the
-  platform has a known pattern (HackerOne: `hackerone.com/<handle>`,
-  Bugcrowd: `bugcrowd.com/<handle>`), rendering
-  `[<Platform>](<program url>)/<handle> (<state>)` in the plain line and
-  `[<Platform>](<program url>) <handle> (<state>)` in the embed; other
-  platforms render as plain text.
+  The plugin linkifies the platform to the actual program URL in the
+  embed Program field only, when the platform has a known pattern
+  (HackerOne: `hackerone.com/<handle>`, Bugcrowd: `bugcrowd.com/<handle>`),
+  rendering `[<Platform>](<program url>) <handle> (<state>)` there. The
+  plain-text line stays unlinked plain text (it is what phone
+  notifications show); other platforms render plain everywhere.
 - **Evidence**: the `zb path --finding <ref>` command only.
 - **Next**: omit-if-obvious, include-only-if-unusual-action-required.
   Omit `next_step` for the obvious case (generic "review before
@@ -100,7 +100,7 @@ recorded; `next_step` omitted: the next step is the obvious submit decision):
 ```
 
 The plugin renders this as the plain-text line `7.1 High (CVSS 4.0) |
-$5,000-$15,000 | [HackerOne](https://hackerone.com/example-program)/example-program (open, paid)` plus the embed
+$5,000-$15,000 | HackerOne/example-program (open, paid)` plus the embed (its Program field linkifies HackerOne)
 (Severity/Band/Finding/Program/Evidence, no Next field because `next_step`
 is omitted, footer "OpenCode Agent",
 username "ZuBug", no mentions or pings).
