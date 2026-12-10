@@ -137,11 +137,20 @@ HackerOne-specific additions:
 - **Signal banner.** The report page shows a banner when the account is below
   the program floor. Submitting below it consumes a trial report. An
   uncalculated Signal does not meet even a `-1.0` floor.
-- **Scope.** Take it from `structured_scopes` in the API, not the policy page's
-  CSV export: the CSV can be incomplete or stale.
-- **Payment.** A team-level `offers_bounties` flag is unreliable. Require policy
-  text plus at least one scope row with `bounty: true` (HackerOne API:
-  `eligible_for_bounty`).
+- **Payment.** A team-level `offers_bounties` flag is unreliable; read the
+  scope rows (HackerOne API: `eligible_for_bounty`).
+
+### Scope source
+
+Eligibility rule: @zubug-scope. HackerOne mechanics only:
+
+- `structured_scopes` (saved as `scope[]` in `program.json`) is the scope
+  source; do not use the policy page's CSV export, which can be incomplete
+  or stale.
+- The live `policy_scopes` page is the submission-day source for the
+  @zubug-scope live recheck.
+- The submission asset dropdown shows only selectable rows, so absence from
+  the dropdown is itself evidence of ineligibility.
 - **Archived assets.** An archived repo can still be an eligible scope row. A
   finding there is in scope, but expect it to be closed as unmaintained.
 

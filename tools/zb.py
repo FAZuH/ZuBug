@@ -469,6 +469,7 @@ FIELD_TYPES = {
         "program": (_string, "a string"),
         "title": (_string, "a string"),
         "hunt": (_optional_string, "a string or null"),
+        "asset": (_optional_string, "a string or null"),
         "legacy": (_dict_or_null, "an object or null"),
     },
 }
@@ -1098,9 +1099,13 @@ def _program_ref_matches(record_ref, wanted: str) -> bool:
     return record_ref.split("/")[-1] == wanted
 
 
-def link_finding(store: Store, hunt_ref, finding_ref) -> bool:
+def link_finding(store: Store, hunt_ref, finding_ref, strict: bool = False) -> bool:
     hunt_path, hunt = store.load_hunt(hunt_ref)
     finding_path, finding = store.load_finding(finding_ref)
+    if strict and hunt.get("program") != finding.get("program"):
+        raise ZbError(
+            f"hunt {name_text(hunt_ref)} belongs to program {name_text(hunt.get('program'))}, finding belongs to {name_text(finding.get('program'))}; refusing cross-program link"
+        )
     full_ref = f"{finding['program']}/{finding['id']}"
     hunt_name = hunt_path.parent.name
     changed = False
@@ -1120,8 +1125,22 @@ def link_finding(store: Store, hunt_ref, finding_ref) -> bool:
             previous_hunt["findings"].remove(full_ref)
             save_json(previous_path, previous_hunt)
             changed = True
+    stamped = False
+    if not finding.get("asset") and hunt.get("asset"):
+        if finding.get("program") == hunt.get("program"):
+            finding["asset"] = hunt["asset"]
+            stamped = True
+        else:
+            print(
+                f"zb: warning: not stamping asset on {full_ref}: hunt program differs from finding program",
+                file=sys.stderr,
+            )
     if previous != hunt_name:
         finding["hunt"] = hunt_name
+        validate_record("finding", finding)
+        save_json(finding_path, finding)
+        changed = True
+    elif stamped:
         validate_record("finding", finding)
         save_json(finding_path, finding)
         changed = True
@@ -1177,17 +1196,41 @@ def cmd_hunt(store: Store, args) -> int:
         for key in ("id", "date"):
             if key in assignments:
                 raise ZbError(f"cannot change hunt {key!r}; create a new hunt instead")
+        if "asset" in assignments and not assignments["asset"]:
+            raise ZbError("cannot clear hunt 'asset'; it is the hunt's tested-asset identity")
         old_state = record.get("state")
         apply_assignments(record, assignments)
         validate_record("hunt", record)
         save_json(path, record)
+        if assignments.get("asset"):
+            hunt_name = path.parent.name
+            for finding_ref in record.get("findings") or []:
+                try:
+                    finding_path, finding = store.load_finding(finding_ref)
+                except ZbError:
+                    print(
+                        f"zb: warning: hunt asset not backfilled to {name_text(finding_ref)}: finding not found (dangling hunt.findings ref)",
+                        file=sys.stderr,
+                    )
+                    continue
+                if finding.get("asset"):
+                    continue
+                if finding.get("program") != record.get("program") or finding.get("hunt") != hunt_name:
+                    print(
+                        f"zb: warning: hunt asset not backfilled to {name_text(finding_ref)}: finding program/hunt linkage does not match this hunt",
+                        file=sys.stderr,
+                    )
+                    continue
+                finding["asset"] = record["asset"]
+                validate_record("finding", finding)
+                save_json(finding_path, finding)
         data = {"hunt": path.parent.name, "fields": assignments}
         if record.get("state") != old_state:
             data["state_from"] = old_state
             data["state_to"] = record.get("state")
         append_event(store, record.get("program"), "hunt_set", data)
     elif sub == "link":
-        link_finding(store, args.hunt, args.finding)
+        link_finding(store, args.hunt, args.finding, strict=True)
     elif sub == "list":
         records = [read_json(path) for path in sorted((store.root / "hunts").glob("*/hunt.json"))]
         if args.state:
@@ -1226,12 +1269,17 @@ def cmd_finding(store: Store, args) -> int:
         hunt = None
         if args.hunt:
             hunt_path, hunt = store.load_hunt(args.hunt)
+            if hunt.get("program") != f"{platform}/{handle}":
+                raise ZbError(
+                    f"hunt {name_text(args.hunt)} belongs to program {name_text(hunt.get('program'))}, not {platform}/{handle}"
+                )
         record = {
             "id": slug,
             "program": f"{platform}/{handle}",
             "title": args.title,
             "state": args.state or "provisional",
             "hunt": hunt_path.parent.name if hunt_path else None,
+            "asset": hunt.get("asset") if hunt else None,
             "cwe": None,
             "severity": None,
             "report_id": None,
@@ -1262,6 +1310,23 @@ def cmd_finding(store: Store, args) -> int:
             raise ZbError("cannot change finding 'id'; create a new finding instead")
         if "program" in assignments:
             raise ZbError("cannot change finding 'program'; create a new finding instead")
+        if "hunt" in assignments and assignments["hunt"]:
+            _hunt_path, hunt_record = store.load_hunt(assignments["hunt"])
+            if hunt_record.get("program") != record.get("program"):
+                raise ZbError(
+                    f"hunt {name_text(assignments['hunt'])} belongs to program {name_text(hunt_record.get('program'))}, not {name_text(record.get('program'))}"
+                )
+        if "asset" in assignments:
+            _program_path, program_record = store.load_program(record["program"])
+            scope_assets = [
+                row.get("asset")
+                for row in program_record.get("scope") or []
+                if isinstance(row, dict)
+            ]
+            if assignments["asset"] not in scope_assets:
+                raise ZbError(
+                    f"finding asset {name_text(assignments['asset'])} is not in scope for program {name_text(record.get('program'))}"
+                )
         old_state = record.get("state")
         apply_assignments(record, assignments)
         validate_record("finding", record)
@@ -1388,7 +1453,7 @@ def fetch_policy(store: Store, path: Path, record: dict, url: str | None) -> Non
             if not source:
                 raise ZbError("no policy URL: pass --url or set policy_url")
             policy_text = html_to_text(http_get(source))
-        sha256 = hashlib.sha256(policy_text.encode("utf-8")).hexdigest()
+        sha256 = policy_text_sha256(policy_text)
         fetched_at = utc_now()
         previous = record.get("policy") or {}
         changed = previous.get("sha256") != sha256
@@ -1426,13 +1491,56 @@ def ruled_out_reason(program_dir: Path) -> str | None:
     return None
 
 
+def policy_text_sha256(text: str) -> str:
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def policy_snapshot_hashes(policy_path: Path) -> tuple[str | None, str | None, str | None]:
+    # Writers store policy.md as frontmatter, a blank line, the policy text,
+    # and one trailing newline, and hash the policy text. Reconstruction
+    # drops the frontmatter, the blank line, and exactly one trailing
+    # newline, then hashes newline-normalized text (CRLF-safe, matching
+    # policy_text_sha256 at write time). Without frontmatter the body is
+    # the whole file minus a BOM and that one trailing newline. A leading
+    # BOM is ignored. The third return value is None on success, "utf8"
+    # when the file is not valid UTF-8, or "unreadable" on other OSError.
+    try:
+        text = policy_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None, None, "utf8"
+    except OSError:
+        return None, None, "unreadable"
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    front_sha = None
+    body_text = normalized
+    if lines and lines[0] == "---":
+        closing = next((i for i in range(1, len(lines)) if lines[i] == "---"), None)
+        if closing is not None:
+            for line in lines[1:closing]:
+                if line.startswith("sha256:"):
+                    front_sha = line.split(":", 1)[1].strip() or None
+            body_text = "\n".join(lines[closing + 1 :])
+            if body_text.startswith("\n"):
+                body_text = body_text[1:]
+    if body_text.endswith("\n"):
+        body_text = body_text[:-1]
+    return front_sha, policy_text_sha256(body_text), None
+
+
 def cmd_gate(store: Store, args) -> int:
     path, record = store.load_program(args.program)
     ref = f"{record['platform']}/{record['handle']}"
     if record.get("state") == "ineligible":
         reason = ruled_out_reason(path.parent) or "(no reason recorded)"
         checked_at = utc_now()
-        record["gate"] = {"state": "ruled_out", "checked_at": checked_at}
+        gate_record = {"state": "ruled_out", "checked_at": checked_at}
+        if getattr(args, "asset", None) is not None:
+            gate_record["asset"] = args.asset
+        record["gate"] = gate_record
         validate_record("program", record)
         save_json(path, record)
         append_event(store, ref, "gate_check", {"result": "RULED_OUT", "reasons": [reason]})
@@ -1457,7 +1565,18 @@ def cmd_gate(store: Store, args) -> int:
     if record.get("offers_bounties") is not True:
         reasons.append("offers_bounties is not true")
     scope = record.get("scope") or []
-    if not any(isinstance(row, dict) and row.get("bounty") is True for row in scope):
+    tested_asset = getattr(args, "asset", None)
+    if tested_asset is not None:
+        rows = [
+            row
+            for row in scope
+            if isinstance(row, dict) and row.get("asset") == tested_asset
+        ]
+        if not rows:
+            reasons.append(f"no scope row with asset {tested_asset!r}")
+        elif not any(row.get("bounty") is True for row in rows):
+            reasons.append(f"scope row for asset {tested_asset!r} does not have bounty true")
+    elif not any(isinstance(row, dict) and row.get("bounty") is True for row in scope):
         reasons.append("no scope row with bounty true")
     meta = record.get("policy") or {}
     policy_path = path.parent / "policy.md"
@@ -1472,16 +1591,40 @@ def cmd_gate(store: Store, args) -> int:
             age = datetime.now(UTC) - fetched
             if age > timedelta(days=args.max_age_days):
                 reasons.append(f"policy snapshot is older than {args.max_age_days} days")
+            meta_sha = meta.get("sha256")
+            stored_sha = meta_sha if isinstance(meta_sha, str) and SHA256_RE.match(meta_sha) else None
+            front_sha, body_sha, snapshot_error = policy_snapshot_hashes(policy_path)
+            if snapshot_error == "utf8":
+                reasons.append("policy snapshot is not valid UTF-8")
+            elif snapshot_error == "unreadable":
+                reasons.append("policy snapshot unreadable")
+            elif stored_sha is None:
+                reasons.append("no recorded policy hash; refetch policy snapshot")
+            elif stored_sha and front_sha and stored_sha != front_sha:
+                reasons.append(
+                    "policy snapshot hash mismatch: recorded hash differs from snapshot frontmatter hash"
+                )
+            elif front_sha and body_sha != front_sha:
+                reasons.append("policy snapshot body does not match its frontmatter hash")
+            elif not front_sha and stored_sha and body_sha != stored_sha:
+                reasons.append("policy snapshot body does not match the recorded hash")
     result = "PASS" if not reasons else "BLOCKED"
     checked_at = utc_now()
-    record["gate"] = {"state": result.lower(), "checked_at": checked_at}
+    gate_record = {"state": result.lower(), "checked_at": checked_at}
+    if tested_asset is not None:
+        gate_record["asset"] = tested_asset
+    record["gate"] = gate_record
     validate_record("program", record)
     save_json(path, record)
-    append_event(store, ref, "gate_check", {"result": result, "reasons": reasons})
+    event_data = {"result": result, "reasons": reasons}
+    if tested_asset is not None:
+        event_data["asset"] = tested_asset
+    append_event(store, ref, "gate_check", event_data)
     if args.json:
-        print_json(
-            {"program": ref, "result": result, "reasons": reasons, "checked_at": checked_at}
-        )
+        payload = {"program": ref, "result": result, "reasons": reasons, "checked_at": checked_at}
+        if tested_asset is not None:
+            payload["asset"] = tested_asset
+        print_json(payload)
     else:
         print(f"{result}: {ref}")
         for reason in reasons:
@@ -1543,7 +1686,7 @@ def import_policy_file(store: Store, file: Path, platform: str) -> str:
         fetched_at = datetime.fromtimestamp(file.stat().st_mtime, tz=UTC).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )
-        sha256 = hashlib.sha256(policy_text.encode("utf-8")).hexdigest()
+        sha256 = policy_text_sha256(policy_text)
         fields["policy"] = {
             "fetched_at": fetched_at,
             "source": f"import:{file.name}",
@@ -1802,6 +1945,7 @@ def prepare_import_entries(
     prepared: list[dict] = []
     programs = known_program_refs(store)
     hunts = known_hunt_refs(store)
+    hunt_programs: dict[str, str] = {}
     seen_paths: dict[Path, int] = {}
     seen_dests: dict[Path, int] = {}
     for number, entry in entries:
@@ -1860,7 +2004,10 @@ def prepare_import_entries(
                 else:
                     if found is None:
                         errors.append(prefix + f"hunt.program not found: '{name_text(program_ref)}'")
+                    elif item["path"] is not None:
+                        hunt_programs[item["path"].parent.name] = found
             elif kind == "finding":
+                found = None
                 try:
                     found = match_program_ref(program_ref, programs)
                 except ZbError as exc:
@@ -1879,6 +2026,20 @@ def prepare_import_entries(
                             errors.append(prefix + f"finding.hunt not found: '{name_text(hunt_field)}'")
                         else:
                             record["hunt"] = hunt_found
+                            hunt_program = hunt_programs.get(hunt_found)
+                            if hunt_program is None:
+                                try:
+                                    _hunt_path, hunt_record = store.load_hunt(hunt_found)
+                                    hunt_program = hunt_record.get("program")
+                                except ZbError:
+                                    hunt_program = None
+                            if hunt_program and found is not None and hunt_program != found:
+                                item["warnings"].append(
+                                    prefix
+                                    + f"finding.hunt belongs to program {hunt_program}, not {found}; imported asset dropped"
+                                )
+                                if record.get("asset"):
+                                    record["asset"] = None
         if item["path"] is not None:
             first = seen_paths.get(item["path"])
             if first is not None:
@@ -3380,6 +3541,7 @@ def build_parser() -> argparse.ArgumentParser:
     gcheck = gsub.add_parser("check")
     gcheck.add_argument("program")
     gcheck.add_argument("--json", action="store_true")
+    gcheck.add_argument("--asset")
     gcheck.add_argument("--max-age-days", type=int, default=POLICY_MAX_AGE_DAYS)
 
     imp = sub.add_parser("import", help="import existing data")

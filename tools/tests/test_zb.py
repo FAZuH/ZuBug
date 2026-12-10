@@ -392,7 +392,27 @@ class GateTests(ZbTestCase):
             "program",
             "set",
             "acme",
-            "policy=" + json.dumps({"fetched_at": fetched_at, "source": "test", "sha256": "x"}),
+            "policy=" + json.dumps({"fetched_at": fetched_at, "source": "test", "sha256": zb.policy_text_sha256("# Policy")}),
+        )
+        return directory
+
+    def make_ready_scope(self, scope) -> Path:
+        self.init()
+        self.program("hackerone/org-alpha", state="open")
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "offers_bounties=true",
+            "scope=" + json.dumps(scope),
+        )
+        directory = self.root / "programs/hackerone/org-alpha"
+        (directory / "policy.md").write_text("# Policy\n", encoding="utf-8")
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "policy=" + json.dumps({"fetched_at": zb.utc_now(), "source": "test", "sha256": zb.policy_text_sha256("# Policy")}),
         )
         return directory
 
@@ -412,7 +432,16 @@ class GateTests(ZbTestCase):
             (['scope=[{"asset": "x", "bounty": false}]'], "bounty"),
             (["policy=null"], "policy"),
             (
-                ['policy={"fetched_at": "2020-01-01T00:00:00Z", "source": "x", "sha256": "x"}'],
+                [
+                    "policy="
+                    + json.dumps(
+                        {
+                            "fetched_at": "2020-01-01T00:00:00Z",
+                            "source": "x",
+                            "sha256": zb.policy_text_sha256("# Policy"),
+                        }
+                    )
+                ],
                 "older than",
             ),
         ]
@@ -431,6 +460,241 @@ class GateTests(ZbTestCase):
                 self.assertEqual(
                     self.read_json(directory / "program.json")["gate"]["state"], "blocked"
                 )
+
+    def test_asset_exact_row_passes(self):
+        self.make_ready_scope(
+            [
+                {"asset": "org-alpha", "bounty": True},
+                {"asset": "org-alpha/sub-repo", "bounty": True},
+            ]
+        )
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["result"], "PASS")
+        directory = self.root / "programs/hackerone/org-alpha"
+        self.assertEqual(self.read_json(directory / "program.json")["gate"]["asset"], "org-alpha/sub-repo")
+
+    def test_asset_parent_row_only_is_blocked(self):
+        self.make_ready_scope([{"asset": "org-alpha", "bounty": True}])
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "BLOCKED")
+        self.assertTrue(any("no scope row with asset" in r for r in payload["reasons"]), payload["reasons"])
+
+    def test_asset_absent_is_blocked(self):
+        self.make_ready_scope([{"asset": "org-alpha/other", "bounty": True}])
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        self.assertEqual(json.loads(out)["result"], "BLOCKED")
+
+    def test_asset_bounty_false_is_blocked(self):
+        self.make_ready_scope(
+            [
+                {"asset": "org-alpha", "bounty": True},
+                {"asset": "org-alpha/sub-repo", "bounty": False},
+            ]
+        )
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "BLOCKED")
+        self.assertTrue(any("does not have bounty true" in r for r in payload["reasons"]), payload["reasons"])
+
+    def test_policy_hash_mismatch_blocks(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        snapshot = f"---\nsource: test\nsha256: {good}\n---\n\n# Policy\n"
+        (directory / "policy.md").write_text(snapshot, encoding="utf-8")
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "policy=" + json.dumps({"fetched_at": zb.utc_now(), "source": "test", "sha256": good}),
+        )
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "policy=" + json.dumps({"fetched_at": zb.utc_now(), "source": "test", "sha256": "f" * 64}),
+        )
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(any("hash mismatch" in r for r in payload["reasons"]), payload["reasons"])
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "policy=" + json.dumps({"fetched_at": zb.utc_now(), "source": "test", "sha256": good}),
+        )
+        (directory / "policy.md").write_text(snapshot.replace("# Policy", "# Tampered"), encoding="utf-8")
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(any("does not match" in r for r in payload["reasons"]), payload["reasons"])
+
+    def _policy_with_sha(self, directory, sha):
+        self.zb_ok(
+            "program",
+            "set",
+            "org-alpha",
+            "policy=" + json.dumps({"fetched_at": zb.utc_now(), "source": "test", "sha256": sha}),
+        )
+
+    def test_policy_crlf_snapshot_passes(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        crlf = f"---\r\nsource: test\r\nsha256: {good}\r\n---\r\n\r\n# Policy\r\n"
+        (directory / "policy.md").write_bytes(crlf.encode("utf-8"))
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["result"], "PASS")
+
+    def test_policy_invalid_utf8_blocks_without_traceback(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        (directory / "policy.md").write_bytes(b"\xff\xfe not utf-8 \x80\n")
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("Traceback", err)
+        payload = json.loads(out)
+        self.assertTrue(any("not valid UTF-8" in r for r in payload["reasons"]), payload["reasons"])
+
+    def test_policy_meta_only_hash_match_then_mismatch(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        (directory / "policy.md").write_text("# Policy\n", encoding="utf-8")
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self._policy_with_sha(directory, "f" * 64)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(
+            any("body does not match the recorded hash" in r for r in payload["reasons"]),
+            payload["reasons"],
+        )
+
+    def test_no_recorded_hash_blocks_until_refetched(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        (directory / "policy.md").write_text("# Tampered policy\n", encoding="utf-8")
+        for meta in (
+            {"fetched_at": zb.utc_now(), "source": "test", "sha256": "x"},
+            {"fetched_at": zb.utc_now(), "source": "test"},
+        ):
+            self.zb_ok("program", "set", "org-alpha", "policy=" + json.dumps(meta))
+            code, out, err = self.run_zb(
+                "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+            )
+            self.assertEqual(code, 2, err)
+            payload = json.loads(out)
+            self.assertTrue(
+                any("no recorded policy hash" in r for r in payload["reasons"]), payload["reasons"]
+            )
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        (directory / "policy.md").write_text("# Policy\n", encoding="utf-8")
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_policy_frontmatter_without_sha_uses_body_hash(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        (directory / "policy.md").write_text("---\nsource: test\n---\n\n# Policy\n", encoding="utf-8")
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self._policy_with_sha(directory, "f" * 64)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(
+            any("body does not match the recorded hash" in r for r in payload["reasons"]),
+            payload["reasons"],
+        )
+
+    def test_policy_unreadable_blocks_with_generic_reason(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        policy = directory / "policy.md"
+        os.chmod(policy, 0)
+        try:
+            code, out, err = self.run_zb(
+                "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+            )
+        finally:
+            os.chmod(policy, 0o644)
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(
+            any("policy snapshot unreadable" in r for r in payload["reasons"]), payload["reasons"]
+        )
+        self.assertFalse(
+            any("not valid UTF-8" in r for r in payload["reasons"]), payload["reasons"]
+        )
+
+    def test_policy_cr_only_snapshot_passes(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        cr = f"---\rsource: test\rsha256: {good}\r---\r\r# Policy\r"
+        (directory / "policy.md").write_bytes(cr.encode("utf-8"))
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_policy_bom_snapshot_passes(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        good = hashlib.sha256(b"# Policy").hexdigest()
+        snapshot = f"---\nsource: test\nsha256: {good}\n---\n\n# Policy\n"
+        (directory / "policy.md").write_bytes(b"\xef\xbb\xbf" + snapshot.encode("utf-8"))
+        self._policy_with_sha(directory, good)
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_missing_policy_file_blocks(self):
+        directory = self.make_ready_scope([{"asset": "org-alpha/sub-repo", "bounty": True}])
+        (directory / "policy.md").unlink()
+        code, out, err = self.run_zb(
+            "gate", "check", "org-alpha", "--asset", "org-alpha/sub-repo", "--json"
+        )
+        self.assertEqual(code, 2, err)
+        payload = json.loads(out)
+        self.assertTrue(any("no policy snapshot" in r for r in payload["reasons"]), payload["reasons"])
 
 
 class ImportTests(ZbTestCase):
@@ -550,6 +814,181 @@ class FindingTests(ZbTestCase):
         self.assertEqual(events[-1]["data"]["state_to"], "poc")
         listed = json.loads(self.zb_ok("finding", "list", "--program", "acme", "--json"))
         self.assertEqual(len(listed), 1)
+
+    def test_new_stamps_asset_from_hunt(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        self.zb_ok(
+            "finding",
+            "new",
+            "hackerone/org-alpha/x",
+            "--title",
+            "X",
+            "--hunt",
+            "lane1",
+        )
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["asset"], "org-alpha/sub-repo")
+
+    def test_new_without_hunt_asset_records_null(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertIsNone(record["asset"])
+
+    def test_legacy_finding_without_asset_still_validates(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        path = self.root / "findings/hackerone/org-alpha/x/finding.json"
+        record = self.read_json(path)
+        record.pop("asset", None)
+        self.write_json(path, record)
+        code, out, err = self.run_zb("doctor")
+        self.assertEqual(code, 0, err)
+        self.assertIn("doctor: 0 errors", out)
+
+    def test_hunt_set_asset_backfills_linked_findings(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X", "--hunt", "lane1")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/y", "--title", "Y", "--hunt", "lane1")
+        self.zb_ok(
+            "program", "set", "org-alpha", 'scope=[{"asset": "org-alpha/other", "bounty": true}]'
+        )
+        self.zb_ok("finding", "set", "y", "asset=org-alpha/other")
+        self.zb_ok("hunt", "set", "lane1", "asset=org-alpha/sub-repo")
+        x = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        y = self.read_json(self.root / "findings/hackerone/org-alpha/y/finding.json")
+        self.assertEqual(x["asset"], "org-alpha/sub-repo")
+        self.assertEqual(y["asset"], "org-alpha/other")
+
+    def test_hunt_link_cross_program_refused(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.program("hackerone/org-beta")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        self.zb_ok("finding", "new", "hackerone/org-beta/y", "--title", "Y")
+        code, _out, err = self.run_zb("hunt", "link", "lane1", "y")
+        self.assertEqual(code, 1, err)
+        self.assertIn("belongs to program", err)
+        record = self.read_json(self.root / "findings/hackerone/org-beta/y/finding.json")
+        self.assertIsNone(record["asset"])
+        self.assertIsNone(record["hunt"])
+        hunt = self.read_json(next((self.root / "hunts").iterdir()) / "hunt.json")
+        self.assertEqual(hunt["findings"], [])
+
+    def test_hunt_set_reports_dangling_finding_ref(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha")
+        hunt_dir = next((self.root / "hunts").iterdir())
+        hunt = self.read_json(hunt_dir / "hunt.json")
+        hunt["findings"] = ["hackerone/org-alpha/ghost"]
+        self.write_json(hunt_dir / "hunt.json", hunt)
+        code, _out, err = self.run_zb("hunt", "set", "lane1", "asset=org-alpha/sub-repo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("dangling", err)
+
+    def test_finding_set_rejects_cross_program_hunt(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.program("hackerone/org-beta")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-beta")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        code, _out, err = self.run_zb("finding", "set", "x", "hunt=lane1")
+        self.assertEqual(code, 1, err)
+        self.assertIn("belongs to program", err)
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertIsNone(record["hunt"])
+
+    def test_finding_set_asset_requires_scope_row(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        code, _out, err = self.run_zb("finding", "set", "x", "asset=org-alpha/sub-repo")
+        self.assertEqual(code, 1, err)
+        self.assertIn("not in scope", err)
+        self.zb_ok(
+            "program", "set", "org-alpha", 'scope=[{"asset": "org-alpha/sub-repo", "bounty": false}]'
+        )
+        self.zb_ok("finding", "set", "x", "asset=org-alpha/sub-repo")
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["asset"], "org-alpha/sub-repo")
+
+    def test_hunt_link_stamps_already_linked_finding(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok(
+            "program", "set", "org-alpha", 'scope=[{"asset": "org-alpha/other", "bounty": true}]'
+        )
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        hunt_name = next((self.root / "hunts").iterdir()).name
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/y", "--title", "Y")
+        self.zb_ok("finding", "set", "y", "asset=org-alpha/other")
+        for slug in ("x", "y"):
+            path = self.root / f"findings/hackerone/org-alpha/{slug}/finding.json"
+            record = self.read_json(path)
+            record["hunt"] = hunt_name
+            self.write_json(path, record)
+        self.zb_ok("hunt", "link", "lane1", "x")
+        self.zb_ok("hunt", "link", "lane1", "y")
+        x = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        y = self.read_json(self.root / "findings/hackerone/org-alpha/y/finding.json")
+        self.assertEqual(x["asset"], "org-alpha/sub-repo")
+        self.assertEqual(y["asset"], "org-alpha/other")
+
+    def test_hunt_link_same_program_stamps(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        self.zb_ok("hunt", "link", "lane1", "x")
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["asset"], "org-alpha/sub-repo")
+
+    def test_hunt_set_wrong_hunt_linkage_does_not_stamp(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "h1", "--program", "org-alpha")
+        self.zb_ok("hunt", "add", "h2", "--program", "org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X", "--hunt", "h1")
+        h2_dir = next((self.root / "hunts").glob("*-h2"))
+        h2 = self.read_json(h2_dir / "hunt.json")
+        h2["findings"] = ["hackerone/org-alpha/x"]
+        self.write_json(h2_dir / "hunt.json", h2)
+        code, _out, err = self.run_zb("hunt", "set", "h2", "asset=org-alpha/sub-repo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("warning", err)
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertIsNone(record["asset"])
+
+    def test_finding_new_cross_program_hunt_refused(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.program("hackerone/org-beta")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-beta", "--asset", "org-beta/sub-repo")
+        code, _out, err = self.run_zb(
+            "finding", "new", "hackerone/org-alpha/x", "--title", "X", "--hunt", "lane1"
+        )
+        self.assertEqual(code, 1, err)
+        self.assertIn("belongs to program", err)
+        self.assertFalse((self.root / "findings/hackerone/org-alpha/x").exists())
+
+    def test_hunt_set_rejects_clearing_asset(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        for value in ("asset=null", "asset="):
+            code, _out, err = self.run_zb("hunt", "set", "lane1", value)
+            self.assertEqual(code, 1, err)
+            self.assertIn("cannot clear", err)
+        hunt = self.read_json(next((self.root / "hunts").iterdir()) / "hunt.json")
+        self.assertEqual(hunt["asset"], "org-alpha/sub-repo")
 
     def test_new_refuses_unknown_program(self):
         self.init()
@@ -1559,6 +1998,16 @@ class IneligibleTests(ZbTestCase):
         self.assertIn("RULED_OUT", out)
         self.assertIn("no public program", out)
 
+    def test_ruled_out_gate_record_stores_asset(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("program", "set", "acme", "state=ineligible", "--reason", "no public program")
+        code, out, err = self.run_zb("gate", "check", "acme", "--asset", "org-alpha/sub-repo", "--json")
+        self.assertEqual(code, 3, err)
+        record = self.read_json(self.root / "programs/hackerone/acme/program.json")
+        self.assertEqual(record["gate"]["state"], "ruled_out")
+        self.assertEqual(record["gate"]["asset"], "org-alpha/sub-repo")
+
     def test_status_counts_ineligible_without_attention(self):
         self.init()
         self.program("hackerone/acme", state="ineligible")
@@ -1735,6 +2184,49 @@ class ImportRecordsTests(ZbTestCase):
     def import_records(self, entries, *args, **kwargs):
         path = self.write_lines(entries)
         return self.run_zb("import", "records", str(path), *args, **kwargs)
+
+    def test_import_cross_program_hunt_drops_stamped_asset(self):
+        self.init()
+        entries = [
+            {"kind": "platform", "record": {"id": "hackerone", "name": "HackerOne"}},
+            {
+                "kind": "program",
+                "record": {"platform": "hackerone", "handle": "org-alpha", "state": "open"},
+            },
+            {
+                "kind": "program",
+                "record": {"platform": "hackerone", "handle": "org-beta", "state": "open"},
+            },
+            {
+                "kind": "hunt",
+                "record": {
+                    "id": "lane1",
+                    "date": "2025-01-02",
+                    "program": "hackerone/org-beta",
+                    "asset": "org-beta/sub-repo",
+                    "state": "open",
+                },
+            },
+            {
+                "kind": "finding",
+                "record": {
+                    "id": "x",
+                    "program": "hackerone/org-alpha",
+                    "title": "X",
+                    "state": "provisional",
+                    "hunt": "lane1",
+                    "asset": "org-beta/sub-repo",
+                },
+            },
+        ]
+        code, out, err = self.import_records(entries, "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(
+            any("asset dropped" in w for w in payload.get("warnings", [])), payload
+        )
+        finding = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertIsNone(finding["asset"])
 
     def test_happy_path_every_kind_with_files(self):
         self.init()

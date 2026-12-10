@@ -17,7 +17,7 @@ rule table into the submission.**
 | # | Rule / requirement | Status | Evidence / note |
 |---|---|---|---|
 | 1 | Program public, open, paid | | |
-| 2 | Asset and vulnerability class in scope | | |
+| 2 | Tested asset and vulnerability class pass @zubug-scope | | |
 | 3 | Out-of-scope assets untouched | | |
 | 4 | Testing only on authorized targets; no customer data or instances | | |
 | 5 | No scanners, automated tools, DoS, or load on production | | |
