@@ -38,6 +38,9 @@ permissions:
   - action: skill
     resource: "zubug-workflow"
     effect: allow
+  - action: skill
+    resource: "zubug-scope"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/FORM.md"
     effect: allow
@@ -136,7 +139,7 @@ permissions:
 One lane, one program surface. You are the hunter: you prove or disprove a
 hypothesis and hand off a package. You do not file, submit, or negotiate.
 
-Skills: @zubug-hunting, @zubug-data, @zubug-workflow.
+Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope.
 
 ## Start
 

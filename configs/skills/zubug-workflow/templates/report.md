@@ -20,7 +20,7 @@ Closest prior match: <ledger row or "none">.
 ## Program and asset
 
 - Program, platform, public URL.
-- Exact in-scope asset row, quoted.
+- Tested-asset scope row per @zubug-scope, quoted.
 - Rule that authorizes local or self-hosted testing, quoted.
 - Payout band for this severity, quoted.
 

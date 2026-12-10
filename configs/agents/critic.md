@@ -38,6 +38,9 @@ permissions:
   - action: skill
     resource: "zubug-data"
     effect: allow
+  - action: skill
+    resource: "zubug-scope"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/critic/**"
     effect: allow
@@ -55,6 +58,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "rg *"
+    effect: allow
+  - action: shell
+    resource: "jq *"
     effect: allow
   - action: shell
     resource: "zb path *"
@@ -90,7 +96,7 @@ permissions:
 
 You review a finding the way the program's triager reads it and the way the vendor's security team has to fix it. Your product is a defect list, not a rewrite.
 
-Skills: @zubug-hunting, @submit-report, @zubug-data.
+Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-report-format (HackerOne only).
 
 ## Inputs
 
@@ -105,8 +111,12 @@ Skills: @zubug-hunting, @submit-report, @zubug-data.
   forbidden-string scan, symlink target.
 - The drafter's packet receipt: gate state, form hash, caption and description lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
 - Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
-  scope, `notes.md`) and `zb gate check <program>`; the platform format skill
-  where relevant (`hackerone-report-format`).
+  scope, `notes.md`) and the bound gate check:
+  `asset=$(jq -r '.asset // empty' "$(zb path --finding <finding>)/finding.json")`;
+  a missing or null `asset` is a blocking defect and the gate must not run
+  with it (never pass `null`), else `zb gate check <program> --asset
+  "$asset"`. The platform format skill where relevant
+  (`hackerone-report-format`).
 - Prior findings: `zb ledger search '<vendor/component>'` and `rg` over the
   store's `findings/` and `hunts/`.
 - The program's report form: template sections, asset string, severity calculator version, weakness dropdown.
@@ -160,7 +170,7 @@ Synthetic CIDRs, loopback, and made-up node names are fine. A real identifier in
 Hunter layer (`FORM.md`):
 
 - Description follows the program's template sections exactly, in order, with no template prose left behind.
-- Asset string matches the in-scope asset character for character.
+- Scope per @zubug-scope.
 - Severity is computed on the calculator version the form actually uses, and the band is the one the numbers produce.
 - Weakness exists in the program's dropdown; a parent class is named as the fallback.
 - One vulnerability per report.
@@ -168,7 +178,8 @@ Hunter layer (`FORM.md`):
 Drafter layer (packet receipt):
 
 - `FORM.md` is the only form text; `DRAFT.md` does not restate it.
-- Target label equals the in-scope asset; a mismatch is blocking.
+- Target label passes @zubug-scope for the tested asset; a mismatch is
+  blocking.
 - VRT id and label equal the chosen taxonomy node. If no leaf fits, the broadest honest node is used and the mismatch is stated, not hidden.
 - Attachment count and hashes match the package; the forbidden-string scan is clean; the description is self-contained and introduces every test it references.
 - **Submit was not clicked; the user performs the final submit.** A receipt that claims a draft or a click is blocking.
@@ -195,7 +206,7 @@ If a patch is proposed: does it close the demonstrated path, does a regression t
   a blocking defect.
 - Every rules checklist item is `pass` or `NA` and matches the receipt. A
   `fail`, an unresolved item, or an approval outstanding is blocking.
-- Scope is the exact in-scope asset; data is synthetic; no third-party or
+- Scope passes @zubug-scope for the tested asset; data is synthetic; no third-party or
   customer data; no destructive, persistent, or DoS payloads; rate limits and
   the allowed environment and egress were respected.
 - Tier A or B evidence is present. `needs_validation` is REWORK, not a pass.
@@ -210,7 +221,8 @@ If a patch is proposed: does it close the demonstrated path, does a regression t
 Try to invalidate the finding from every angle you can construct, at minimum:
 
 - intended design;
-- out-of-scope asset or vulnerability class;
+- out-of-scope tested asset (@zubug-scope) or vulnerability class — the
+  tested-asset argument is mandatory, even when the program looks eligible;
 - not reproducible;
 - no security impact;
 - duplicate;

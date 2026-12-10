@@ -7,7 +7,7 @@ report body. Every rules field must match `POC.md`.
 - Finding path:
 - Program / engagement:
 - Rules sources (path or URL + sha256 for local files + date consulted):
-- Scope confirmed (exact in-scope asset string, `yes` / `no`):
+- Scope confirmed per @zubug-scope (exact tested-asset string, `yes` / `no`):
 - Synthetic data (`yes` / `no`):
 - Third-party or other-tenant data or accounts (`none` / list):
 - Destructive actions (`none` / list):
