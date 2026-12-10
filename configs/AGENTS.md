@@ -44,7 +44,11 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   email or settings field.
 - **Never fabricate success.** No claimed run, payout or submission without
   evidence.
-- Notify: call `discord-notify` once per finding+round only after a full end-to-end verified finding (PoC PASS + video-review PASS); never hand-format the message.
+- Notify: call `discord-notify` once per finding+round only after a full end-to-end verified finding
+  (PoC PASS + video-review PASS); never hand-format the message. Pass evidence as the finding
+  directory relative to the top-level hunting root (the directory containing hunts/ and findings/),
+  e.g. findings/<platform>/<handle>/<finding>, not the evidence file inside it, never relative to
+  the finding directory itself or absolute.
 
 ## Agent map
 
