@@ -19,7 +19,7 @@ separate.
 ├── .zubug                        {"version": 1, "role": "store"}
 ├── config.json                   {workspace, payout_gate, installed, releases}
 ├── configs/
-│   ├── releases/<release>/       {AGENTS.md, agents/, skills/, bin/zb}
+│   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
 ├── platforms/<platform>.json
 ├── vendors/<vendor>.json
@@ -33,6 +33,7 @@ separate.
 ├── .zubug                        {"role": "workspace", "store": "<store>"}
 ├── AGENTS.md                     -> <store>/configs/current/AGENTS.md
 ├── .opencode/agents              -> <store>/configs/current/agents
+├── .opencode/plugins             -> <store>/configs/current/plugins
 └── .agents/skills                -> <store>/configs/current/skills
 ```
 
@@ -247,7 +248,7 @@ staging directory to `releases/<release>` and makes it read-only. The release
 id is `<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps
 `configs/current` atomically and repairs the workspace links and marker.
 
-`zb workspace check` checks the pointer, the workspace, the three links, the
+`zb workspace check` checks the pointer, the workspace, the workspace links, the
 workspace marker, the rendered `{{ZUBUG_WORKSPACE}}` text and the installed
 commit against the repo HEAD. `zb workspace move` re-renders the active
 release with the new workspace path; `zb install --rollback` re-renders the

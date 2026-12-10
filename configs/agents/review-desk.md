@@ -171,7 +171,7 @@ Four gates, in order:
 `zb status --json` gives the counts and the configured `payout_gate`;
 that value is neither a readiness gate nor the notification threshold.
 Notifications fire only when a finding reaches PoC-video PASS (PoC PASS
-and video-review PASS), once per finding+round, per @finding-notify.
+and video-review PASS), once per finding+round, via the `discord-notify` tool.
 
 ### Band and payout
 

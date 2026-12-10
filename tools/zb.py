@@ -2440,6 +2440,7 @@ def cmd_config(store: Store, args) -> int:
 WORKSPACE_LINKS = (
     ("AGENTS.md", "AGENTS.md"),
     (".opencode/agents", "agents"),
+    (".opencode/plugins", "plugins"),
     (".agents/skills", "skills"),
 )
 
@@ -2682,6 +2683,9 @@ def install_rollback(store: Store, config: dict) -> int:
     if workspace and isinstance(previous, dict):
         rerender_release(store, previous.get("workspace"), str(workspace))
         previous["workspace"] = str(workspace)
+        plugins_link = Path(str(workspace)).expanduser() / ".opencode" / "plugins"
+        if not (store.root / "configs" / "current" / "plugins").is_dir() and plugins_link.is_symlink():
+            plugins_link.unlink()
     config["installed"] = previous
     save_config(store, config)
     print(f"release:   {previous['release']}")
@@ -2792,6 +2796,8 @@ def workspace_problems(store: Store, config: dict, repo_arg: str | None) -> tupl
         errors.append(f"workspace does not exist: {workspace}")
         return errors, warnings
     for link, target in workspace_links(store, workspace).items():
+        if not target.exists():
+            continue
         if not link.is_symlink():
             errors.append(f"{link}: missing or not a symlink")
         elif not link.exists():

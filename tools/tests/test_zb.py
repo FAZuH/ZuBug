@@ -153,6 +153,10 @@ class ZbTestCase(unittest.TestCase):
         (repo / "configs" / "skills" / "demo" / "SKILL.md").write_text(
             "demo\n", encoding="utf-8"
         )
+        (repo / "configs" / "plugins").mkdir(parents=True)
+        (repo / "configs" / "plugins" / "discord-notify.ts").write_text(
+            "plugin\n", encoding="utf-8"
+        )
         (repo / "tools").mkdir()
         source = (TOOLS / "zb.py").read_text(encoding="utf-8")
         (repo / "tools" / "zb.py").write_text(source + "\n# fixture-marker\n", encoding="utf-8")
@@ -1702,6 +1706,7 @@ class InstallTests(ZbTestCase):
         for link, target in (
             ("AGENTS.md", "AGENTS.md"),
             (".opencode/agents", "agents"),
+            (".opencode/plugins", "plugins"),
             (".agents/skills", "skills"),
         ):
             path = workspace / link
@@ -1850,10 +1855,43 @@ class InstallTests(ZbTestCase):
         self.assertEqual(
             current.resolve(), (self.root / "configs" / "releases" / first).resolve()
         )
+        plugins_link = workspace / ".opencode" / "plugins"
+        self.assertTrue(plugins_link.is_symlink())
+        self.assertTrue(plugins_link.exists())
+        self.assertEqual(plugins_link.resolve(), (current / "plugins").resolve())
         code, _out, err = self.run_zb("install", "--rollback")
         self.assertEqual(code, 1)
         self.assertIn("no release before", err)
 
+    def test_rollback_across_plugins_boundary_removes_link(self):
+        repo = self.make_repo()
+        workspace = self.ws()
+        plugins_dir = repo / "configs" / "plugins"
+        (plugins_dir / "discord-notify.ts").unlink()
+        plugins_dir.rmdir()
+        run_git(repo, "add", "-A")
+        run_git(
+            repo,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "drop plugins",
+        )
+        self.zb_ok("install", str(workspace), "--repo", str(repo))
+        plugins_dir.mkdir()
+        (plugins_dir / "discord-notify.ts").write_text("plugin\n", encoding="utf-8")
+        self.zb_ok("install", "--repo", str(repo), "--allow-dirty")
+        plugins_link = workspace / ".opencode" / "plugins"
+        self.assertTrue(plugins_link.is_symlink())
+        self.assertTrue(plugins_link.exists())
+        self.zb_ok("install", "--rollback")
+        self.assertFalse(plugins_link.is_symlink())
+        self.assertFalse(os.path.lexists(plugins_link))
+        out = self.zb_ok("workspace", "check", "--repo", str(repo))
+        self.assertIn("0 errors", out)
 
 class WorkspaceTests(ZbTestCase):
     def setUp(self):
@@ -1875,6 +1913,21 @@ class WorkspaceTests(ZbTestCase):
         code, out, _err = self.run_zb("workspace", "check", "--repo", str(self.repo))
         self.assertEqual(code, 1)
         self.assertIn("broken symlink", out)
+
+    def test_check_catches_missing_plugins_link_and_reinstall_restores_it(self):
+        plugins = self.workspace / ".opencode" / "plugins"
+        plugins.unlink()
+        code, out, _err = self.run_zb("workspace", "check", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("plugins: missing or not a symlink", out)
+        (self.repo / "configs" / "plugins" / "discord-notify.ts").write_text(
+            "plugin v2\n", encoding="utf-8"
+        )
+        self.zb_ok("install", "--repo", str(self.repo), "--allow-dirty")
+        self.assertTrue(plugins.is_symlink())
+        current = self.root / "configs" / "current"
+        self.assertEqual(plugins.resolve(), (current / "plugins").resolve())
+        self.zb_ok("workspace", "check", "--repo", str(self.repo))
 
     def test_move_relinks_and_updates_pointer(self):
         old = self.workspace

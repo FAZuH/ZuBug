@@ -1,0 +1,382 @@
+// Ships via zb from configs/plugins/; loaded from the workspace .opencode/plugins/.
+import { Plugin } from "@opencode-ai/plugin"
+
+async function resolveSecretsFile(): Promise<string> {
+  const override = process.env.DISCORD_NOTIFY_SECRETS_FILE
+  if (override) {
+    return override
+  }
+  let dir = import.meta.dir
+  for (;;) {
+    const candidate = dir + "/.config/zubug/secrets/discord/notify.key"
+    if (await Bun.file(candidate).exists()) {
+      return candidate
+    }
+    const parent = dir.slice(0, dir.lastIndexOf("/")) || "/"
+    if (parent === dir) {
+      break
+    }
+    dir = parent
+  }
+  throw new Error(`Secrets file not found under any ancestor of ${import.meta.dir} (.config/zubug/secrets/discord/notify.key); set DISCORD_NOTIFY_SECRETS_FILE to override`)
+}
+const MAX_RETRIES = 3
+const INITIAL_DELAY_MS = 1000
+
+const SEVERITY_COLORS: Record<string, number> = {
+  critical: 0x8b0000,
+  high: 0xe74c3c,
+  medium: 0xf1c40f,
+  low: 0x2ecc71,
+  info: 0x95a5a6,
+}
+const DEFAULT_COLOR = 0x95a5a6
+
+interface Finding {
+  title: string
+  id?: string
+  severity: string
+  score?: number
+  cvss_version?: string
+  vector?: string
+  band?: string
+  platform?: string
+  handle?: string
+  program_state?: string
+  summary: string
+  evidence?: string
+  next_step?: string
+}
+
+interface DiscordEmbedField {
+  name: string
+  value: string
+  inline: boolean
+}
+
+interface DiscordWebhookPayload {
+  username: string
+  content: string
+  allowed_mentions: {
+    parse: string[]
+  }
+  embeds: Array<{
+    title: string
+    color: number
+    fields: DiscordEmbedField[]
+    footer: {
+      text: string
+    }
+    timestamp: string
+  }>
+}
+
+async function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function readSecrets(): Promise<{ webhookUrl: string; userId: string }> {
+  const secretsFile = await resolveSecretsFile()
+  try {
+    const file = Bun.file(secretsFile)
+    const content = await file.text()
+    const lines = content.trim().split('\n').filter(line => line.trim())
+
+    if (lines.length < 2) {
+      throw new Error(`Secrets file must contain at least 2 lines (webhook URL and user ID). Found ${lines.length} line(s).`)
+    }
+
+    const webhookUrl = lines[0].trim()
+    const userId = lines[1].trim()
+
+    if (!webhookUrl.startsWith('https://discord.com/api/webhooks/')) {
+      throw new Error('Invalid webhook URL format. Must be a Discord webhook URL.')
+    }
+
+    if (!userId.match(/^\d+$/)) {
+      throw new Error('User ID must be a numeric string.')
+    }
+
+    return { webhookUrl, userId }
+  } catch (error) {
+    if ((error as any).code === 'ENOENT') {
+      throw new Error(`Secrets file not found at ${secretsFile}`)
+    }
+    throw error
+  }
+}
+
+async function sendDiscordWebhook(
+  webhookUrl: string,
+  payload: DiscordWebhookPayload,
+  retryCount = 0
+): Promise<string> {
+  try {
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+
+    if (response.status === 204 || response.ok) {
+      return '✅ Discord notification sent successfully'
+    }
+
+    if (response.status >= 400 && response.status < 500) {
+      const errorText = await response.text()
+      throw new Error(`Discord API error (${response.status}): ${errorText}`)
+    }
+
+    if (retryCount < MAX_RETRIES - 1) {
+      const delayMs = INITIAL_DELAY_MS * Math.pow(2, retryCount)
+      await delay(delayMs)
+      return sendDiscordWebhook(webhookUrl, payload, retryCount + 1)
+    }
+
+    throw new Error(`Discord webhook failed after ${MAX_RETRIES} retries (${response.status})`)
+  } catch (error) {
+    if (retryCount < MAX_RETRIES - 1 && (error as any).cause?.code === 'ECONNREFUSED' || (error as any).cause?.code === 'ETIMEDOUT') {
+      const delayMs = INITIAL_DELAY_MS * Math.pow(2, retryCount)
+      await delay(delayMs)
+      return sendDiscordWebhook(webhookUrl, payload, retryCount + 1)
+    }
+    throw error
+  }
+}
+
+function cleanString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function scoreValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim())
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
+function truncate(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value
+  }
+  if (maxLength <= 3) {
+    return value.slice(0, maxLength)
+  }
+  return value.slice(0, maxLength - 3) + '...'
+}
+
+function severityLabel(severity: string): string {
+  const known: Record<string, string> = {
+    critical: 'Critical',
+    high: 'High',
+    medium: 'Medium',
+    low: 'Low',
+    info: 'Info',
+  }
+  const normalized = severity.trim().toLowerCase()
+  return known[normalized] ?? normalized.replace(/\b\w/g, char => char.toUpperCase())
+}
+
+function payoutSegment(band: string): string {
+  return band.trim().replace(/^(?:critical|high|medium|low|info)\b[\s;:\-]*(?=\$)/i, '').trim()
+}
+
+function programUrl(platform: string | undefined, handle: string | undefined): string | undefined {
+  const cleanHandle = handle?.trim().replace(/^\/+|\/+$/g, '')
+  if (!cleanHandle) {
+    return undefined
+  }
+  const normalized = platform?.trim().toLowerCase().replace(/[\s\-_]+/g, '') ?? ''
+  if (normalized === 'hackerone') {
+    return `https://hackerone.com/${encodeURIComponent(cleanHandle)}`
+  }
+  if (normalized === 'bugcrowd') {
+    return `https://bugcrowd.com/${encodeURIComponent(cleanHandle)}`
+  }
+  return undefined
+}
+
+export function buildDiscordPayload(finding: Finding): DiscordWebhookPayload {
+  const title = cleanString(finding.title) ?? ''
+  const id = cleanString(finding.id)
+  const severity = cleanString(finding.severity) ?? ''
+  const score = scoreValue(finding.score)
+  const cvssVersion = cleanString(finding.cvss_version)
+  const vector = cleanString(finding.vector)
+  const band = cleanString(finding.band)
+  const platform = cleanString(finding.platform)
+  const handle = cleanString(finding.handle)
+  const programState = cleanString(finding.program_state)
+  const summary = cleanString(finding.summary) ?? ''
+  const evidence = cleanString(finding.evidence)
+  const nextStep = cleanString(finding.next_step)
+
+  const label = severityLabel(severity)
+  const severityText = score !== undefined
+    ? `${score} ${label}${cvssVersion ? ` (CVSS ${cvssVersion})` : ''}`
+    : label
+
+  const segments: string[] = [severityText]
+  if (band) {
+    const payout = payoutSegment(band)
+    if (payout) {
+      segments.push(payout)
+    }
+  }
+
+  const url = programUrl(platform, handle)
+  const platformDisplay = platform && url ? `[${platform}](${url})` : platform
+  const programName = [platform, handle].filter(Boolean).join('/')
+  if (programName || programState) {
+    const programSegment = programName
+      ? `${programName}${programState ? ` (${programState})` : ''}`
+      : `(${programState})`
+    segments.push(programSegment)
+  }
+
+  const fields: DiscordEmbedField[] = []
+  const severityFieldValue = vector ? `${severityText}\n${vector}` : severityText
+  fields.push({
+    name: 'Severity',
+    value: truncate(severityFieldValue, 1024),
+    inline: false,
+  })
+  if (band) {
+    fields.push({ name: 'Band', value: truncate(band, 1024), inline: false })
+  }
+  fields.push({
+    name: 'Finding',
+    value: truncate(summary, 1024),
+    inline: false,
+  })
+  if (platform || handle || programState) {
+    const programFieldName = [platformDisplay, handle].filter(Boolean).join(' ')
+    const programFieldValue = programFieldName
+      ? `${programFieldName}${programState ? ` (${programState})` : ''}`
+      : `(${programState})`
+    fields.push({
+      name: 'Program',
+      value: truncate(programFieldValue, 1024),
+      inline: false,
+    })
+  }
+  if (evidence) {
+    fields.push({ name: 'Evidence', value: truncate(evidence, 1024), inline: false })
+  }
+  if (nextStep) {
+    fields.push({ name: 'Next', value: truncate(nextStep, 1024), inline: false })
+  }
+
+  const embedTitle = id ? `${id}: ${title}` : title
+
+  return {
+    username: 'ZuBug',
+    content: truncate(segments.join(' | '), 2000),
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      title: truncate(embedTitle, 256),
+      color: SEVERITY_COLORS[severity.trim().toLowerCase()] ?? DEFAULT_COLOR,
+      fields,
+      footer: { text: 'OpenCode Agent' },
+      timestamp: new Date().toISOString(),
+    }],
+  }
+}
+
+function normalizeFinding(input: unknown): Finding | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return undefined
+  }
+  const finding = input as Record<string, unknown>
+  const title = cleanString(finding.title)
+  const severity = cleanString(finding.severity)
+  const summary = cleanString(finding.summary)
+  if (!title || !severity || !summary) {
+    return undefined
+  }
+  return {
+    title,
+    id: cleanString(finding.id),
+    severity,
+    score: scoreValue(finding.score),
+    cvss_version: cleanString(finding.cvss_version),
+    vector: cleanString(finding.vector),
+    band: cleanString(finding.band),
+    platform: cleanString(finding.platform),
+    handle: cleanString(finding.handle),
+    program_state: cleanString(finding.program_state),
+    summary,
+    evidence: cleanString(finding.evidence),
+    next_step: cleanString(finding.next_step),
+  }
+}
+
+// Modern plugin module shape (beta-19124 dropped the legacy `Plugin` helper
+// export from @opencode-ai/plugin — plain {id, setup} is the supported form).
+export default {
+  id: "zubug.discord-notify",
+  setup: async (ctx) => {
+    await ctx.tool.transform((tools) => {
+      tools.add({
+        name: "discord-notify",
+        description: "Send a ZuBug finding notification to Discord. Pass one finding object; the plugin builds the message. Never pings anyone.",
+        input: {
+          type: "object",
+          properties: {
+            finding: {
+              type: "object",
+              description: "One finding to notify about",
+              properties: {
+                title: { type: "string", description: "Finding title" },
+                id: { type: "string", description: "Finding reference, e.g. hunt finding ref" },
+                severity: { type: "string", description: "critical|high|medium|low|info (case-insensitive)" },
+                score: { type: "number", description: "CVSS score" },
+                cvss_version: { type: "string", description: "CVSS version, e.g. 3.1 or 4.0" },
+                vector: { type: "string", description: "CVSS vector" },
+                band: { type: "string", description: "Estimated band incl. payout, e.g. High; $5,000-$15,000" },
+                platform: { type: "string", description: "Platform, e.g. HackerOne" },
+                handle: { type: "string", description: "Program handle, e.g. gitlab" },
+                program_state: { type: "string", description: "Program state, e.g. open, paid" },
+                summary: { type: "string", description: "Finding description" },
+                evidence: { type: "string", description: "Evidence path/ref" },
+                next_step: { type: "string", description: "Next step, e.g. submit-decision text" },
+              },
+              required: ["title", "severity", "summary"],
+              additionalProperties: false,
+            },
+          },
+          required: ["finding"],
+          additionalProperties: false,
+        },
+        execute: async (input) => {
+          try {
+            const finding = normalizeFinding((input as any)?.finding)
+            if (!finding) {
+              throw new Error('finding must be an object with non-empty title, severity and summary')
+            }
+
+            const { webhookUrl } = await readSecrets()
+            const payload = buildDiscordPayload(finding)
+
+            const result = await sendDiscordWebhook(webhookUrl, payload)
+            return { content: result }
+          } catch (error) {
+            return {
+              content: `❌ Failed to send Discord notification: ${error instanceof Error ? error.message : String(error)}`
+            }
+          }
+        },
+      })
+    })
+  },
+}

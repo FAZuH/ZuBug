@@ -44,17 +44,14 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   email or settings field.
 - **Never fabricate success.** No claimed run, payout or submission without
   evidence.
-- **Finding notification.** Fire `discord-notify` only per @finding-notify and
-  the installed instruction at `{{ZUBUG_DATA}}/configs/current/instructions/finding-notify.md`:
-  one `finding` object at PoC-video PASS, never hand-formatted, never for
-  an earlier-stage finding.
+- Notify: call `discord-notify` once per finding+round only after a full end-to-end verified finding (PoC PASS + video-review PASS); never hand-format the message.
 
 ## Agent map
 
 | Agent | Role | Skills it loads |
 |---|---|---|
 | review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
-| orchestrator | The main session, not a shipped agent file: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope, finding-notify |
+| orchestrator | The main session, not a shipped agent file: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
 | scout | Discovery, scope and novelty before a hunt; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
 | hunter | Finds and packages a candidate; owns `FORM.md` and `NOTES.md`. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
@@ -75,4 +72,3 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | zubug-environment | Environment prep: accounts, credential store, containers, tools, tenants, approval rules. |
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | hackerone-report-format | HackerOne package shape. |
-| finding-notify | The one notification when a finding completes the pipeline up to PoC-video PASS. |
