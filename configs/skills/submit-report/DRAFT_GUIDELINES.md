@@ -41,14 +41,14 @@ the reference and state the limitation. Never allude to a test the reader
 cannot see.
 
 This is not "remove all hunt details". Keep what the reader needs to
-understand or reproduce, sanitized. Remove what only identifies our lab.
+understand or reproduce, sanitized. Remove what only identifies your lab.
 
 ## 2. The form text is self-contained
 
 - Every claim is supported by text in the description, a command in the
   reproduction section, or an attachment.
 - No "see the package", no `REPORT.md`, no store paths, no internal IDs.
-- The triager cannot run our tree. Inline the commands and the trimmed output,
+- The triager cannot run your tree. Inline the commands and the trimmed output,
   or attach a minimal bundle.
 
 ## 3. Evidence over argument
@@ -73,7 +73,7 @@ Forbidden in the form text and every attachment member:
 - absolute paths (`/home/...`, `~/...`), repo paths (`hunt/...`,
   `findings/...`, `hunts/...`, `.scratch/...`), store paths
   (`$ZUBUG_DATA`, `{{ZUBUG_WORKSPACE}}`);
-- machine hostnames, container names, tailnet or private IPs;
+- machine hostnames, container names, private/VPN IPs (e.g. tailnet/CGNAT);
 - tenant subdomains you own, except the program-issued test account;
 - session ids (`ses_...`), internal report ids, internal URLs;
 - tokens, cookies, keys, personal email addresses.
@@ -113,5 +113,5 @@ of one, never a pre-existing account.
 - [ ] No private paths, hosts, tenants, sessions, secrets, or personal email.
 - [ ] Target matches the scope; VRT is the honest node.
 - [ ] One vulnerability; within the platform length.
-- [ ] Read once start to finish as a triager who cannot see our tree.
+- [ ] Read once start to finish as a triager who cannot see your tree.
 - [ ] Submit was not clicked; the user submits.

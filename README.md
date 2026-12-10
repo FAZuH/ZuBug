@@ -20,10 +20,10 @@ skills and rules that orchestrator routes to.
 
 ZuBug separates the process from the data:
 
-- **Repo** (`~/Projects/ZuBug`): this git repository. Process only: rules, agents, skills, templates, and the `zb` CLI.
+- **Repo** (`<repo>`): this git repository, wherever it is cloned (`zb` locates the repo as the parent of `tools/` or via `--repo`). Process only: rules, agents, skills, templates, and the `zb` CLI.
 - **`configs/`**: the only thing `zb install` ships. Agent rules, agent definitions, and skills.
 - **Store** (`$ZUBUG_DATA`, default `~/.local/share/zubug`): platforms, vendors, programs, hunts, findings, and the ledger. Written only through `zb`.
-- **Workspace** (`~/Work/ZuBug`): the OpenCode project where agents run. It links to the installed release in the store, never to this repo.
+- **Workspace** (`<workspace>`): the OpenCode project where agents run, in any directory you choose (the first install creates it; pass it as the DIR argument). It links to the installed release in the store, never to this repo.
 
 ```text
 ZuBug/                    repo: process only
@@ -41,7 +41,7 @@ $ZUBUG_DATA/              store: hunt data
 ├── ledger.jsonl
 └── configs/              installed releases, current -> release
 
-~/Work/ZuBug             workspace: where agents run
+<workspace>                 workspace: where agents run
 ├── .zubug                pointer to the store
 ├── AGENTS.md             -> <store>/configs/current/AGENTS.md
 ├── .opencode/agents      -> <store>/configs/current/agents
@@ -55,12 +55,13 @@ Never copy hunt data back into this repo.
 First time, from the repo (creates a release in the store and the workspace):
 
 ```bash
-uv run tools/zb.py install ~/Work/ZuBug
+uv run tools/zb.py install <workspace>
 ```
 
 The first-install workspace directory must be absent or empty: a non-empty
 directory without a workspace marker is refused. The command links `zb` into
-`~/.local/bin/zb`, so every later command uses `zb` from PATH.
+`~/.local/bin/zb`, so every later command uses `zb` from PATH (add that
+directory to PATH if needed, or call `zb` by its full path).
 
 Later, when the store already knows the workspace:
 
@@ -79,7 +80,7 @@ The workspace never links to the repo, so a repo edit is live only after the nex
 | `configs/AGENTS.md` | Installed agent rules: hard rules, agent map, skill map. |
 | `configs/agents/` | The eight subagents: scout (discovery, scope, novelty), environment (environment prep), hunter, poc, poc-video, video-review, drafter, critic. Separately, review-desk is a primary agent (`mode: primary`): the user talks to it directly to review findings before submitting. The orchestrator is the main session, not an agent file. |
 | `configs/skills/` | zubug-workflow, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, finding-notify. |
-| `tools/zb.py` | Store CLI, standard library only, run with `uv run`. |
+| `tools/zb.py` | Store CLI, standard library only, run with `uv run` or `python3` (>=3.11). |
 | `tools/package_evidence.sh` | Deterministic evidence ZIP for one finding. |
 | `docs/` | Human docs. |
 | `AGENTS.md` | Dev rules for working on this repo (never installed). |

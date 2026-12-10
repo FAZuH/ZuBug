@@ -188,7 +188,7 @@ jq '{state, offers_bounties, gate, scope}' <dir>/program.json
 rg -i 'out of scope|prohibited|rate limit|disclosure' <dir>/policy.md <dir>/notes.md
 ```
 
-Most programs have no `policy.md`, and few have `notes.md`. When `policy.md` is
+`policy.md` may be absent (and `notes.md` often is). When `policy.md` is
 absent, read the `policy` metadata and `policy_url` from `program.json`, quote
 no rules, and add `Needs: policy fetch (<policy_url or none>)` to the receipt so
 the orchestrator fetches it. Never fetch it yourself.

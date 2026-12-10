@@ -197,10 +197,12 @@ No item may be skipped. A missing item is a blocking defect.
 
 ## Notifications
 
-Use @finding-notify for the one notification of a verified finding. Send only
-when the critic is READY and the payout band is above `payout_gate` from
-`zb config show`. Never notify provisional, below-gate, pending or blocked
-findings. Never claim a submission.
+Use @finding-notify for the one notification of a verified finding.
+`discord-notify` fires once per finding+round ONLY when the finding has
+satisfied the full pipeline up to the PoC video: PoC PASS and
+video-review PASS (ready for the drafter/user decision). Never notify
+provisional, PoC-only, draft, pending or blocked findings, and never
+re-send for the same finding+round. Never claim a submission.
 
 ## Resume
 
