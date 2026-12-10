@@ -197,8 +197,8 @@ No item may be skipped. A missing item is a blocking defect.
 
 ## Notifications
 
-Use @finding-notify for the one notification of a verified finding.
-`discord-notify` fires once per finding+round ONLY when the finding has
+Call the `discord-notify` tool for the one notification of a verified finding.
+It fires once per finding+round ONLY when the finding has
 satisfied the full pipeline up to the PoC video: PoC PASS and
 video-review PASS (ready for the drafter/user decision). Never notify
 provisional, PoC-only, draft, pending or blocked findings, and never
