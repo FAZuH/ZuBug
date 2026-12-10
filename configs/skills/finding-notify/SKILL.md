@@ -1,109 +1,113 @@
 ---
 name: finding-notify
 description: >-
-  Discord notification format for a fully verified bug-bounty finding. Use only
-  when the finding is critic READY and above the configured payout gate.
+  Discord notification for a bug-bounty finding through the discord-notify
+  plugin tool. Call only when a finding has satisfied the full pipeline up to
+  the PoC video: PoC PASS and video-review PASS, ready for the drafter/user
+  decision. Pass one finding object; never hand-build the message format,
+  colors or mentions.
   Triggers: finding notification, discord notify, notify the user of a verified
   finding, notification format.
 ---
 
 # Finding notify
 
-One verified finding, one message, five required fields plus optional Next. Send
-with the `discord-notify` tool (`summary`, `title`, `message`, `color`).
+Call the `discord-notify` tool with ONE argument, `finding`, an object with
+the fields below. The plugin builds the message: a plain-text line
+`<score> <Severity> (CVSS <ver>) | Band: <band> | <Platform>/<handle> (<state>)`,
+an embed with severity color (critical dark red, high red, medium yellow, low
+green), fields Severity/Band/Finding/Program/Evidence/Next (Next only
+when `next_step` is passed), footer
+"OpenCode Agent", username "ZuBug", and no mentions or pings.
 
-Send only after the full pipeline passes: PoC PASS, video review PASS, drafter
-packet complete, critic READY with zero blocking defects, and the payout band
-above `payout_gate` from `zb config show`. Nothing earlier is notified.
+Never hand-build the format, colors, username or mentions. Pass plain values
+in the `finding` object only; omit an unknown optional field, never guess it.
 
-## Template
+## Trigger rule (load-bearing)
 
-Summary line (the notification text):
+Call `discord-notify` ONLY when a finding has satisfied the full pipeline up
+to the PoC video: PoC PASS and video-review PASS (ready for the drafter/user
+decision).
 
-```
-<score> <label> | <short finding>
-```
+- Once per finding at that point. Never re-send for the same finding+round.
+- Never for provisional, PoC-only or draft findings, and never for any
+  earlier-stage finding (PoC pending/failed/blocked, video pending/failed,
+  draft-only, or other pipeline-progress state).
 
-Embed title:
+## The finding object
 
-```
-<short finding>
-```
+| Field | Required | Value |
+|---|---|---|
+| `title` | required | The finding title: one line naming the defect and the consequence. |
+| `summary` | required | Measured impact in one line: what the defect lets an attacker do, as measured in the run. No trailing period. |
+| `severity` | required | One of `critical`, `high`, `medium`, `low`, `info`. The plugin derives the embed color from this value (critical dark red, high red, medium yellow, low green). |
+| `id` | optional | Finding slug/ref for this finding. |
+| `score` | optional | CVSS score as a number, e.g. `7.1`. Omit when not measured. |
+| `cvss_version` | optional | CVSS version the score used, e.g. `4.0` or `3.1`. Record which version was used. |
+| `vector` | optional | CVSS vector string for the score, when recorded. |
+| `band` | optional | Payout band, not a repeat of severity, e.g. `High; $5,000-$15,000`. |
+| `platform` | optional | Platform name, e.g. `HackerOne`. Plain value, no markdown decoration. |
+| `handle` | optional | Exact program handle/slug. Plain value, no backticks. |
+| `program_state` | optional | Program state, e.g. `open, paid`. |
+| `evidence` | optional | The `zb path --finding <ref>` command. No absolute paths, no session ids, no temporary paths, no secrets. |
+| `next_step` | optional | Include ONLY for a specific, non-obvious action the user must take before submitting (e.g. a required verification step, missing evidence to attach, an ambiguous scope/eligibility call, a deadline or policy exception to acknowledge). OMIT when the next step is obvious (e.g. generic "review before submitting" / "your submit decision"); if in doubt, omit. Never phrase "submit" as an instruction to an agent. |
 
-Embed body:
+Field guidance that still applies, adapted to the object:
 
-```
-- **Severity**: <score> <label> (CVSS <version>)
-- **Band**: <payout band>
-- **Finding**: <one-line defect and consequence>
-- **Program**: <platform> `<slug>` (<open/paid state>)
-- **Evidence**: `zb path --finding <ref>`
-- **Next**: <optional; only when the user must act>
-```
-
-## Field rules
-
-- **Severity**: score, label, and the CVSS version(s) recorded in the finding.
-  Print both when the report has both: `7.1 High (CVSS 4.0; 3.1: 7.5)`. Never a
-  bare score. Drop "estimated" once measured.
-- **Band**: payout band, not a repeat of severity. `High; $5,000-$15,000`. A
-  finding below the gate is not notified, so a below-gate label never appears
-  in a sent message.
-- **Finding**: one line, no trailing period. Name the defect and the consequence.
-  The full technical title goes here; the embed title stays short.
-- **Program**: platform, exact program slug in backticks, state.
-  `HackerOne \`example-program\` (open, paid)`.
-- **Evidence**: the `zb path --finding <ref>` command. No absolute paths, no
-  session ids, no `.tmp` paths, no secrets.
-- **Next**: omit when nothing is pending. When present, name the actor.
-  `Your submit decision. No submission has been made.`
-  Never phrase "submit" as an instruction to an agent.
-
-## Do not send
-
-- e2e verified but not yet through the pipeline
-- PoC pending, failed, or blocked
-- draft pending
-- critic pending, or defects open
-- provisional or below the payout gate
-- negative or inconclusive hunts
-- blocked on a human step
-
-These stay in the store as hunt or finding state. A finding is notified once,
-when it becomes ready. Do not send a provisional notification first.
-
-## Color
-
-| Severity | Hex |
-|---|---|
-| Critical | `0x8B0000` |
-| High | `0xE74C3C` |
-| Medium | `0xF39C12` |
-| Low | `0x3498DB` |
-| None | `0x95A5A6` |
+- **Severity**: pass `severity` plus measured `score`, `cvss_version` and
+  `vector` when recorded. Never a bare score implying a severity the record
+  does not support. Drop "estimated" once measured.
+- **Band**: the payout band from the record, not a repeat of severity.
+- **Finding**: `summary` packs the measured impact into one line; `title`
+  names the defect and consequence. Keep both free of filler.
+- **Program**: `platform`, `handle` and `program_state` as plain values;
+  the plugin renders `<Platform>/<handle> (<state>)`.
+- **Evidence**: the `zb path --finding <ref>` command only.
+- **Next**: omit-if-obvious, include-only-if-unusual-action-required.
+  Omit `next_step` for the obvious case (generic "review before
+  submitting" / "your submit decision"); the plugin then renders no Next
+  field. Include it only when a specific, non-obvious action is required
+  of the user first, e.g. "Verify the test-account email change before
+  submitting." or "Acknowledge the program's policy exception deadline
+  before submitting." If in doubt, omit.
 
 ## Example (synthetic)
 
-### High
+Pass this one object as the `finding` argument (`vector` omitted: not
+recorded; `next_step` omitted: the next step is the obvious submit decision):
 
-Summary: `7.1 High | path traversal in example-lib`
-
-Title: `example-lib archive extraction escapes the target directory`
-
+```json
+{
+  "title": "example-lib archive extraction escapes the target directory",
+  "id": "example-finding",
+  "severity": "high",
+  "score": 7.1,
+  "cvss_version": "4.0",
+  "band": "High; $5,000-$15,000",
+  "platform": "HackerOne",
+  "handle": "example-program",
+  "program_state": "open, paid",
+  "summary": "Archive member names with \"..\" write outside the extraction root",
+  "evidence": "zb path --finding example-program/example-finding"
+}
 ```
-- **Severity**: 7.1 High (CVSS 4.0)
-- **Band**: High; $5,000-$15,000
-- **Finding**: Archive member names with ".." write outside the extraction root
-- **Program**: HackerOne `example-program` (open, paid)
-- **Evidence**: `zb path --finding example-program/example-finding`
-- **Next**: Your submit decision. No submission has been made.
-```
+
+The plugin renders this as the plain-text line `7.1 High (CVSS 4.0) | Band:
+High; $5,000-$15,000 | HackerOne/example-program (open, paid)` plus the embed
+(Severity/Band/Finding/Program/Evidence, no Next field because `next_step`
+is omitted, footer "OpenCode Agent",
+username "ZuBug", no mentions or pings).
 
 ## Hard rules
 
 - Never claim a submission occurred. The user performs every final Submit click.
-- Notify only a critic READY finding above the gate.
+- One call per finding at the trigger point above; never re-send for the same
+  finding+round.
 - No pipeline-progress notifications and no provisional notifications.
 - Use measured values. Omit an unknown field; never guess it.
-- One notification per finding. Do not repeat the same message.
+- `next_step`: omit if obvious, include only if a specific, non-obvious
+  user action is required (see **Next** above).
+- Never hand-format the message: no custom color, username, mentions or
+  plain-text line from the agent. The plugin derives color from `severity`,
+  posts as "ZuBug", and sends no pings.
 - No em dashes. Use a colon, comma, or parentheses.

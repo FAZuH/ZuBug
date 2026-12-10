@@ -76,7 +76,7 @@ Three to four bullets, each an outcome:
 - what the victim loses (execution, data, key, deletion);
 - the configuration that makes it real;
 - one sentence on the ruled-out alternative (for example, "an authenticated
-  session was not attempted because the host runs no sshd").
+  session was not attempted because the service was not run in that configuration").
 
 No bullet may claim more than the PoC showed. If a chain needs a step that was
 not run, that step is a limitation in the Description, not an impact bullet.
@@ -99,8 +99,8 @@ HackerOne-specific additions:
 
 ## Severity
 
-- One vector, one score, both formats when they differ: give CVSS 4.0 (what most
-  programs now score) and the 3.1 equivalent.
+- One vector, one score, both formats when they differ: give CVSS 4.0 (the version
+  HackerOne's form currently shows; record which you used) and the 3.1 equivalent.
 - Justify every non-obvious metric in one line each, and never round up. An
   overstated vector invites a downgrade that costs more than the inflation
   gained.
@@ -134,9 +134,10 @@ HackerOne-specific additions:
 - **Title.** Capped at 150 characters. Trim the title, never the substance.
 - **Attachments.** A processed attachment survives a page reload server-side;
   the text fields do not. Keep the pasted text somewhere safe.
-- **Signal banner.** The report page shows a banner when the account is below
-  the program floor. Submitting below it consumes a trial report. An
-  uncalculated Signal does not meet even a `-1.0` floor.
+- **Signal banner.** If your account/program shows a Signal floor, the report
+  page shows a banner when the account is below it. Submitting below it
+  consumes a trial report. An uncalculated Signal does not meet even a `-1.0`
+  floor.
 - **Payment.** A team-level `offers_bounties` flag is unreliable; read the
   scope rows (HackerOne API: `eligible_for_bounty`).
 

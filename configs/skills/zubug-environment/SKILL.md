@@ -2,12 +2,13 @@
 name: zubug-environment
 description: >-
   Prepare the environment for a ZuBug bounty hunt: the one dedicated test
-  account and its vault-held credentials, repo clones, containers, tools, test
+  account and its credentials held in the operator's credential store, repo
+  clones, containers, tools, test
   tenants, and proxy or network setup. Covers when the orchestrator must ask
   the user, how secrets are handled, and where artifacts live. Use when
   prepping or repairing a hunt environment.
   Triggers: prepare the environment, set up a hunt, install a tool, create a
-  test account, vault credential, container, test tenant, proxy.
+  test account, credential store, container, test tenant, proxy.
 ---
 
 # ZuBug environment
@@ -46,10 +47,12 @@ environment session.
 
 ## Credentials
 
-- The vault (deadbolt MCP) holds every credential. The orchestrator injects
-  the vault into the session; no agent permission grant is needed for it.
-- If the vault tool is unavailable, stop and report it. Never improvise with a
-  file, an environment dump, or a pasted value.
+- The operator's credential store (a secrets manager reachable from the
+  session) holds every credential. The operator makes it available to the
+  session; no agent permission grant is needed for it.
+- If none is configured or reachable, stop and report which credential the
+  operator must provide. Never improvise with a file, an environment dump,
+  or a pasted value.
 - Never persist a secret value: not in the store, the workspace, a receipt, a
   notes file, shell history, or a command line. Report env var NAMES only.
 - If a secret must reach a process, pass it through the environment or stdin,
