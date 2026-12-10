@@ -175,6 +175,21 @@ function truncate(value: string, maxLength: number): string {
   return value.slice(0, maxLength - 3) + '...'
 }
 
+function normalizeEvidencePath(value: string): string | undefined {
+  const segments = value.split('/').filter(segment => segment !== '' && segment !== '.')
+  const anchorIndex = segments.findIndex(segment => segment === 'hunts' || segment === 'findings')
+  let relative = anchorIndex >= 0 ? segments.slice(anchorIndex) : segments
+  if (relative[0] === 'findings') {
+    relative = relative.slice(0, 4)
+  } else if (relative[0] === 'hunts') {
+    relative = relative.slice(0, 2)
+  }
+  while (relative[0] === '..') {
+    relative = relative.slice(1)
+  }
+  return relative.length ? relative.join('/') : undefined
+}
+
 function severityLabel(severity: string): string {
   const known: Record<string, string> = {
     critical: 'Critical',
@@ -218,7 +233,7 @@ export function buildDiscordPayload(finding: Finding): DiscordWebhookPayload {
   const handle = cleanString(finding.handle)
   const programState = cleanString(finding.program_state)
   const summary = cleanString(finding.summary) ?? ''
-  const evidence = cleanString(finding.evidence)
+  const evidence = normalizeEvidencePath(cleanString(finding.evidence) ?? '')
   const nextStep = cleanString(finding.next_step)
 
   const label = severityLabel(severity)
@@ -256,7 +271,7 @@ export function buildDiscordPayload(finding: Finding): DiscordWebhookPayload {
   }
   fields.push({
     name: 'Finding',
-    value: truncate(summary, 1024),
+    value: truncate(summary, 300),
     inline: false,
   })
   if (platform || handle || programState) {
@@ -271,7 +286,7 @@ export function buildDiscordPayload(finding: Finding): DiscordWebhookPayload {
     })
   }
   if (evidence) {
-    fields.push({ name: 'Evidence', value: truncate(evidence, 1024), inline: false })
+    fields.push({ name: 'Evidence', value: truncate(evidence, 200), inline: false })
   }
   if (nextStep) {
     fields.push({ name: 'Next', value: truncate(nextStep, 1024), inline: false })
@@ -281,10 +296,10 @@ export function buildDiscordPayload(finding: Finding): DiscordWebhookPayload {
 
   return {
     username: 'ZuBug',
-    content: truncate(segments.join(' | '), 2000),
+    content: truncate(segments.join(' | '), 220),
     allowed_mentions: { parse: [] },
     embeds: [{
-      title: truncate(embedTitle, 256),
+      title: truncate(embedTitle, 128),
       color: SEVERITY_COLORS[severity.trim().toLowerCase()] ?? DEFAULT_COLOR,
       fields,
       footer: { text: 'OpenCode Agent' },
@@ -348,7 +363,7 @@ export default {
                 handle: { type: "string", description: "Program handle, e.g. gitlab" },
                 program_state: { type: "string", description: "Program state, e.g. open, paid" },
                 summary: { type: "string", description: "Finding description" },
-                evidence: { type: "string", description: "Evidence path/ref" },
+                evidence: { type: "string", description: "Evidence is the finding directory relative to the top-level hunting root (the directory containing hunts/ and findings/), e.g. findings/<platform>/<handle>/<finding>; not the evidence file inside it, never relative to the finding directory itself, never absolute" },
                 next_step: { type: "string", description: "Next step, e.g. submit-decision text" },
               },
               required: ["title", "severity", "summary"],
