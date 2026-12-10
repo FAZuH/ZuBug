@@ -48,7 +48,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   (PoC PASS + video-review PASS); never hand-format the message. Pass evidence as the finding
   directory relative to the top-level hunting root (the directory containing hunts/ and findings/),
   e.g. findings/<platform>/<handle>/<finding>, not the evidence file inside it, never relative to
-  the finding directory itself or absolute.
+  the finding directory itself or absolute. Write the title and summary in plain language: general
+  impact only, no internal details (endpoints, parameters, names, IDs) the reader will not know.
 
 ## Agent map
 
