@@ -78,7 +78,7 @@ The workspace never links to the repo, so a repo edit is live only after the nex
 |---|---|
 | `configs/AGENTS.md` | Installed agent rules: hard rules, agent map, skill map. |
 | `configs/agents/` | The eight subagents: scout (discovery, scope, novelty), environment (environment prep), hunter, poc, poc-video, video-review, drafter, critic. Separately, review-desk is a primary agent (`mode: primary`): the user talks to it directly to review findings before submitting. The orchestrator is the main session, not an agent file. |
-| `configs/skills/` | zubug-workflow, zubug-hunting, zubug-data, zubug-environment, submit-report, hackerone-report-format, finding-notify. |
+| `configs/skills/` | zubug-workflow, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, finding-notify. |
 | `tools/zb.py` | Store CLI, standard library only, run with `uv run`. |
 | `tools/package_evidence.sh` | Deterministic evidence ZIP for one finding. |
 | `docs/` | Human docs. |

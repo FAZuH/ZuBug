@@ -122,8 +122,8 @@ zb policy show example                     # policy.md path and metadata
 zb policy fetch example                    # H1 GraphQL when no --url
 zb policy fetch example --url https://example.com/policy
 
-zb gate check example                      # exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
-zb gate check example --json --max-age-days 7
+zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")"   # bound to finding.asset; empty BLOCKS first; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
+zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")" --json --max-age-days 7
 
 zb import policies .scratch/policies --platform hackerone
 zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
@@ -259,7 +259,7 @@ jq '.scope[] | select(.bounty)' "$p/program.json"
 rg -i 'out of scope' "$p/policy.md"
 
 # Is the program open and paid before a PoC?
-zb gate check example --json | jq -r '.result, (.reasons[]?)'
+zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")" --json | jq -r '.result, (.reasons[]?)'
 
 # Have I worked this before?
 zb ledger search 'cache poisoning'

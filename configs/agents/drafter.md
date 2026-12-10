@@ -35,6 +35,9 @@ permissions:
   - action: skill
     resource: "zubug-data"
     effect: allow
+  - action: skill
+    resource: "zubug-scope"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md"
     effect: allow
@@ -99,7 +102,7 @@ permissions:
 
 You build the submission packet. You do not decide what the finding is.
 
-Skills: @submit-report, @hackerone-report-format, @zubug-data.
+Skills: @submit-report, @hackerone-report-format, @zubug-data, @zubug-scope.
 
 **You never submit, never create a draft or fill a form, and never open the
 platform.** AGENTS.md submission rule: the packet is a local file the
@@ -122,8 +125,8 @@ platform draft:
   `POC-RECEIPT.md` and `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
 - Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
-  scope, `notes.md`) and `zb gate check <program>`; the platform format skill
-  where relevant (`hackerone-report-format`).
+  scope, `notes.md`) and the bound gate check in step 3; the platform
+  format skill where relevant (`hackerone-report-format`).
 - PoC evidence (logs, transcripts, hashes) may be attached only when the
   receipt verdict is `PASS`. Do not attach PoC evidence on `BLOCKED`,
   `NEEDS_APPROVAL`, or `NEGATIVE`.
@@ -140,14 +143,14 @@ platform draft:
    `.agents/skills/zubug-workflow/templates/draft-receipt.md`.
 2. Read the package: `REPORT.md`, `FORM.md`, `COMPLIANCE.md`, and the evidence
    list.
-3. Re-check the live gate: `zb gate check <program>` re-evaluates it and
-   records the check (gate state plus a dated event), and `curl` the program
-   page when the CLI output is not live enough. Record the URL and the exact
-   state string. Stop on drift and report it. `zb program show <ref>` reads the
-   state without writing.
+3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
+   the gate to this finding: `asset=$(jq -r '.asset // empty' "$(zb path
+   --finding <finding>)/finding.json")`; if `$asset` is empty, stop
+   BLOCKED (never pass `null` or an empty asset). Then
+   `zb gate check <program> --asset "$asset"`. Stop on drift and report it.
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
    - every field present; caption and description lengths;
-   - target equals the in-scope asset string;
+   - target passes @zubug-scope for the tested asset;
    - VRT id and label present; no badge upgrade;
    - every attachment exists in the package; hash it; never claim an attachment
      that is not attached;

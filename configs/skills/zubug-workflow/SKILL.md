@@ -19,11 +19,16 @@ never fill a form and never submit.
 `scout -> ENV PREP -> hunter -> poc -> poc-video -> video-review -> drafter -> critic -> USER REVIEW -> user submits`
 
 Two gates run before hunting, both orchestrator decisions so unattended runs
-keep moving. GateTest after scout: `zb gate check <program>` returns PASS (the
-orchestrator runs it; it records the event), the scout novelty verdict is
-`new` or `variant`, and a policy snapshot exists (`zb policy fetch` first if
-missing). GateMission after ENV PREP: the environment receipt has no Blocked
-item the mission needs. The user is asked only for the existing exceptions
+keep moving. GateTest after scout: the hunt is created with scout's
+candidate as its asset (see States); bind the gate to it with
+`asset=$(jq -r '.asset // empty' "$(zb path --hunt <hunt>)/hunt.json")` and
+stop BLOCKED if `$asset` is empty (never pass `null`). Scout's
+@zubug-scope verdict for that asset passes and
+`zb gate check <program> --asset "$asset"` returns PASS (the orchestrator
+runs it; it records the event), the scout novelty verdict is `new` or
+`variant`, and a policy snapshot exists (`zb policy fetch` first if
+missing). GateMission after ENV PREP: the
+environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, sudo/installs, poc NEEDS_APPROVAL, vendor contact), batched
 per the delegation rule. No target is tested before both gates pass.
 
@@ -117,7 +122,11 @@ Before the critic or the user decision, verify the receipts against the
 artifacts:
 
 - hashes and lengths match `FORM.md`;
-- target and VRT match the in-scope asset;
+- target and VRT pass @zubug-scope for the tested asset;
+- the gate passes bound to the finding's own asset:
+  `asset=$(jq -r '.asset // empty' "$(zb path --finding <finding>)/finding.json")`
+  (stop BLOCKED if `$asset` is empty; never pass `null`), then
+  `zb gate check <program> --asset "$asset"`; eligibility is @zubug-scope;
 - attachments and scans are as recorded;
 - the PoC rules checklist has no `fail` and no outstanding approval;
 - video review is `PASS`;
@@ -133,9 +142,12 @@ Record the packet path. Reject a receipt that does not match the artifact.
 
 Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`hunt.json`, `notes.md`; an
 optional `batch` field groups related hunts). `finding.json` and
-`hunt.json` hold the state; `zb` is the only writer. Check the gate with
-`zb gate check <program>`; a team-level `offers_bounties` flag is not proof
-of payment.
+`hunt.json` hold the state; `zb` is the only writer. Create each hunt with
+`zb hunt add <slug> --program <ref> --asset <candidate asset from the scout
+receipt>`: `hunt.asset` is the tested asset, bound pre-finding at
+GateTest. Setting a hunt's asset later backfills linked findings that
+have no asset yet and never overwrites a different stamped asset;
+clearing it is refused.
 
 ### Recording stage state
 

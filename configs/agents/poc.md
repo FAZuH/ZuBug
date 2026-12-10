@@ -38,6 +38,9 @@ permissions:
   - action: skill
     resource: "hackerone-report-format"
     effect: allow
+  - action: skill
+    resource: "zubug-scope"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC.md"
     effect: allow
@@ -147,7 +150,7 @@ proposes a candidate and its repro notes; you harden it, run it, and decide
 whether it survives. You do not decide what the finding means, you do not
 improve the report, and you never file it.
 
-Skills: @zubug-data, @zubug-workflow (templates).
+Skills: @zubug-data, @zubug-workflow (templates), @zubug-scope, @hackerone-report-format (HackerOne only).
 
 ## Inputs
 
@@ -155,8 +158,13 @@ Skills: @zubug-data, @zubug-workflow (templates).
 - Program ref, for example `hackerone/example`.
 - Rules sources: `zb path --program <ref>` (`policy.md`, `program.json`
   scope, `notes.md`), the platform format skill where relevant
-  (`hackerone-report-format`), and `zb gate check <program>`. Read
+  (`hackerone-report-format`), and the bound gate check below. Read
   @zubug-workflow and `AGENTS.md` too.
+
+Bind the gate to this finding: `asset=$(jq -r '.asset // empty'
+"<finding package path>/finding.json")`; if `$asset` is empty, return
+`BLOCKED` before any PoC action (never pass `null` or an empty asset).
+Then `zb gate check <program> --asset "$asset"`.
 
 ## Mandatory step 1: record the rules
 
@@ -179,7 +187,8 @@ From the recorded rules, derive this checklist. Mark each item `pass` or `NA`.
 If an item cannot be marked either, mark it `fail`. Any `fail`, unresolved
 item, or missing source is a hard stop (see below).
 
-1. In-scope asset only, exact asset string matched to the scope row.
+1. Scope (@zubug-scope): verify the exact tested asset against its bounty
+   row before any PoC action; absent or not bounty is `fail`.
 2. Synthetic data only, no customer, production, or third-party data.
 3. No third-party or other-tenant accounts or systems.
 4. No destructive, persistent, or DoS payloads.

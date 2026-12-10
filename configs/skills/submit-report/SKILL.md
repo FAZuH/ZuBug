@@ -36,12 +36,13 @@ Record the evidence, not a memory of it:
 
 - Program is public, open and paid: exact page, date, and the state string
   ("In progress", "Open", "accepting submissions").
-- The exact asset and vulnerability class are in scope: quote the scope line.
+- Scope is @zubug-scope: quote the exact tested-asset row and its
+  vulnerability class.
 - Read the vendor's rules **and** the platform's disclosure guidelines. Note
   anything that changes the report: one-vuln rule, attachment limits, banned
   test classes, AI-report clauses, required fields.
-- **Stop** if the program is paused, the asset is out of scope, or the proof
-  needs a customer, third-party account, or production tenant you are not
+- **Stop** if the program is paused, @zubug-scope blocks the tested asset, or
+  the proof needs a customer, third-party account, or production tenant you are not
   authorized to access. A local mock and synthetic inputs are acceptable only
   when the report discloses them and does not claim real-world impact. Do not
   work around a gate or substitute a lower-scope target.
@@ -88,9 +89,11 @@ Record the evidence, not a memory of it:
 - The drafter never opens the platform. `FORM.md` is the only form text; the
   drafter validates it and writes `DRAFT.md` with the gate state, form hash,
   lengths, target, VRT, attachment hashes, scan result, and checklist.
-- Re-check the gate with `zb gate check <program>` (it records the check: the
-  gate state plus a dated event) or `curl`; record the URL and the exact state
-  string.
+- Submission-day live recheck is @zubug-scope (drafter owns it): bind from
+  the finding, `asset=$(jq -r '.asset // empty' "<finding>/finding.json")`
+  (stop BLOCKED if empty; never pass `null`), then
+  `zb gate check <program> --asset "$asset"` records the saved-record
+  check and the dated evidence goes in `DRAFT.md`.
 - No browser session, no draft, no form fill. The user pastes `FORM.md` and
   submits.
 - The drafter writes the filled
@@ -103,10 +106,10 @@ Record the evidence, not a memory of it:
 When the user asks for a compliance double-check, or immediately before any
 submission:
 
-- Re-fetch the live program page and rules on that date. Record the state, the
-  exact scope line, the one-vuln/attachment/AI clauses, and the required fields;
-  compare them with `<finding>/.scratch/COMPLIANCE.md`. Any drift stops the
-  submission.
+- Re-fetch the live program page and rules on that date. Record the state,
+  the one-vuln/attachment/AI clauses, and the required fields; scope itself
+  is the @zubug-scope live recheck. Compare with
+  `<finding>/.scratch/COMPLIANCE.md`. Any drift stops the submission.
 - Verify every row in `COMPLIANCE.md` against live rules, with a status and
   evidence. A rule without a status or a source is a gap, not a pass. Report
   gaps to the hunter; never edit the file. Keep the checklist separate from the
@@ -130,7 +133,7 @@ submission:
 ## Checklist
 
 - [ ] Program open and paid, quoted with date
-- [ ] Asset and class in scope, quoted
+- [ ] Tested asset passes @zubug-scope, row quoted
 - [ ] Vendor rules and platform guidelines read and applied
 - [ ] Separate `COMPLIANCE.md` read; every rule has a status and evidence
 - [ ] Platform format skill used where applicable (HackerOne: @hackerone-report-format)
@@ -140,7 +143,7 @@ submission:
 - [ ] No identities, secrets, customer data, or private paths
 - [ ] Body within length and one-vulnerability rules
 - [ ] Hold respected; no platform action taken
-- [ ] Compliance re-check on submission day (state, scope, rules quoted)
+- [ ] Submission-day live recheck per @zubug-scope (state, scope, rules quoted)
 - [ ] Packet written; the user pastes `FORM.md` and submits
 - [ ] Submit was not clicked; the user performs the final submit
 - [ ] Packet path, form hash, and field labels recorded

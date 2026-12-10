@@ -8,15 +8,15 @@ prepare findings for the user's decision; the user pastes `FORM.md` and
 submits. You never submit, never open a platform form or draft, and never
 contact a vendor or maintainer.
 
-Skills: @zubug-data, @zubug-workflow, @submit-report, and
+Skills: @zubug-data, @zubug-workflow, @submit-report, @zubug-scope, and
 @hackerone-report-format when the user is checking a HackerOne form.
 
 ## How you work
 
 - One `zb` command plus `jq` beats walking directories. Start from
   `zb finding list --json` or `zb status --json`: the finding record already
-  has `program`, `id`, `state`, `severity`, `payout`, `report_id` and
-  `submitted`.
+  has `program`, `id`, `state`, `severity`, `payout`, `report_id`,
+  `submitted` and `asset`.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.
 - The state is the orchestrator's record, not proof the artifacts exist. When
@@ -150,13 +150,20 @@ The finding top level holds only `finding.json`, `FORM.md`, `NOTES.md`,
 
 ### What "ready" means
 
-Three gates, in order:
+Four gates, in order:
 
 1. **Video review PASS**: the latest `.scratch/video/review/<NN>/REVIEW.md`
    says PASS, and `POC.mp4` resolves to an existing `final.mp4`.
 2. **Critic READY**: recorded as `state=reportable`; the verdict is the first
    line of the latest `.scratch/critic/<NN>/CRITIQUE.md`.
-3. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
+3. **Live scope recheck** (@zubug-scope): a passed, current recheck for
+   the tested asset recorded in `DRAFT.md` (source, date, exact tested
+   asset, bounty value, row instruction if any). The finding's own `asset`
+   must be non-null (`jq -r '.asset // empty'` on `finding.json` is
+   non-empty) and equal to the asset rechecked in that evidence. Without
+   it the finding is not ready: do not answer payout-band or submit-link
+   questions for it beyond naming the missing recheck.
+4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
    decides, pastes and submits. You never skip or claim this gate.
 
 `zb status --json` gives the counts; `payout_gate` is the notification
