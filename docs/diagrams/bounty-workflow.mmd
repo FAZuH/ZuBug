@@ -2,70 +2,56 @@ flowchart TD
     Start(("Start"))
     End((("Submitted")))
 
-    Scout["<b>scout</b><br/>Discovery, scope, and novelty check"]
-    Dup{"Duplicate?"}
-    GateTest{"Approved<br/>to test?"}
-    Prep["<b>environment</b><br/>Prep and mission brief"]
-    GateMission{"Mission<br/>approved?"}
+    Scout["scout<br/>Discovery, scope, novelty"]
+    Gate1{"Novel and<br/>approved to test?"}
+    Prep["environment<br/>Prep and mission brief"]
+    Gate2{"Mission<br/>approved?"}
 
-    Hunter[["<b>hunter</b><br/>package, FORM.md, NOTES.md, PoC candidate"]]
-    PocVerify[["<b>poc</b><br/>rules gate, fresh rerun, negative control"]]
-    PocVerdict{"Verdict?"}
-    GateApproval{"Approval<br/>needed?"}
+    Hunter[["hunter<br/>package, FORM.md, NOTES.md, PoC candidate"]]
+    Poc[["poc<br/>rules gate, fresh rerun, negative control"]]
+    Verdict{"Verdict?"}
+    Approval{"Approval<br/>obtained?"}
 
-    VideoCapture[["<b>poc-video</b><br/>real capture, notes, receipt"]]
-    VideoReview{"Video review:<br/>checklist pass?"}
+    Video[["poc-video<br/>capture, self-check, receipt"]]
+    Draft[["drafter<br/>local packet and receipt"]]
+    Critic[["critic<br/>counterarguments, claims, receipts"]]
+    Ready{"READY?"}
+    Rework[["Rework: re-run hunter / poc / video<br/>depending on finding"]]
+    User{"User review:<br/>submit?"}
 
-    DraftPacket[["<b>drafter</b><br/>local packet and receipt"]]
-    Critic[["<b>critic</b><br/>counterarguments, claims, receipts"]]
-    CriticVerdict{"Critic<br/>verdict?"}
-    UserReview{"User review<br/>FORM.md, NOTES.md, POC.mp4"}
+    X1(["Stop"])
+    X2(["Stop"])
+    X3(["Discard"])
+    X4(["Discard"])
+    X5(["Discard"])
 
-    Reject(["Discard / re-task / cooldown"])
-    Stop(["Stop or re-scope"])
+    Start --> Scout --> Gate1
+    Gate1 -->|"duplicate / no"| X1
+    Gate1 -->|yes| Prep --> Gate2
+    Gate2 -->|no| X2
+    Gate2 -->|yes| Hunter --> Poc --> Verdict
 
-    Start --> Scout
-    Scout --> Dup
-    Dup -->|yes| Reject
-    Dup -->|no| GateTest
+    Verdict -->|"FAIL / no impact"| X3
+    Verdict -->|"rule conflict"| Approval
+    Approval -->|yes| Poc
+    Approval -->|denied| X4
+    Verdict -->|PASS| Video
 
-    GateTest -->|no| Stop
-    GateTest -->|yes| Prep
-    Prep --> GateMission
-    GateMission -->|no| Stop
-    GateMission -->|yes| Hunter
-    Hunter -.->|env request via orchestrator| Prep
-
-    Hunter -->|candidate + repro notes| PocVerify
-    PocVerify --> PocVerdict
-    PocVerdict -->|rule conflict / interaction| GateApproval
-    PocVerdict -->|FAIL / no impact| Reject
-    PocVerdict -->|PASS| VideoCapture
-    GateApproval -->|approval obtained| PocVerify
-    GateApproval -->|denied| Reject
-
-    VideoCapture -->|final.mp4 + receipt| VideoReview
-    VideoReview -->|REWORK, max 2| VideoCapture
-    VideoReview -->|PASS| DraftPacket
-
-    DraftPacket --> Critic
-    Critic --> CriticVerdict
-    CriticVerdict -->|REWORK finding| Hunter
-    CriticVerdict -->|REWORK PoC| PocVerify
-    CriticVerdict -->|REWORK video| VideoCapture
-    CriticVerdict -->|READY| UserReview
-
-    UserReview -->|no| Reject
-    UserReview -->|yes, submits| End
+    Video -->|"checklist fail (max 2)"| Video
+    Video -->|"checklist pass"| Draft --> Critic --> Ready
+    Ready -->|no| Rework
+    Ready -->|yes| User
+    User -->|no| X5
+    User -->|yes| End
 
     classDef terminal fill:#e8eaf6,stroke:#3949ab,color:#1a237e
     classDef agent fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
-    classDef gate fill:#fff3e0,stroke:#ef6c00,color:#e65100
-    classDef decision fill:#fffde7,stroke:#f9a825,color:#6d4c00
-    classDef dead fill:#f1f3f5,stroke:#adb5bd,color:#495057
+    classDef decision fill:#fff3e0,stroke:#ef6c00,color:#e65100
+    classDef stop fill:#ffebee,stroke:#c62828,color:#b71c1c
+    classDef loop fill:#f1f3f5,stroke:#adb5bd,color:#495057,stroke-dasharray:4
 
     class Start,End terminal
-    class Scout,Prep,Hunter,PocVerify,VideoCapture,DraftPacket,Critic agent
-    class GateTest,GateMission,GateApproval,UserReview gate
-    class Dup,PocVerdict,VideoReview,CriticVerdict decision
-    class Reject,Stop dead
+    class Scout,Prep,Hunter,Poc,Video,Draft,Critic agent
+    class Gate1,Gate2,Verdict,Approval,Ready,User decision
+    class X1,X2,X3,X4,X5 stop
+    class Rework loop
