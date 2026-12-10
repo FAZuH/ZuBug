@@ -14,7 +14,7 @@ description: >-
 
 Call the `discord-notify` tool with ONE argument, `finding`, an object with
 the fields below. The plugin builds the message: a plain-text line
-`<score> <Severity> (CVSS <ver>) | <band payout range> | <Platform>/<handle> (<state>)`
+`<score> <Severity> (CVSS <ver>) | <band payout range> | [<Platform>](<program url>)/<handle> (<state>)`
 (the plain line carries the payout range only; the plugin strips a leading
 band label such as `High;` there to avoid duplicating the severity),
 an embed with severity color (critical dark red, high red, medium yellow, low
@@ -48,7 +48,7 @@ decision).
 | `cvss_version` | optional | CVSS version the score used, e.g. `4.0` or `3.1`. Record which version was used. |
 | `vector` | optional | CVSS vector string for the score, when recorded. |
 | `band` | optional | Payout band, not a repeat of severity, e.g. `High; $5,000-$15,000`. |
-| `platform` | optional | Platform name, e.g. `HackerOne`. Plain value, no markdown decoration. |
+| `platform` | optional | Platform name, e.g. `HackerOne`. Plain value, no markdown decoration (link built by plugin). |
 | `handle` | optional | Exact program handle/slug. Plain value, no backticks. |
 | `program_state` | optional | Program state, e.g. `open, paid`. |
 | `evidence` | optional | The `zb path --finding <ref>` command. No absolute paths, no session ids, no temporary paths, no secrets. |
@@ -62,8 +62,13 @@ Field guidance that still applies, adapted to the object:
 - **Band**: the payout band from the record, not a repeat of severity.
 - **Finding**: `summary` packs the measured impact into one line; `title`
   names the defect and consequence. Keep both free of filler.
-- **Program**: `platform`, `handle` and `program_state` as plain values;
-  the plugin renders `<Platform>/<handle> (<state>)`.
+- **Program**: `platform`, `handle` and `program_state` as plain values.
+  The plugin linkifies the platform to the actual program URL when the
+  platform has a known pattern (HackerOne: `hackerone.com/<handle>`,
+  Bugcrowd: `bugcrowd.com/<handle>`), rendering
+  `[<Platform>](<program url>)/<handle> (<state>)` in the plain line and
+  `[<Platform>](<program url>) <handle> (<state>)` in the embed; other
+  platforms render as plain text.
 - **Evidence**: the `zb path --finding <ref>` command only.
 - **Next**: omit-if-obvious, include-only-if-unusual-action-required.
   Omit `next_step` for the obvious case (generic "review before
@@ -95,7 +100,7 @@ recorded; `next_step` omitted: the next step is the obvious submit decision):
 ```
 
 The plugin renders this as the plain-text line `7.1 High (CVSS 4.0) |
-$5,000-$15,000 | HackerOne/example-program (open, paid)` plus the embed
+$5,000-$15,000 | [HackerOne](https://hackerone.com/example-program)/example-program (open, paid)` plus the embed
 (Severity/Band/Finding/Program/Evidence, no Next field because `next_step`
 is omitted, footer "OpenCode Agent",
 username "ZuBug", no mentions or pings).
