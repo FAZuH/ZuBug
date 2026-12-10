@@ -12,8 +12,10 @@ the `zb` CLI. It is not the data store and it is not installed.
 - `configs/` is exactly what ships. An edit reaches running agents only when
   the user runs `zb install`. Never install, link or copy into the store or
   workspace yourself.
-- Diagrams are Mermaid source (`.mmd`) for agents. No PNG, SVG or other
-  images anywhere.
+- Diagrams are Mermaid source (`.mmd`) for agents. `configs/` is
+  Mermaid-only, and no PNG, SVG or other images belong anywhere else.
+  Rendered PNGs under `docs/` generated from their `.mmd` sources are
+  exempt (`docs/` is human-facing; `configs/` stays Mermaid-only).
 - Never write to `/tmp`. Scratch under `.scratch/<topic>/`.
 - Placeholders in `configs/` text files are rendered at install time:
   `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}`, `{{ZUBUG_WORKSPACE}}`. Keep them

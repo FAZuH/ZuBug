@@ -5,7 +5,9 @@ store. Agents read the store with `rg`, `jq`, `sed` and `find`; `zb` is the
 only writer of JSON records.
 
 `tools/zb.py` is one Python file, standard library only. It runs with
-`uv run` (PEP 723 header) or with `python3 tools/zb.py`.
+`uv run` (PEP 723 header) or with `python3 tools/zb.py`. `zb` is POSIX-only
+(`fcntl` locking; Windows is not supported), and its recipes assume a
+POSIX shell with `jq` and `rg`.
 
 ## Store and workspace
 
@@ -27,7 +29,7 @@ separate.
 ├── ledger.jsonl
 └── archive/
 
-<workspace>/                      ~/Work/ZuBug
+<workspace>/                      <workspace>
 ├── .zubug                        {"role": "workspace", "store": "<store>"}
 ├── AGENTS.md                     -> <store>/configs/current/AGENTS.md
 ├── .opencode/agents              -> <store>/configs/current/agents
@@ -218,21 +220,22 @@ reason without checking policy.
 ## Install and workspace
 
 ```bash
-uv run tools/zb.py install ~/Work/ZuBug     # first time: run the repo copy
-zb install                                 # later: ~/.local/bin/zb exists
-zb install --repo ~/Projects/ZuBug          # repo default: parent of tools/
+uv run tools/zb.py install <workspace>     # first time: run the repo copy
+zb install                                 # later: ~/.local/bin/zb exists (add that directory to PATH if needed, or call zb by full path)
+zb install --repo <repo>                    # repo default: parent of tools/
 zb install --allow-dirty                    # release id gets a -dirty suffix
 zb install --rollback                      # repoint current to the previous release
 zb install --cache ~/.cache/zubug
 
 zb workspace show
 zb workspace check                         # exit 1 on problems
-zb workspace check --repo ~/Projects/ZuBug # also compare the release commit
-zb workspace move ~/Work/ZuBug2
+zb workspace check --repo <repo>           # also compare the release commit
+zb workspace move <workspace2>
 ```
 
 The first install creates the workspace, so its target must be absent or
-empty. That install also links `zb` into `~/.local/bin`, so only the first
+empty. That install also links `zb` into `~/.local/bin` (add that directory
+to PATH if needed, or call `zb` by its full path), so only the first
 run needs the repo copy (`uv run tools/zb.py ...`, or `./tools/zb.py` through
 its uv shebang).
 
@@ -293,8 +296,10 @@ Read via `zb path` plus `jq`/`rg`. Write only through `zb`.
 
 ## Scan exemptions
 
-`zb doctor` flags secret-looking key names (`password`, `cookie`, ...) in lab
-evidence even when the values are synthetic. A finding can exempt one file:
+`zb doctor` flags secret-looking key names (`password`, `cookie`, ...) in
+evidence files across the store even when the values are synthetic;
+program policy snapshots (`programs/*/*/policy.md`) are not scanned. A
+finding can exempt one file:
 
 ```json
 "scan_exempt": [

@@ -1,5 +1,5 @@
 ---
-description: "Environment prep subagent for a ZuBug bounty session: prepares bounty accounts (only after orchestrator approval), vault-held credentials, repo clones, containers, tool installs, test tenants, the capture lab (role accounts, scoped sudo rules, shared directory, display), and proxy or network setup for a hunt. Accepts requests only from the orchestrator and runs as one reused session per bounty; returns a receipt with ready items, locations, env var names only, blocked items and what only the user can provide. Never tests a target, submits anything, modifies an existing account, or writes a secret."
+description: "Environment prep subagent for a ZuBug bounty session: prepares bounty accounts (only after orchestrator approval), credentials from the operator's credential store (a secrets manager reachable from the session; the operator makes it available to the session; if none is configured, stop and report which credential the operator must provide), repo clones, containers, tool installs, test tenants, the capture lab (role accounts, scoped sudo rules, shared directory, display), and proxy or network setup for a hunt. Accepts requests only from the orchestrator and runs as one reused session per bounty; returns a receipt with ready items, locations, env var names only, blocked items and what only the user can provide. Never tests a target, submits anything, modifies an existing account, or writes a secret."
 mode: subagent
 permissions:
   - action: "*"
@@ -183,7 +183,7 @@ Refuse anything without both, and report the refusal in the receipt.
 ```text
 ENV RECEIPT
 Ready: <item> at <path or endpoint>; <item> ...
-Env names: <NAME>, <NAME>   (values are in the vault, never here)
+Env names: <NAME>, <NAME>   (values stay in the operator's credential store, a secrets manager reachable from the session, never here; if none is configured, stop and report which credential the operator must provide)
 Blocked: <item> - <why> - <what unblocks it>
 Only the user can provide: <item>
 ```

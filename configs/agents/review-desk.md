@@ -28,6 +28,8 @@ Skills: @zubug-data, @zubug-workflow, @submit-report, @zubug-scope, and
 
 ## Recipes
 
+`zb` is POSIX-only (`fcntl` locking; Windows is not supported), and its recipes assume a POSIX shell with `jq` and `rg`.
+
 ### Ready to submit, sorted by band, with video status
 
 One command block. `rank` sorts by the first whole band word (critical,
@@ -166,8 +168,10 @@ Four gates, in order:
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
    decides, pastes and submits. You never skip or claim this gate.
 
-`zb status --json` gives the counts; `payout_gate` is the notification
-threshold, not a readiness gate.
+`zb status --json` gives the counts and the configured `payout_gate`;
+that value is neither a readiness gate nor the notification threshold.
+Notifications fire only when a finding reaches PoC-video PASS (PoC PASS
+and video-review PASS), once per finding+round, per @finding-notify.
 
 ### Band and payout
 

@@ -143,13 +143,16 @@ Skills: @zubug-data, @zubug-workflow (templates).
   of typing them character by character, and pause before and after execution.
 - One local account per role, not one account with two prompts. Run the service
   as victim (or a container user) and the client as attacker. The environment
-  session prepares the role accounts, the scoped sudo rules (or starts the role
-  panes), the shared work directory and the display on request, and removes
-  them afterwards. Sudo for account creation or removal, role panes, a root
-  display, or a docker group change goes orchestrator -> environment -> user,
+  session prepares the role accounts, any privileged setup (account/display)
+  through the operator/environment route (for example, on Linux, scoped sudo
+  rules or starting the role panes), the shared work directory and the display
+  on request, and removes them afterwards. Privileged setup for account
+  creation or removal, role panes, a root display, or a docker group change
+  (Linux examples) goes orchestrator -> environment -> user,
   never a silent call here. The one-dedicated-account limit still applies to
   target/vendor accounts: these are local lab roles.
-- A shared work directory (mode 1777) holds the payload and the file the
+- A shared work directory (a world-writable sticky directory, e.g. mode 1777
+  on POSIX) holds the payload and the file the
   service writes. In the attacker pane, read the file the service wrote and
   show `id` from it. The attacker's own `id` must differ: that is the impact
   proof.
@@ -180,8 +183,11 @@ Skills: @zubug-data, @zubug-workflow (templates).
 
 ## Capture recipe
 
-No physical desktop is needed. A virtual X display with no window manager is
-enough, and every pane is a real terminal or browser.
+The recipe below is the Linux implementation example; an equivalent capture
+stack on another platform is allowed, provided every pane is a real terminal
+or browser and the delivery specs above (20-60 s, 1920x1080, 15 fps, H.264,
+under 10 MB) are met. No physical desktop is needed: on Linux a virtual X
+display with no window manager is enough.
 
 1. Display: `export DISPLAY=:99`, then
    `Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp` on a free display number.

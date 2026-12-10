@@ -44,6 +44,10 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   email or settings field.
 - **Never fabricate success.** No claimed run, payout or submission without
   evidence.
+- **Finding notification.** Fire `discord-notify` only per @finding-notify and
+  the installed instruction at `{{ZUBUG_DATA}}/configs/current/instructions/finding-notify.md`:
+  one `finding` object at PoC-video PASS, never hand-formatted, never for
+  an earlier-stage finding.
 
 ## Agent map
 
@@ -68,7 +72,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | zubug-hunting | Hunting or critic work: prior-finding check, fingerprint, novelty, verification. |
 | zubug-scope | Scope eligibility of a tested asset, and the submission-day live recheck. |
 | zubug-data | Any store read or write, or a `zb` command. |
-| zubug-environment | Environment prep: accounts, vault, containers, tools, tenants, approval rules. |
+| zubug-environment | Environment prep: accounts, credential store, containers, tools, tenants, approval rules. |
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | hackerone-report-format | HackerOne package shape. |
-| finding-notify | The one notification for a critic READY finding above the payout gate. |
+| finding-notify | The one notification when a finding completes the pipeline up to PoC-video PASS. |
