@@ -547,9 +547,9 @@ fn prepare_import_entries(
                                 name_text_str(&hunt_field)
                             )),
                             Ok(Some(hunt_found)) => {
-                                rec.as_object_mut()
-                                    .unwrap()
-                                    .insert("hunt".to_string(), Value::String(hunt_found.clone()));
+                                if let Some(obj) = rec.as_object_mut() {
+                                    obj.insert("hunt".to_string(), Value::String(hunt_found.clone()));
+                                }
                                 let mut hunt_program = hunt_programs.get(&hunt_found).cloned();
                                 if hunt_program.is_none() {
                                     if let Ok((_, hunt_record)) = store.load_hunt(&hunt_found) {
@@ -560,9 +560,9 @@ fn prepare_import_entries(
                                     if hp != f {
                                         item.warnings.push(format!("{}{}", prefix, format!("finding.hunt belongs to program {}, not {}; imported asset dropped", hp, f)));
                                         if value_is_truthy(obj_get(rec, "asset")) {
-                                            rec.as_object_mut()
-                                                .unwrap()
-                                                .insert("asset".to_string(), Value::Null);
+                                            if let Some(obj) = rec.as_object_mut() {
+                                                obj.insert("asset".to_string(), Value::Null);
+                                            }
                                         }
                                     }
                                 }
@@ -837,9 +837,7 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
                             }
                         }
                         let mut new_rec = rec.clone();
-                        new_rec
-                            .as_object_mut()
-                            .unwrap()
+                        obj_mut(&mut new_rec)?
                             .insert("findings".to_string(), Value::Array(findings));
                         record = Some(new_rec.clone());
                         action.record = Some(new_rec);

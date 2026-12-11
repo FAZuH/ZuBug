@@ -30,9 +30,7 @@ pub fn cmd_platform(
                 ("name", Value::String(name.unwrap())),
             ]);
             if let Some(u) = url {
-                record
-                    .as_object_mut()
-                    .unwrap()
+                obj_mut(&mut record)?
                     .insert("url".to_string(), Value::String(u));
             }
             validate_record("platform", &record)?;
@@ -111,6 +109,7 @@ pub fn cmd_vendor(
                 return zb_err(format!("vendor not found: {}", id));
             }
             let mut record = read_json(&path)?;
+            ensure_object(&record, &path, "vendor")?;
             let assignments = parse_assignments(&kv)?;
             if assignments
                 .as_object()
@@ -339,9 +338,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
         .unwrap_or_default();
     let mut changed = false;
     {
-        let findings = hunt
-            .as_object_mut()
-            .unwrap()
+        let findings = obj_mut(&mut hunt)?
             .entry("findings".to_string())
             .or_insert_with(|| Value::Array(vec![]));
         if let Value::Array(a) = findings {
@@ -378,9 +375,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
         if let Some(ha) = get_str(&hunt, "asset") {
             if !ha.is_empty() {
                 if obj_get(&finding, "program") == obj_get(&hunt, "program") {
-                    finding
-                        .as_object_mut()
-                        .unwrap()
+                    obj_mut(&mut finding)?
                         .insert("asset".to_string(), Value::String(ha));
                     stamped = true;
                 } else {
@@ -390,9 +385,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
         }
     }
     if previous.as_deref() != Some(hunt_name.as_str()) {
-        finding
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut finding)?
             .insert("hunt".to_string(), Value::String(hunt_name.clone()));
         validate_record("finding", &finding)?;
         save_json(&finding_path, &finding)?;
@@ -554,9 +547,7 @@ pub fn cmd_hunt(
                         continue;
                     }
                     let asset_v = obj_get(&record, "asset").cloned().unwrap_or(Value::Null);
-                    finding
-                        .as_object_mut()
-                        .unwrap()
+                    obj_mut(&mut finding)?
                         .insert("asset".to_string(), asset_v);
                     validate_record("finding", &finding)?;
                     save_json(&finding_path, &finding)?;
@@ -573,7 +564,7 @@ pub fn cmd_hunt(
             ]);
             let cur_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             if cur_state != old_state {
-                let m = data.as_object_mut().unwrap();
+                let m = obj_mut(&mut data)?;
                 m.insert("state_from".to_string(), old_state.clone());
                 m.insert("state_to".to_string(), cur_state);
             }

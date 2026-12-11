@@ -417,9 +417,7 @@ pub fn rollback_release(store: &Store, config: &mut Value) -> Res<i32> {
         .and_then(|a| a.get(index - 1))
         .cloned()
         .unwrap_or(previous.clone());
-    config
-        .as_object_mut()
-        .unwrap()
+    obj_mut(config)?
         .insert("installed".to_string(), previous_from_config.clone());
     save_config(store, config)?;
     println!("release:   {}", previous_id);
@@ -498,7 +496,7 @@ pub fn cmd_init(store: &Store, dir: Option<String>, rollback: bool) -> Res<i32> 
     if let Some(warning) = link_zb_binary(store) {
         eprintln!("zb: warning: {}", warning);
     }
-    config.as_object_mut().unwrap().insert(
+    obj_mut(&mut config)?.insert(
         "workspace".to_string(),
         Value::String(workspace.display().to_string()),
     );
@@ -726,7 +724,7 @@ pub fn cmd_workspace(
                             .and_then(|v| v.as_str())
                             == Some(id.as_str())
                         {
-                            entry.as_object_mut().unwrap().insert(
+                            obj_mut(entry)?.insert(
                                 "workspace".to_string(),
                                 Value::String(target.display().to_string()),
                             );
@@ -734,7 +732,7 @@ pub fn cmd_workspace(
                     }
                 }
             }
-            config.as_object_mut().unwrap().insert(
+            obj_mut(&mut config)?.insert(
                 "workspace".to_string(),
                 Value::String(target.display().to_string()),
             );

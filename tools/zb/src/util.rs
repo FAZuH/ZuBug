@@ -15,6 +15,13 @@ pub fn zb_err<T>(msg: impl Into<String>) -> Res<T> {
     Err(msg.into())
 }
 
+/// Checked mutable-object access for records: a redacted generic error
+/// instead of a panic when a store file holds a non-object JSON value.
+pub fn obj_mut(v: &mut Value) -> Res<&mut Map<String, Value>> {
+    v.as_object_mut()
+        .ok_or_else(|| "record must be a JSON object".to_string())
+}
+
 // ---------- time ----------
 
 pub fn utc_now() -> String {
