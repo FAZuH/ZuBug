@@ -524,7 +524,7 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
     {
         fields.push((
             "scope",
-            Value::Array(map_scopes(team.get("structured_scopes"))),
+            Value::Array(map_scopes(team.get("structured_scopes"), &[])),
         ));
     }
     let mut policy_content: Option<String> = None;

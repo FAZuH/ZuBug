@@ -290,7 +290,13 @@ pub fn read_json(path: &Path) -> Res<Value> {
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(v) => Ok(v),
-            Err(e) => zb_err(format!("{}: invalid JSON: {}", path.display(), e)),
+            Err(e) => {
+                if e.to_string().contains("recursion limit exceeded") {
+                    zb_err(format!("{}: JSON too deeply nested", path.display()))
+                } else {
+                    zb_err(format!("{}: invalid JSON: {}", path.display(), e))
+                }
+            }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             zb_err(format!("not found: {}", path.display()))
