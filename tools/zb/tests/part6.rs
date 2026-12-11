@@ -50,7 +50,12 @@ fn corrupt_hunt_array_is_an_error_not_a_panic() {
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     let hunt_dir = t.root.join("hunts");
-    let dir = fs::read_dir(&hunt_dir).unwrap().next().unwrap().unwrap().path();
+    let dir = fs::read_dir(&hunt_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     t.write_text(&dir.join("hunt.json"), "[1, 2]\n");
     let (code, _o, err) = t.run(&["hunt", "show", "lane1"]);
     assert_eq!(code, 1, "{}", err);

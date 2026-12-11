@@ -301,8 +301,7 @@ pub fn cmd_ledger(
             ]);
             for f in LEDGER_OPTIONAL_FIELDS {
                 if let Some(v) = optional.get(*f) {
-                    obj_mut(&mut record)?
-                        .insert(f.to_string(), Value::String(v.clone()));
+                    obj_mut(&mut record)?.insert(f.to_string(), Value::String(v.clone()));
                 }
             }
             if let Some(jd) = &json_data {
@@ -582,11 +581,9 @@ pub fn cmd_gate(
             ("checked_at", Value::String(checked_at.clone())),
         ]);
         if let Some(a) = &asset {
-            obj_mut(&mut gate_record)?
-                .insert("asset".to_string(), Value::String(a.clone()));
+            obj_mut(&mut gate_record)?.insert("asset".to_string(), Value::String(a.clone()));
         }
-        obj_mut(&mut record)?
-            .insert("gate".to_string(), gate_record);
+        obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
         validate_record("program", &record)?;
         save_json(&path, &record)?;
         append_event(
@@ -724,11 +721,9 @@ pub fn cmd_gate(
         ("checked_at", Value::String(checked_at.clone())),
     ]);
     if let Some(a) = &asset {
-        obj_mut(&mut gate_record)?
-            .insert("asset".to_string(), Value::String(a.clone()));
+        obj_mut(&mut gate_record)?.insert("asset".to_string(), Value::String(a.clone()));
     }
-    obj_mut(&mut record)?
-        .insert("gate".to_string(), gate_record);
+    obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
     validate_record("program", &record)?;
     save_json(&path, &record)?;
     let mut event_data = make_obj(vec![
@@ -739,8 +734,7 @@ pub fn cmd_gate(
         ),
     ]);
     if let Some(a) = &asset {
-        obj_mut(&mut event_data)?
-            .insert("asset".to_string(), Value::String(a.clone()));
+        obj_mut(&mut event_data)?.insert("asset".to_string(), Value::String(a.clone()));
     }
     append_event(
         store,
@@ -760,8 +754,7 @@ pub fn cmd_gate(
             ("checked_at", Value::String(checked_at)),
         ]);
         if let Some(a) = &asset {
-            obj_mut(&mut payload)?
-                .insert("asset".to_string(), Value::String(a.clone()));
+            obj_mut(&mut payload)?.insert("asset".to_string(), Value::String(a.clone()));
         }
         print_json(&payload);
     } else {
