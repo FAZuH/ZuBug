@@ -138,6 +138,8 @@ def read_json(path: Path):
         raise ZbError(f"not found: {path}")
     except json.JSONDecodeError as exc:
         raise ZbError(f"{path}: invalid JSON: {exc}")
+    except RecursionError:
+        raise ZbError(f"{path}: JSON too deeply nested")
     except OSError as exc:
         raise ZbError(f"{path}: {os_error_text(exc)}")
 
