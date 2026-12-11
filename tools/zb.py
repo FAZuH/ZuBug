@@ -3312,7 +3312,7 @@ def cmd_doctor(store: Store, args) -> int:
             continue
         try:
             program = read_json(program_path)
-        except ZbError:
+        except (ZbError, UnicodeDecodeError):
             continue
         if (
             program.get("state") == "open"
@@ -3376,6 +3376,9 @@ def cmd_doctor(store: Store, args) -> int:
         target = warnings if archived else errors
         try:
             data = read_json(path)
+        except UnicodeDecodeError:
+            target.append(f"{rel(path)}: not valid UTF-8")
+            continue
         except ZbError as exc:
             target.append(str(exc))
             continue

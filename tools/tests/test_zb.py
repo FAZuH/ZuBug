@@ -1281,6 +1281,16 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("frontmatter sha256 does not match", out)
 
+    def test_doctor_reports_non_utf8_json_instead_of_crashing(self):
+        self.init()
+        bad = self.root / "findings/bad.json"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"\xfa\xfb not json")
+        code, out, err = self.run_zb("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("bad.json: not valid UTF-8", out)
+        self.assertNotIn("Traceback", err)
+
     def test_doctor_warns_when_open_bounty_program_has_no_payout(self):
         self.init()
         self.program("hackerone/acme")
