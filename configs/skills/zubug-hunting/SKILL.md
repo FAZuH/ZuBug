@@ -124,6 +124,10 @@ When a finding is genuinely verified:
   band with downside, severity justification, CWE alternatives,
   counterarguments, the reason for any extra form section;
 - an evidence ZIP in `.scratch/` with its SHA-256;
+- every other working file the package needed (PoC rigs, generators,
+  payloads, video working files) under `.scratch/` (`evidence/`, `video/`,
+  or a named working folder), never in the ZuBug repo's `.scratch/` or
+  `/tmp`;
 - an explicit submission status: `NOT SUBMITTED` or the exact state.
 
 Never fabricate success. If nothing qualifies, record the rejected candidates

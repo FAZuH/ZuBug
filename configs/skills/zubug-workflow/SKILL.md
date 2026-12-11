@@ -67,8 +67,11 @@ findings/<platform>/<handle>/<slug>/
 The top level holds only those entries. `.scratch/` holds every agent
 artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
 `COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`, `handoff.md`, `evidence/`,
-`video/`, `critic/`. The human reviewer opens only `FORM.md`, `NOTES.md` and
-`POC.mp4`.
+`video/`, `critic/`. Every PoC rig, generator, payload and video working
+file lives under `.scratch/` (`evidence/`, `video/`, or a named working
+folder); nothing finding-related is created in the ZuBug repo's scratch or
+anywhere outside the finding. The human reviewer opens only `FORM.md`,
+`NOTES.md` and `POC.mp4`.
 
 ### Finding history
 
@@ -79,11 +82,12 @@ no remote; never push.
 
 - `zb finding new` creates the repo. A finding without `.git/` gets it from
   `zb finding git-init <ref>` (safe to rerun). zb never commits.
-- One commit per round, by the agent that closes it: the orchestrator after
-  a stage that changed `FORM.md`, `NOTES.md` or `POC.mp4`; review-desk at
-  the end of a user review round that changed them. Never a commit per edit.
+- Commit per completed change, by the agent that closes it: whenever a
+  change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
+  (the orchestrator after a stage, review-desk during a user review round),
+  commit it then. Not mid-edit, and not batched to the end of a round.
 - Message: `form: <change>`, `notes: <change>` or `video: vN <change>`.
-  Several kinds in one round: name the main one and list the rest.
+  Several kinds in one change: name the main one and list the rest.
 - Commit recipe (fixed local identity, nothing personal):
 
   ```bash
