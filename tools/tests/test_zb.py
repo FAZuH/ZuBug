@@ -865,6 +865,19 @@ class FindingTests(ZbTestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("conflicts with hunt asset", err)
 
+    def test_finding_flags_roundtrip_and_caps(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["flags"], [])
+        self.zb_ok("finding", "set", "x", 'flags=["severity above scope max: medium"]')
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["flags"], ["severity above scope max: medium"])
+        code, _out, err = self.run_zb("finding", "set", "x", 'flags=["' + "y" * 161 + '"]')
+        self.assertNotEqual(code, 0)
+        self.assertIn("exceeds 160 characters", err)
+
     def test_legacy_finding_without_asset_still_validates(self):
         self.init()
         self.program("hackerone/org-alpha")
@@ -1268,6 +1281,14 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("frontmatter sha256 does not match", out)
 
+    def test_doctor_warns_when_open_bounty_program_has_no_payout(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("program", "set", "acme", "state=open", "offers_bounties=true")
+        code, out, _err = self.run_zb("doctor")
+        self.assertEqual(code, 0)
+        self.assertIn("payout band not recorded", out)
+
     def test_warn_uv_missing(self):
         warnings: list[str] = []
         with mock.patch.object(zb.shutil, "which", return_value=None):
@@ -1277,6 +1298,49 @@ class DoctorTests(ZbTestCase):
         with mock.patch.object(zb.shutil, "which", return_value="/usr/bin/uv"):
             zb.warn_uv_missing(warnings)
         self.assertEqual(warnings, [])
+
+
+class H1PayoutMappingTests(ZbTestCase):
+    def _team(self):
+        def edge(node):
+            return {"node": node}
+
+        return {
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": True,
+            "bounty_table": {
+                "bounty_table_rows": {
+                    "edges": [
+                        edge({"name": "Non-Core", "use_range": False, "low": 50, "medium": 250, "high": 1000, "critical": 2000}),
+                        edge({"name": "Core", "use_range": True, "low": 500, "low_minimum": 100, "medium": 3500, "medium_minimum": 500, "high": 8500, "high_minimum": 3500, "critical": 20000, "critical_minimum": 8500}),
+                    ]
+                }
+            },
+            "structured_scopes": {
+                "edges": [
+                    edge({"asset_identifier": "core.example.com", "asset_type": "Domain", "eligible_for_bounty": True, "eligible_for_submission": True, "max_severity": "high", "archived_at": None, "instruction": "[Core]\nCore product"}),
+                    edge({"asset_identifier": "docs.example.com", "asset_type": "Domain", "eligible_for_bounty": False, "eligible_for_submission": True, "max_severity": "critical", "instruction": "Docs, no tier tag"}),
+                    edge({"asset_identifier": "old.example.com", "asset_type": "Domain", "eligible_for_bounty": True, "archived_at": "2026-01-01T00:00:00Z", "instruction": "[Core] retired"}),
+                ]
+            },
+        }
+
+    def test_apply_h1_team_stores_payout_rows_and_maps_scope(self):
+        record = zb.new_program("hackerone", "acme")
+        zb.apply_h1_team(record, self._team(), "2026-12-12T00:00:00Z")
+        zb.validate_record("program", record)
+        rows = record["payout"]["rows"]
+        self.assertEqual([row["name"] for row in rows], ["Non-Core", "Core"])
+        self.assertEqual(rows[0]["critical"], 2000)
+        self.assertEqual(rows[1]["critical"], [8500, 20000])
+        self.assertEqual(record["payout"]["fetched_at"], "2026-12-12T00:00:00Z")
+        self.assertEqual(record["payout"]["source"], "https://hackerone.com/acme")
+        scopes = {row["asset"]: row for row in record["scope"]}
+        self.assertEqual(sorted(scopes), ["core.example.com", "docs.example.com"])
+        self.assertEqual(scopes["core.example.com"]["payout_row"], "Core")
+        self.assertEqual(scopes["core.example.com"]["max_severity"], "high")
+        self.assertIsNone(scopes["docs.example.com"]["payout_row"])
 
 
 class DoctorRootTests(ZbTestCase):
