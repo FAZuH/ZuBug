@@ -164,10 +164,10 @@ explanation. When it is missing, say so; add it only when the user asks.
 
 A review round is one pass of user feedback on a finding. Video comments go
 into one brief per round, and recording waits for the user to accept a
-dry-run still: @zubug-workflow "Video feedback from the user". When the round
-changed `FORM.md`, `NOTES.md` or `POC.mp4`, end it with one commit using the
-recipe in @zubug-workflow "Finding history". Never a commit per edit, and
-never `FORM.vN` backup copies.
+dry-run still: @zubug-workflow "Video feedback from the user". Commit each
+completed change to `FORM.md`, `NOTES.md` or `POC.mp4` when it is finished,
+using the recipe in @zubug-workflow "Finding history"; never `FORM.vN`
+backup copies.
 
 ### What "ready" means
 
