@@ -5,6 +5,25 @@ set -euo pipefail
 
 err() { printf 'error: %s\n' "$*" >&2; }
 
+expand_tilde() {
+  case "$1" in
+    "~") printf '%s' "${HOME:-}" ;;
+    "~/"*) printf '%s/%s' "${HOME:-}" "${1:2}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Atomically replace dest symlink with one pointing at target (portable:
+# os.rename of a temp symlink; GNU mv -Tf is not available on Darwin).
+swap_symlink() {
+  local target="$1" dest="$2" tmp="$2.tmp-$$-$RELEASE"
+  ln -s "$target" "$tmp"
+  python3 - "$tmp" "$dest" <<'PYRENAME'
+import os, sys
+os.rename(sys.argv[1], sys.argv[2])
+PYRENAME
+}
+
 DIR_ARG=""
 ALLOW_DIRTY=0
 for arg in "$@"; do
@@ -22,7 +41,7 @@ done
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # 1. FAZuH/agent must be installed locally.
-AGENT_HOME="${FAZUH_AGENT_HOME:-${HOME:-}/.local/share/fazuh-agent}"
+AGENT_HOME=$(expand_tilde "${FAZUH_AGENT_HOME:-${HOME:-}/.local/share/fazuh-agent}")
 if [ ! -f "$AGENT_HOME/config/instructions/global-instruction.md" ]; then
   err "FAZuH/agent is not installed at $AGENT_HOME (missing config/instructions/global-instruction.md)"
   err "install it first (https://github.com/FAZuH/agent) or set FAZUH_AGENT_HOME to its checkout"
@@ -54,12 +73,12 @@ RELEASE="$STAMP-$SHORT"
 [ "$DIRTY" -eq 1 ] && RELEASE="$RELEASE-dirty"
 
 # Store root: ZUBUG_DATA, default ~/.local/share/zubug.
-STORE="${ZUBUG_DATA:-${HOME:-}/.local/share/zubug}"
+STORE=$(expand_tilde "${ZUBUG_DATA:-${HOME:-}/.local/share/zubug}")
 case "$STORE" in
   /*) ;;
   *) STORE="$PWD/$STORE" ;;
 esac
-CACHE="${ZUBUG_CACHE:-${HOME:-}/.cache/zubug}"
+CACHE=$(expand_tilde "${ZUBUG_CACHE:-${HOME:-}/.cache/zubug}")
 case "$CACHE" in
   /*) ;;
   *) CACHE="$PWD/$CACHE" ;;
@@ -79,13 +98,17 @@ def resolve(p):
 
 config_path = store / "config.json"
 pointer = None
+config_data = {}
 if config_path.is_file():
     try:
-        data = json.loads(config_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            pointer = data.get("workspace") or None
-    except Exception:
-        pointer = None
+        config_data = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"{config_path}: invalid JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(config_data, dict):
+        print(f"{config_path}: config must be a JSON object", file=sys.stderr)
+        sys.exit(1)
+    pointer = config_data.get("workspace") or None
 
 if dir_arg:
     workspace = resolve(dir_arg)
@@ -126,15 +149,45 @@ if marker.exists():
     if store_field and resolve(str(store_field)) != store_resolved:
         print(f"{workspace} is a workspace for {store_field}, not {store_resolved}", file=sys.stderr); sys.exit(1)
 
-store.mkdir(parents=True, exist_ok=True)
-marker_path = store / ".zubug"
-if marker_path.exists():
+if not dir_arg and pointer:
+    if workspace.is_dir() and any(workspace.iterdir()):
+        wm = workspace / ".zubug"
+        wdata = {}
+        if wm.is_file():
+            try:
+                wdata = json.loads(wm.read_text(encoding="utf-8"))
+            except Exception:
+                wdata = {}
+        if not isinstance(wdata, dict) or wdata.get("role") != "workspace":
+            print(f"{workspace} is not empty and has no workspace marker; pass it as DIR to adopt it or run zb workspace move", file=sys.stderr)
+            sys.exit(1)
+
+store_marker = store / ".zubug"
+if store_marker.is_file():
     try:
-        existing = json.loads(marker_path.read_text(encoding="utf-8"))
+        existing = json.loads(store_marker.read_text(encoding="utf-8"))
     except Exception:
         existing = {}
     if isinstance(existing, dict) and existing.get("role") == "workspace":
         print(f"{store_resolved} is a workspace, not a store", file=sys.stderr); sys.exit(1)
+
+print(workspace)
+PYEOF
+) || { err "workspace setup failed (see above)"; exit 1; }
+
+FINAL="$STORE/configs/releases/$RELEASE"
+if [ -e "$FINAL" ]; then
+  err "release already exists: $RELEASE"
+  exit 1
+fi
+
+# Preflight passed; initialize the store layout.
+STORE="$STORE" python3 - <<'PYEOF'
+import json, os
+from pathlib import Path
+store = Path(os.environ["STORE"])
+store.mkdir(parents=True, exist_ok=True)
+marker_path = store / ".zubug"
 if not marker_path.exists():
     marker_path.write_text(json.dumps({"version": 1, "role": "store"}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 for name in ("platforms", "vendors", "programs", "hunts", "findings", "archive"):
@@ -142,28 +195,43 @@ for name in ("platforms", "vendors", "programs", "hunts", "findings", "archive")
 ledger = store / "ledger.jsonl"
 if not ledger.exists():
     ledger.touch()
-print(workspace)
 PYEOF
-) || { err "workspace setup failed (see above)"; exit 1; }
-
 mkdir -p "$STORE/configs/releases"
-FINAL="$STORE/configs/releases/$RELEASE"
-if [ -e "$FINAL" ]; then
-  err "release already exists: $RELEASE"
-  exit 1
-fi
 
 # 4. Binary: ZB_BINARY_PATH override, else download the release asset.
 BIN_TMP=""
+SWAPPED=0
+FINAL_CREATED=0
+PREV_CURRENT=""
+CONFIG_BACKUP=""
+CONFIG_EXISTED=0
 cleanup() {
-  [ -n "${STAGING:-}" ] && [ -d "${STAGING:-}" ] && rm -rf "$STAGING"
-  [ -n "$BIN_TMP" ] && rm -f "$BIN_TMP"
-  return 0
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "${SWAPPED:-0}" -eq 1 ]; then
+    if [ -n "${PREV_CURRENT:-}" ]; then
+      swap_symlink "$PREV_CURRENT" "$CURRENT" || true
+    else
+      rm -f "$CURRENT" || true
+    fi
+    if [ "${CONFIG_EXISTED:-0}" -eq 1 ] && [ -n "${CONFIG_BACKUP:-}" ] && [ -f "${CONFIG_BACKUP:-}" ]; then
+      cp "${CONFIG_BACKUP}" "$STORE/config.json" || true
+    else
+      rm -f "$STORE/config.json" || true
+    fi
+    if [ "${FINAL_CREATED:-0}" -eq 1 ] && [ -n "${FINAL:-}" ] && [ -d "${FINAL:-}" ]; then
+      chmod -R u+w "$FINAL" 2>/dev/null || true
+      rm -rf "$FINAL" || true
+    fi
+  fi
+  if [ -n "${STAGING:-}" ] && [ -d "${STAGING:-}" ]; then rm -rf "$STAGING" || true; fi
+  if [ -n "${BIN_TMP:-}" ]; then rm -f "${BIN_TMP:-}" || true; fi
+  if [ -n "${CONFIG_BACKUP:-}" ]; then rm -f "${CONFIG_BACKUP:-}" || true; fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
 if [ -n "${ZB_BINARY_PATH:-}" ]; then
-  BIN_SRC="$ZB_BINARY_PATH"
+  BIN_SRC=$(expand_tilde "$ZB_BINARY_PATH")
   case "$BIN_SRC" in
     /*) ;;
     *) BIN_SRC="$PWD/$BIN_SRC" ;;
@@ -199,10 +267,14 @@ else
   BIN_SRC="$BIN_TMP"
 fi
 
+if [ -e "$STORE/configs/.staging-$RELEASE" ]; then
+  err "staging directory already exists: $STORE/configs/.staging-$RELEASE (remove it first)"
+  exit 1
+fi
 STAGING="$STORE/configs/.staging-$RELEASE"
-mkdir -p "$STAGING"
+mkdir "$STAGING"
 FILES=$(SRC="$REPO/configs" DST="$STAGING" BIN_SRC="$BIN_SRC" STORE="$STORE" CACHE="$CACHE" WORKSPACE="$WORKSPACE" python3 - <<'PYEOF'
-import os, shutil, sys
+import os, shutil
 from pathlib import Path
 
 source = Path(os.environ["SRC"])
@@ -239,10 +311,15 @@ print(count)
 PYEOF
 ) || { err "failed to stage release $RELEASE"; exit 1; }
 
+if [ -e "$FINAL" ]; then
+  err "release already exists: $RELEASE"
+  exit 1
+fi
 mv "$STAGING" "$FINAL"
 STAGING=""
+FINAL_CREATED=1
 python3 - "$FINAL" <<'PYEOF'
-import os, stat, sys
+import os, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 for path in [root, *root.rglob("*")]:
@@ -258,9 +335,16 @@ if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   err "$CURRENT exists and is not a symlink"
   exit 1
 fi
-TMP_LINK="$STORE/configs/.current-$RELEASE-$$"
-ln -s "releases/$RELEASE" "$TMP_LINK"
-mv -Tf "$TMP_LINK" "$CURRENT"
+if [ -L "$CURRENT" ]; then
+  PREV_CURRENT=$(readlink "$CURRENT")
+fi
+CONFIG_BACKUP="$STORE/configs/.config-backup-$RELEASE-$$"
+if [ -f "$STORE/config.json" ]; then
+  cp "$STORE/config.json" "$CONFIG_BACKUP"
+  CONFIG_EXISTED=1
+fi
+swap_symlink "releases/$RELEASE" "$CURRENT"
+SWAPPED=1
 
 RELEASE="$RELEASE" COMMIT="$COMMIT" DIRTY_FLAG="$DIRTY" AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" STORE="$STORE" WORKSPACE="$WORKSPACE" python3 - <<'PYEOF'
 import json, os
@@ -269,9 +353,15 @@ store = Path(os.environ["STORE"])
 path = store / "config.json"
 config = {"workspace": None, "payout_gate": None, "installed": None, "releases": []}
 if path.is_file():
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        config.update(data)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"{path}: invalid JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        print(f"{path}: config must be a JSON object", file=sys.stderr)
+        sys.exit(1)
+    config.update(data)
 entry = {
     "release": os.environ["RELEASE"],
     "commit": os.environ["COMMIT"],
