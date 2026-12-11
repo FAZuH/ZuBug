@@ -108,3 +108,17 @@ fn import_policies_over_corrupt_program_is_an_error_not_a_panic() {
     assert!(out.contains("acme.json: error:"), "{}", out);
     assert!(out.contains("must be a JSON object"), "{}", out);
 }
+
+#[test]
+fn test_json_number_lexemes_survive_set_round_trip() {
+    // Big ints and small floats in extra keys must keep their lexemes
+    // through a read-modify-write round trip (Python json parity).
+    let t = T::new();
+    plant_program(&t, &"{\"platform\": \"hackerone\", \"handle\": \"acme\", \"state\": \"open\", \"big\": 123456789012345678901234567890, \"small\": 1e-05}\n");
+    t.zb_ok(&["program", "set", "acme", "name=Renamed"]);
+    let text = fs::read_to_string(t.root.join("programs/hackerone/acme/program.json")).unwrap();
+    assert!(text.contains("123456789012345678901234567890"), "{}", text);
+    assert!(text.contains("1e-05"), "{}", text);
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed["big"].to_string(), "123456789012345678901234567890");
+}
