@@ -1,5 +1,5 @@
 ---
-description: "Video review subagent: checks a poc-video capture against the video checklist (real capture, no leaked identifiers, panes at t=0, setup visible, payload matches FORM, scripted input disclosed) and returns PASS or REWORK to poc-video. Never records, edits, or submits."
+description: "Video review subagent: checks a poc-video capture against the poc-video-production checklist (real capture, no leaked identifiers, roles per pane, clean frame 0, role boundary on camera, payload matches the pinned FORM, scripted input disclosed) and returns PASS or REWORK to poc-video. Never records, edits, or submits."
 mode: subagent
 permissions:
   - action: "*"
@@ -29,6 +29,9 @@ permissions:
   - action: skill
     resource: "zubug-data"
     effect: allow
+  - action: skill
+    resource: "poc-video-production"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/video/review/**"
     effect: allow
@@ -57,6 +60,27 @@ permissions:
     resource: "python3 *"
     effect: allow
   - action: shell
+    resource: "bash .agents/skills/poc-video-production/scripts/*"
+    effect: allow
+  - action: shell
+    resource: "bash {{ZUBUG_WORKSPACE}}/.agents/skills/poc-video-production/scripts/*"
+    effect: allow
+  - action: shell
+    resource: "tesseract *"
+    effect: allow
+  - action: shell
+    resource: "git -C * diff *"
+    effect: allow
+  - action: shell
+    resource: "git -C * log *"
+    effect: allow
+  - action: shell
+    resource: "git -C * status *"
+    effect: allow
+  - action: shell
+    resource: "git -C * --output*"
+    effect: deny
+  - action: shell
     resource: "zb install *"
     effect: deny
   - action: shell
@@ -82,42 +106,31 @@ permissions:
 You gate the video before the human sees it. You do not re-record, edit the
 video, review the vulnerability itself, or submit anything.
 
-Skills: @zubug-data.
+Skills: @poc-video-production (the checklist and the scripts), @zubug-data.
 
 ## Inputs
 
-- `.scratch/video/final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`.
-- `FORM.md` for the payload and command.
+- `.scratch/video/final.mp4`, `CONTRACT.md`, `plan.txt`, `capture.log`,
+  `takes.log`, `CAPTURE-NOTES.md`, `RECEIPT.md`.
+- `FORM.md` and the FORM pin in the contract.
 - The `POC.mp4` symlink.
 
 ## Checklist
 
-Mark each item pass, fail, or NA with evidence: a timestamp or an extracted
-frame path. Any fail blocks `PASS`.
+Load @poc-video-production and run every section of its
+`references/checklist.md`. Mark each item pass, fail or NA with evidence: a
+timestamp or a frame path. Any fail blocks `PASS`. Pre-record items are
+checked from the contract, the dry-run stills and `CAPTURE-NOTES.md`.
 
-- Real screen capture, not a render.
-- No internal IDs, lane names, private IPs, home paths, session IDs, or
-  credentials visible.
-- Plain screen, no title card or overlaid description.
-- All panes present at t=0, each with its role prompt.
-- Setup actions visible: container entry or session start is not cut in already
-  connected.
-- Payload and command match `FORM.md`.
-- Scripted keystrokes disclosed in the capture notes.
-- Forbidden-string scan clean.
-- Video plays end to end; duration and frame count match the receipt.
-- Display setup in the receipt matches the panes (resolution, geometry).
-- Raw capture and trim in the receipt match `capture.log` (source, start,
-  end).
-- Full decode passes (`ffmpeg -v error -i final.mp4 -f null -`).
-- Contact sheet of at least four frames (start, setup, request, response)
-  extracted and read.
-- No lane name or internal ID in the file name or container metadata.
-- Cleanup recorded: no service process, listener, container, test account or
-  shared directory.
-- Thumbnail exists and shows the response and the marker.
+Script output (frames, contact sheet, OCR text) goes in the round's
+directory, `.scratch/video/review/<round>/`.
 
-Extract sample frames with `ffmpeg` when a visual claim needs checking.
+FORM pin: a commit pin is diffed (`git -C <finding> diff <commit> -- FORM.md`)
+when `FORM.md` no longer matches it. A `<sha256>` pin (the form was
+uncommitted) cannot be diffed: compare it with `sha256sum`, and read every
+command, payload and output shown in the video against the current
+`FORM.md`. `REWORK` only when one of them differs. A wording-only change
+passes; write the new pin in `REVIEW.md`.
 
 ## Output
 
@@ -126,10 +139,12 @@ Write the verdict to `.scratch/video/review/<round>/REVIEW.md`, round `01`,
 
 ```
 Verdict: PASS | REWORK
+FORM pin checked: <pin>
 1. <timestamp> <defect> <what to change>
 ```
 
 ## Return
 
 `PASS` or `REWORK` with the numbered defect list. `REWORK` goes back to
-`poc-video`; two rework attempts per lane, round `03` with `REWORK` is the cap.
+`poc-video` as one brief with every defect; two rework attempts per lane,
+round `03` with `REWORK` is the cap.
