@@ -61,9 +61,13 @@ Record the evidence, not a memory of it:
 - Apply `DRAFT_GUIDELINES.md` sentence by sentence: it owns the form-text
   rules, including introducing every test before referring to it, keeping
   impact demonstrated, and stripping lab identifiers.
+- **Start from the minimal form.** `templates/FORM.min.md` is the floor:
+  front matter for the platform fields, then Summary, Description, Impact,
+  Steps to reproduce, Suggested fix. `DRAFT_GUIDELINES.md` §7 owns the
+  shape, the Summary roles and what never goes in the form.
 - **Use the platform's own format.** HackerOne: load @hackerone-report-format
-  for the Description/Impact package. This skill owns the process, approval,
-  and the separate compliance file.
+  for the field mapping and the Description/Impact package. This skill owns
+  the process, approval, and the separate compliance file.
 - **Use an attack environment, not only seeded internals.** Prefer the real
   artifact/version with victim state created through the product's own flow, an
   attacker-controlled origin, and negative controls. A local mock tenant is
@@ -88,7 +92,8 @@ Record the evidence, not a memory of it:
 
 - The drafter never opens the platform. `FORM.md` is the only form text; the
   drafter validates it and writes `DRAFT.md` with the gate state, form hash,
-  lengths, target, VRT, attachment hashes, scan result, and checklist.
+  lengths, target and VRT (from the `FORM.md` front matter), attachment
+  hashes, scan result, and checklist.
 - Submission-day live recheck is @zubug-scope (drafter owns it): bind from
   the finding, `asset=$(jq -r '.asset // empty' "<finding>/finding.json")`
   (stop BLOCKED if empty; never pass `null`), then
@@ -124,7 +129,7 @@ submission:
 
 ## 5. Report back
 
-- Packet state: path, `FORM.md` hash, caption and description lengths, target,
+- Packet state: path, `FORM.md` hash, title and body lengths, target,
   VRT, attachment hashes, scan result, checklist result, and an explicit
   **"Submit was not clicked; the user performs the final submit."**
 - Compliance checklist path (`<finding>/.scratch/COMPLIANCE.md`) and verdict
@@ -136,6 +141,7 @@ submission:
 - [ ] Tested asset passes @zubug-scope, row quoted
 - [ ] Vendor rules and platform guidelines read and applied
 - [ ] Separate `COMPLIANCE.md` read; every rule has a status and evidence
+- [ ] `FORM.md` follows `templates/FORM.min.md`; extra sections explained in `NOTES.md`
 - [ ] Platform format skill used where applicable (HackerOne: @hackerone-report-format)
 - [ ] Every claim traced to evidence; limits stated
 - [ ] Repro matches the final evidence environment; synthetic inputs named

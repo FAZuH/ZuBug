@@ -109,7 +109,7 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 - The `video-review` verdict and the `poc-video` receipt: capture method,
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
-- The drafter's packet receipt: gate state, form hash, caption and description lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
+- The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
 - Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
   scope, `notes.md`) and the bound gate check:
   `asset=$(jq -r '.asset // empty' "$(zb path --finding <finding>)/finding.json")`;
@@ -169,10 +169,11 @@ Synthetic CIDRs, loopback, and made-up node names are fine. A real identifier in
 
 Hunter layer (`FORM.md`):
 
-- Description follows the program's template sections exactly, in order, with no template prose left behind.
+- `FORM.md` follows `.agents/skills/submit-report/templates/FORM.min.md`: front matter for the platform fields, body sections in order, no template prose left behind. An extra section is a defect unless `NOTES.md` gives its reason. No severity, test matrix, video or duplicates section in the body.
+- The Summary names the attacker (what it is authenticated as and what it controls), the privileged victim component and with whose rights it acts, and where the attacker reads the result.
 - Scope per @zubug-scope.
-- Severity is computed on the calculator version the form actually uses, and the band is the one the numbers produce.
-- Weakness exists in the program's dropdown; a parent class is named as the fallback.
+- The `severity` front-matter value is computed on the calculator version the form actually uses, and the band is the one the numbers produce.
+- The `weakness` front-matter value exists in the program's dropdown; a parent class is named as the fallback.
 - One vulnerability per report.
 
 Drafter layer (packet receipt):
@@ -234,17 +235,19 @@ Record each argument separately with why it fails or succeeds. One argument is n
 ### 10. Video and presentation
 
 - `video-review` returned `PASS`; the `poc-video` receipt matches the file.
-- Real screen capture, not a render.
-- No internal IDs, lane names, private IPs, home paths, or session IDs visible.
-- Plain screen, no title card or overlaid description.
-- All panes present at t=0; setup actions visible, not cut in already connected.
-- Payload and command match `FORM.md`.
-- Scripted keystrokes disclosed in `CAPTURE-NOTES.md`.
-- Forbidden-string scan clean.
-- Top level contains only `.scratch/`, `FORM.md`, `NOTES.md`, `POC.mp4`, and
-  `finding.json`; the symlink resolves.
-- `NOTES.md` is terse, human-facing, and free of agent notes, receipts,
-  hashes, and tool output.
+- Spot-check the video against the content section of
+  `.agents/skills/poc-video-production/references/checklist.md` (roles per
+  pane, clean frame 0 with the role-boundary step on camera, plain screen,
+  no identifiers, scripted input disclosed). A miss is a defect against
+  `video-review`, not only `poc-video`.
+- Commands and payloads match `FORM.md`, or the FORM change since the pin
+  is wording only.
+- Top level contains only `.scratch/`, `FORM.md`, `NOTES.md`, `POC.mp4`,
+  `finding.json`, `.gitignore` and `.git/`; the symlink resolves.
+- `NOTES.md` opens with the `Attack story` (plain English, a Mermaid
+  diagram, the attacker's authentication and permission), is terse and
+  human-facing, and is free of agent notes, receipts, hashes, and tool
+  output.
 
 ## Output
 
