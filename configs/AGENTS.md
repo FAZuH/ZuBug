@@ -36,7 +36,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
   store `{{ZUBUG_DATA}}`. Write JSON/JSONL store records only through `zb`;
   write finding artifacts (`FORM.md`, `NOTES.md`, `.scratch/*`) directly into
-  the finding directory. Read with `zb path` plus `jq`/`rg`. Never hardcode
+  the finding directory; commit them only per the finding history rule in
+  @zubug-workflow. Read with `zb path` plus `jq`/`rg`. Never hardcode
   store paths in a package.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`
   or `session_reset`; close only your own tab. Assert URL and title before
@@ -61,8 +62,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
 | hunter | Finds and packages a candidate; owns `FORM.md` and `NOTES.md`. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | poc | Independent verifier of the candidate; never the finder. | zubug-data, zubug-workflow templates, zubug-scope, hackerone-report-format (HackerOne only) |
-| poc-video | Records the verified PoC. | zubug-data, zubug-workflow templates |
-| video-review | Gates the capture. | zubug-data |
+| poc-video | Records the verified PoC. | poc-video-production, zubug-data, zubug-workflow templates |
+| video-review | Gates the capture. | poc-video-production, zubug-data |
 | drafter | Builds the local packet; never opens the platform. | submit-report, hackerone-report-format, zubug-data, zubug-scope |
 | critic | Adversarial review before the user decision. | zubug-hunting, submit-report, zubug-data, zubug-scope, hackerone-report-format (HackerOne only) |
 
@@ -76,4 +77,6 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | zubug-data | Any store read or write, or a `zb` command. |
 | zubug-environment | Environment prep: accounts, credential store, containers, tools, tenants, approval rules. |
 | submit-report | Writing or validating `FORM.md` and the packet. |
+| poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
+| finding-sync | Moving a finding between the hunting host and a review machine. |

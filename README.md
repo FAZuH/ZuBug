@@ -30,6 +30,7 @@ ZuBug/                    repo: process only
 ├── configs/              what ships
 │   ├── AGENTS.md         -> <ws>/AGENTS.md
 │   ├── agents/*.md       -> <ws>/.opencode/agents/
+│   ├── commands/*.md     -> <ws>/.opencode/commands/
 │   ├── plugins/*.ts      -> <ws>/.opencode/plugins/
 │   └── skills/<name>/    -> <ws>/.agents/skills/
 ├── tools/                zb CLI, tests, evidence packaging
@@ -46,6 +47,7 @@ $ZUBUG_DATA/              store: hunt data
 ├── .zubug                pointer to the store
 ├── AGENTS.md             -> <store>/configs/current/AGENTS.md
 ├── .opencode/agents      -> <store>/configs/current/agents
+├── .opencode/commands    -> <store>/configs/current/commands
 ├── .opencode/plugins     -> <store>/configs/current/plugins
 └── .agents/skills        -> <store>/configs/current/skills
 ```
@@ -81,7 +83,8 @@ The workspace never links to the repo, so a repo edit is live only after the nex
 |---|---|
 | `configs/AGENTS.md` | Installed agent rules: hard rules, agent map, skill map. |
 | `configs/agents/` | The eight subagents: scout (discovery, scope, novelty), environment (environment prep), hunter, poc, poc-video, video-review, drafter, critic. Separately, review-desk is a primary agent (`mode: primary`): the user talks to it directly to review findings before submitting. The orchestrator is the main session, not an agent file. |
-| `configs/skills/` | zubug-workflow, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format. |
+| `configs/skills/` | zubug-workflow, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production, finding-sync. |
+| `configs/commands/` | Slash commands for the workspace: best-finding, check-scope, invalidate-finding, report-stats. |
 | `configs/plugins/` | discord-notify plugin (`discord-notify.ts`), hot-loaded from the workspace `.opencode/plugins/`. |
 | `tools/zb.py` | Store CLI, standard library only, run with `uv run` or `python3` (>=3.11). |
 | `tools/package_evidence.sh` | Deterministic evidence ZIP for one finding. |
