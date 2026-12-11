@@ -844,6 +844,27 @@ class FindingTests(ZbTestCase):
         record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
         self.assertIsNone(record["asset"])
 
+    def test_new_asset_flag_stamps_without_hunt(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok(
+            "finding", "new", "hackerone/org-alpha/x", "--title", "X",
+            "--asset", "org-alpha/sub-repo",
+        )
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["asset"], "org-alpha/sub-repo")
+
+    def test_new_asset_flag_conflicts_with_hunt_asset(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        code, _out, err = self.run_zb(
+            "finding", "new", "hackerone/org-alpha/x", "--title", "X",
+            "--hunt", "lane1", "--asset", "org-alpha/other",
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("conflicts with hunt asset", err)
+
     def test_legacy_finding_without_asset_still_validates(self):
         self.init()
         self.program("hackerone/org-alpha")
@@ -1233,6 +1254,29 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("broken symlink", out)
         self.assertIn("unexpected entry", out)
+
+
+    def test_policy_frontmatter_sha_mismatch_is_error(self):
+        self.init()
+        self.program("hackerone/acme")
+        directory = self.root / "programs/hackerone/acme"
+        (directory / "policy.md").write_text(
+            "---\nsource: test\nsha256: " + "0" * 64 + "\n---\n\n# Policy\nBe nice.\n",
+            encoding="utf-8",
+        )
+        code, out, _err = self.run_zb("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("frontmatter sha256 does not match", out)
+
+    def test_warn_uv_missing(self):
+        warnings: list[str] = []
+        with mock.patch.object(zb.shutil, "which", return_value=None):
+            zb.warn_uv_missing(warnings)
+        self.assertTrue(any("not found on PATH" in warning for warning in warnings))
+        warnings.clear()
+        with mock.patch.object(zb.shutil, "which", return_value="/usr/bin/uv"):
+            zb.warn_uv_missing(warnings)
+        self.assertEqual(warnings, [])
 
 
 class DoctorRootTests(ZbTestCase):
@@ -1809,6 +1853,32 @@ class InstallTests(ZbTestCase):
         self.assertTrue((self.home / ".local/bin/zb").is_symlink())
         for entry in [release, *release.rglob("*")]:
             self.assertEqual(entry.stat().st_mode & 0o222, 0, str(entry))
+
+    def test_reexec_install_from_old_release_binary(self):
+        store = zb.Store(self.root)
+        new_zb = self.root / "configs/releases/r-new/bin/zb"
+        old_zb = self.root / "configs/releases/r-old/bin/zb"
+        for path in (new_zb, old_zb):
+            path.parent.mkdir(parents=True)
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.root / "configs/current").symlink_to(
+            self.root / "configs/releases/r-new", target_is_directory=True
+        )
+        with mock.patch.object(sys, "argv", [str(old_zb), "install"]), mock.patch(
+            "os.execvpe"
+        ) as execvpe:
+            zb.maybe_reexec_install(store)
+        execvpe.assert_called_once()
+        called_path, called_argv, _env = execvpe.call_args.args
+        self.assertEqual(called_path, str(self.root / "configs/current/bin/zb"))
+        self.assertEqual(
+            called_argv, [str(self.root / "configs/current/bin/zb"), "install"]
+        )
+        with mock.patch.dict(os.environ, {"ZUBUG_INSTALL_REEXEC": "1"}), mock.patch(
+            "os.execvpe"
+        ) as guarded:
+            zb.maybe_reexec_install(store)
+        guarded.assert_not_called()
 
     def test_first_install_dir_must_be_empty(self):
         repo = self.make_repo()

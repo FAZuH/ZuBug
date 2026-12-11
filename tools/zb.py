@@ -1295,13 +1295,21 @@ def cmd_finding(store: Store, args) -> int:
                 raise ZbError(
                     f"hunt {name_text(args.hunt)} belongs to program {name_text(hunt.get('program'))}, not {platform}/{handle}"
                 )
+        asset = hunt.get("asset") if hunt else None
+        if getattr(args, "asset", None):
+            if asset and asset != args.asset:
+                raise ZbError(
+                    f"--asset {args.asset} conflicts with hunt asset {asset}; "
+                    "pass the hunt asset or omit --asset"
+                )
+            asset = args.asset
         record = {
             "id": slug,
             "program": f"{platform}/{handle}",
             "title": args.title,
             "state": args.state or "provisional",
             "hunt": hunt_path.parent.name if hunt_path else None,
-            "asset": hunt.get("asset") if hunt else None,
+            "asset": asset,
             "cwe": None,
             "severity": None,
             "report_id": None,
@@ -2731,6 +2739,29 @@ def install_rollback(store: Store, config: dict) -> int:
     return 0
 
 
+def maybe_reexec_install(store: Store) -> None:
+    # An install started from an older release binary repairs workspace
+    # links with that binary's (older) link list. When the binary that ran
+    # this install lives under configs/releases and is not the release just
+    # installed, re-exec the new binary once so its link list wins.
+    if os.environ.get("ZUBUG_INSTALL_REEXEC"):
+        return
+    new_zb = store.root / "configs" / "current" / "bin" / "zb"
+    if not new_zb.is_file():
+        return
+    releases = (store.root / "configs" / "releases").resolve()
+    current_zb = Path(os.path.realpath(new_zb))
+    invoked = Path(os.path.realpath(sys.argv[0]))
+    if invoked == current_zb or releases not in invoked.parents:
+        return
+    env = dict(os.environ)
+    env["ZUBUG_INSTALL_REEXEC"] = "1"
+    try:
+        os.execvpe(str(new_zb), [str(new_zb), *sys.argv[1:]], env)
+    except OSError:
+        return
+
+
 def cmd_install(store: Store, args) -> int:
     config = load_config(store)
     if args.rollback:
@@ -2794,6 +2825,7 @@ def cmd_install(store: Store, args) -> int:
     print(f"commit:    {commit}{' (dirty)' if dirty else ''}")
     print(f"workspace: {workspace}")
     print(f"files:     {files}")
+    maybe_reexec_install(store)
     return 0
 
 
@@ -3137,6 +3169,14 @@ def program_policy_path(root: Path, path: Path) -> bool:
     return len(parts) == 4 and parts[0] == "programs" and parts[3] == "policy.md"
 
 
+def warn_uv_missing(warnings: list[str]) -> None:
+    if shutil.which("uv") is None:
+        warnings.append(
+            "uv: not found on PATH; zb's uv shebang cannot start in shells "
+            "without it (see docs/zb.md Install and workspace)"
+        )
+
+
 def cmd_doctor(store: Store, args) -> int:
     root = store.root
     errors: list[str] = []
@@ -3162,6 +3202,20 @@ def cmd_doctor(store: Store, args) -> int:
             errors.append(f"{MARKER}: is a workspace marker, not a store marker")
         elif role not in (None, "store"):
             errors.append(f"{MARKER}: unknown role {mask_value(role)}")
+
+    warn_uv_missing(warnings)
+
+    for policy_path in sorted(root.glob("programs/*/*/policy.md")):
+        if not policy_path.is_file():
+            continue
+        front_sha, body_sha, problem = policy_snapshot_hashes(policy_path)
+        if problem:
+            errors.append(f"{rel(policy_path)}: policy snapshot {problem}")
+        elif front_sha and front_sha != body_sha:
+            errors.append(
+                f"{rel(policy_path)}: frontmatter sha256 does not match the policy body; "
+                "refresh the snapshot (zb policy fetch)"
+            )
 
     for path in sorted(root.rglob("*")):
         if path.name.startswith(".zb-tmp-"):
@@ -3549,6 +3603,7 @@ def build_parser() -> argparse.ArgumentParser:
     fnew.add_argument("--title", required=True)
     fnew.add_argument("--hunt")
     fnew.add_argument("--state")
+    fnew.add_argument("--asset")
     fshow = fsub.add_parser("show")
     fshow.add_argument("ref")
     fgit = fsub.add_parser("git-init", help="git repo tracking FORM.md, NOTES.md and POC.mp4")
