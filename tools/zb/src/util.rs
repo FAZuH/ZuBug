@@ -1,0 +1,635 @@
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fs2::FileExt;
+
+pub type Res<T> = Result<T, String>;
+
+pub fn zb_err<T>(msg: impl Into<String>) -> Res<T> {
+    Err(msg.into())
+}
+
+// ---------- time ----------
+
+pub fn utc_now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub fn utc_today() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn parse_ts(value: &str) -> Res<chrono::DateTime<chrono::Utc>> {
+    let text = value.trim();
+    // date only -> midnight UTC
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return Ok(d.and_hms_opt(0, 0, 0).unwrap().and_utc());
+    }
+    let normalized = if let Some(stripped) = text.strip_suffix('Z') {
+        format!("{}+00:00", stripped)
+    } else {
+        text.to_string()
+    };
+    match chrono::DateTime::parse_from_rfc3339(&normalized) {
+        Ok(dt) => Ok(dt.with_timezone(&chrono::Utc)),
+        Err(e) => zb_err(e.to_string()),
+    }
+}
+
+pub fn parse_date_strict(value: &str) -> Res<chrono::NaiveDate> {
+    if !regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$")
+        .unwrap()
+        .is_match(value)
+    {
+        return zb_err(format!("invalid date: {}", value));
+    }
+    match chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        Ok(d) => Ok(d),
+        Err(e) => zb_err(e.to_string()),
+    }
+}
+
+pub fn is_valid_date(value: &str) -> bool {
+    parse_date_strict(value).is_ok()
+}
+
+pub fn fmt_ts(dt: &chrono::DateTime<chrono::Utc>) -> String {
+    dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+// ---------- sha ----------
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    let out = h.finalize();
+    let mut s = String::with_capacity(64);
+    for b in out.iter() {
+        s.push_str(&format!("{:02x}", b));
+    }
+    s
+}
+
+pub fn policy_text_sha256(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    sha256_hex(normalized.as_bytes())
+}
+
+// ---------- random hex ----------
+
+fn rand_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    } else {
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ (std::process::id() as u64).wrapping_mul(0x9e3779b97f4a7c15)
+            ^ CTR.fetch_add(1, Ordering::Relaxed);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((n >> ((i % 8) * 8)) ^ (n.wrapping_mul(31 + i as u64) >> 16)) as u8;
+        }
+    }
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+// ---------- io ----------
+
+pub fn os_error_text(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    // strip trailing " (os error N)"
+    if let Some(idx) = s.rfind(" (os error ") {
+        if s.ends_with(')') {
+            return s[..idx].to_string();
+        }
+    }
+    s
+}
+
+pub fn ensure_parent(path: &Path) -> Res<()> {
+    if let Some(p) = path.parent() {
+        if !p.as_os_str().is_empty() {
+            std::fs::create_dir_all(p).map_err(|e| os_error_text(&e))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn atomic_write(path: &Path, text: &str) -> Res<()> {
+    atomic_write_bytes(path, text.as_bytes())
+}
+
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Res<()> {
+    ensure_parent(path)?;
+    let parent = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp = parent.join(format!(".zb-tmp-{}", rand_hex(8)));
+    let result = (|| -> Res<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)
+            .map_err(|e| os_error_text(&e))?;
+        f.write_all(data).map_err(|e| os_error_text(&e))?;
+        f.sync_all().map_err(|e| os_error_text(&e))?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(|e| os_error_text(&e))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn atomic_copy(dest: &Path, data: &[u8], atime_ns: i64, mtime_ns: i64) -> Res<()> {
+    ensure_parent(dest)?;
+    let parent = dest
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp = parent.join(format!(".zb-tmp-{}", rand_hex(8)));
+    let result = (|| -> Res<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&tmp)
+            .map_err(|e| os_error_text(&e))?;
+        f.write_all(data).map_err(|e| os_error_text(&e))?;
+        f.sync_all().map_err(|e| os_error_text(&e))?;
+        drop(f);
+        // set times best-effort via utimensat through std? Use filetime-free approach:
+        // we set via `touch` is not available; use libc-free: open and use std fs with
+        // File::set_times (stable in recent Rust).
+        {
+            let file = OpenOptions::new()
+                .write(true)
+                .open(&tmp)
+                .map_err(|e| os_error_text(&e))?;
+            let atime =
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(atime_ns.max(0) as u64);
+            let mtime =
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64);
+            let times = std::fs::FileTimes::new()
+                .set_accessed(atime)
+                .set_modified(mtime);
+            let _ = file.set_times(times);
+        }
+        std::fs::rename(&tmp, dest).map_err(|e| os_error_text(&e))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn append_jsonl(path: &Path, record: &Value) -> Res<()> {
+    ensure_parent(path)?;
+    let line = format!("{}\n", compact_json(record));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .append(true)
+        .mode(0o644)
+        .open(path)
+        .map_err(|e| os_error_text(&e))?;
+    f.lock_exclusive().map_err(|e| os_error_text(&e))?;
+    let r = f.write_all(line.as_bytes()).map_err(|e| os_error_text(&e));
+    let _ = f.unlock();
+    r
+}
+
+// ---------- json ----------
+
+pub fn json_dumps(data: &Value) -> String {
+    let mut s = serde_json::to_string_pretty(data).unwrap_or_else(|_| "null".to_string());
+    s.push('\n');
+    s
+}
+
+pub fn print_json(data: &Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(data).unwrap_or_else(|_| "null".to_string())
+    );
+}
+
+/// Python json.dumps default separators: {", ": ": "} and ensure_ascii=False.
+/// serde_json compact uses no spaces, so render manually to byte-match Python.
+pub fn compact_json(v: &Value) -> String {
+    let mut out = String::new();
+    write_compact(v, &mut out);
+    out
+}
+
+fn write_compact(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
+        Value::Array(a) => {
+            out.push('[');
+            for (i, item) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_compact(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(m) => {
+            out.push('{');
+            for (i, (k, val)) in m.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&serde_json::to_string(k).unwrap());
+                out.push_str(": ");
+                write_compact(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Canonical JSON for identity comparisons: Python sort_keys=True, default separators.
+pub fn canonical_json(v: &Value) -> String {
+    let sorted = sort_value(v);
+    compact_json(&sorted)
+}
+
+pub fn sort_value(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut entries: Vec<(&String, &Value)> = m.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut map = Map::new();
+            for (k, val) in entries {
+                map.insert(k.clone(), sort_value(val));
+            }
+            Value::Object(map)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sort_value).collect()),
+        other => other.clone(),
+    }
+}
+
+pub fn read_json(path: &Path) -> Res<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(v) => Ok(v),
+            Err(e) => zb_err(format!("{}: invalid JSON: {}", path.display(), e)),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            zb_err(format!("not found: {}", path.display()))
+        }
+        Err(e) => zb_err(format!("{}: {}", path.display(), os_error_text(&e))),
+    }
+}
+
+pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return zb_err(format!("{}: {}", path.display(), os_error_text(&e))),
+    };
+    read_jsonl_text(path, &text)
+}
+
+pub fn read_jsonl_text(path: &Path, text: &str) -> Res<Vec<Value>> {
+    let mut records = vec![];
+    for (idx, line) in text.lines().enumerate() {
+        let number = idx + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => {
+                if !v.is_object() {
+                    return zb_err(format!(
+                        "{}:{}: JSONL line is not an object",
+                        path.display(),
+                        number
+                    ));
+                }
+                records.push(v);
+            }
+            Err(e) => {
+                return zb_err(format!(
+                    "{}:{}: invalid JSONL line: {}",
+                    path.display(),
+                    number,
+                    e
+                ))
+            }
+        }
+    }
+    Ok(records)
+}
+
+// ---------- value helpers ----------
+
+pub fn obj_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.as_object().and_then(|m| m.get(key))
+}
+
+pub fn get_str(v: &Value, key: &str) -> Option<String> {
+    match obj_get(v, key) {
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+pub fn get_str_or_empty(v: &Value, key: &str) -> String {
+    get_str(v, key).unwrap_or_default()
+}
+
+pub fn make_obj(pairs: Vec<(&str, Value)>) -> Value {
+    let mut m = Map::new();
+    for (k, val) in pairs {
+        m.insert(k.to_string(), val);
+    }
+    Value::Object(m)
+}
+
+pub fn value_is_truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(m)) => !m.is_empty(),
+        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Some(Value::Bool(true)) => true,
+    }
+}
+
+/// Python str(value) for JSON values (used in payout_gate conversion).
+pub fn python_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => compact_json(v),
+    }
+}
+
+/// Python repr-like quoted form for mask errors: repr(value).
+
+fn escape_repr(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ---------- masking (Python-compatible helpers) ----------
+
+pub fn mask_value_str(text: &str) -> String {
+    let prefix: String = text.chars().take(4).collect();
+    let shown = escape_repr(&prefix);
+    format!("{}... ({} chars)", shown, text.chars().count())
+}
+
+pub fn mask_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => mask_value_str(s),
+        other => mask_value_str(&compact_json(other)),
+    }
+}
+
+pub fn name_text_str(value: &str) -> String {
+    if is_safe_name(value) {
+        value.to_string()
+    } else {
+        mask_value_str(value)
+    }
+}
+
+pub fn name_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => name_text_str(s),
+        other => mask_value(other),
+    }
+}
+
+pub fn is_safe_name(s: &str) -> bool {
+    if s.is_empty() || s.chars().count() > 100 {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._@/:$-".contains(c))
+}
+
+pub fn path_text_str(text: &str) -> String {
+    let printable = text.chars().all(|c| !c.is_control());
+    if text.chars().count() <= 300 && printable {
+        text.to_string()
+    } else {
+        mask_value_str(text)
+    }
+}
+
+pub fn url_text(url: &str) -> String {
+    // scheme://[userinfo@]host/path  -> scheme://host/path ; else masked
+    let Some(sep) = url.find("://") else {
+        return mask_value_str(url);
+    };
+    let scheme = &url[..sep];
+    if scheme != "http" && scheme != "https" {
+        return mask_value_str(url);
+    }
+    let rest = &url[sep + 3..];
+    if rest.is_empty() {
+        return mask_value_str(url);
+    }
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if hostport.is_empty() {
+        return mask_value_str(url);
+    }
+    let host = match hostport.rfind('@') {
+        Some(i) => &hostport[i + 1..],
+        None => hostport,
+    };
+    path_text_str(&format!("{}://{}{}", scheme, host, path))
+}
+
+// ---------- paths ----------
+
+pub fn home_dir() -> PathBuf {
+    if let Ok(h) = std::env::var("HOME") {
+        if !h.is_empty() {
+            return PathBuf::from(h);
+        }
+    }
+    PathBuf::from("~")
+}
+
+pub fn expanduser(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if s == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    path.to_path_buf()
+}
+
+pub fn expanduser_str(s: &str) -> PathBuf {
+    expanduser(Path::new(s))
+}
+
+/// Lexical absolutize + normalization, or canonicalize when the path exists.
+pub fn resolve_path(path: &Path) -> PathBuf {
+    let expanded = expanduser(path);
+    if expanded.exists() {
+        if let Ok(c) = std::fs::canonicalize(&expanded) {
+            return c;
+        }
+    }
+    let abs = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(expanded)
+    };
+    normalize_lexical(&abs)
+}
+
+pub fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+pub fn is_relative_to(path: &Path, base: &Path) -> bool {
+    let p: Vec<_> = path.components().collect();
+    let b: Vec<_> = base.components().collect();
+    p.len() >= b.len() && p[..b.len()] == b[..]
+}
+
+pub fn paths_overlap(first: &Path, second: &Path) -> bool {
+    let a = resolve_path(first);
+    let b = resolve_path(second);
+    a == b || is_relative_to(&a, &b) || is_relative_to(&b, &a)
+}
+
+// ---------- walking / globbing ----------
+
+pub fn walk_all(root: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    fn rec(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            out.push(p.clone());
+            // follow dirs but not symlinks to dirs (Python rglob follows? it lists symlink dirs?)
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                rec(&p, out);
+            }
+        }
+    }
+    rec(root, &mut out);
+    out.sort();
+    out
+}
+
+fn segment_matches(pattern: &str, name: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        return name.ends_with(&format!(".{}", suffix)) && name.len() > suffix.len() + 1;
+    }
+    pattern == name
+}
+
+/// Python Path.glob(pattern) with single-component patterns joined by '/'.
+pub fn glob_rel(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    let segments: Vec<&str> = pattern.split('/').collect();
+    let mut out = vec![];
+    for path in walk_all(root) {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        if parts.len() != segments.len() {
+            continue;
+        }
+        if parts
+            .iter()
+            .zip(segments.iter())
+            .all(|(p, s)| segment_matches(s, p))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Recursive glob equivalent: root.rglob(suffix) e.g. "*.json", "*" for all.
+pub fn rglob_suffix(root: &Path, suffix: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = walk_all(root)
+        .into_iter()
+        .filter(|p| {
+            if suffix == "*" {
+                return true;
+            }
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            segment_matches(suffix, &name)
+        })
+        .collect();
+    out.sort();
+    out
+}

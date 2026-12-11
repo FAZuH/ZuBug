@@ -1,0 +1,791 @@
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::commands::program_ref_matches;
+use crate::git::git_line;
+use crate::net::*;
+use crate::secrets::refuse_secrets;
+use crate::store::*;
+use crate::util::*;
+
+fn opt_str(v: &Option<String>) -> Value {
+    match v {
+        Some(s) => Value::String(s.clone()),
+        None => Value::Null,
+    }
+}
+
+pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
+
+pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
+    let mut notes: Vec<String> = vec![];
+    let ignore = directory.join(".gitignore");
+    if !ignore.exists() {
+        atomic_write(&ignore, FINDING_GITIGNORE)?;
+        notes.push("wrote .gitignore".to_string());
+    } else {
+        let current = std::fs::read_to_string(&ignore).unwrap_or_default();
+        if current != FINDING_GITIGNORE {
+            notes.push("warning: .gitignore differs from the zb whitelist; left as is".to_string());
+        }
+    }
+    if !directory.join(".git").exists() {
+        git_line(directory, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+        notes.push("initialized git repo".to_string());
+    }
+    Ok(notes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_finding(
+    store: &Store,
+    sub: &str,
+    path_arg: Option<String>,
+    reference: Option<String>,
+    title: Option<String>,
+    hunt: Option<String>,
+    state: Option<String>,
+    asset: Option<String>,
+    kv: Vec<String>,
+    program_filter: Option<String>,
+    state_filter: Option<String>,
+    as_json: bool,
+) -> Res<i32> {
+    match sub {
+        "new" => {
+            let (platform, handle, slug) = split_finding_path(&path_arg.unwrap())?;
+            store.resolve_program(&format!("{}/{}", platform, handle))?;
+            let directory = store.finding_dir(&platform, &handle, &slug)?;
+            let path = directory.join("finding.json");
+            if path.exists() {
+                return zb_err(format!(
+                    "finding already exists: {}/{}/{}",
+                    platform, handle, slug
+                ));
+            }
+            let mut hunt_path: Option<PathBuf> = None;
+            let mut hunt_rec: Option<Value> = None;
+            if let Some(h) = &hunt {
+                let (hp, hr) = store.load_hunt(h)?;
+                let want = format!("{}/{}", platform, handle);
+                if get_str(&hr, "program").as_deref() != Some(want.as_str()) {
+                    let hpv = obj_get(&hr, "program").cloned().unwrap_or(Value::Null);
+                    return zb_err(format!(
+                        "hunt {} belongs to program {}, not {}",
+                        name_text_str(h),
+                        name_text(&hpv),
+                        want
+                    ));
+                }
+                hunt_path = Some(hp);
+                hunt_rec = Some(hr);
+            }
+            let mut asset_val: Option<String> =
+                hunt_rec.as_ref().and_then(|hr| get_str(hr, "asset"));
+            if let Some(a) = &asset {
+                if let Some(existing) = &asset_val {
+                    if !existing.is_empty() && existing != a {
+                        return zb_err(format!("--asset {} conflicts with hunt asset {}; pass the hunt asset or omit --asset", a, existing));
+                    }
+                }
+                asset_val = Some(a.clone());
+            }
+            let title_v = title.unwrap();
+            let hunt_name_val: Value = match &hunt_path {
+                Some(hp) => Value::String(
+                    hp.parent()
+                        .and_then(|d| d.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                ),
+                None => Value::Null,
+            };
+            let record = make_obj(vec![
+                ("id", Value::String(slug.clone())),
+                ("program", Value::String(format!("{}/{}", platform, handle))),
+                ("title", Value::String(title_v.clone())),
+                (
+                    "state",
+                    Value::String(state.unwrap_or_else(|| "provisional".to_string())),
+                ),
+                ("hunt", hunt_name_val),
+                ("asset", opt_str(&asset_val)),
+                ("cwe", Value::Null),
+                ("severity", Value::Null),
+                ("report_id", Value::Null),
+                ("duplicate_of", Value::Null),
+                ("submitted", Value::Null),
+                ("closed", Value::Null),
+                ("payout", Value::Null),
+                ("fingerprint", Value::Null),
+            ]);
+            validate_record("finding", &record)?;
+            save_json(&path, &record)?;
+            atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
+            std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
+            if let Err(exc) = finding_git_init(&directory) {
+                eprintln!(
+                    "warning: {}; run \'zb finding git-init {}/{}/{}\' later",
+                    exc, platform, handle, slug
+                );
+            }
+            if let (Some(hp), Some(mut hr)) = (&hunt_path, hunt_rec.clone()) {
+                let full_ref = format!("{}/{}/{}", platform, handle, slug);
+                let already = hr
+                    .get("findings")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().any(|x| x.as_str() == Some(full_ref.as_str())))
+                    .unwrap_or(false);
+                if !already {
+                    let entry = hr
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("findings".to_string())
+                        .or_insert_with(|| Value::Array(vec![]));
+                    if let Value::Array(a) = entry {
+                        a.push(Value::String(full_ref.clone()));
+                    }
+                    validate_record("hunt", &hr)?;
+                    save_json(hp, &hr)?;
+                }
+            }
+            println!("{}", directory.display());
+        }
+        "show" => {
+            let (_, record) = store.load_finding(&reference.unwrap())?;
+            print_json(&record);
+        }
+        "git-init" => {
+            let (path, _) = store.load_finding(&reference.unwrap())?;
+            let dir = path.parent().unwrap().to_path_buf();
+            let notes = finding_git_init(&dir)?;
+            if notes.is_empty() {
+                println!("already initialized");
+            } else {
+                for note in &notes {
+                    if note.starts_with("warning:") {
+                        eprintln!("{}", note);
+                    } else {
+                        println!("{}", note);
+                    }
+                }
+            }
+        }
+        "set" => {
+            let (path, mut record) = store.load_finding(&reference.unwrap())?;
+            let assignments = parse_assignments(&kv)?;
+            let amap = assignments.as_object().cloned().unwrap_or_default();
+            if amap.contains_key("id") {
+                return zb_err("cannot change finding \'id\'; create a new finding instead");
+            }
+            if amap.contains_key("program") {
+                return zb_err("cannot change finding \'program\'; create a new finding instead");
+            }
+            if let Some(hv) = amap.get("hunt") {
+                if value_is_truthy(Some(hv)) {
+                    let hunt_ref = hv.as_str().unwrap_or("").to_string();
+                    let (_, hunt_record) = store.load_hunt(&hunt_ref)?;
+                    if obj_get(&hunt_record, "program") != obj_get(&record, "program") {
+                        let hpv = obj_get(&hunt_record, "program")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        let rp = obj_get(&record, "program").cloned().unwrap_or(Value::Null);
+                        return zb_err(format!(
+                            "hunt {} belongs to program {}, not {}",
+                            name_text_str(&hunt_ref),
+                            name_text(&hpv),
+                            name_text(&rp)
+                        ));
+                    }
+                }
+            }
+            if let Some(av) = amap.get("asset") {
+                let prog_ref = get_str(&record, "program").unwrap_or_default();
+                let (_, program_record) = store.load_program(&prog_ref)?;
+                let scope_assets: Vec<Value> = program_record
+                    .get("scope")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| r.as_object())
+                            .filter_map(|o| o.get("asset").cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !scope_assets.iter().any(|x| x == av) {
+                    return zb_err(format!(
+                        "finding asset {} is not in scope for program {}",
+                        name_text(av),
+                        name_text_str(&prog_ref)
+                    ));
+                }
+            }
+            let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
+            apply_assignments(&mut record, &assignments)?;
+            validate_record("finding", &record)?;
+            save_json(&path, &record)?;
+            let mut data = make_obj(vec![("fields", assignments.clone())]);
+            let cur_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
+            if cur_state != old_state {
+                let m = data.as_object_mut().unwrap();
+                m.insert("state_from".to_string(), old_state);
+                m.insert("state_to".to_string(), cur_state);
+            }
+            append_event(
+                store,
+                get_str(&record, "program").as_deref(),
+                "finding_set",
+                Some(data),
+                Some(&get_str_or_empty(&record, "id")),
+            )?;
+        }
+        "list" => {
+            let mut records: Vec<Value> = glob_rel(&store.root, "findings/*/*/*/finding.json")
+                .iter()
+                .filter(|p| p.is_file())
+                .map(|p| read_json(p))
+                .collect::<Res<Vec<_>>>()?;
+            if let Some(pf) = &program_filter {
+                records.retain(|r| program_ref_matches(obj_get(r, "program"), pf));
+            }
+            if let Some(sf) = &state_filter {
+                records
+                    .retain(|r| obj_get(r, "state").and_then(|v| v.as_str()) == Some(sf.as_str()));
+            }
+            print_records(&records, as_json, |r| {
+                format!(
+                    "{}/{}\t{}\t{}",
+                    get_str_or_empty(r, "program"),
+                    get_str_or_empty(r, "id"),
+                    get_str_or_empty(r, "state"),
+                    get_str_or_empty(r, "title")
+                )
+            });
+        }
+        _ => unreachable!(),
+    }
+    Ok(0)
+}
+
+pub const LEDGER_OPTIONAL_FIELDS: &[&str] = &[
+    "component",
+    "entry",
+    "sink",
+    "root_cause",
+    "cwe",
+    "impact",
+    "prereqs",
+    "reason",
+    "program",
+    "finding",
+    "hunt",
+    "source",
+];
+
+pub fn cmd_ledger(
+    store: &Store,
+    sub: &str,
+    target: Option<String>,
+    verdict: Option<String>,
+    optional: &BTreeMap<String, String>,
+    json_data: Option<String>,
+    text: Option<String>,
+    field: Option<String>,
+    as_json: bool,
+) -> Res<i32> {
+    match sub {
+        "add" => {
+            let mut record = make_obj(vec![
+                ("ts", Value::String(utc_now())),
+                ("target", Value::String(target.unwrap())),
+                ("verdict", Value::String(verdict.unwrap())),
+            ]);
+            for f in LEDGER_OPTIONAL_FIELDS {
+                if let Some(v) = optional.get(*f) {
+                    record
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(f.to_string(), Value::String(v.clone()));
+                }
+            }
+            if let Some(jd) = &json_data {
+                let extra: Value = match serde_json::from_str(jd) {
+                    Ok(v) => v,
+                    Err(e) => return zb_err(format!("--json: {}", e)),
+                };
+                if !extra.is_object() {
+                    return zb_err("--json must be a JSON object");
+                }
+                for (k, v) in extra.as_object().unwrap().iter() {
+                    record.as_object_mut().unwrap().insert(k.clone(), v.clone());
+                }
+            }
+            validate_ledger(&record)?;
+            refuse_secrets(&record)?;
+            append_jsonl(&store.ledger_file(), &record)?;
+        }
+        "search" => {
+            let needle = text.unwrap().to_lowercase();
+            let mut matches: Vec<Value> = vec![];
+            for record in read_jsonl(&store.ledger_file())? {
+                let values: Vec<String> = if let Some(f) = &field {
+                    match obj_get(&record, f) {
+                        None => continue,
+                        Some(v) => vec![match v {
+                            Value::String(s) => s.clone(),
+                            other => compact_json(other),
+                        }],
+                    }
+                } else {
+                    record
+                        .as_object()
+                        .map(|m| {
+                            m.values()
+                                .map(|v| match v {
+                                    Value::String(s) => s.clone(),
+                                    other => compact_json(other),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                if values.iter().any(|v| v.to_lowercase().contains(&needle)) {
+                    matches.push(record);
+                }
+            }
+            if as_json {
+                print_json(&Value::Array(matches));
+            } else {
+                for record in &matches {
+                    println!("{}", compact_json(record));
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(0)
+}
+
+pub fn cmd_policy(store: &Store, sub: &str, program_ref: String, url: Option<String>) -> Res<i32> {
+    let (path, record) = store.load_program(&program_ref)?;
+    match sub {
+        "show" => {
+            let policy_path = path.parent().unwrap().join("policy.md");
+            if !policy_path.is_file() {
+                return zb_err(format!(
+                    "no policy snapshot for {}/{}",
+                    get_str_or_empty(&record, "platform"),
+                    get_str_or_empty(&record, "handle")
+                ));
+            }
+            let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
+            let empty = "";
+            println!("path: {}", policy_path.display());
+            println!(
+                "source: {}",
+                meta.get("source").and_then(|v| v.as_str()).unwrap_or(empty)
+            );
+            println!(
+                "fetched_at: {}",
+                meta.get("fetched_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(empty)
+            );
+            println!(
+                "sha256: {}",
+                meta.get("sha256").and_then(|v| v.as_str()).unwrap_or(empty)
+            );
+        }
+        "fetch" => {
+            fetch_policy(store, &path, record, url)?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(0)
+}
+
+fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<String>) -> Res<()> {
+    let platform = get_str(&record, "platform").unwrap_or_default();
+    let handle = get_str(&record, "handle").unwrap_or_default();
+    let reference = format!("{}/{}", platform, handle);
+    let mut source = url
+        .clone()
+        .or_else(|| get_str(&record, "policy_url"))
+        .unwrap_or_default();
+    let result: Res<()> = (|| {
+        let mut team: Option<Value> = None;
+        let policy_text: String;
+        if platform == "hackerone" && url.is_none() {
+            let t = fetch_h1_team(&handle)?;
+            policy_text = t
+                .get("policy")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            source = format!("https://hackerone.com/{}", handle);
+            team = Some(t);
+        } else {
+            if source.is_empty() {
+                return zb_err("no policy URL: pass --url or set policy_url");
+            }
+            policy_text = html_to_text(&http_get(&source)?);
+        }
+        let sha = policy_text_sha256(&policy_text);
+        let fetched_at = utc_now();
+        let previous = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
+        let changed = previous.get("sha256").and_then(|v| v.as_str()) != Some(sha.as_str());
+        let front_matter = format!(
+            "---\nsource: {}\nfetched_at: {}\nsha256: {}\n---\n\n{}\n",
+            source, fetched_at, sha, policy_text
+        );
+        atomic_write(&path.parent().unwrap().join("policy.md"), &front_matter)?;
+        record.as_object_mut().unwrap().insert(
+            "policy".to_string(),
+            make_obj(vec![
+                ("fetched_at", Value::String(fetched_at)),
+                ("source", Value::String(source.clone())),
+                ("sha256", Value::String(sha.clone())),
+            ]),
+        );
+        if let Some(t) = &team {
+            apply_h1_team(&mut record, t);
+        }
+        validate_record("program", &record)?;
+        save_json(path, &record)?;
+        append_event(
+            store,
+            Some(&reference),
+            "policy_fetch",
+            Some(make_obj(vec![
+                ("sha256", Value::String(sha)),
+                ("changed", Value::Bool(changed)),
+                ("source", Value::String(source.clone())),
+            ])),
+            None,
+        )?;
+        println!(
+            "{}: policy fetched ({})",
+            reference,
+            if changed { "changed" } else { "unchanged" }
+        );
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(()),
+        Err(msg) => {
+            let _ = append_event(
+                store,
+                Some(&reference),
+                "policy_fetch_failed",
+                Some(make_obj(vec![
+                    ("source", Value::String(source.clone())),
+                    ("error", Value::String(msg.clone())),
+                ])),
+                None,
+            );
+            zb_err(format!("policy fetch failed for {}: {}", reference, msg))
+        }
+    }
+}
+
+fn ruled_out_reason(program_dir: &Path) -> Option<String> {
+    let events = read_jsonl(&program_dir.join("events.jsonl")).ok()?;
+    for event in events.iter().rev() {
+        if get_str(event, "event").as_deref() != Some("ruled_out") {
+            continue;
+        }
+        let mut reason: Option<String> = None;
+        if let Some(data) = event.get("data") {
+            if data.is_object() {
+                reason = get_str(data, "reason");
+            }
+        }
+        if reason.is_none() {
+            reason = get_str(event, "reason");
+        }
+        if let Some(r) = reason {
+            if !r.is_empty() {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+pub fn policy_snapshot_hashes(
+    policy_path: &Path,
+) -> (Option<String>, Option<String>, Option<&'static str>) {
+    let bytes = match std::fs::read(policy_path) {
+        Ok(b) => b,
+        Err(_) => return (None, None, Some("unreadable")),
+    };
+    let text_owned: String = match String::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(_) => return (None, None, Some("utf8")),
+    };
+    let bom = char::from_u32(0xFEFF).unwrap();
+    let nl = char::from_u32(10).unwrap();
+    let cr = char::from_u32(13).unwrap();
+    let mut text = text_owned;
+    if let Some(stripped) = text.strip_prefix(bom) {
+        text = stripped.to_string();
+    }
+    let normalized = text
+        .replace(&format!("{}{}", cr, nl), &nl.to_string())
+        .replace(cr, &nl.to_string());
+    let lines: Vec<&str> = normalized.split(nl).collect();
+    let mut front_sha: Option<String> = None;
+    let mut body_text: String = normalized.clone();
+    if !lines.is_empty() && lines[0] == "---" {
+        let closing = (1..lines.len()).find(|&i| lines[i] == "---");
+        if let Some(close_idx) = closing {
+            for line in &lines[1..close_idx] {
+                if let Some(rest) = line.strip_prefix("sha256:") {
+                    let v = rest.trim();
+                    front_sha = if v.is_empty() {
+                        None
+                    } else {
+                        Some(v.to_string())
+                    };
+                }
+            }
+            body_text = lines[close_idx + 1..].join(&nl.to_string());
+            if let Some(stripped) = body_text.strip_prefix(nl) {
+                body_text = stripped.to_string();
+            }
+        }
+    }
+    if body_text.ends_with(nl) {
+        body_text.pop();
+    }
+    (front_sha, Some(policy_text_sha256(&body_text)), None)
+}
+
+pub fn cmd_gate(
+    store: &Store,
+    program_ref: String,
+    as_json: bool,
+    asset: Option<String>,
+    max_age_days: i64,
+) -> Res<i32> {
+    let (path, mut record) = store.load_program(&program_ref)?;
+    let reference = format!(
+        "{}/{}",
+        get_str_or_empty(&record, "platform"),
+        get_str_or_empty(&record, "handle")
+    );
+    if get_str(&record, "state").as_deref() == Some("ineligible") {
+        let reason = ruled_out_reason(path.parent().unwrap())
+            .unwrap_or_else(|| "(no reason recorded)".to_string());
+        let checked_at = utc_now();
+        let mut gate_record = make_obj(vec![
+            ("state", Value::String("ruled_out".to_string())),
+            ("checked_at", Value::String(checked_at.clone())),
+        ]);
+        if let Some(a) = &asset {
+            gate_record
+                .as_object_mut()
+                .unwrap()
+                .insert("asset".to_string(), Value::String(a.clone()));
+        }
+        record
+            .as_object_mut()
+            .unwrap()
+            .insert("gate".to_string(), gate_record);
+        validate_record("program", &record)?;
+        save_json(&path, &record)?;
+        append_event(
+            store,
+            Some(&reference),
+            "gate_check",
+            Some(make_obj(vec![
+                ("result", Value::String("RULED_OUT".to_string())),
+                ("reasons", Value::Array(vec![Value::String(reason.clone())])),
+            ])),
+            None,
+        )?;
+        if as_json {
+            print_json(&make_obj(vec![
+                ("program", Value::String(reference.clone())),
+                ("result", Value::String("RULED_OUT".to_string())),
+                ("reason", Value::String(reason.clone())),
+                ("checked_at", Value::String(checked_at)),
+            ]));
+        } else {
+            println!("RULED_OUT: {}", reference);
+            println!("  - {}", reason);
+        }
+        return Ok(3);
+    }
+    let mut reasons: Vec<String> = vec![];
+    let state_val = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
+    if state_val.as_str() != Some("open") {
+        let shown = match state_val.as_str() {
+            Some(s) if PROGRAM_STATES.contains(&s) => format!("\'{}\'", s),
+            _ => mask_value(&state_val),
+        };
+        reasons.push(format!("state is {}, not \'open\'", shown));
+    }
+    if obj_get(&record, "offers_bounties") != Some(&Value::Bool(true)) {
+        reasons.push("offers_bounties is not true".to_string());
+    }
+    let scope: Vec<Value> = record
+        .get("scope")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(tested) = &asset {
+        let rows: Vec<&Value> = scope
+            .iter()
+            .filter(|r| {
+                r.as_object()
+                    .map(|o| o.get("asset").and_then(|v| v.as_str()) == Some(tested.as_str()))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if rows.is_empty() {
+            reasons.push(format!("no scope row with asset \'{}\'", tested));
+        } else if !rows
+            .iter()
+            .any(|r| r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true)))
+        {
+            reasons.push(format!(
+                "scope row for asset \'{}\' does not have bounty true",
+                tested
+            ));
+        }
+    } else if !scope
+        .iter()
+        .any(|r| r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true)))
+    {
+        reasons.push("no scope row with bounty true".to_string());
+    }
+    let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
+    let policy_path = path.parent().unwrap().join("policy.md");
+    let has_fetched = meta
+        .get("fetched_at")
+        .map(|v| value_is_truthy(Some(v)))
+        .unwrap_or(false);
+    if !policy_path.is_file() || !has_fetched {
+        reasons.push("no policy snapshot".to_string());
+    } else {
+        let fetched_raw = meta
+            .get("fetched_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        match parse_ts(&fetched_raw) {
+            Err(_) => reasons.push(format!(
+                "invalid policy fetched_at: {}",
+                mask_value_str(&fetched_raw)
+            )),
+            Ok(fetched) => {
+                let age_days = (chrono::Utc::now() - fetched).num_seconds() as f64 / 86400.0;
+                if age_days > max_age_days as f64 {
+                    reasons.push(format!(
+                        "policy snapshot is older than {} days",
+                        max_age_days
+                    ));
+                }
+                let meta_sha = meta
+                    .get("sha256")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| is_sha256_hex(s))
+                    .map(|s| s.to_string());
+                let (front_sha, body_sha, snapshot_error) = policy_snapshot_hashes(&policy_path);
+                if snapshot_error == Some("utf8") {
+                    reasons.push("policy snapshot is not valid UTF-8".to_string());
+                } else if snapshot_error == Some("unreadable") {
+                    reasons.push("policy snapshot unreadable".to_string());
+                } else if meta_sha.is_none() {
+                    reasons.push("no recorded policy hash; refetch policy snapshot".to_string());
+                } else if let Some(stored) = &meta_sha {
+                    if let Some(front) = &front_sha {
+                        if stored != front {
+                            reasons.push("policy snapshot hash mismatch: recorded hash differs from snapshot frontmatter hash".to_string());
+                        } else if body_sha.as_deref() != Some(front.as_str()) {
+                            reasons.push(
+                                "policy snapshot body does not match its frontmatter hash"
+                                    .to_string(),
+                            );
+                        }
+                    } else if body_sha.as_deref() != Some(stored.as_str()) {
+                        reasons.push(
+                            "policy snapshot body does not match the recorded hash".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let result = if reasons.is_empty() {
+        "PASS"
+    } else {
+        "BLOCKED"
+    };
+    let checked_at = utc_now();
+    let mut gate_record = make_obj(vec![
+        ("state", Value::String(result.to_lowercase())),
+        ("checked_at", Value::String(checked_at.clone())),
+    ]);
+    if let Some(a) = &asset {
+        gate_record
+            .as_object_mut()
+            .unwrap()
+            .insert("asset".to_string(), Value::String(a.clone()));
+    }
+    record
+        .as_object_mut()
+        .unwrap()
+        .insert("gate".to_string(), gate_record);
+    validate_record("program", &record)?;
+    save_json(&path, &record)?;
+    let mut event_data = make_obj(vec![
+        ("result", Value::String(result.to_string())),
+        (
+            "reasons",
+            Value::Array(reasons.iter().map(|r| Value::String(r.clone())).collect()),
+        ),
+    ]);
+    if let Some(a) = &asset {
+        event_data
+            .as_object_mut()
+            .unwrap()
+            .insert("asset".to_string(), Value::String(a.clone()));
+    }
+    append_event(
+        store,
+        Some(&reference),
+        "gate_check",
+        Some(event_data),
+        None,
+    )?;
+    if as_json {
+        let mut payload = make_obj(vec![
+            ("program", Value::String(reference.clone())),
+            ("result", Value::String(result.to_string())),
+            (
+                "reasons",
+                Value::Array(reasons.iter().map(|r| Value::String(r.clone())).collect()),
+            ),
+            ("checked_at", Value::String(checked_at)),
+        ]);
+        if let Some(a) = &asset {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("asset".to_string(), Value::String(a.clone()));
+        }
+        print_json(&payload);
+    } else {
+        println!("{}: {}", result, reference);
+        for r in &reasons {
+            println!("  - {}", r);
+        }
+    }
+    Ok(if result == "PASS" { 0 } else { 2 })
+}
+
+#[allow(dead_code)]
+fn _unused(_m: &Map<String, Value>) {}

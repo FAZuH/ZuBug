@@ -1,0 +1,1206 @@
+mod commands;
+mod commands2;
+mod doctor;
+mod git;
+mod import_records;
+mod install_init;
+mod misc;
+mod net;
+mod secrets;
+mod store;
+mod util;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use commands::*;
+use commands2::*;
+use doctor::*;
+use import_records::*;
+use install_init::*;
+use misc::*;
+use secrets::redact;
+use store::*;
+use util::*;
+
+#[derive(Debug)]
+enum ParseErr {
+    Help(String),
+    Error(String),
+}
+
+struct Parsed {
+    pos: Vec<String>,
+    vals: HashMap<String, String>,
+    bools: HashSet<String>,
+    multis: HashMap<String, Vec<String>>,
+}
+
+impl Parsed {
+    fn get(&self, name: &str) -> Option<String> {
+        self.vals.get(name).cloned()
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.bools.contains(name)
+    }
+    fn all(&self, name: &str) -> Vec<String> {
+        self.multis.get(name).cloned().unwrap_or_default()
+    }
+}
+
+struct Spec {
+    values: &'static [&'static str],
+    bools: &'static [&'static str],
+    multis: &'static [&'static str],
+}
+
+fn echo_mask(token: &str) -> String {
+    let stripped = token.trim_matches(|c| c == '\'' || c == '"');
+    // Keep option-name-shaped values (--foo --bar), mask everything else.
+    let is_option_names = {
+        let parts: Vec<&str> = stripped.split(' ').collect();
+        !parts.is_empty()
+            && parts.iter().all(|p| {
+                p.starts_with("--")
+                    && p.len() >= 3
+                    && p[2..]
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_lowercase())
+                        .unwrap_or(false)
+                    && p[2..].len() <= 31
+                    && p[2..]
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+    };
+    if is_option_names {
+        stripped.to_string()
+    } else {
+        mask_value_str(stripped)
+    }
+}
+
+fn resolve_option(name: &str, spec: &Spec) -> Result<Option<String>, ParseErr> {
+    let mut all: Vec<&str> = vec![];
+    all.extend(spec.values.iter().cloned());
+    all.extend(spec.bools.iter().cloned());
+    all.extend(spec.multis.iter().cloned());
+    if all.contains(&name) {
+        return Ok(Some(name.to_string()));
+    }
+    let matches: Vec<&str> = all
+        .iter()
+        .filter(|o| o.starts_with(name))
+        .cloned()
+        .collect();
+    if matches.len() == 1 {
+        return Ok(Some(matches[0].to_string()));
+    }
+    if matches.len() > 1 {
+        let listed: Vec<String> = matches.iter().map(|m| format!("--{}", m)).collect();
+        return Err(ParseErr::Error(format!(
+            "ambiguous option: --{} could match {}",
+            name,
+            listed.join(", ")
+        )));
+    }
+    Ok(None)
+}
+
+fn parse_leaf(tokens: &[String], spec: Spec, help: String) -> Result<Parsed, ParseErr> {
+    let mut parsed = Parsed {
+        pos: vec![],
+        vals: HashMap::new(),
+        bools: HashSet::new(),
+        multis: HashMap::new(),
+    };
+    let mut i = 0;
+    let mut only_positional = false;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if only_positional {
+            parsed.pos.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            only_positional = true;
+            i += 1;
+            continue;
+        }
+        if tok == "-h" || tok == "--help" {
+            return Err(ParseErr::Help(help));
+        }
+        if let Some(long) = tok.strip_prefix("--") {
+            let (name_part, inline_val) = match long.find('=') {
+                Some(eq) => (&long[..eq], Some(long[eq + 1..].to_string())),
+                None => (long, None),
+            };
+            if name_part == "help" {
+                return Err(ParseErr::Help(help));
+            }
+            let Some(resolved) = resolve_option(name_part, &spec)? else {
+                return Err(ParseErr::Error(format!(
+                    "unrecognized arguments: {}",
+                    echo_mask(tok)
+                )));
+            };
+            if spec.bools.contains(&resolved.as_str()) {
+                if inline_val.is_some() {
+                    return Err(ParseErr::Error(format!(
+                        "argument --{}: ignored explicit argument \'{}\'",
+                        resolved,
+                        echo_mask(inline_val.as_ref().unwrap())
+                    )));
+                }
+                parsed.bools.insert(resolved);
+                i += 1;
+                continue;
+            }
+            let value = if let Some(v) = inline_val {
+                i += 1;
+                v
+            } else if i + 1 < tokens.len() {
+                let v = tokens[i + 1].clone();
+                i += 2;
+                v
+            } else {
+                return Err(ParseErr::Error(format!(
+                    "argument --{}: expected one argument",
+                    resolved
+                )));
+            };
+            if spec.multis.contains(&resolved.as_str()) {
+                parsed.multis.entry(resolved).or_default().push(value);
+            } else {
+                parsed.vals.insert(resolved, value);
+            }
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 && tok != "-" {
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                echo_mask(tok)
+            )));
+        }
+        parsed.pos.push(tok.clone());
+        i += 1;
+    }
+    Ok(parsed)
+}
+
+fn check_pos_count(
+    parsed: &Parsed,
+    min: usize,
+    max: Option<usize>,
+    names: &[&str],
+) -> Result<(), ParseErr> {
+    if parsed.pos.len() < min {
+        let missing = names.get(parsed.pos.len()).cloned().unwrap_or("arguments");
+        return Err(ParseErr::Error(format!(
+            "the following arguments are required: {}",
+            missing
+        )));
+    }
+    if let Some(mx) = max {
+        if parsed.pos.len() > mx {
+            let extras: Vec<String> = parsed.pos[mx..].iter().map(|t| echo_mask(t)).collect();
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                extras.join(" ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn req_opt(parsed: &Parsed, name: &str) -> Result<String, ParseErr> {
+    parsed
+        .get(name)
+        .ok_or_else(|| ParseErr::Error(format!("the following arguments are required: --{}", name)))
+}
+
+fn help_text(usage: &str, name: &str, extra: &str) -> String {
+    format!("usage: zb {}\n\n{}\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n{}", usage, name, extra)
+}
+
+fn top_help() -> String {
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+}
+
+fn group_help(group: &str) -> String {
+    let subs = match group {
+        "platform" => "add, show, list",
+        "vendor" => "add, show, set, list",
+        "program" => "add, show, set, list",
+        "hunt" => "add, show, set, link, list",
+        "finding" => "new, show, git-init, set, list",
+        "ledger" => "add, search",
+        "policy" => "show, fetch",
+        "gate" => "check",
+        "import" => "policies, records",
+        "config" => "show, set",
+        "workspace" => "show, check, move",
+        _ => "",
+    };
+    help_text(
+        &format!("{} [-h] {{subcommand}} ...", group),
+        &format!("{} subcommands: {}", group, subs),
+        &format!("  {} subcommands: {}\n", group, subs),
+    )
+}
+
+fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
+    help_text(
+        &format!("{} {}", cmd_path, usage_args).trim_end(),
+        cmd_path,
+        extra,
+    )
+}
+
+const EMPTY_SPEC: Spec = Spec {
+    values: &[],
+    bools: &[],
+    multis: &[],
+};
+
+fn run(argv: &[String]) -> Result<i32, ParseErr> {
+    let mut root_arg: Option<String> = None;
+    let mut cleaned: Vec<String> = vec![];
+    let mut i = 0;
+    while i < argv.len() {
+        let item = &argv[i];
+        if item == "--root" {
+            if i + 1 >= argv.len() {
+                eprintln!("zb: --root needs a value");
+                return Ok(2);
+            }
+            root_arg = Some(argv[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if let Some(v) = item.strip_prefix("--root=") {
+            root_arg = Some(v.to_string());
+            i += 1;
+            continue;
+        }
+        cleaned.push(item.clone());
+        i += 1;
+    }
+    if cleaned
+        .first()
+        .map(|t| t == "-h" || t == "--help")
+        .unwrap_or(false)
+    {
+        return Err(ParseErr::Help(top_help()));
+    }
+    if cleaned.is_empty() {
+        return Err(ParseErr::Error(
+            "the following arguments are required: command".to_string(),
+        ));
+    }
+    let command = cleaned[0].clone();
+    let rest: Vec<String> = cleaned[1..].to_vec();
+    let known = [
+        "init",
+        "path",
+        "platform",
+        "vendor",
+        "program",
+        "hunt",
+        "finding",
+        "ledger",
+        "policy",
+        "gate",
+        "import",
+        "doctor",
+        "config",
+        "status",
+        "workspace",
+    ];
+    if !known.contains(&command.as_str()) {
+        if command.starts_with('-') {
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                echo_mask(&command)
+            )));
+        }
+        return Err(ParseErr::Error(format!(
+            "argument command: invalid choice: {}",
+            echo_mask(&command)
+        )));
+    }
+    let store = Store::new(resolve_root(root_arg.as_deref()));
+    match command.as_str() {
+        "init" => {
+            let spec = Spec {
+                values: &["repo"],
+                bools: &["rollback"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n"))?;
+            check_pos_count(&parsed, 0, Some(1), &["dir"])?;
+            zb(cmd_init(
+                &store,
+                parsed.pos.first().cloned(),
+                parsed.flag("rollback"),
+            ))
+        }
+        "path" => {
+            let spec = Spec {
+                values: &["program", "vendor", "platform", "hunt", "finding"],
+                bools: &["ledger"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, leaf_help("path", "[--program PROGRAM] [--vendor VENDOR] [--platform PLATFORM] [--hunt HUNT] [--finding FINDING] [--ledger]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let present = ["program", "vendor", "platform", "hunt", "finding"]
+                .iter()
+                .filter(|n| parsed.get(n).is_some())
+                .count()
+                + if parsed.flag("ledger") { 1 } else { 0 };
+            if present > 1 {
+                return Err(ParseErr::Error(
+                    "argument --ledger: not allowed with argument --program".to_string(),
+                ));
+            }
+            zb(cmd_path(
+                &store,
+                parsed.get("program"),
+                parsed.get("vendor"),
+                parsed.get("platform"),
+                parsed.get("hunt"),
+                parsed.get("finding"),
+                parsed.flag("ledger"),
+            ))
+        }
+        "doctor" => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, leaf_help("doctor", "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_doctor(&store, parsed.flag("json")))
+        }
+        "status" => {
+            let spec = Spec {
+                values: &["since"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &rest,
+                spec,
+                leaf_help("status", "[--since SINCE] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_status(&store, parsed.get("since"), parsed.flag("json")))
+        }
+        _ => run_group_inner(&store, &command, &rest),
+    }
+}
+
+fn zb<T>(r: Res<T>) -> Result<T, ParseErr> {
+    r.map_err(|e| ParseErr::Error(format!("__ZBERR__\u{1}{}", e)))
+}
+
+fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, ParseErr> {
+    if rest.is_empty() {
+        return Err(ParseErr::Error(
+            "the following arguments are required: subcommand".to_string(),
+        ));
+    }
+    if rest[0] == "-h" || rest[0] == "--help" {
+        return Err(ParseErr::Help(group_help(group)));
+    }
+    let sub = rest[0].clone();
+    let sub_rest: Vec<String> = rest[1..].to_vec();
+    let valid_subs: &[&str] = match group {
+        "platform" => &["add", "show", "list"],
+        "vendor" => &["add", "show", "set", "list"],
+        "program" => &["add", "show", "set", "list"],
+        "hunt" => &["add", "show", "set", "link", "list"],
+        "finding" => &["new", "show", "git-init", "set", "list"],
+        "ledger" => &["add", "search"],
+        "policy" => &["show", "fetch"],
+        "gate" => &["check"],
+        "import" => &["policies", "records"],
+        "config" => &["show", "set"],
+        "workspace" => &["show", "check", "move"],
+        _ => &[],
+    };
+    if !valid_subs.contains(&sub.as_str()) && !sub.starts_with('-') {
+        return Err(ParseErr::Error(format!(
+            "argument {}_command: invalid choice: {}",
+            group,
+            echo_mask(&sub)
+        )));
+    }
+    if sub.starts_with('-') && sub != "-h" && sub != "--help" {
+        return Err(ParseErr::Error(format!(
+            "unrecognized arguments: {}",
+            echo_mask(&sub)
+        )));
+    }
+    let cmd_path = format!("{} {}", group, sub);
+    match (group, sub.as_str()) {
+        ("platform", "add") => {
+            let spec = Spec {
+                values: &["name", "url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "id --name NAME [--url URL]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            let name = req_opt(&parsed, "name")?;
+            zb(cmd_platform(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                Some(name),
+                parsed.get("url"),
+                false,
+            ))
+        }
+        ("platform", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "id", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(cmd_platform(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                false,
+            ))
+        }
+        ("platform", "list") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_platform(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                parsed.flag("json"),
+            ))
+        }
+        ("vendor", "add") => {
+            let spec = Spec {
+                values: &["name"],
+                bools: &[],
+                multis: &["domain"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "id --name NAME [--domain DOMAIN]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            let name = req_opt(&parsed, "name")?;
+            zb(cmd_vendor(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                Some(name),
+                parsed.all("domain"),
+                vec![],
+                false,
+            ))
+        }
+        ("vendor", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "id", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(cmd_vendor(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                vec![],
+                vec![],
+                false,
+            ))
+        }
+        ("vendor", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "id kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["id", "kv"])?;
+            let id = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_vendor(store, "set", Some(id), None, vec![], kv, false))
+        }
+        ("vendor", "list") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_vendor(
+                store,
+                "list",
+                None,
+                None,
+                vec![],
+                vec![],
+                parsed.flag("json"),
+            ))
+        }
+        ("program", "add") => {
+            let spec = Spec {
+                values: &["name", "vendor", "url", "policy-url", "state"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "ref [--name NAME] [--vendor VENDOR] [--url URL] [--policy-url URL] [--state STATE]", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_program(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                parsed.get("name"),
+                parsed.get("vendor"),
+                parsed.get("url"),
+                parsed.get("policy-url"),
+                parsed.get("state"),
+                vec![],
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_program(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "set") => {
+            let spec = Spec {
+                values: &["reason"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref kv [kv ...] [--reason TEXT]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_program(
+                store,
+                "set",
+                Some(reference),
+                None,
+                None,
+                None,
+                None,
+                None,
+                kv,
+                parsed.get("reason"),
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "list") => {
+            let spec = Spec {
+                values: &["platform", "state"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--platform PLATFORM] [--state STATE] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_program(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                parsed.get("platform"),
+                parsed.get("state"),
+                parsed.flag("json"),
+            ))
+        }
+        ("hunt", "add") => {
+            let spec = Spec {
+                values: &["program", "date", "batch", "asset", "pin", "state"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "slug --program PROGRAM [--date DATE] [--batch BATCH] [--asset ASSET] [--pin PIN] [--state STATE]", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["slug"])?;
+            let _ = req_opt(&parsed, "program")?;
+            zb(cmd_hunt(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                parsed.get("program"),
+                parsed.get("date"),
+                parsed.get("batch"),
+                parsed.get("asset"),
+                parsed.get("pin"),
+                parsed.get("state"),
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_hunt(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "ref kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_hunt(
+                store,
+                "set",
+                Some(reference),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                kv,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "link") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "hunt finding", ""),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["hunt", "finding"])?;
+            zb(cmd_hunt(
+                store,
+                "link",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                Some(parsed.pos[0].clone()),
+                Some(parsed.pos[1].clone()),
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "list") => {
+            let spec = Spec {
+                values: &["state", "program", "batch"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--state STATE] [--program PROGRAM] [--batch BATCH] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_hunt(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                parsed.get("state"),
+                parsed.get("program"),
+                parsed.get("batch"),
+                parsed.flag("json"),
+            ))
+        }
+        ("finding", "new") => {
+            let spec = Spec {
+                values: &["title", "hunt", "state", "asset"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "path --title TITLE [--hunt HUNT] [--state STATE] [--asset ASSET]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["path"])?;
+            let _ = req_opt(&parsed, "title")?;
+            zb(cmd_finding(
+                store,
+                "new",
+                Some(parsed.pos[0].clone()),
+                None,
+                parsed.get("title"),
+                parsed.get("hunt"),
+                parsed.get("state"),
+                parsed.get("asset"),
+                vec![],
+                None,
+                None,
+                false,
+            ))
+        }
+        ("finding", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding(
+                store,
+                "show",
+                None,
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                false,
+            ))
+        }
+        ("finding", "git-init") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                Spec {
+                    values: &[],
+                    bools: &[],
+                    multis: &[],
+                },
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "git repo tracking FORM.md, NOTES.md and POC.mp4\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding(
+                store,
+                "git-init",
+                None,
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                false,
+            ))
+        }
+        ("finding", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "ref kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_finding(
+                store,
+                "set",
+                None,
+                Some(reference),
+                None,
+                None,
+                None,
+                None,
+                kv,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("finding", "list") => {
+            let spec = Spec {
+                values: &["program", "state"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--program PROGRAM] [--state STATE] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_finding(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                parsed.get("program"),
+                parsed.get("state"),
+                parsed.flag("json"),
+            ))
+        }
+        ("ledger", "add") => {
+            let spec = Spec {
+                values: &[
+                    "target",
+                    "verdict",
+                    "component",
+                    "entry",
+                    "sink",
+                    "root-cause",
+                    "cwe",
+                    "impact",
+                    "prereqs",
+                    "reason",
+                    "program",
+                    "finding",
+                    "hunt",
+                    "source",
+                    "json",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--target TARGET --verdict VERDICT [--json JSON]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let _ = req_opt(&parsed, "target")?;
+            let _ = req_opt(&parsed, "verdict")?;
+            let mut optional: BTreeMap<String, String> = BTreeMap::new();
+            for (field, opt) in [
+                ("component", "component"),
+                ("entry", "entry"),
+                ("sink", "sink"),
+                ("root_cause", "root-cause"),
+                ("cwe", "cwe"),
+                ("impact", "impact"),
+                ("prereqs", "prereqs"),
+                ("reason", "reason"),
+                ("program", "program"),
+                ("finding", "finding"),
+                ("hunt", "hunt"),
+                ("source", "source"),
+            ] {
+                if let Some(v) = parsed.get(opt) {
+                    optional.insert(field.to_string(), v);
+                }
+            }
+            zb(cmd_ledger(
+                store,
+                "add",
+                parsed.get("target"),
+                parsed.get("verdict"),
+                &optional,
+                parsed.get("json"),
+                None,
+                None,
+                false,
+            ))
+        }
+        ("ledger", "search") => {
+            let spec = Spec {
+                values: &["field"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "text [--field FIELD] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["text"])?;
+            zb(cmd_ledger(
+                store,
+                "search",
+                None,
+                None,
+                &BTreeMap::new(),
+                None,
+                Some(parsed.pos[0].clone()),
+                parsed.get("field"),
+                parsed.flag("json"),
+            ))
+        }
+        ("policy", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "program", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            zb(cmd_policy(store, "show", parsed.pos[0].clone(), None))
+        }
+        ("policy", "fetch") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "program [--url URL]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            zb(cmd_policy(
+                store,
+                "fetch",
+                parsed.pos[0].clone(),
+                parsed.get("url"),
+            ))
+        }
+        ("gate", "check") => {
+            let spec = Spec {
+                values: &["asset", "max-age-days"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "program [--json] [--asset ASSET] [--max-age-days N]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            let max_age: i64 = match parsed.get("max-age-days") {
+                Some(v) => match v.parse::<i64>() {
+                    Result::Ok(n) => n,
+                    Err(_) => {
+                        return Err(ParseErr::Error(format!(
+                            "argument --max-age-days: invalid int value: {}",
+                            echo_mask(&v)
+                        )))
+                    }
+                },
+                None => 30,
+            };
+            zb(cmd_gate(
+                store,
+                parsed.pos[0].clone(),
+                parsed.flag("json"),
+                parsed.get("asset"),
+                max_age,
+            ))
+        }
+        ("import", "policies") => {
+            let spec = Spec {
+                values: &["platform"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "dir [--platform PLATFORM]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["dir"])?;
+            zb(cmd_import_policies(
+                store,
+                parsed.pos[0].clone(),
+                parsed
+                    .get("platform")
+                    .unwrap_or_else(|| "hackerone".to_string()),
+            ))
+        }
+        ("import", "records") => {
+            let spec = Spec {
+                values: &["src-root"],
+                bools: &["dry-run", "update", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "file [--dry-run] [--update] [--src-root PATH] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["file"])?;
+            zb(cmd_import_records(
+                store,
+                parsed.pos[0].clone(),
+                parsed.flag("dry-run"),
+                parsed.flag("update"),
+                parsed.get("src-root"),
+                parsed.flag("json"),
+            ))
+        }
+        ("config", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_config(store, "show", vec![]))
+        }
+        ("config", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 1, None, &["kv"])?;
+            zb(cmd_config(store, "set", parsed.pos.clone()))
+        }
+        ("workspace", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_workspace(store, "show", None, None))
+        }
+        ("workspace", "check") => {
+            let spec = Spec {
+                values: &["repo"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--repo PATH]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_workspace(store, "check", parsed.get("repo"), None))
+        }
+        ("workspace", "move") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "dir", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["dir"])?;
+            zb(cmd_workspace(
+                store,
+                "move",
+                None,
+                Some(parsed.pos[0].clone()),
+            ))
+        }
+        _ => Err(ParseErr::Error(format!(
+            "unrecognized arguments: {}",
+            echo_mask(&sub)
+        ))),
+    }
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(real_main(&argv));
+}
+
+fn real_main(argv: &[String]) -> i32 {
+    match run(argv) {
+        Result::Ok(code) => code,
+        Err(ParseErr::Help(text)) => {
+            println!("{}", text.trim_end_matches('\n'));
+            0
+        }
+        Err(ParseErr::Error(msg)) => {
+            if let Some(rest) = msg.strip_prefix("__ZBERR__\u{1}") {
+                eprintln!("zb: {}", redact(rest));
+                1
+            } else {
+                eprintln!("usage: zb [-h] {{command}} ...\nzb: error: {}", msg);
+                2
+            }
+        }
+    }
+}
