@@ -268,6 +268,10 @@ logs, no transcript dumps.
 
 - The rules checklist gates everything. A single `fail`, an unread source, or
   an approval outstanding means no `PASS` verdict.
+- A PoC whose effect comes only from its own harness-defined double passes
+  only for the reduced claim (the sink reaches what the harness loaded); the
+  receipt states the reduction. It never passes an execution claim for a real
+  deployment.
 - Scratch under the finding's `.scratch/` (AGENTS.md hard rules).
 - Shared browser rules: AGENTS.md.
 - Never submit, never fill a platform form, never contact the vendor. The

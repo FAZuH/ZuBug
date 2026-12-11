@@ -55,8 +55,22 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   or lower the claim to what the run showed.
 - Name synthetic inputs and doubles ("in-process `track()` double"). Never claim
   the server-side effect a double did not exercise.
-- Local-only reproduction goes in the limits paragraph at the end of the
-  Description, plainly.
+- **Stand-in cap.** When a harness-defined double (a synthetic class, stub
+  service, or seeded state sitting where the real component would) is what
+  triggers the effect, the run proves only that the sink reaches what the
+  harness loaded. Claim only that demonstrated reach, labelled as such. An
+  execution or impact claim needs the real component exercised, or a
+  documented public chain whose version applicability the run verified.
+- **Bypass conditions.** When a condition selects a safe alternate path (an
+  optional component present, a configuration branch, an alternate handler),
+  the Description states the condition, which configuration the run used, and
+  the `file:line` evidence.
+- **Limits paragraph.** It states only what constrains a claim: what was not
+  run, a prerequisite not shown, a condition that changes the result, a
+  privilege not claimed. Omit it when nothing constrains a claim. Do not state
+  that the reproduction is local or uses synthetic data when the steps already
+  show the setup; that sentence is compliance noise. Naming a synthetic input
+  or double where the steps use one is still mandatory, above.
 
 **Failure mode: argued text.** A real code path plus an argued impact is a
 false positive. If the Impact section needs "documented but not demonstrated",
@@ -95,6 +109,9 @@ of one, never a pre-existing account.
 - VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
   the mismatch. Never pick a node to raise or lower the badge.
 - Severity follows the platform calculator on the version the form uses.
+- Never lower the severity to match a program maximum or payout band. The
+  computed severity goes in the front matter; the cap and the expected band
+  are recorded in `NOTES.md` (the `report-stats` command owns that block).
 
 ## 7. Shape
 
@@ -114,7 +131,17 @@ Start from `templates/FORM.min.md`. It is a floor, not a schema:
 - The body is paste-ready: no comments outside command blocks, no first
   person, no internal notes, no unreplaced placeholders.
 - One vulnerability. Short: no AI filler, no restated scope, no marketing.
-- The `title` names the artifact, the version, and the concrete effect.
+- The `title` names the artifact and the concrete effect, never the version.
+  The affected version goes in the Summary `Affected version` line and in the
+  Description.
+- Plain capability wording: on first use, replace internal topology or jargon
+  nouns with what the actor can do, or define the term in the same sentence.
+  Made-up pair: "write access to the build namespace" becomes "can write the
+  build's queue data". Test: a reader who knows the product but not the lab
+  can paraphrase who acts, on what, with whose rights.
+- At most one diagram in the body, inside Summary after the roles paragraph,
+  and no second diagram elsewhere in the form. The NOTES.md Attack story
+  keeps its own diagram; the no-duplicate rule is inside `FORM.md`.
 
 ### Summary roles
 
@@ -152,6 +179,8 @@ attacker reads the response back from the object."
 - [ ] Front matter filled; body sections from `FORM.min.md`, in order; any
       extra section has its reason in `NOTES.md`.
 - [ ] Summary names the attacker, the victim system and the result.
+- [ ] Title has no version; the limits paragraph (if any) states only
+      claim-constraining caveats.
 - [ ] No severity, test matrix, video or duplicates section in the body.
 - [ ] Every test is introduced before it is referenced.
 - [ ] Every impact sentence is demonstrated here or labeled.

@@ -14,6 +14,7 @@ Return this to the orchestrator with `final.mp4`. Do not paste the transcript.
 - Role-boundary step on camera (container entry, service start):
 - Off-camera setup (disclosed in `CAPTURE-NOTES.md`):
 - Payload / command, matched to the pinned `FORM.md`:
+- Chain shown on video vs chain in FORM steps (same / differs because <hop>):
 - Scripted keystrokes disclosed (`yes` / `no`):
 - Forbidden-string scan (command, hits):
 - Raw capture and trim (source, start, end):
