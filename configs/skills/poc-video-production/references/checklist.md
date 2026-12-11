@@ -16,6 +16,9 @@ finding's `.scratch/video` directory as an absolute path.
 - [ ] FORM pin recorded in the contract (@zubug-workflow "Finding history").
 - [ ] `bash .agents/skills/poc-video-production/scripts/record.sh --check <v>/plan.txt` passes; panes and roles match
       the contract.
+- [ ] Host load acceptable: `record.sh --check` warns when the 1-minute load
+      exceeds the CPU count. Wall time tracks load, not the plan, so record
+      when load settles; a take that blows the 20-60 s budget is discarded.
 - [ ] Dry run done; both stills read (frame 0 and the end).
 - [ ] In a user review round: the user accepted the dry-run still.
 - [ ] Synthetic values only; neutral job and file names.

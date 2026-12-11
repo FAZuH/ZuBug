@@ -198,7 +198,16 @@ print_check() {
 
 parse_plan
 resolve_geometry
-if [[ $MODE == check ]]; then print_check; echo "plan ok"; exit 0; fi
+if [[ $MODE == check ]]; then
+  print_check
+  LOAD1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo 0)
+  CPUS=$(nproc 2>/dev/null || echo 4)
+  if awk -v l="$LOAD1" -v c="$CPUS" 'BEGIN { exit !(l > c) }'; then
+    echo "warning: host load $LOAD1 > $CPUS CPUs; take wall time tracks load, record when load settles" >&2
+  fi
+  echo "plan ok"
+  exit 0
+fi
 print_check >/dev/null
 
 [[ -d $OUT ]] || die "output directory not found: $OUT"
@@ -385,8 +394,10 @@ DUR=$(awk -v a="$START" -v b="$END" 'BEGIN { printf "%.2f", b - a }')
 ffmpeg -nostdin -loglevel error -y -i "$OUT/raw.mp4" -t "$DUR" -map_metadata -1 -an \
   -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p -r 15 -fps_mode cfr \
   -movflags +faststart "$OUT/final.mp4"
+LOGDIR=$OUT
+case $(basename "$OUT") in round-*) LOGDIR=$(dirname "$OUT") ;; esac
 TAKE=1
-if [[ -f $OUT/takes.log ]]; then TAKE=$(($(wc -l <"$OUT/takes.log") + 1)); fi
-printf '%s take %d duration %ss\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAKE" "$DUR" >>"$OUT/takes.log"
+if [[ -f $LOGDIR/takes.log ]]; then TAKE=$(($(wc -l <"$LOGDIR/takes.log") + 1)); fi
+printf '%s take %d duration %ss\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAKE" "$DUR" >>"$LOGDIR/takes.log"
 log "trim 0 $DUR take $TAKE"
 echo "take $TAKE: $OUT/final.mp4 (${DUR}s); log $LOG"
