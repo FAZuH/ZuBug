@@ -1256,6 +1256,28 @@ def cmd_hunt(store: Store, args) -> int:
     return 0
 
 
+# Only the user-facing files are versioned; .scratch/ and finding.json are not.
+FINDING_GITIGNORE = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n"
+
+
+def finding_git_init(directory: Path) -> list[str]:
+    """Make a finding directory a git repo with the whitelist .gitignore.
+
+    Idempotent and never commits. Returns notes for the caller to print.
+    """
+    notes = []
+    ignore = directory / ".gitignore"
+    if not ignore.exists():
+        atomic_write(ignore, FINDING_GITIGNORE)
+        notes.append("wrote .gitignore")
+    elif ignore.read_text(encoding="utf-8") != FINDING_GITIGNORE:
+        notes.append("warning: .gitignore differs from the zb whitelist; left as is")
+    if not (directory / ".git").exists():
+        git_line(directory, "-c", "init.defaultBranch=main", "init", "-q")
+        notes.append("initialized git repo")
+    return notes
+
+
 def cmd_finding(store: Store, args) -> int:
     sub = args.finding_command
     if sub == "new":
@@ -1293,6 +1315,13 @@ def cmd_finding(store: Store, args) -> int:
         save_json(path, record)
         atomic_write(directory / "NOTES.md", f"# {args.title}\n")
         (directory / ".scratch").mkdir(exist_ok=True)
+        try:
+            finding_git_init(directory)
+        except ZbError as exc:
+            print(
+                f"warning: {exc}; run 'zb finding git-init {platform}/{handle}/{slug}' later",
+                file=sys.stderr,
+            )
         if hunt_path is not None:
             full_ref = f"{platform}/{handle}/{slug}"
             if full_ref not in hunt["findings"]:
@@ -1303,6 +1332,13 @@ def cmd_finding(store: Store, args) -> int:
     elif sub == "show":
         _, record = store.load_finding(args.ref)
         print_json(record)
+    elif sub == "git-init":
+        path, _record = store.load_finding(args.ref)
+        notes = finding_git_init(path.parent)
+        for note in notes:
+            print(note, file=sys.stderr if note.startswith("warning:") else sys.stdout)
+        if not notes:
+            print("already initialized")
     elif sub == "set":
         path, record = store.load_finding(args.ref)
         assignments = parse_assignments(args.kv)
@@ -2440,6 +2476,7 @@ def cmd_config(store: Store, args) -> int:
 WORKSPACE_LINKS = (
     ("AGENTS.md", "AGENTS.md"),
     (".opencode/agents", "agents"),
+    (".opencode/commands", "commands"),
     (".opencode/plugins", "plugins"),
     (".agents/skills", "skills"),
 )
@@ -2683,9 +2720,10 @@ def install_rollback(store: Store, config: dict) -> int:
     if workspace and isinstance(previous, dict):
         rerender_release(store, previous.get("workspace"), str(workspace))
         previous["workspace"] = str(workspace)
-        plugins_link = Path(str(workspace)).expanduser() / ".opencode" / "plugins"
-        if not (store.root / "configs" / "current" / "plugins").is_dir() and plugins_link.is_symlink():
-            plugins_link.unlink()
+        for relative, target in WORKSPACE_LINKS:
+            link = Path(str(workspace)).expanduser() / relative
+            if not (store.root / "configs" / "current" / target).exists() and link.is_symlink():
+                link.unlink()
     config["installed"] = previous
     save_config(store, config)
     print(f"release:   {previous['release']}")
@@ -3257,7 +3295,7 @@ def cmd_doctor(store: Store, args) -> int:
         poc = directory / "POC.mp4"
         if poc.is_symlink() and not poc.exists():
             errors.append(f"{rel(poc)}: broken symlink")
-        allowed = {"finding.json", "FORM.md", "NOTES.md", "POC.mp4", ".scratch"}
+        allowed = {"finding.json", "FORM.md", "NOTES.md", "POC.mp4", ".scratch", ".git", ".gitignore"}
         for entry in sorted(directory.iterdir()):
             if entry.name not in allowed:
                 warnings.append(f"{rel(entry)}: unexpected entry in finding directory")
@@ -3513,6 +3551,8 @@ def build_parser() -> argparse.ArgumentParser:
     fnew.add_argument("--state")
     fshow = fsub.add_parser("show")
     fshow.add_argument("ref")
+    fgit = fsub.add_parser("git-init", help="git repo tracking FORM.md, NOTES.md and POC.mp4")
+    fgit.add_argument("ref")
     fset = fsub.add_parser("set")
     fset.add_argument("ref")
     fset.add_argument("kv", nargs="+")

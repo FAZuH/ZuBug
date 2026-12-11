@@ -153,6 +153,8 @@ class ZbTestCase(unittest.TestCase):
         (repo / "configs" / "skills" / "demo" / "SKILL.md").write_text(
             "demo\n", encoding="utf-8"
         )
+        (repo / "configs" / "commands").mkdir(parents=True)
+        (repo / "configs" / "commands" / "check.md").write_text("command\n", encoding="utf-8")
         (repo / "configs" / "plugins").mkdir(parents=True)
         (repo / "configs" / "plugins" / "discord-notify.ts").write_text(
             "plugin\n", encoding="utf-8"
@@ -1038,6 +1040,93 @@ class FindingTests(ZbTestCase):
         self.assertEqual(finding["hunt"], hunt_dir.name)
 
 
+class FindingGitTests(ZbTestCase):
+    def git_status(self, directory: Path) -> list[str]:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "status", "--porcelain", "--untracked-files=all"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return sorted(line[3:] for line in result.stdout.splitlines())
+
+    def test_new_tracks_only_user_facing_files(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("finding", "new", "hackerone/acme/x", "--title", "X")
+        directory = self.root / "findings/hackerone/acme/x"
+        self.assertTrue((directory / ".git").is_dir())
+        self.assertEqual((directory / ".gitignore").read_text(encoding="utf-8"), zb.FINDING_GITIGNORE)
+        (directory / "FORM.md").write_text("---\ntitle: X\n---\n## Summary\n", encoding="utf-8")
+        (directory / ".scratch" / "video-v1").mkdir()
+        (directory / ".scratch" / "video-v1" / "final.mp4").write_bytes(b"video")
+        (directory / ".scratch" / "REPORT.md").write_text("report\n", encoding="utf-8")
+        (directory / "POC.mp4").symlink_to(".scratch/video-v1/final.mp4")
+        self.assertEqual(
+            self.git_status(directory), [".gitignore", "FORM.md", "NOTES.md", "POC.mp4"]
+        )
+
+    def test_git_init_backfills_and_is_idempotent(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("finding", "new", "hackerone/acme/x", "--title", "X")
+        directory = self.root / "findings/hackerone/acme/x"
+        force_rmtree(directory / ".git")
+        (directory / ".gitignore").unlink()
+        out = self.zb_ok("finding", "git-init", "x")
+        self.assertIn("initialized git repo", out)
+        self.assertIn("wrote .gitignore", out)
+        self.assertTrue((directory / ".git").is_dir())
+        out = self.zb_ok("finding", "git-init", "hackerone/acme/x")
+        self.assertEqual(out.strip(), "already initialized")
+
+    def test_git_init_keeps_a_custom_gitignore(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("finding", "new", "hackerone/acme/x", "--title", "X")
+        ignore = self.root / "findings/hackerone/acme/x/.gitignore"
+        ignore.write_text("*.mp4\n", encoding="utf-8")
+        code, _out, err = self.run_zb("finding", "git-init", "x")
+        self.assertEqual(code, 0, err)
+        self.assertIn("differs from the zb whitelist", err)
+        self.assertEqual(ignore.read_text(encoding="utf-8"), "*.mp4\n")
+
+    def test_new_without_git_still_creates_the_finding(self):
+        self.init()
+        self.program("hackerone/acme")
+        empty = self.tmp / "no-bin"
+        empty.mkdir()
+        code, out, err = self.run_zb(
+            "finding", "new", "hackerone/acme/x", "--title", "X", env={"PATH": str(empty)}
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("git is not installed", err)
+        self.assertIn("zb finding git-init hackerone/acme/x", err)
+        directory = Path(out.strip())
+        self.assertTrue((directory / "finding.json").is_file())
+        self.assertFalse((directory / ".git").exists())
+
+    def test_git_init_without_git_fails_with_a_message(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("finding", "new", "hackerone/acme/x", "--title", "X")
+        directory = self.root / "findings/hackerone/acme/x"
+        force_rmtree(directory / ".git")
+        empty = self.tmp / "no-bin-init"
+        empty.mkdir()
+        code, _out, err = self.run_zb("finding", "git-init", "x", env={"PATH": str(empty)})
+        self.assertNotEqual(code, 0)
+        self.assertIn("git", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse((directory / ".git").exists())
+
+    def test_doctor_accepts_git_entries(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("finding", "new", "hackerone/acme/x", "--title", "X")
+        _code, out, _err = self.run_zb("doctor")
+        self.assertNotIn("unexpected entry", out)
+
 class LedgerTests(ZbTestCase):
     def test_add_and_search(self):
         self.init()
@@ -1706,6 +1795,7 @@ class InstallTests(ZbTestCase):
         for link, target in (
             ("AGENTS.md", "AGENTS.md"),
             (".opencode/agents", "agents"),
+            (".opencode/commands", "commands"),
             (".opencode/plugins", "plugins"),
             (".agents/skills", "skills"),
         ):

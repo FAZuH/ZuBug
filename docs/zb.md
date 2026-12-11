@@ -25,7 +25,7 @@ separate.
 ├── vendors/<vendor>.json
 ├── programs/<platform>/<handle>/{program.json, policy.md, notes.md, events.jsonl}
 ├── hunts/<YYYY-MM-DD>-<slug>/{hunt.json, notes.md}
-├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, .scratch/}
+├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, .gitignore, .git/, .scratch/}
 ├── ledger.jsonl
 └── archive/
 
@@ -33,6 +33,7 @@ separate.
 ├── .zubug                        {"role": "workspace", "store": "<store>"}
 ├── AGENTS.md                     -> <store>/configs/current/AGENTS.md
 ├── .opencode/agents              -> <store>/configs/current/agents
+├── .opencode/commands            -> <store>/configs/current/commands
 ├── .opencode/plugins             -> <store>/configs/current/plugins
 └── .agents/skills                -> <store>/configs/current/skills
 ```
@@ -112,6 +113,7 @@ zb hunt list --state open --program example --batch batch-a
 zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
   --hunt lane1 --state provisional
 zb finding show cache-poison
+zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding list --program example --state poc
 
@@ -140,6 +142,11 @@ zb doctor --json
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
+`finding new` also makes the finding directory a git repo with a whitelist
+`.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and the `POC.mp4`
+symlink are tracked. Without git it warns and still creates the finding;
+`finding git-init` adds the repo later. zb never commits.
+
 finding and hunt `set` appends an event to the owning program's
 `events.jsonl`; finding events carry `"finding": "<slug>"`.
 
