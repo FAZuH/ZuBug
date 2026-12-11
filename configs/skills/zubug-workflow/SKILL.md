@@ -268,7 +268,9 @@ It fires once per finding+round ONLY when the finding has
 satisfied the full pipeline up to the PoC video: PoC PASS and
 video-review PASS (ready for the drafter/user decision). Never notify
 provisional, PoC-only, draft, pending or blocked findings, and never
-re-send for the same finding+round. Never claim a submission.
+re-send for the same finding+round. Never claim a submission. Include the
+estimated band when known; when it is not recorded locally, omit the band
+segment instead of sending a placeholder sentence.
 
 ## Resume
 
