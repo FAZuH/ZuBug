@@ -191,6 +191,8 @@ Drafter layer (packet receipt):
 Actual result versus expected result, prerequisites stated up front (compromised component, local user, admin action), and limitations in the report rather than only in the internal record. A prerequisite that makes the attack need a second compromise is stated, not implied.
 
 - If the claimed severity depends on a chain link that is documented but not demonstrated, the verdict is REWORK. The report may claim only what the run showed.
+- Stand-in cap: when the effect comes only from a harness-defined double, REWORK the Impact wording down to the demonstrated reach (the sink reaches what the harness loaded).
+- When a condition that selects a safe alternate path exists in the inspected code and the Description omits it, the verdict is REWORK.
 - The form text must introduce every test before it refers to it. A dangling "this test", "our harness", or "the PoC" is blocking.
 
 ### 7. Fix realism

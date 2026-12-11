@@ -141,7 +141,9 @@ HackerOne-specific additions:
   sub-buckets (DOM / Generic / Reflected / Stored for CWE-79 are examples). Pick
   by mechanism, one best match; a serializer or encoding defect usually maps to
   Generic.
-- **Title.** Capped at 150 characters. Trim the title, never the substance.
+- **Title.** Capped at 150 characters, with no version in it: the version
+  belongs in the Summary affected-version line and the Description. Trim the
+  title, never the substance.
 - **Attachments.** A processed attachment survives a page reload server-side;
   the text fields do not. Keep the pasted text somewhere safe.
 - **Signal banner.** If your account/program shows a Signal floor, the report
