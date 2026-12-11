@@ -1281,6 +1281,12 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("frontmatter sha256 does not match", out)
 
+    def test_read_json_deeply_nested_raises_zberror(self):
+        path = self.tmp / "deep.json"
+        path.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+        with self.assertRaises(zb.ZbError):
+            zb.read_json(path)
+
     def test_doctor_reports_non_utf8_json_instead_of_crashing(self):
         self.init()
         bad = self.root / "findings/bad.json"
