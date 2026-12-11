@@ -81,7 +81,7 @@ permissions:
     resource: "git -C * --output*"
     effect: deny
   - action: shell
-    resource: "zb install *"
+    resource: "zb init *"
     effect: deny
   - action: shell
     resource: "zb config *"

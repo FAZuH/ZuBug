@@ -12,7 +12,7 @@ description: >-
 Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).
 `zb` is the only writer; agents read plain files with `rg` and `jq`. The
 workspace (`AGENTS.md`, agent and skill files) is installed by the operator
-with `zb install`; never edit the installed copies.
+with `./install.sh` and `zb init`; never edit the installed copies.
 
 ## Resume and overview
 
