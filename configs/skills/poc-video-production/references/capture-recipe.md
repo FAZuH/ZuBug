@@ -21,8 +21,12 @@ pane is a real terminal or browser and `style.md` holds.
   service from the other pane at the container address; `localhost` only
   from inside the container. Print the address in the victim pane and use
   the same value in the attacker pane; note it in `CAPTURE-NOTES.md`.
-- **Default configuration.** Add config only when the vulnerability needs
-  it, and show both sides when the finding claims both.
+- **Default configuration.** Vendor code at the pinned version, unmodified.
+  Default prompts, colors and shell; no role accounts or extra config beyond
+  what the panes need. Add config only when the vulnerability needs it, and
+  show both sides when the finding claims both. A stand-in transport or
+  service is allowed only when the real one is unavailable in the lab;
+  disclose it and the reason in `CAPTURE-NOTES.md`.
 - **Browser findings.** A throwaway profile, never the user's profile or
   session. Fixed window size, no scrollbars, URL visible. Disclose the
   profile path. A browser pane only when the bug is browser-side.
@@ -85,6 +89,8 @@ pause 3
 - Input: `xdotool windowfocus --sync`, then
   `xdotool type --clearmodifiers --delay 1`, pause, Enter.
 - Every action is logged with a wall-clock time to `capture.log`.
+- Plan only the steps up to the final readback. Teardown steps are never
+  `run` steps.
 - Capture a long fixed window (`--max`, default 120 s) and stop it after the
   last step, then trim from the log. Never set the capture length to the
   expected action length: encoder lag drops the last steps.
@@ -111,7 +117,10 @@ Free disk and memory, the tools (`record.sh` lists any missing), a font that
 `fc-match` resolves, a free display number and a free service port.
 `TMPDIR` and `GOTMPDIR` point under `{{ZUBUG_CACHE}}`, never `/tmp`.
 
-## Cleanup
+## Cleanup (off camera)
+
+All of this happens after recording stops; none of it is a planned
+on-camera step. The results are recorded in `CAPTURE-NOTES.md`.
 
 `record.sh` stops the panes and the display it started. Then stop the
 service and the container, and ask the environment session (through the

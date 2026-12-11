@@ -34,6 +34,14 @@ one finding; it never loosens one.
 - Every case ends with a visible readback: the attacker reads the result
   back on screen.
 - Every on-screen value comes from the running system, not canned text.
+- Steps are typed or pasted commands in the pane of the role that runs them.
+  Running a reproduction script file on camera fails the checklist.
+  Exceptions, disclosed in `CAPTURE-NOTES.md`: the script is the vendor
+  entrypoint under test, or the command is too large to type readably (show
+  the file; its invocation is the typed step).
+- The readback shows output the victim or operator process generated at run
+  time (its own id, clock, exit result). Text the attacker pane or a
+  pre-written marker merely echoes is not proof of execution.
 - Name the job and the payload. Do not claim arbitrary code execution when
   the video shows a defined job running.
 - Neutral names only: `job-001`, `marker.txt`, `lab`. No internal ID, lane
@@ -64,6 +72,9 @@ one finding; it never loosens one.
 
 ## Budget
 
+- The video ends on the readback. Teardown (stopping services, killing
+  panes, removing lab state) is never a planned step; trim it out if
+  captured.
 - 20 to 60 s. Cut setup before cutting the request, the response or the
   readback.
 - H.264, yuv420p, 15 fps constant frame rate, no audio, under 10 MB, no
