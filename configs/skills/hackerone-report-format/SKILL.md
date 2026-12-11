@@ -1,8 +1,8 @@
 ---
 name: hackerone-report-format
 description: >-
-  HackerOne-specific submission package: the FORM.md sections that map to the
-  Description and Impact fields, steps to reproduce, evidence zip, severity,
+  HackerOne-specific submission package: how FORM.md front matter and body
+  map to the HackerOne fields, steps to reproduce, evidence zip, severity,
   and the private filing checklist. Use for HackerOne reports. Generic draft,
   approval, and compliance process: @submit-report; form-text rules:
   DRAFT_GUIDELINES.md; the separate compliance file is
@@ -14,14 +14,15 @@ description: >-
 # HackerOne report format
 
 One finding, one package, two pasted HackerOne fields. `FORM.md` is canonical:
-its sections map to the Description and Impact fields. Everything the filer
-needs is in the receipt and `.scratch/` and is never pasted.
+its front matter holds the values for the other fields, and its body sections
+map to the Description and Impact fields. Everything else the filer needs is
+in the receipt and `.scratch/` and is never pasted.
 
 ## Package layout
 
 ```
 <finding>/
-  FORM.md                       paste-ready Description and Impact text
+  FORM.md                       front matter (field values) + paste-ready body
   NOTES.md                      human reviewer notes
   POC.mp4 -> .scratch/video/final.mp4
   .scratch/
@@ -41,9 +42,10 @@ only form file.
 
 | File | Holds | Does not hold |
 |---|---|---|
-| `FORM.md` Description | tested line, Summary, PoC contents, Steps to reproduce, Scope/limits/duplicates, Remediation | policy-clause tables, screenshots of the form, anything the filer must decide |
-| `FORM.md` Impact | what the attacker concretely reads, writes, executes, or deletes | restated root cause, restated caveats |
-| `NOTES.md` | payout band with downside, severity justification, CWE alternatives, counterarguments, review notes | hashes, receipts, tool output |
+| `FORM.md` front matter | asset, weakness, CWE, severity, title | anything pasted |
+| `FORM.md` Description field | Summary, Description (limits as its last paragraph), Steps to reproduce, Suggested fix | severity section, test matrix, video section, duplicates paragraph, policy-clause tables, anything the filer must decide |
+| `FORM.md` Impact field | the Impact section: what the attacker concretely reads, writes, executes, or deletes | restated root cause, restated caveats |
+| `NOTES.md` | the `Attack story`, payout band with downside, severity justification, CWE alternatives, closest duplicates and why they differ, counterarguments, reasons for any extra form section, review notes | hashes, receipts, tool output |
 | `.scratch/COMPLIANCE.md` | one row per vendor and platform clause | anything pasted |
 | `.scratch/REPORT.md` | the full internal record | submission text |
 
@@ -51,35 +53,41 @@ The test for the split: a triager who opens only the Description and Impact must
 be able to reproduce and judge the finding. A paragraph that only helps the
 filer belongs in `REPORT.md`.
 
-## Description shape
+## Form shape
 
-1. **Tested line.** `<date> on <package>@<version> (npm latest|tag), <runtime>,
-   <platform>`.
-2. **Summary.** Mechanism in the first two sentences, then impact, then the
-   delivery path or precondition, then affected code with line ranges and a
-   GitHub permalink.
-3. **PoC contents.** Table of fixture files and roles, plus the few lines of code
-   that matter. State that secrets are synthetic and how they were generated.
-4. **Steps to reproduce.** Numbered, one command block per step, each followed by
-   `Printed:` and the literal output. Include the negative control as its own
-   step. Steps are action-only; analysis goes in Scope/limits.
-5. **Scope, limits, duplicates.** One paragraph on why the defect is the
-   target's, one on what is not affected, one listing the closest public
-   reports and why each is different.
-6. **Remediation.** Three or four numbered fixes, each naming the function and
-   the check. Optional for the program, worth a bonus at most.
+`FORM.md` starts from @submit-report `templates/FORM.min.md`;
+`DRAFT_GUIDELINES.md` §7 owns the sections, the Summary roles and what never
+goes in the form. HackerOne mapping:
+
+| `FORM.md` | HackerOne field |
+|---|---|
+| `asset` | Asset dropdown (a selectable scope row) |
+| `weakness`, `cwe` | Weakness picker |
+| `severity` | Severity calculator (record the CVSS version it shows) |
+| `title` | Title (150 characters max) |
+| Summary, Description, Steps to reproduce, Suggested fix | Description |
+| Impact | Impact |
+
+HackerOne specifics:
+
+- `Affected version` for a package: `<package>@<version> (<dist-tag>)`, plus
+  the commit when it matters.
+- Steps are action-only: one command block per step, ending in `# expected:`
+  and `# actual:` with the literal output. The negative control is its own
+  step. Analysis goes in the Description.
+- Suggested fix names the function and the check. Optional for the
+  program, worth a bonus at most.
 
 ## Impact shape
 
-Three to four bullets, each an outcome:
+Up to four bullets, each an outcome:
 
 - what the victim loses (execution, data, key, deletion);
-- the configuration that makes it real;
-- one sentence on the ruled-out alternative (for example, "an authenticated
-  session was not attempted because the service was not run in that configuration").
+- the configuration that makes it real.
 
 No bullet may claim more than the PoC showed. If a chain needs a step that was
-not run, that step is a limitation in the Description, not an impact bullet.
+not run, that step is a limitation in the Description, not an impact bullet. So is a
+ruled-out alternative ("an authenticated session was not attempted").
 
 ## Writing rules
 
@@ -99,6 +107,8 @@ HackerOne-specific additions:
 
 ## Severity
 
+- The `severity` front-matter key holds the value; the metric
+  justification goes to `NOTES.md`. No severity section in the body.
 - One vector, one score, both formats when they differ: give CVSS 4.0 (the version
   HackerOne's form currently shows; record which you used) and the 3.1 equivalent.
 - Justify every non-obvious metric in one line each, and never round up. An
@@ -165,7 +175,8 @@ each engagement's policy gates submission.
 ## Pre-submit gates
 
 1. Duplicate search, signed in: H1 reports for the asset, GitHub advisories,
-   issues, PRs, NVD, OSV. Record what you searched, not only what you found.
+   issues, PRs, NVD, OSV. Record what you searched, not only what you found,
+   in `.scratch/REPORT.md`; never in `FORM.md`.
 2. Current release check: `npm view <pkg> version` (or the release page), plus
    the `main` file you are citing. Say which commit you checked and when.
 3. Patch check: if a fix exists on `main` but not in the release, the finding is

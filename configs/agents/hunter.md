@@ -157,7 +157,7 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope.
   vendor interaction gate uses
   `.agents/skills/zubug-workflow/templates/approval-packet.md`.
 - `FORM.md` follows `.agents/skills/submit-report/DRAFT_GUIDELINES.md`:
-  introduce every test before referring to it, demonstrate impact or label
+  the minimal form shape and Summary roles (§7), introduce every test before referring to it, demonstrate impact or label
   it, keep lab paths, hosts, tenants, and sessions out, one commit hash as the
   version, no lane IDs, no first person, no em dashes, no placeholders.
 - Keep the PoC close to default configuration. Add config files, arguments,
@@ -179,14 +179,21 @@ In the finding directory:
 - `.scratch/REPORT.md` from `.agents/skills/zubug-workflow/templates/report.md`: asset/version/
   hashes, fingerprint, root cause with file:line, exact repro, controls,
   impact, CVSS, limits.
-- `FORM.md` at the top level only when the finding is reportable: paste-ready
-  form text only, with the chosen target and VRT. A negative result gets the
+- `FORM.md` at the top level only when the finding is reportable, from
+  `.agents/skills/submit-report/templates/FORM.min.md`: front matter with
+  the chosen target, weakness or VRT, CWE, severity and title, then the
+  paste-ready body. A negative result gets the
   ledger entry, not a form.
 - `NOTES.md` at the top level: human-facing notes that do not fit in the
-  form, including the payout band estimate with downside, severity
-  justification, CWE category and alternatives, counterarguments, review
-  notes. Terse, simple terms, no agent notes, receipts, hashes, or tool
-  output.
+  form. It opens with `## Attack story`: in plain English, who the attacker
+  is, what it sends to which component, what that component does with whose
+  rights, and where the attacker reads the result; a Mermaid
+  `sequenceDiagram` of the same; one line each for the attacker's
+  authentication and its permission. Then the payout band estimate with
+  downside, severity justification, CWE category and alternatives, closest
+  duplicates and why they differ, counterarguments, the reason for any extra
+  form section, review notes. Terse, simple terms, no agent notes, receipts,
+  hashes, or tool output.
 - `.scratch/COMPLIANCE.md`: the separate vendor/platform checklist.
 - `.scratch/handoff.md`: from `.agents/skills/zubug-workflow/templates/handoff.md`, at most 300
   words, with the PoC candidate and repro notes for the `poc` agent.

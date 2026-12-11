@@ -23,16 +23,11 @@ carries:
 - observed output;
 - the negative control and its output.
 
-Template:
-
-```
-Setup: <artifact> <version> (<hash>) on <environment>; <configuration>.
-Input: <exact synthetic payload>.
-Observed: <exact output or state change>.
-Control: <same run without the payload> produced <output>.
-```
-
-After that, "in that run" is allowed.
+In `FORM.md` the Summary's `Affected version` line and the Steps to
+reproduce are that introduction: setup steps first, then the input, each
+command block ending in `# expected:` and `# actual:` lines, and the
+negative control as its own step. No separate test section. After the
+steps, "in that run" is allowed.
 
 If the vendor brief forbids disclosing the setup, give the minimum that makes
 the sentence intelligible ("a local harness against `<artifact>` `<version>`
@@ -60,7 +55,8 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   or lower the claim to what the run showed.
 - Name synthetic inputs and doubles ("in-process `track()` double"). Never claim
   the server-side effect a double did not exercise.
-- Local-only reproduction goes in Limits, plainly.
+- Local-only reproduction goes in the limits paragraph at the end of the
+  Description, plainly.
 
 **Failure mode: argued text.** A real code path plus an argued impact is a
 false positive. If the Impact section needs "documented but not demonstrated",
@@ -93,6 +89,8 @@ of one, never a pre-existing account.
 
 ## 6. Target, VRT, severity
 
+- These are front-matter keys in `FORM.md` (`target`, `weakness`, `cwe`,
+  `severity`), never body sections.
 - Target label matches the scope string exactly.
 - VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
   the mismatch. Never pick a node to raise or lower the badge.
@@ -100,13 +98,61 @@ of one, never a pre-existing account.
 
 ## 7. Shape
 
-- One vulnerability.
-- The platform template sections, in order.
-- Short. No AI filler, no restated scope, no marketing.
-- Caption names the artifact, the version, and the concrete effect.
+Start from `templates/FORM.min.md`. It is a floor, not a schema:
+
+- YAML front matter holds the platform's form fields (`target`, `asset`,
+  `weakness`, `cwe`, `severity`, `title`). Drop a key the platform does
+  not have; quote a value that contains `: `. The front matter is a
+  reference for filling the fields and is never pasted.
+- The body below the front matter is the pasted text, in this order:
+  Summary, Description, Impact, Steps to reproduce, Suggested fix.
+  Suggested fix is optional.
+- Fit the content into those sections; do not rename them. A section is
+  never called `How it works`: that content is the Description.
+- An extra section only when no core section can carry the content. Write
+  one line in `NOTES.md` saying why; never explain it in `FORM.md`.
+- The body is paste-ready: no comments outside command blocks, no first
+  person, no internal notes, no unreplaced placeholders.
+- One vulnerability. Short: no AI filler, no restated scope, no marketing.
+- The `title` names the artifact, the version, and the concrete effect.
+
+### Summary roles
+
+The Summary makes the roles unambiguous without a separate block:
+
+- Name each role once: the attacker, the victim system, and the operator or
+  service when it is a separate party.
+- Attacker: what it is authenticated as, what permission it already has
+  (name the role the project ships when one grants it), and what it
+  controls.
+- Victim system: which component is privileged, what it does for the
+  attacker, and with whose rights.
+- Direction: say whether the attacker can reach the privileged component
+  directly or not.
+- Result: where the attacker reads the output.
+
+Example (made up): "An attacker with the project's built-in `editor` role
+can set the import URL on one object. The attacker cannot reach the internal
+network. The sync service reads that URL, fetches it with its own network
+access and file permissions, and stores the response on the object. The
+attacker reads the response back from the object."
+
+### Not in the form
+
+- No severity section in the body. The value is the `severity` front-matter
+  key; the CVSS rationale goes to `NOTES.md`.
+- No test or evidence matrix. The evidence zip and the `# expected:` /
+  `# actual:` lines carry it.
+- No video section. `POC.mp4` is an attachment.
+- No duplicates paragraph. The duplicate search stays in
+  `.scratch/REPORT.md`; the closest-match argument goes to `NOTES.md`.
 
 ## 8. Pre-save checklist
 
+- [ ] Front matter filled; body sections from `FORM.min.md`, in order; any
+      extra section has its reason in `NOTES.md`.
+- [ ] Summary names the attacker, the victim system and the result.
+- [ ] No severity, test matrix, video or duplicates section in the body.
 - [ ] Every test is introduced before it is referenced.
 - [ ] Every impact sentence is demonstrated here or labeled.
 - [ ] Repro commands and their output are inline or attached.

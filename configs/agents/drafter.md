@@ -149,7 +149,10 @@ platform draft:
    BLOCKED (never pass `null` or an empty asset). Then
    `zb gate check <program> --asset "$asset"`. Stop on drift and report it.
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
-   - every field present; caption and description lengths;
+   - `FORM.md` follows `.agents/skills/submit-report/templates/FORM.min.md`:
+     every front-matter key the platform needs is present; target, VRT,
+     severity and title are read from the front matter; title and body
+     lengths (the body is the text below the front matter, the part pasted);
    - target passes @zubug-scope for the tested asset;
    - VRT id and label present; no badge upgrade;
    - every attachment exists in the package; hash it; never claim an attachment
@@ -157,7 +160,8 @@ platform draft:
    - forbidden-string scan; quote any hit;
    - mechanical scan: no build-provenance hash beyond the single version
      commit, no lane IDs or internal names, no em dashes, no first person, no
-     `<paste>` or `0:xx` placeholders, no comments;
+     `<paste>` or `0:xx` placeholders, no comments outside command blocks
+     (the `# expected:` / `# actual:` lines inside them belong there);
    - payload and command identical to `POC.md`;
    - `NOTES.md` content is not pasted into the form;
    - read once for dangling test references; list them;
