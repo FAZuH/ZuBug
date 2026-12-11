@@ -170,8 +170,6 @@ pub fn split_finding_path(reference: &str) -> Res<(String, String, String)> {
     ))
 }
 
-// ---------- validation ----------
-
 fn is_string(v: &Value) -> bool {
     v.is_string()
 }
@@ -562,8 +560,6 @@ pub fn validate_ledger(record: &Value) -> Res<()> {
     Ok(())
 }
 
-// ---------- Store ----------
-
 pub struct Store {
     pub root: PathBuf,
 }
@@ -852,8 +848,7 @@ pub fn append_event(
         ("data", data.unwrap_or_else(|| Value::Object(Map::new()))),
     ]);
     if let Some(f) = finding {
-        obj_mut(&mut record)?
-            .insert("finding".to_string(), Value::String(f.to_string()));
+        obj_mut(&mut record)?.insert("finding".to_string(), Value::String(f.to_string()));
     }
     refuse_secrets(&record)?;
     append_jsonl(
@@ -861,8 +856,6 @@ pub fn append_event(
         &record,
     )
 }
-
-// ---------- assignments ----------
 
 pub fn new_program(platform: &str, handle: &str, fields: Vec<(&str, Value)>) -> Value {
     let mut m = Map::new();

@@ -22,8 +22,6 @@ pub fn obj_mut(v: &mut Value) -> Res<&mut Map<String, Value>> {
         .ok_or_else(|| "record must be a JSON object".to_string())
 }
 
-// ---------- time ----------
-
 pub fn utc_now() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -70,8 +68,6 @@ pub fn fmt_ts(dt: &chrono::DateTime<chrono::Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-// ---------- sha ----------
-
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
@@ -87,8 +83,6 @@ pub fn policy_text_sha256(text: &str) -> String {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     sha256_hex(normalized.as_bytes())
 }
-
-// ---------- random hex ----------
 
 fn rand_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
@@ -108,8 +102,6 @@ fn rand_hex(bytes: usize) -> String {
     }
     buf.iter().map(|b| format!("{:02x}", b)).collect()
 }
-
-// ---------- io ----------
 
 pub fn os_error_text(e: &std::io::Error) -> String {
     let s = e.to_string();
@@ -219,8 +211,6 @@ pub fn append_jsonl(path: &Path, record: &Value) -> Res<()> {
     let _ = f.unlock();
     r
 }
-
-// ---------- json ----------
 
 pub fn json_dumps(data: &Value) -> String {
     let mut s = serde_json::to_string_pretty(data).unwrap_or_else(|_| "null".to_string());
@@ -349,8 +339,6 @@ pub fn read_jsonl_text(path: &Path, text: &str) -> Res<Vec<Value>> {
     Ok(records)
 }
 
-// ---------- value helpers ----------
-
 pub fn obj_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.as_object().and_then(|m| m.get(key))
 }
@@ -414,8 +402,6 @@ fn escape_repr(s: &str) -> String {
     }
     out
 }
-
-// ---------- masking (Python-compatible helpers) ----------
 
 pub fn mask_value_str(text: &str) -> String {
     let prefix: String = text.chars().take(4).collect();
@@ -489,8 +475,6 @@ pub fn url_text(url: &str) -> String {
     path_text_str(&format!("{}://{}{}", scheme, host, path))
 }
 
-// ---------- paths ----------
-
 pub fn home_dir() -> PathBuf {
     if let Ok(h) = std::env::var("HOME") {
         if !h.is_empty() {
@@ -562,8 +546,6 @@ pub fn paths_overlap(first: &Path, second: &Path) -> bool {
     let b = resolve_path(second);
     a == b || is_relative_to(&a, &b) || is_relative_to(&b, &a)
 }
-
-// ---------- walking / globbing ----------
 
 pub fn walk_all(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![];

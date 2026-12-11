@@ -6,8 +6,8 @@ only writer of JSON records.
 
 `tools/zb/` is a Rust crate whose binary is `zb`. `zb` is POSIX-only
 (file locking via `flock`; Windows is not supported), shells out to `git`
-and `curl` (for policy fetches), and its recipes assume a POSIX shell with
-`jq` and `rg`.
+and `curl` (for policy fetches); `install.sh` additionally needs `python3`.
+Its recipes assume a POSIX shell with `jq` and `rg`.
 
 ## Store and workspace
 
@@ -241,6 +241,14 @@ zb workspace check --repo <repo>           # also compare the release commit
 zb workspace move <workspace2>
 ```
 
+Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
+needs only `git` and `curl` at runtime; `python3` is required by
+`install.sh` alone. "FAZuH/agent installed" means the agent setup deployed
+on this machine: `$FAZUH_AGENT_HOME` (default `~/.local/share/fazuh-agent`)
+contains `config/instructions/global-instruction.md`. `install.sh` checks
+only that marker file exists; deploying the agent itself follows
+FAZuH/agent's own instructions.
+
 The first install creates the workspace, so its target must be absent or
 empty. `install.sh` requires FAZuH/agent installed locally
 (`$FAZUH_AGENT_HOME`, default `~/.local/share/fazuh-agent`), downloads the
@@ -257,7 +265,15 @@ atomically, records the release in `config.json`, and runs `zb init [DIR]`
 from the new release, which repairs the workspace links and marker, saves
 the workspace pointer and links `zb` into `~/.local/bin` (add that directory
 to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
-workspace pointer only creates the store layout.
+workspace pointer only creates the store layout. If a release directory
+with the same id already exists, `install.sh` refuses before changing
+anything.
+
+Release binaries are not published yet: until the maintainer uploads
+`zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
+fresh clone. Interim path: build the binary yourself
+(`cargo build --release --manifest-path tools/zb/Cargo.toml`) and run
+`ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 
 `zb workspace check` checks the pointer, the workspace, the workspace links, the
 workspace marker, the rendered `{{ZUBUG_WORKSPACE}}` text and the installed
@@ -278,8 +294,9 @@ release it rolls back to, so the check stays green after a move.
   apply.bundle <old>..main` locally, copy it over, then as the store
   account in the checkout `git fetch <bundle> main && git merge --ff-only
   FETCH_HEAD`, then `./install.sh` from the checkout dir.
-  An install started from an older release binary re-execs the new binary
-  once, so one install suffices.
+  `install.sh` runs the new release's `zb init` itself; a `zb init`
+  started from an older release binary hands off to the current release
+  binary once, so one install suffices.
 
 ## Agent recipes
 
@@ -376,7 +393,7 @@ workspace links or marker. A program snapshot whose frontmatter `sha256:`
 does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
-Warnings: `uv` not found on PATH, no workspace configured, policy snapshot older than 30 days, program
+Warnings: no workspace configured, policy snapshot older than 30 days, program
 without `policy.md`, an open bounty program with no payout band recorded
 (`payout` empty; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
