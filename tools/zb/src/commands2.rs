@@ -119,6 +119,7 @@ pub fn cmd_finding(
                 ("closed", Value::Null),
                 ("payout", Value::Null),
                 ("fingerprint", Value::Null),
+                ("flags", Value::Array(vec![])),
             ]);
             validate_record("finding", &record)?;
             save_json(&path, &record)?;
@@ -440,13 +441,13 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         obj_mut(&mut record)?.insert(
             "policy".to_string(),
             make_obj(vec![
-                ("fetched_at", Value::String(fetched_at)),
+                ("fetched_at", Value::String(fetched_at.clone())),
                 ("source", Value::String(source.clone())),
                 ("sha256", Value::String(sha.clone())),
             ]),
         );
         if let Some(t) = &team {
-            apply_h1_team(&mut record, t);
+            apply_h1_team(&mut record, t, Some(&fetched_at));
         }
         validate_record("program", &record)?;
         save_json(path, &record)?;

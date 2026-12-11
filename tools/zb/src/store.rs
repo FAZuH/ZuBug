@@ -31,6 +31,10 @@ pub const FINDING_STATES: &[&str] = &[
     "stale",
 ];
 pub const LEDGER_VERDICTS: &[&str] = &["finding", "rejected", "duplicate", "provisional"];
+pub const SCOPE_MAX_SEVERITIES: &[&str] =
+    &["critical", "high", "informational", "low", "medium", "none"];
+pub const FLAG_MAX_CHARS: usize = 160;
+pub const FLAGS_MAX_TOTAL_CHARS: usize = 2000;
 pub const SCAN_EXEMPT_KEYS: &[&str] = &["path", "sha256", "reason"];
 
 pub fn store_marker() -> Value {
@@ -321,6 +325,7 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "title") => Some((is_string, "a string")),
         ("finding", "hunt") => Some((is_opt_string, "a string or null")),
         ("finding", "asset") => Some((is_opt_string, "a string or null")),
+        ("finding", "flags") => Some((is_list, "a list")),
         ("finding", "legacy") => Some((is_dict_or_null, "an object or null")),
         _ => None,
     }
@@ -358,9 +363,35 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
     ),
     (
         "finding",
-        &["id", "program", "title", "hunt", "asset", "legacy"],
+        &["id", "program", "title", "hunt", "asset", "flags", "legacy"],
     ),
 ];
+
+pub fn validate_finding_flags(entries: &Value) -> Res<()> {
+    let Some(arr) = entries.as_array() else {
+        return zb_err("finding: flags must be a list");
+    };
+    let mut total: usize = 0;
+    for (index, entry) in arr.iter().enumerate() {
+        let Some(entry_s) = entry.as_str() else {
+            return zb_err(format!("finding: flags[{}] must be a string", index));
+        };
+        if entry_s.chars().count() > FLAG_MAX_CHARS {
+            return zb_err(format!(
+                "finding: flags[{}] exceeds {} characters",
+                index, FLAG_MAX_CHARS
+            ));
+        }
+        total += entry_s.chars().count();
+    }
+    if total > FLAGS_MAX_TOTAL_CHARS {
+        return zb_err(format!(
+            "finding: flags exceed {} characters in total",
+            FLAGS_MAX_TOTAL_CHARS
+        ));
+    }
+    Ok(())
+}
 
 pub fn validate_scan_exempt(entries: &Value) -> Res<()> {
     let Some(arr) = entries.as_array() else {
@@ -510,6 +541,9 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
         if let Some(entries) = obj.get("scan_exempt") {
             validate_scan_exempt(entries)?;
         }
+        if let Some(flags) = obj.get("flags") {
+            validate_finding_flags(flags)?;
+        }
     }
     if kind == "program" {
         if let Some(Value::Array(rows)) = obj.get("scope") {
@@ -530,6 +564,34 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
                     if !bounty.is_null() && !bounty.is_boolean() {
                         return zb_err(format!(
                             "program: scope[{}].bounty must be a boolean or null",
+                            index
+                        ));
+                    }
+                }
+                if let Some(submission) = row_obj.get("submission") {
+                    if !submission.is_null() && !submission.is_boolean() {
+                        return zb_err(format!(
+                            "program: scope[{}].submission must be a boolean or null",
+                            index
+                        ));
+                    }
+                }
+                if let Some(max_severity) = row_obj.get("max_severity") {
+                    let ok = max_severity
+                        .as_str()
+                        .map(|s| SCOPE_MAX_SEVERITIES.contains(&s))
+                        .unwrap_or(false);
+                    if !max_severity.is_null() && !ok {
+                        return zb_err(format!(
+                            "program: scope[{}].max_severity must be one of ['critical', 'high', 'informational', 'low', 'medium', 'none'] or null",
+                            index
+                        ));
+                    }
+                }
+                if let Some(payout_row) = row_obj.get("payout_row") {
+                    if !payout_row.is_null() && !payout_row.is_string() {
+                        return zb_err(format!(
+                            "program: scope[{}].payout_row must be a string or null",
                             index
                         ));
                     }

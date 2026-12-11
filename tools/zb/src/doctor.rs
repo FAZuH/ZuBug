@@ -230,6 +230,23 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             errors.push(format!("{}: unknown role {}", MARKER, mask_value(&role)));
         }
     }
+    for program_path in glob_rel(&root, "programs/*/*/program.json") {
+        if !program_path.is_file() {
+            continue;
+        }
+        let Ok(program) = read_json(&program_path) else {
+            continue;
+        };
+        if get_str(&program, "state").as_deref() == Some("open")
+            && obj_get(&program, "offers_bounties") == Some(&Value::Bool(true))
+            && !value_is_truthy(obj_get(&program, "payout"))
+        {
+            warnings.push(format!(
+                "{}: payout band not recorded; refresh the snapshot (zb policy fetch)",
+                rel(&root, &program_path)
+            ));
+        }
+    }
     for policy_path in glob_rel(&root, "programs/*/*/policy.md") {
         if !policy_path.is_file() {
             continue;
@@ -312,6 +329,15 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         }
         let archived = path_is_under(&path, &archive);
         let mut target_is_warnings = archived;
+        if std::str::from_utf8(&std::fs::read(&path).unwrap_or_default()).is_err() {
+            let line = format!("{}: not valid UTF-8", rel(&root, &path));
+            if target_is_warnings {
+                warnings.push(line);
+            } else {
+                errors.push(line);
+            }
+            continue;
+        }
         let data = match read_json(&path) {
             Ok(d) => d,
             Err(msg) => {
