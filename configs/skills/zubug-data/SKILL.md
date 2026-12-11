@@ -64,6 +64,13 @@ zb policy fetch example
 zb doctor
 ```
 
+Finding states have no `closed-negative`: that is a hunt state only.
+A negative finding closes through its hunt (`zb hunt set <hunt>
+state=closed-negative`), and the package does not go to the critic. When
+the platform later closes the finding with no pay, set `informative` (or
+`not_applicable` when out of scope); a duplicate close is `duplicate`.
+`zb` refuses a bad enum before any write.
+
 Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. `set`
 takes `key=value`; dotted keys set nested fields; values that are valid JSON
 are stored as JSON. Every program, finding and hunt `set` appends an event to

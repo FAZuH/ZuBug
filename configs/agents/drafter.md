@@ -142,12 +142,16 @@ platform draft:
    `.agents/skills/submit-report/DRAFT_GUIDELINES.md` and
    `.agents/skills/zubug-workflow/templates/draft-receipt.md`.
 2. Read the package: `REPORT.md`, `FORM.md`, `COMPLIANCE.md`, and the evidence
-   list.
+   list. If `FORM.md` changed after an earlier draft round, this run
+   supersedes that receipt; never reuse a receipt older than the current
+   form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
    the gate to this finding: `asset=$(jq -r '.asset // empty' "$(zb path
    --finding <finding>)/finding.json")`; if `$asset` is empty, stop
    BLOCKED (never pass `null` or an empty asset). Then
    `zb gate check <program> --asset "$asset"`. Stop on drift and report it.
+   Quote that check's literal output in the receipt, never `.gate` fields
+   copied from `program.json` (other lanes overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
    - `FORM.md` follows `.agents/skills/submit-report/templates/FORM.min.md`:
      every front-matter key the platform needs is present; target, VRT,

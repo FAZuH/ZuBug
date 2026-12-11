@@ -9,7 +9,7 @@ Finding: $1 (if empty, ask which one).
 Gather:
 - Program: vendor and platform from the program record ("<vendor> on <platform>").
 - CVSS and severity: the FORM.md front matter; the alternate score from NOTES.md when it gives one (for example, scope unchanged).
-- Estimated band: the payout band in NOTES.md, with the program's published table when the store has one. An average only when a table or the program's public page gives it; never compute one from a guess.
+- Estimated band: the payout band in NOTES.md, with the program's published table when the store has one. An average only when a table or the program's public page gives it; never compute one from a guess. When the store has neither, write "not recorded locally" — never present a missing local field as the program publishing no band.
 - Program stats: first response target, triage target, time to bounty, total paid and submission mix from the program record or policy snapshot; fetch the program's public page when the store lacks them.
 
 Shape:

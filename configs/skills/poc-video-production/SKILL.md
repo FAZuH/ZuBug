@@ -27,7 +27,8 @@ that reviews it. The recording agent owns the delivery; this skill owns how.
    without recording and saves two stills. Read both. In a user review round,
    return the end still for approval before step 4.
 4. **Record.** `record.sh` records, trims and writes `final.mp4`,
-   `capture.log` and one line in `takes.log`.
+   `capture.log` and one line in `takes.log` at the `.scratch/video/`
+   root, beside the round dirs.
 5. **Verify.** Run `references/checklist.md` with the scripts. Any failure:
    discard the take, fix the plan, record again. No cuts, no speed-up.
 

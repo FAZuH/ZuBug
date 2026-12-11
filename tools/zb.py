@@ -31,6 +31,9 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 HUNT_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
 USER_AGENT = "zb/1"
 H1_GRAPHQL = "https://hackerone.com/graphql"
+SCOPE_MAX_SEVERITIES = {"critical", "high", "medium", "low", "informational", "none"}
+FLAG_MAX_CHARS = 160
+FLAGS_MAX_TOTAL_CHARS = 2000
 POLICY_MAX_AGE_DAYS = 30
 
 PROGRAM_STATES = {"open", "paused", "closed", "unknown", "ineligible"}
@@ -135,6 +138,8 @@ def read_json(path: Path):
         raise ZbError(f"not found: {path}")
     except json.JSONDecodeError as exc:
         raise ZbError(f"{path}: invalid JSON: {exc}")
+    except RecursionError:
+        raise ZbError(f"{path}: JSON too deeply nested")
     except OSError as exc:
         raise ZbError(f"{path}: {os_error_text(exc)}")
 
@@ -280,7 +285,7 @@ def unparsed_detail(text: str, suffix: str) -> str | None:
     def parses(chunk: str) -> bool:
         try:
             json.loads(chunk)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return False
         return True
 
@@ -470,9 +475,24 @@ FIELD_TYPES = {
         "title": (_string, "a string"),
         "hunt": (_optional_string, "a string or null"),
         "asset": (_optional_string, "a string or null"),
+        "flags": (_list, "a list"),
         "legacy": (_dict_or_null, "an object or null"),
     },
 }
+
+
+def validate_finding_flags(entries) -> None:
+    if not isinstance(entries, list):
+        raise ZbError("finding: flags must be a list")
+    total = 0
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, str):
+            raise ZbError(f"finding: flags[{index}] must be a string")
+        if len(entry) > FLAG_MAX_CHARS:
+            raise ZbError(f"finding: flags[{index}] exceeds {FLAG_MAX_CHARS} characters")
+        total += len(entry)
+    if total > FLAGS_MAX_TOTAL_CHARS:
+        raise ZbError(f"finding: flags exceed {FLAGS_MAX_TOTAL_CHARS} characters in total")
 
 
 def validate_scan_exempt(entries) -> None:
@@ -520,6 +540,8 @@ def validate_record(kind: str, data) -> None:
         validate_legacy(kind, data["legacy"])
     if kind == "finding" and "scan_exempt" in data:
         validate_scan_exempt(data["scan_exempt"])
+    if kind == "finding" and "flags" in data:
+        validate_finding_flags(data["flags"])
     if kind == "program" and isinstance(data.get("scope"), list):
         for index, row in enumerate(data["scope"]):
             if not isinstance(row, dict):
@@ -528,6 +550,12 @@ def validate_record(kind: str, data) -> None:
                 raise ZbError(f"program: scope[{index}] missing required key 'asset'")
             if "bounty" in row and row["bounty"] is not None and not isinstance(row["bounty"], bool):
                 raise ZbError(f"program: scope[{index}].bounty must be a boolean or null")
+            if "submission" in row and row["submission"] is not None and not isinstance(row["submission"], bool):
+                raise ZbError(f"program: scope[{index}].submission must be a boolean or null")
+            if "max_severity" in row and row["max_severity"] is not None and row["max_severity"] not in SCOPE_MAX_SEVERITIES:
+                raise ZbError(f"program: scope[{index}].max_severity must be one of {sorted(SCOPE_MAX_SEVERITIES)} or null")
+            if "payout_row" in row and row["payout_row"] is not None and not isinstance(row["payout_row"], str):
+                raise ZbError(f"program: scope[{index}].payout_row must be a string or null")
 
 
 def validate_ledger(record: dict) -> None:
@@ -881,27 +909,90 @@ def html_to_text(html: str) -> str:
     return "\n".join(out).strip()
 
 
-def map_scopes(structured) -> list[dict]:
+def _band_value(node: dict, key: str, use_range) -> object:
+    value = node.get(key)
+    if value is None:
+        return None
+    if use_range:
+        return [node.get(key + "_minimum"), value]
+    return value
+
+
+def map_h1_payout_rows(team: dict) -> list[dict]:
+    table = team.get("bounty_table") or {}
+    rows: list[dict] = []
+    for edge in (table.get("bounty_table_rows") or {}).get("edges") or []:
+        node = (edge or {}).get("node") or {}
+        use_range = bool(node.get("use_range"))
+        row = {
+            "name": node.get("name"),
+            "use_range": use_range,
+            "low": _band_value(node, "low", use_range),
+            "medium": _band_value(node, "medium", use_range),
+            "high": _band_value(node, "high", use_range),
+            "critical": _band_value(node, "critical", use_range),
+        }
+        if all(row[key] is None for key in ("low", "medium", "high", "critical")):
+            continue
+        scope_node = node.get("structured_scope") or {}
+        if scope_node.get("asset_identifier"):
+            row["_scope_asset"] = scope_node["asset_identifier"]
+        rows.append(row)
+    return rows
+
+
+def payout_row_for_scope(node: dict, rows: list[dict]) -> str | None:
+    # The public API exposes no reliable scope-to-row link for multi-row
+    # tables: per-scope row edges and ASM tags come back empty on sampled
+    # programs, while the program page groups scopes by row. Fall back in
+    # order: API link, reverse scope link, the only row, an ASM tag shared
+    # with a row, then a bracketed row-name token in the instruction text
+    # (any row name, not just Core/Non-Core). None means unmapped.
+    linked = (node.get("bounty_table_rows") or {}).get("edges") or []
+    for edge in linked:
+        name = ((edge or {}).get("node") or {}).get("name")
+        if any(row.get("name") == name for row in rows):
+            return name
+    asset = node.get("asset_identifier")
+    for row in rows:
+        if row.get("_scope_asset") == asset:
+            return row.get("name")
+    if len(rows) == 1:
+        return rows[0].get("name")
+    instruction = node.get("instruction") or ""
+    for row in rows:
+        name = row.get("name")
+        if name and re.search(r"\[" + re.escape(name) + r"\]", instruction, re.I):
+            return name
+    return None
+
+
+def map_scopes(structured, payout_rows: list[dict] | None = None) -> list[dict]:
     scopes: list[dict] = []
     edges = (structured or {}).get("edges") or []
     for edge in edges:
         node = (edge or {}).get("node") or {}
         asset = node.get("asset_identifier")
-        if not asset:
+        if not asset or node.get("archived_at"):
             continue
         bounty = node.get("eligible_for_bounty")
+        submission = node.get("eligible_for_submission")
+        max_severity = node.get("max_severity")
         scopes.append(
             {
                 "asset": asset,
                 "type": node.get("asset_type"),
                 "bounty": bool(bounty) if bounty is not None else None,
+                "submission": bool(submission) if submission is not None else None,
+                "max_severity": str(max_severity).lower() if max_severity else None,
+                "payout_row": payout_row_for_scope(node, payout_rows or []),
                 "instruction": node.get("instruction") or "",
             }
         )
     return scopes
 
 
-def apply_h1_team(record: dict, team: dict) -> None:
+def apply_h1_team(record: dict, team: dict, fetched_at: str | None = None) -> None:
     state = H1_STATES.get(str(team.get("submission_state") or "").lower())
     if state:
         record["state"] = state
@@ -911,8 +1002,16 @@ def apply_h1_team(record: dict, team: dict) -> None:
         record["idv_required"] = team["i_must_verify_identity_to_submit"]
     if team.get("formatted_bounties_paid_last_90_days") is not None:
         record["paid_90d"] = team["formatted_bounties_paid_last_90_days"]
+    payout_rows = map_h1_payout_rows(team)
+    if payout_rows:
+        handle = team.get("handle") or record.get("handle")
+        record["payout"] = {
+            "rows": [{k: v for k, v in row.items() if not k.startswith("_")} for row in payout_rows],
+            "source": f"https://hackerone.com/{handle}",
+            "fetched_at": fetched_at or utc_now(),
+        }
     if isinstance(team.get("structured_scopes"), dict):
-        record["scope"] = map_scopes(team["structured_scopes"])
+        record["scope"] = map_scopes(team["structured_scopes"], payout_rows)
 
 
 def fetch_h1_team(handle: str) -> dict:
@@ -920,8 +1019,12 @@ def fetch_h1_team(handle: str) -> dict:
         "query { team(handle: " + json.dumps(handle) + ") { handle name submission_state "
         "offers_bounties formatted_bounties_paid_last_90_days "
         "i_must_verify_identity_to_submit policy "
+        "bounty_table { bounty_table_rows(first: 20) { edges { node { name use_range "
+        "low low_minimum medium medium_minimum high high_minimum critical critical_minimum "
+        "structured_scope { asset_identifier } } } } } "
         "structured_scopes(first: 500) { edges { node { asset_identifier asset_type "
-        "eligible_for_bounty instruction } } } } }"
+        "eligible_for_bounty eligible_for_submission max_severity archived_at instruction "
+        "bounty_table_rows(first: 5) { edges { node { name } } } } } } } }"
     )
     body = json.dumps({"query": query}).encode("utf-8")
     raw = http_request(H1_GRAPHQL, data=body, content_type="application/json")
@@ -1295,13 +1398,21 @@ def cmd_finding(store: Store, args) -> int:
                 raise ZbError(
                     f"hunt {name_text(args.hunt)} belongs to program {name_text(hunt.get('program'))}, not {platform}/{handle}"
                 )
+        asset = hunt.get("asset") if hunt else None
+        if getattr(args, "asset", None):
+            if asset and asset != args.asset:
+                raise ZbError(
+                    f"--asset {args.asset} conflicts with hunt asset {asset}; "
+                    "pass the hunt asset or omit --asset"
+                )
+            asset = args.asset
         record = {
             "id": slug,
             "program": f"{platform}/{handle}",
             "title": args.title,
             "state": args.state or "provisional",
             "hunt": hunt_path.parent.name if hunt_path else None,
-            "asset": hunt.get("asset") if hunt else None,
+            "asset": asset,
             "cwe": None,
             "severity": None,
             "report_id": None,
@@ -1310,6 +1421,7 @@ def cmd_finding(store: Store, args) -> int:
             "closed": None,
             "payout": None,
             "fingerprint": None,
+            "flags": [],
         }
         validate_record("finding", record)
         save_json(path, record)
@@ -1504,7 +1616,7 @@ def fetch_policy(store: Store, path: Path, record: dict, url: str | None) -> Non
         atomic_write(path.parent / "policy.md", front_matter)
         record["policy"] = {"fetched_at": fetched_at, "source": source, "sha256": sha256}
         if team is not None:
-            apply_h1_team(record, team)
+            apply_h1_team(record, team, fetched_at)
         validate_record("program", record)
         save_json(path, record)
         append_event(store, ref, "policy_fetch", {"sha256": sha256, "changed": changed, "source": source})
@@ -2731,6 +2843,29 @@ def install_rollback(store: Store, config: dict) -> int:
     return 0
 
 
+def maybe_reexec_install(store: Store) -> None:
+    # An install started from an older release binary repairs workspace
+    # links with that binary's (older) link list. When the binary that ran
+    # this install lives under configs/releases and is not the release just
+    # installed, re-exec the new binary once so its link list wins.
+    if os.environ.get("ZUBUG_INSTALL_REEXEC"):
+        return
+    new_zb = store.root / "configs" / "current" / "bin" / "zb"
+    if not new_zb.is_file():
+        return
+    releases = (store.root / "configs" / "releases").resolve()
+    current_zb = Path(os.path.realpath(new_zb))
+    invoked = Path(os.path.realpath(sys.argv[0]))
+    if invoked == current_zb or releases not in invoked.parents:
+        return
+    env = dict(os.environ)
+    env["ZUBUG_INSTALL_REEXEC"] = "1"
+    try:
+        os.execvpe(str(new_zb), [str(new_zb), *sys.argv[1:]], env)
+    except OSError:
+        return
+
+
 def cmd_install(store: Store, args) -> int:
     config = load_config(store)
     if args.rollback:
@@ -2794,6 +2929,7 @@ def cmd_install(store: Store, args) -> int:
     print(f"commit:    {commit}{' (dirty)' if dirty else ''}")
     print(f"workspace: {workspace}")
     print(f"files:     {files}")
+    maybe_reexec_install(store)
     return 0
 
 
@@ -3137,6 +3273,14 @@ def program_policy_path(root: Path, path: Path) -> bool:
     return len(parts) == 4 and parts[0] == "programs" and parts[3] == "policy.md"
 
 
+def warn_uv_missing(warnings: list[str]) -> None:
+    if shutil.which("uv") is None:
+        warnings.append(
+            "uv: not found on PATH; zb's uv shebang cannot start in shells "
+            "without it (see docs/zb.md Install and workspace)"
+        )
+
+
 def cmd_doctor(store: Store, args) -> int:
     root = store.root
     errors: list[str] = []
@@ -3162,6 +3306,37 @@ def cmd_doctor(store: Store, args) -> int:
             errors.append(f"{MARKER}: is a workspace marker, not a store marker")
         elif role not in (None, "store"):
             errors.append(f"{MARKER}: unknown role {mask_value(role)}")
+
+    warn_uv_missing(warnings)
+
+    for program_path in sorted(root.glob("programs/*/*/program.json")):
+        if not program_path.is_file():
+            continue
+        try:
+            program = read_json(program_path)
+        except (ZbError, UnicodeDecodeError):
+            continue
+        if (
+            program.get("state") == "open"
+            and program.get("offers_bounties") is True
+            and not program.get("payout")
+        ):
+            warnings.append(
+                f"{rel(program_path)}: payout band not recorded; "
+                "refresh the snapshot (zb policy fetch)"
+            )
+
+    for policy_path in sorted(root.glob("programs/*/*/policy.md")):
+        if not policy_path.is_file():
+            continue
+        front_sha, body_sha, problem = policy_snapshot_hashes(policy_path)
+        if problem:
+            errors.append(f"{rel(policy_path)}: policy snapshot {problem}")
+        elif front_sha and front_sha != body_sha:
+            errors.append(
+                f"{rel(policy_path)}: frontmatter sha256 does not match the policy body; "
+                "refresh the snapshot (zb policy fetch)"
+            )
 
     for path in sorted(root.rglob("*")):
         if path.name.startswith(".zb-tmp-"):
@@ -3203,6 +3378,9 @@ def cmd_doctor(store: Store, args) -> int:
         target = warnings if archived else errors
         try:
             data = read_json(path)
+        except UnicodeDecodeError:
+            target.append(f"{rel(path)}: not valid UTF-8")
+            continue
         except ZbError as exc:
             target.append(str(exc))
             continue
@@ -3549,6 +3727,7 @@ def build_parser() -> argparse.ArgumentParser:
     fnew.add_argument("--title", required=True)
     fnew.add_argument("--hunt")
     fnew.add_argument("--state")
+    fnew.add_argument("--asset")
     fshow = fsub.add_parser("show")
     fshow.add_argument("ref")
     fgit = fsub.add_parser("git-init", help="git repo tracking FORM.md, NOTES.md and POC.mp4")

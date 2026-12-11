@@ -73,7 +73,7 @@ On submission day, before the packet is called ready:
 
 | Stage | Duty |
 |---|---|
-| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset equals a bounty row. |
+| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset equals a bounty row. Refreshes the program snapshot on demand (`zb policy fetch`) when payout/scope/policy is missing or stale (older than 30 days). |
 | hunter | Quote the exact row for the tested asset in the package. |
 | poc | Verify the exact tested asset against the row before any PoC action. |
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |
