@@ -548,7 +548,10 @@ fn prepare_import_entries(
                             )),
                             Ok(Some(hunt_found)) => {
                                 if let Some(obj) = rec.as_object_mut() {
-                                    obj.insert("hunt".to_string(), Value::String(hunt_found.clone()));
+                                    obj.insert(
+                                        "hunt".to_string(),
+                                        Value::String(hunt_found.clone()),
+                                    );
                                 }
                                 let mut hunt_program = hunt_programs.get(&hunt_found).cloned();
                                 if hunt_program.is_none() {

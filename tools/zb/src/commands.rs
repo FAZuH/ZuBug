@@ -30,8 +30,7 @@ pub fn cmd_platform(
                 ("name", Value::String(name.unwrap())),
             ]);
             if let Some(u) = url {
-                obj_mut(&mut record)?
-                    .insert("url".to_string(), Value::String(u));
+                obj_mut(&mut record)?.insert("url".to_string(), Value::String(u));
             }
             validate_record("platform", &record)?;
             save_json(&path, &record)?;
@@ -375,8 +374,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
         if let Some(ha) = get_str(&hunt, "asset") {
             if !ha.is_empty() {
                 if obj_get(&finding, "program") == obj_get(&hunt, "program") {
-                    obj_mut(&mut finding)?
-                        .insert("asset".to_string(), Value::String(ha));
+                    obj_mut(&mut finding)?.insert("asset".to_string(), Value::String(ha));
                     stamped = true;
                 } else {
                     eprintln!("zb: warning: not stamping asset on {}: hunt program differs from finding program", full_ref);
@@ -385,8 +383,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
         }
     }
     if previous.as_deref() != Some(hunt_name.as_str()) {
-        obj_mut(&mut finding)?
-            .insert("hunt".to_string(), Value::String(hunt_name.clone()));
+        obj_mut(&mut finding)?.insert("hunt".to_string(), Value::String(hunt_name.clone()));
         validate_record("finding", &finding)?;
         save_json(&finding_path, &finding)?;
         changed = true;
@@ -547,8 +544,7 @@ pub fn cmd_hunt(
                         continue;
                     }
                     let asset_v = obj_get(&record, "asset").cloned().unwrap_or(Value::Null);
-                    obj_mut(&mut finding)?
-                        .insert("asset".to_string(), asset_v);
+                    obj_mut(&mut finding)?.insert("asset".to_string(), asset_v);
                     validate_record("finding", &finding)?;
                     save_json(&finding_path, &finding)?;
                 }

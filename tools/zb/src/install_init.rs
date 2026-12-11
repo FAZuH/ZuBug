@@ -417,8 +417,7 @@ pub fn rollback_release(store: &Store, config: &mut Value) -> Res<i32> {
         .and_then(|a| a.get(index - 1))
         .cloned()
         .unwrap_or(previous.clone());
-    obj_mut(config)?
-        .insert("installed".to_string(), previous_from_config.clone());
+    obj_mut(config)?.insert("installed".to_string(), previous_from_config.clone());
     save_config(store, config)?;
     println!("release:   {}", previous_id);
     println!(
