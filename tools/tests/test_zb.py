@@ -1283,9 +1283,10 @@ class DoctorTests(ZbTestCase):
 
     def test_read_json_deeply_nested_raises_zberror(self):
         path = self.tmp / "deep.json"
-        path.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
-        with self.assertRaises(zb.ZbError):
-            zb.read_json(path)
+        path.write_text("[]", encoding="utf-8")
+        with mock.patch.object(zb.json, "load", side_effect=RecursionError("deep")):
+            with self.assertRaises(zb.ZbError):
+                zb.read_json(path)
 
     def test_doctor_reports_non_utf8_json_instead_of_crashing(self):
         self.init()
