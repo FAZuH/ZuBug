@@ -115,10 +115,14 @@ When a finding is genuinely verified:
 
 - `.scratch/REPORT.md` from
   `.agents/skills/zubug-workflow/templates/report.md`;
-- top-level `FORM.md`: paste-ready form text, following @submit-report
-  `DRAFT_GUIDELINES.md` and @hackerone-report-format where relevant;
-- top-level `NOTES.md`: payout band with downside, severity justification,
-  CWE alternatives, counterarguments;
+- top-level `FORM.md`: front matter with the form field values, then the
+  paste-ready body, from @submit-report `templates/FORM.min.md` and
+  following `DRAFT_GUIDELINES.md` and @hackerone-report-format where
+  relevant;
+- top-level `NOTES.md`: the `Attack story` (plain English, a Mermaid
+  sequence diagram, the attacker's authentication and permission), payout
+  band with downside, severity justification, CWE alternatives,
+  counterarguments, the reason for any extra form section;
 - an evidence ZIP in `.scratch/` with its SHA-256;
 - an explicit submission status: `NOT SUBMITTED` or the exact state.
 

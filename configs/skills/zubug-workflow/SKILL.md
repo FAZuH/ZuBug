@@ -41,7 +41,7 @@ agents say lane; the store and `zb` say hunt; they are the same record.
 | Prep | environment | Environment receipt: ready items with locations, env var names, blocked items, what only the user can provide. |
 | Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
 | Verify | poc | `POC.md`, `POC-RECEIPT.md`; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |
-| Record | poc-video | `.scratch/video/final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`, top-level `POC.mp4` symlink. |
+| Record | poc-video | `.scratch/video/final.mp4`, `CONTRACT.md`, `CAPTURE-NOTES.md`, `RECEIPT.md`, top-level `POC.mp4` symlink (@poc-video-production). |
 | Video gate | video-review | `.scratch/video/review/<round>/REVIEW.md`: `PASS` or `REWORK`. |
 | Packet | drafter | `.scratch/DRAFT.md` and a draft receipt. |
 | Review | critic | `.scratch/critic/<round>/CRITIQUE.md`: `VERDICT: READY` or `VERDICT: REWORK <stage>`. |
@@ -59,6 +59,8 @@ findings/<platform>/<handle>/<slug>/
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
+├── .gitignore            zb-owned whitelist
+├── .git/                 finding history
 └── .scratch/
 ```
 
@@ -67,6 +69,36 @@ artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
 `COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`, `handoff.md`, `evidence/`,
 `video/`, `critic/`. The human reviewer opens only `FORM.md`, `NOTES.md` and
 `POC.mp4`.
+
+### Finding history
+
+The finding directory is a local git repo. It tracks only `FORM.md`,
+`NOTES.md`, `.gitignore` and the `POC.mp4` symlink (git stores the link,
+not the video). `.scratch/` and `finding.json` are never tracked. There is
+no remote; never push.
+
+- `zb finding new` creates the repo. A finding without `.git/` gets it from
+  `zb finding git-init <ref>` (safe to rerun). zb never commits.
+- One commit per round, by the agent that closes it: the orchestrator after
+  a stage that changed `FORM.md`, `NOTES.md` or `POC.mp4`; review-desk at
+  the end of a user review round that changed them. Never a commit per edit.
+- Message: `form: <change>`, `notes: <change>` or `video: vN <change>`.
+  Several kinds in one round: name the main one and list the rest.
+- Commit recipe (fixed local identity, nothing personal):
+
+  ```bash
+  d=$(zb path --finding <ref>) && [ -n "$d" ] && zb finding git-init <ref> && [ -d "$d/.git" ] &&
+  git -C "$d" add -A && { git -C "$d" diff --cached --quiet || git -C "$d" -c user.name=zubug -c user.email=zubug@localhost -c commit.gpgsign=false commit -q -m "form: <change>"; }
+  ```
+
+- Never `FORM.vN.md` or other backup copies: `git -C "$d" log -p FORM.md`
+  is the history.
+- **FORM pin**: a video or review records the `FORM.md` it was made
+  against. The pin is the commit that last touched it
+  (`git -C "$d" log -1 --format=%h -- FORM.md`) when it is committed and
+  clean (`git -C "$d" status --porcelain -- FORM.md` prints nothing), else
+  the `<sha256>` of `sha256sum "$d/FORM.md"`. The commit rule above means a
+  commit is the normal pin; the hash is the fallback for an uncommitted form.
 
 ## Delegation
 
@@ -86,6 +118,18 @@ artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
   the environment session; the hunter never addresses environment directly.
 - The user's finding review runs in `review-desk` (primary), not here: it ranks
   and explains findings; the user decides and submits.
+
+## Video feedback from the user
+
+- Collect every comment the user makes on a video in one review round into
+  one brief: `.scratch/video/feedback/<round>.md`, rounds `01`, `02`, ...
+  Never send `poc-video` one take per comment.
+- `poc-video` gets the brief and returns `still_ready` with the dry-run
+  stills before recording. Show the user the stills; record only after the
+  user accepts them. A changed plan means a new still.
+- An unattended hunt has no still gate: `video-review` is the gate there.
+- The take count is the line count of `.scratch/video/takes.log`; the
+  history commit for a new take is `video: v<take> <change>`.
 
 ## Rework caps
 
@@ -178,11 +222,14 @@ an event to the program's `events.jsonl`.
 
 ## Form and notes
 
-`FORM.md` is the only form text: paste-ready, self-contained, no comments or
-internal notes. @submit-report `DRAFT_GUIDELINES.md` owns the rules;
-@hackerone-report-format owns the HackerOne shape. `NOTES.md` is human-facing
-only: payout band with downside, severity justification, CWE alternatives,
-counterarguments. Notes are never pasted into the form.
+`FORM.md` is the only form text. Its YAML front matter holds the platform
+field values and is never pasted; the body below it is paste-ready,
+self-contained, with no internal notes. @submit-report owns the template
+(`templates/FORM.min.md`) and the rules (`DRAFT_GUIDELINES.md`);
+@hackerone-report-format owns the HackerOne field mapping. `NOTES.md` is human-facing
+only: the `Attack story` (written by the hunter), payout band with downside, severity justification, CWE alternatives,
+counterarguments, the reason for any extra form section. Notes are never
+pasted into the form.
 
 ## Before review
 
