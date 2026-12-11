@@ -84,7 +84,7 @@ permissions:
     resource: "zb hunt show *"
     effect: allow
   - action: shell
-    resource: "zb install *"
+    resource: "zb init *"
     effect: deny
   - action: shell
     resource: "zb config *"

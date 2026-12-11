@@ -105,7 +105,7 @@ permissions:
     resource: "zb init *"
     effect: deny
   - action: shell
-    resource: "zb install *"
+    resource: "zb init *"
     effect: deny
   - action: shell
     resource: "zb config *"
@@ -250,7 +250,7 @@ logs, no policy dump.
   scope, or `policy.fetched_at` older than 30 days).
 - Never hardcode a platform or program list: the store is the only source.
 - Never run `zb gate check`, `zb * set`, `zb * add`, `zb finding new`,
-  `zb import` or `zb install`. `zb policy fetch` is the one allowed write
+  `zb import` or `zb init`. `zb policy fetch` is the one allowed write
   (above); every other store write is the orchestrator's.
 - Any store-writing `zb` command not listed as allowed here is not yours to
   approve: return it to the orchestrator.
