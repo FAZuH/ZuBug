@@ -56,6 +56,14 @@ Never copy hunt data back into this repo.
 
 ## Install
 
+Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
+needs only `git` and `curl` at runtime; `python3` is required by
+`install.sh` alone. "FAZuH/agent installed" means the agent setup deployed
+on this machine: `$FAZUH_AGENT_HOME` (default `~/.local/share/fazuh-agent`)
+contains `config/instructions/global-instruction.md`. `install.sh` checks
+only that marker file exists; deploying the agent itself follows
+[FAZuH/agent](https://github.com/FAZuH/agent)'s own instructions.
+
 First time, from the repo (creates a release in the store, then sets up the workspace):
 
 ```bash
@@ -70,6 +78,12 @@ first-install workspace directory must be absent or empty: a non-empty
 directory without a workspace marker is refused. `zb init` links `zb` into
 `~/.local/bin/zb`, so every later command uses `zb` from PATH (add that
 directory to PATH if needed, or call `zb` by its full path).
+
+Release binaries are not published yet: until the maintainer uploads
+`zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
+fresh clone. Interim path: build the binary yourself
+(`cargo build --release --manifest-path tools/zb/Cargo.toml`) and run
+`ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 
 Later, when the store already knows the workspace:
 

@@ -105,9 +105,6 @@ permissions:
     resource: "zb init *"
     effect: deny
   - action: shell
-    resource: "zb init *"
-    effect: deny
-  - action: shell
     resource: "zb config *"
     effect: deny
   - action: shell
