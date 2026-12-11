@@ -16,6 +16,9 @@ the `zb` CLI. It is not the data store and it is not installed.
   Mermaid-only, and no PNG, SVG or other images belong anywhere else.
   Rendered PNGs under `docs/` generated from their `.mmd` sources are
   exempt (`docs/` is human-facing; `configs/` stays Mermaid-only).
+- `configs/` ships as-is: skills in `configs/skills/` link to
+  `<ws>/.agents/skills/`, slash commands in `configs/commands/` to
+  `<ws>/.opencode/commands/`.
 - Never write to `/tmp`. Scratch under `.scratch/<topic>/`.
 - Placeholders in `configs/` text files are rendered at install time:
   `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}`, `{{ZUBUG_WORKSPACE}}`. Keep them
