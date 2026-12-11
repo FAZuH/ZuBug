@@ -276,7 +276,9 @@ pub fn apply_h1_team(record: &mut Value, team: &Value) {
         .iter()
         .find(|(k, _)| *k == state_raw)
         .map(|(_, v)| *v);
-    let obj = record.as_object_mut().unwrap();
+    let Some(obj) = record.as_object_mut() else {
+        return;
+    };
     if let Some(s) = state {
         obj.insert("state".to_string(), Value::String(s.to_string()));
     }

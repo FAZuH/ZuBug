@@ -138,9 +138,7 @@ pub fn cmd_finding(
                     .map(|a| a.iter().any(|x| x.as_str() == Some(full_ref.as_str())))
                     .unwrap_or(false);
                 if !already {
-                    let entry = hr
-                        .as_object_mut()
-                        .unwrap()
+                    let entry = obj_mut(&mut hr)?
                         .entry("findings".to_string())
                         .or_insert_with(|| Value::Array(vec![]));
                     if let Value::Array(a) = entry {
@@ -228,7 +226,7 @@ pub fn cmd_finding(
             let mut data = make_obj(vec![("fields", assignments.clone())]);
             let cur_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             if cur_state != old_state {
-                let m = data.as_object_mut().unwrap();
+                let m = obj_mut(&mut data)?;
                 m.insert("state_from".to_string(), old_state);
                 m.insert("state_to".to_string(), cur_state);
             }
@@ -303,9 +301,7 @@ pub fn cmd_ledger(
             ]);
             for f in LEDGER_OPTIONAL_FIELDS {
                 if let Some(v) = optional.get(*f) {
-                    record
-                        .as_object_mut()
-                        .unwrap()
+                    obj_mut(&mut record)?
                         .insert(f.to_string(), Value::String(v.clone()));
                 }
             }
@@ -317,8 +313,10 @@ pub fn cmd_ledger(
                 if !extra.is_object() {
                     return zb_err("--json must be a JSON object");
                 }
-                for (k, v) in extra.as_object().unwrap().iter() {
-                    record.as_object_mut().unwrap().insert(k.clone(), v.clone());
+                if let Some(extra_obj) = extra.as_object() {
+                    for (k, v) in extra_obj.iter() {
+                        obj_mut(&mut record)?.insert(k.clone(), v.clone());
+                    }
                 }
             }
             validate_ledger(&record)?;
@@ -440,7 +438,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             source, fetched_at, sha, policy_text
         );
         atomic_write(&path.parent().unwrap().join("policy.md"), &front_matter)?;
-        record.as_object_mut().unwrap().insert(
+        obj_mut(&mut record)?.insert(
             "policy".to_string(),
             make_obj(vec![
                 ("fetched_at", Value::String(fetched_at)),
@@ -584,14 +582,10 @@ pub fn cmd_gate(
             ("checked_at", Value::String(checked_at.clone())),
         ]);
         if let Some(a) = &asset {
-            gate_record
-                .as_object_mut()
-                .unwrap()
+            obj_mut(&mut gate_record)?
                 .insert("asset".to_string(), Value::String(a.clone()));
         }
-        record
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut record)?
             .insert("gate".to_string(), gate_record);
         validate_record("program", &record)?;
         save_json(&path, &record)?;
@@ -730,14 +724,10 @@ pub fn cmd_gate(
         ("checked_at", Value::String(checked_at.clone())),
     ]);
     if let Some(a) = &asset {
-        gate_record
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut gate_record)?
             .insert("asset".to_string(), Value::String(a.clone()));
     }
-    record
-        .as_object_mut()
-        .unwrap()
+    obj_mut(&mut record)?
         .insert("gate".to_string(), gate_record);
     validate_record("program", &record)?;
     save_json(&path, &record)?;
@@ -749,9 +739,7 @@ pub fn cmd_gate(
         ),
     ]);
     if let Some(a) = &asset {
-        event_data
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut event_data)?
             .insert("asset".to_string(), Value::String(a.clone()));
     }
     append_event(
@@ -772,9 +760,7 @@ pub fn cmd_gate(
             ("checked_at", Value::String(checked_at)),
         ]);
         if let Some(a) = &asset {
-            payload
-                .as_object_mut()
-                .unwrap()
+            obj_mut(&mut payload)?
                 .insert("asset".to_string(), Value::String(a.clone()));
         }
         print_json(&payload);

@@ -40,6 +40,20 @@ pub fn store_marker() -> Value {
     Value::Object(m)
 }
 
+/// Loaded records must be JSON objects before any caller mutates them.
+/// The error names the path and kind only, never file contents.
+pub fn ensure_object(value: &Value, path: &Path, kind: &str) -> Res<()> {
+    if value.is_object() {
+        Ok(())
+    } else {
+        zb_err(format!(
+            "{}: {} record must be a JSON object",
+            path.display(),
+            kind
+        ))
+    }
+}
+
 pub fn marker_data(path: &Path) -> Value {
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
@@ -385,14 +399,24 @@ pub fn validate_scan_exempt(entries: &Value) -> Res<()> {
                 }
             }
         }
-        let path_s = obj.get("path").unwrap().as_str().unwrap();
+        let Some(path_s) = obj.get("path").and_then(|v| v.as_str()) else {
+            return zb_err(format!(
+                "{}.path must be a normalized file path under .scratch/",
+                name
+            ));
+        };
         if !is_normalized_scratch_path(path_s) {
             return zb_err(format!(
                 "{}.path must be a normalized file path under .scratch/",
                 name
             ));
         }
-        let sha = obj.get("sha256").unwrap().as_str().unwrap();
+        let Some(sha) = obj.get("sha256").and_then(|v| v.as_str()) else {
+            return zb_err(format!(
+                "{}.sha256 must be 64 lowercase hex characters",
+                name
+            ));
+        };
         if !is_sha256_hex(sha) {
             return zb_err(format!(
                 "{}.sha256 must be 64 lowercase hex characters",
@@ -664,7 +688,9 @@ impl Store {
 
     pub fn load_program(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_program(reference)?;
-        Ok((path.clone(), read_json(&path)?))
+        let value = read_json(&path)?;
+        ensure_object(&value, &path, "program")?;
+        Ok((path.clone(), value))
     }
 
     pub fn finding_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
@@ -717,7 +743,9 @@ impl Store {
 
     pub fn load_finding(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_finding(reference)?;
-        Ok((path.clone(), read_json(&path)?))
+        let value = read_json(&path)?;
+        ensure_object(&value, &path, "finding")?;
+        Ok((path.clone(), value))
     }
 
     pub fn hunt_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
@@ -770,7 +798,9 @@ impl Store {
 
     pub fn load_hunt(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_hunt(reference)?;
-        Ok((path.clone(), read_json(&path)?))
+        let value = read_json(&path)?;
+        ensure_object(&value, &path, "hunt")?;
+        Ok((path.clone(), value))
     }
 }
 
@@ -822,9 +852,7 @@ pub fn append_event(
         ("data", data.unwrap_or_else(|| Value::Object(Map::new()))),
     ]);
     if let Some(f) = finding {
-        record
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut record)?
             .insert("finding".to_string(), Value::String(f.to_string()));
     }
     refuse_secrets(&record)?;
@@ -884,6 +912,9 @@ pub fn parse_assignments(pairs: &[String]) -> Res<Value> {
 }
 
 pub fn apply_assignments(record: &mut Value, assignments: &Value) -> Res<()> {
+    if !record.is_object() {
+        return zb_err("record must be a JSON object");
+    }
     let Some(obj) = assignments.as_object() else {
         return Ok(());
     };
@@ -901,7 +932,7 @@ fn apply_dotted(current: &mut Value, parts: &[&str], value: Value) -> Res<()> {
     if !current.is_object() {
         *current = Value::Object(Map::new());
     }
-    let obj = current.as_object_mut().unwrap();
+    let obj = obj_mut(current)?;
     if parts.len() == 1 {
         obj.insert(parts[0].to_string(), value);
         return Ok(());

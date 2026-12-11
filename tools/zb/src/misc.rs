@@ -29,8 +29,12 @@ pub fn load_config(store: &Store) -> Res<Value> {
     if !data.is_object() {
         return zb_err(format!("{}: config must be a JSON object", path.display()));
     }
-    for (k, v) in data.as_object().unwrap().iter() {
-        config.as_object_mut().unwrap().insert(k.clone(), v.clone());
+    if let Some(data_obj) = data.as_object() {
+        for (k, v) in data_obj.iter() {
+            config
+                .as_object_mut()
+                .map(|o| o.insert(k.clone(), v.clone()));
+        }
     }
     Ok(config)
 }
@@ -133,9 +137,7 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
         if key == "payout_gate" && !value.is_null() && !value.is_string() {
             value = Value::String(python_str(&value));
         }
-        config
-            .as_object_mut()
-            .unwrap()
+        obj_mut(&mut config)?
             .insert(key.to_string(), value);
     }
     save_config(store, &config)?;
@@ -484,7 +486,9 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
     let mut record = if created {
         new_program(&platform, &handle, vec![])
     } else {
-        read_json(&path)?
+        let existing = read_json(&path)?;
+        ensure_object(&existing, &path, "program")?;
+        existing
     };
     let mut fields: Vec<(&str, Value)> = vec![];
     if let Some(submission) = team.get("submission_state") {
@@ -568,9 +572,7 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
     let mut changed: Vec<String> = vec![];
     for (key, value) in fields {
         if obj_get(&record, key) != Some(&value) {
-            record
-                .as_object_mut()
-                .unwrap()
+            obj_mut(&mut record)?
                 .insert(key.to_string(), value);
             changed.push(key.to_string());
         }
@@ -615,9 +617,7 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
     ]);
     if policy_changed {
         if let Some(sha) = policy_sha {
-            event_data
-                .as_object_mut()
-                .unwrap()
+            obj_mut(&mut event_data)?
                 .insert("policy_sha256".to_string(), Value::String(sha));
         }
     }
