@@ -71,6 +71,13 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   that the reproduction is local or uses synthetic data when the steps already
   show the setup; that sentence is compliance noise. Naming a synthetic input
   or double where the steps use one is still mandatory, above.
+- **Pin the sanitized copy.** When a verified driver is inlined after
+  sanitizing internal markers (lane labels, logger names), pin and hash the
+  sanitized copy as pasted, and verify against that copy. Sanitizing after
+  the pin breaks every hash; re-pin first, then re-verify once.
+- **Code at column 0.** Steps to reproduce put commands and heredocs at
+  column 0 inside fenced blocks (no numbered-list indent), so a raw copy
+  pastes and runs as-is.
 
 **Failure mode: argued text.** A real code path plus an argued impact is a
 false positive. If the Impact section needs "documented but not demonstrated",

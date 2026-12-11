@@ -29,8 +29,11 @@ runs it; it records the event), the scout novelty verdict is `new` or
 `variant`, and a policy snapshot exists (`zb policy fetch` first if
 missing). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
-(account creation, sudo/installs, poc NEEDS_APPROVAL, vendor contact), batched
-per the delegation rule. No target is tested before both gates pass.
+(account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
+contact), batched per the delegation rule. A lane needing vendor
+signup/login requests any captcha solve up front at lane start, batched
+with the other exceptions; never discover it mid-flow. No target is tested
+before both gates pass.
 
 A lane is a hunt: one `hunt.json` under `hunts/<YYYY-MM-DD>-<slug>/`. The
 agents say lane; the store and `zb` say hunt; they are the same record.
@@ -73,6 +76,10 @@ folder); nothing finding-related is created in the ZuBug repo's scratch or
 anywhere outside the finding. The human reviewer opens only `FORM.md`,
 `NOTES.md` and `POC.mp4`.
 
+Keep parallel lanes disk-light: clean each lane's build temp dirs when its
+stage finishes, and clear closed rounds' `.scratch/` working dirs between
+rounds. Nine lanes once filled `/home` to 100% mid-run.
+
 ### Finding history
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
@@ -103,6 +110,10 @@ no remote; never push.
   clean (`git -C "$d" status --porcelain -- FORM.md` prints nothing), else
   the `<sha256>` of `sha256sum "$d/FORM.md"`. The commit rule above means a
   commit is the normal pin; the hash is the fallback for an uncommitted form.
+- **Re-draft after a FORM edit.** Any `FORM.md` edit after the drafter
+  receipt invalidates that receipt (it predates the form). Re-draft and
+  re-receipt before the packet goes to the critic; never send a receipt
+  older than the form.
 
 ## Delegation
 
@@ -111,7 +122,11 @@ no remote; never push.
 - Never sleep, poll or wait for a background job in the same turn.
 - Every handoff is `.scratch/handoff.md` from the template, at most 300 words.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
-  the user can provide. No raw logs, no transcript dumps.
+  the user can provide. No raw logs, no transcript dumps. A draft receipt
+  quotes the literal `zb gate check` output it relied on, never fields
+  copied from `program.json`: the shared `.gate` record is overwritten by
+  other lanes within a minute, so only the check output at receipt time is
+  stable evidence.
 - Batch gate requests into one user prompt with approval packets, not one
   interrupt at a time.
 - `scout` runs first, before any hunter lane. The orchestrator takes GateTest
