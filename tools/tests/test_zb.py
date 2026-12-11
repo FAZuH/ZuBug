@@ -1281,6 +1281,12 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("frontmatter sha256 does not match", out)
 
+    def test_unparsed_detail_tolerates_recursion_error(self):
+        with mock.patch.object(zb.json, "loads", side_effect=RecursionError("deep")):
+            self.assertEqual(
+                zb.unparsed_detail("[]", ".json"), "not valid JSON; scanned as text"
+            )
+
     def test_read_json_deeply_nested_raises_zberror(self):
         path = self.tmp / "deep.json"
         path.write_text("[]", encoding="utf-8")
