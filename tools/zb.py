@@ -285,7 +285,7 @@ def unparsed_detail(text: str, suffix: str) -> str | None:
     def parses(chunk: str) -> bool:
         try:
             json.loads(chunk)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return False
         return True
 
