@@ -196,11 +196,17 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
 
 - `finding.json` has `severity` (critical, high, medium, low), `payout` (the
   actual amount after resolution), `report_id`, `submitted` and `closed`.
-- There is no band field. The payout band is prose in `NOTES.md`, usually
-  under a "Payout band" heading or a "Band:" line. Quote it; never invent
-  one. When it is missing, say the only signal is severity.
-- The program record may carry a payout scale:
-  `p=$(zb path --program <ref>); jq '.payout | select(. != {}) // empty' "$p/program.json"`.
+- There is no band field on `finding.json`. The payout band is prose in
+  `NOTES.md`, usually under a "Payout band" heading or a "Band:" line. Quote
+  it; never invent one. When `NOTES.md` has none, fall back to the program
+  record's payout table (below). When that is also empty, report the band
+  as "not recorded locally" — never as a statement that the program
+  published no band — and say the only other signal is severity.
+- The program record carries the published payout table when fetched:
+  `p=$(zb path --program <ref>); jq '.payout.rows // empty' "$p/program.json"`
+  (rows of {name, low, medium, high, critical}, fixed amounts or [min, max]).
+  An empty payout means not recorded locally yet (snapshot stale or never
+  fetched); scout refreshes it on demand with `zb policy fetch`.
 - Sorting by band means mapping the band text to a rank; a band without a
   number cannot be sorted exactly.
 
