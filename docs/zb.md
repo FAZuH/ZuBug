@@ -261,6 +261,22 @@ commit against the repo HEAD. `zb workspace move` re-renders the active
 release with the new workspace path; `zb install --rollback` re-renders the
 release it rolls back to, so the check stays green after a move.
 
+### Remote node and troubleshooting
+
+- `uv` must be on PATH in every shell that runs `zb` (its shebang is
+  `uv run --script`); `zb doctor` warns when it is not found. Subagent
+  shells need the same PATH as the orchestrator shell.
+- Run `zb` from inside the checkout (or the store/workspace), not from
+  another user's home: `uv run --script` inspects the cwd's `.venv`
+  ancestors and can fail with `Permission denied` on a foreign home.
+- A remote node whose `zb` account has no GitHub https credentials cannot
+  `git fetch` origin. Apply by bundle instead: `git bundle create
+  apply.bundle <old>..main` locally, copy it over, then as the store
+  account in the checkout `git fetch <bundle> main && git merge --ff-only
+  FETCH_HEAD`, then `zb install --repo <checkout>` from the checkout dir.
+  An install started from an older release binary re-execs the new binary
+  once, so one install suffices.
+
 ## Agent recipes
 
 ```bash
@@ -352,8 +368,10 @@ refs (`program.vendor`, `vendor.programs`, `hunt.program`, `hunt.findings`,
 program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
 `.zb-tmp-*` files, broken `POC.mp4` symlinks, a bad `config.json` shape, a
 missing or broken `configs/current`, writable release directories, and broken
-workspace links or marker.
+workspace links or marker. A program snapshot whose frontmatter `sha256:`
+does not match its body is an error (stale hash; refresh with
+`zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
-Warnings: no workspace configured, policy snapshot older than 30 days, program
+Warnings: `uv` not found on PATH, no workspace configured, policy snapshot older than 30 days, program
 without `policy.md`, unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
