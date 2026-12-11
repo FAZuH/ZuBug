@@ -190,7 +190,9 @@ In the finding directory:
   rights, and where the attacker reads the result; a Mermaid
   `sequenceDiagram` of the same; one line each for the attacker's
   authentication and its permission. Then the payout band estimate with
-  downside, severity justification, CWE category and alternatives, closest
+  downside (from the program record's payout table when the store has one;
+  an estimate is labeled as an estimate, never presented as the program's
+  published band), severity justification, CWE category and alternatives, closest
   duplicates and why they differ, counterarguments, the reason for any extra
   form section, review notes. Terse, simple terms, no agent notes, receipts,
   hashes, or tool output.

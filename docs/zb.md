@@ -62,9 +62,9 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 |---|---|
 | platform | `id*`, `name*`, `url`, `notes` |
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
-| program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, instruction}`, `payout{}`, `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
+| program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `legacy{}`, `scan_exempt[]` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 
@@ -261,6 +261,22 @@ commit against the repo HEAD. `zb workspace move` re-renders the active
 release with the new workspace path; `zb install --rollback` re-renders the
 release it rolls back to, so the check stays green after a move.
 
+### Remote node and troubleshooting
+
+- `uv` must be on PATH in every shell that runs `zb` (its shebang is
+  `uv run --script`); `zb doctor` warns when it is not found. Subagent
+  shells need the same PATH as the orchestrator shell.
+- Run `zb` from inside the checkout (or the store/workspace), not from
+  another user's home: `uv run --script` inspects the cwd's `.venv`
+  ancestors and can fail with `Permission denied` on a foreign home.
+- A remote node whose `zb` account has no GitHub https credentials cannot
+  `git fetch` origin. Apply by bundle instead: `git bundle create
+  apply.bundle <old>..main` locally, copy it over, then as the store
+  account in the checkout `git fetch <bundle> main && git merge --ff-only
+  FETCH_HEAD`, then `zb install --repo <checkout>` from the checkout dir.
+  An install started from an older release binary re-execs the new binary
+  once, so one install suffices.
+
 ## Agent recipes
 
 ```bash
@@ -352,8 +368,11 @@ refs (`program.vendor`, `vendor.programs`, `hunt.program`, `hunt.findings`,
 program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
 `.zb-tmp-*` files, broken `POC.mp4` symlinks, a bad `config.json` shape, a
 missing or broken `configs/current`, writable release directories, and broken
-workspace links or marker.
+workspace links or marker. A program snapshot whose frontmatter `sha256:`
+does not match its body is an error (stale hash; refresh with
+`zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
-Warnings: no workspace configured, policy snapshot older than 30 days, program
-without `policy.md`, unexpected entries in a finding directory, unparsed
+Warnings: `uv` not found on PATH, no workspace configured, policy snapshot older than 30 days, program
+without `policy.md`, an open bounty program with no payout band recorded
+(`payout` empty; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.

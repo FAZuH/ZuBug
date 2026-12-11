@@ -844,6 +844,40 @@ class FindingTests(ZbTestCase):
         record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
         self.assertIsNone(record["asset"])
 
+    def test_new_asset_flag_stamps_without_hunt(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok(
+            "finding", "new", "hackerone/org-alpha/x", "--title", "X",
+            "--asset", "org-alpha/sub-repo",
+        )
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["asset"], "org-alpha/sub-repo")
+
+    def test_new_asset_flag_conflicts_with_hunt_asset(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("hunt", "add", "lane1", "--program", "org-alpha", "--asset", "org-alpha/sub-repo")
+        code, _out, err = self.run_zb(
+            "finding", "new", "hackerone/org-alpha/x", "--title", "X",
+            "--hunt", "lane1", "--asset", "org-alpha/other",
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("conflicts with hunt asset", err)
+
+    def test_finding_flags_roundtrip_and_caps(self):
+        self.init()
+        self.program("hackerone/org-alpha")
+        self.zb_ok("finding", "new", "hackerone/org-alpha/x", "--title", "X")
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["flags"], [])
+        self.zb_ok("finding", "set", "x", 'flags=["severity above scope max: medium"]')
+        record = self.read_json(self.root / "findings/hackerone/org-alpha/x/finding.json")
+        self.assertEqual(record["flags"], ["severity above scope max: medium"])
+        code, _out, err = self.run_zb("finding", "set", "x", 'flags=["' + "y" * 161 + '"]')
+        self.assertNotEqual(code, 0)
+        self.assertIn("exceeds 160 characters", err)
+
     def test_legacy_finding_without_asset_still_validates(self):
         self.init()
         self.program("hackerone/org-alpha")
@@ -1233,6 +1267,103 @@ class DoctorTests(ZbTestCase):
         self.assertEqual(code, 1)
         self.assertIn("broken symlink", out)
         self.assertIn("unexpected entry", out)
+
+
+    def test_policy_frontmatter_sha_mismatch_is_error(self):
+        self.init()
+        self.program("hackerone/acme")
+        directory = self.root / "programs/hackerone/acme"
+        (directory / "policy.md").write_text(
+            "---\nsource: test\nsha256: " + "0" * 64 + "\n---\n\n# Policy\nBe nice.\n",
+            encoding="utf-8",
+        )
+        code, out, _err = self.run_zb("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("frontmatter sha256 does not match", out)
+
+    def test_unparsed_detail_tolerates_recursion_error(self):
+        with mock.patch.object(zb.json, "loads", side_effect=RecursionError("deep")):
+            self.assertEqual(
+                zb.unparsed_detail("[]", ".json"), "not valid JSON; scanned as text"
+            )
+
+    def test_read_json_deeply_nested_raises_zberror(self):
+        path = self.tmp / "deep.json"
+        path.write_text("[]", encoding="utf-8")
+        with mock.patch.object(zb.json, "load", side_effect=RecursionError("deep")):
+            with self.assertRaises(zb.ZbError):
+                zb.read_json(path)
+
+    def test_doctor_reports_non_utf8_json_instead_of_crashing(self):
+        self.init()
+        bad = self.root / "findings/bad.json"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"\xfa\xfb not json")
+        code, out, err = self.run_zb("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("bad.json: not valid UTF-8", out)
+        self.assertNotIn("Traceback", err)
+
+    def test_doctor_warns_when_open_bounty_program_has_no_payout(self):
+        self.init()
+        self.program("hackerone/acme")
+        self.zb_ok("program", "set", "acme", "state=open", "offers_bounties=true")
+        code, out, _err = self.run_zb("doctor")
+        self.assertEqual(code, 0)
+        self.assertIn("payout band not recorded", out)
+
+    def test_warn_uv_missing(self):
+        warnings: list[str] = []
+        with mock.patch.object(zb.shutil, "which", return_value=None):
+            zb.warn_uv_missing(warnings)
+        self.assertTrue(any("not found on PATH" in warning for warning in warnings))
+        warnings.clear()
+        with mock.patch.object(zb.shutil, "which", return_value="/usr/bin/uv"):
+            zb.warn_uv_missing(warnings)
+        self.assertEqual(warnings, [])
+
+
+class H1PayoutMappingTests(ZbTestCase):
+    def _team(self):
+        def edge(node):
+            return {"node": node}
+
+        return {
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": True,
+            "bounty_table": {
+                "bounty_table_rows": {
+                    "edges": [
+                        edge({"name": "Non-Core", "use_range": False, "low": 50, "medium": 250, "high": 1000, "critical": 2000}),
+                        edge({"name": "Core", "use_range": True, "low": 500, "low_minimum": 100, "medium": 3500, "medium_minimum": 500, "high": 8500, "high_minimum": 3500, "critical": 20000, "critical_minimum": 8500}),
+                    ]
+                }
+            },
+            "structured_scopes": {
+                "edges": [
+                    edge({"asset_identifier": "core.example.com", "asset_type": "Domain", "eligible_for_bounty": True, "eligible_for_submission": True, "max_severity": "high", "archived_at": None, "instruction": "[Core]\nCore product"}),
+                    edge({"asset_identifier": "docs.example.com", "asset_type": "Domain", "eligible_for_bounty": False, "eligible_for_submission": True, "max_severity": "critical", "instruction": "Docs, no tier tag"}),
+                    edge({"asset_identifier": "old.example.com", "asset_type": "Domain", "eligible_for_bounty": True, "archived_at": "2026-01-01T00:00:00Z", "instruction": "[Core] retired"}),
+                ]
+            },
+        }
+
+    def test_apply_h1_team_stores_payout_rows_and_maps_scope(self):
+        record = zb.new_program("hackerone", "acme")
+        zb.apply_h1_team(record, self._team(), "2026-12-12T00:00:00Z")
+        zb.validate_record("program", record)
+        rows = record["payout"]["rows"]
+        self.assertEqual([row["name"] for row in rows], ["Non-Core", "Core"])
+        self.assertEqual(rows[0]["critical"], 2000)
+        self.assertEqual(rows[1]["critical"], [8500, 20000])
+        self.assertEqual(record["payout"]["fetched_at"], "2026-12-12T00:00:00Z")
+        self.assertEqual(record["payout"]["source"], "https://hackerone.com/acme")
+        scopes = {row["asset"]: row for row in record["scope"]}
+        self.assertEqual(sorted(scopes), ["core.example.com", "docs.example.com"])
+        self.assertEqual(scopes["core.example.com"]["payout_row"], "Core")
+        self.assertEqual(scopes["core.example.com"]["max_severity"], "high")
+        self.assertIsNone(scopes["docs.example.com"]["payout_row"])
 
 
 class DoctorRootTests(ZbTestCase):
@@ -1809,6 +1940,32 @@ class InstallTests(ZbTestCase):
         self.assertTrue((self.home / ".local/bin/zb").is_symlink())
         for entry in [release, *release.rglob("*")]:
             self.assertEqual(entry.stat().st_mode & 0o222, 0, str(entry))
+
+    def test_reexec_install_from_old_release_binary(self):
+        store = zb.Store(self.root)
+        new_zb = self.root / "configs/releases/r-new/bin/zb"
+        old_zb = self.root / "configs/releases/r-old/bin/zb"
+        for path in (new_zb, old_zb):
+            path.parent.mkdir(parents=True)
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.root / "configs/current").symlink_to(
+            self.root / "configs/releases/r-new", target_is_directory=True
+        )
+        with mock.patch.object(sys, "argv", [str(old_zb), "install"]), mock.patch(
+            "os.execvpe"
+        ) as execvpe:
+            zb.maybe_reexec_install(store)
+        execvpe.assert_called_once()
+        called_path, called_argv, _env = execvpe.call_args.args
+        self.assertEqual(called_path, str(self.root / "configs/current/bin/zb"))
+        self.assertEqual(
+            called_argv, [str(self.root / "configs/current/bin/zb"), "install"]
+        )
+        with mock.patch.dict(os.environ, {"ZUBUG_INSTALL_REEXEC": "1"}), mock.patch(
+            "os.execvpe"
+        ) as guarded:
+            zb.maybe_reexec_install(store)
+        guarded.assert_not_called()
 
     def test_first_install_dir_must_be_empty(self):
         repo = self.make_repo()
