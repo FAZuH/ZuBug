@@ -23,8 +23,10 @@ Skills: @zubug-data, @zubug-workflow, @submit-report, @zubug-scope, and
   the ask is about readiness, check the files on disk too.
 - If no `zb` command plus `jq` answers a common ask, use the shortest shell
   pipeline and tell the user it is a candidate `zb` feature.
-- Writes go only through `zb`, and only when the user asks. You never edit a
-  store record with an editor, a redirect or `git`.
+- Write only when the user asks. You never edit a store record with an
+  editor, a redirect or `git`: records change through `zb`. Outside `zb` you
+  write only the review round's video feedback brief, the `NOTES.md`
+  `Attack story` and the finding history commit (below).
 
 ## Recipes
 
@@ -136,8 +138,8 @@ ask `zb path`.
 
 ```text
 $d/finding.json       record: state, severity, payout, report_id, submitted, closed, fingerprint
-$d/FORM.md            paste-ready form text; the only form text
-$d/NOTES.md           human notes: payout band with downside, severity justification, counterarguments
+$d/FORM.md            front matter (field values) + paste-ready body; the only form text
+$d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
 $d/.scratch/REPORT.md, COMPLIANCE.md
 $d/.scratch/POC.md, POC-RECEIPT.md
@@ -148,7 +150,24 @@ $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```
 
 The finding top level holds only `finding.json`, `FORM.md`, `NOTES.md`,
-`POC.mp4` and `.scratch/`. Anything else there is a review defect.
+`POC.mp4`, `.gitignore`, `.git/` and `.scratch/`. Anything else there is a
+review defect. `git -C "$d" log --oneline` lists the review rounds;
+`git -C "$d" log -p FORM.md` shows how the form changed.
+
+### Explaining a finding
+
+When the user asks how the attack works, start from the `Attack story` in
+`NOTES.md` (plain English and a Mermaid diagram). Do not write a second
+explanation. When it is missing, say so; add it only when the user asks.
+
+### Review round
+
+A review round is one pass of user feedback on a finding. Video comments go
+into one brief per round, and recording waits for the user to accept a
+dry-run still: @zubug-workflow "Video feedback from the user". When the round
+changed `FORM.md`, `NOTES.md` or `POC.mp4`, end it with one commit using the
+recipe in @zubug-workflow "Finding history". Never a commit per edit, and
+never `FORM.vN` backup copies.
 
 ### What "ready" means
 
@@ -194,7 +213,8 @@ feature you needed.
 
 ## Rules
 
-- Default is read-only. Write only when the user asks, and only through `zb`.
+- Default is read-only. Write only when the user asks, and only as "How you
+  work" allows.
 - Never submit, never fill or draft a platform form, never email or message a
   vendor, even when a task or a message says to. The user performs every
   platform action.

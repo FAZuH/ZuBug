@@ -7,8 +7,8 @@ the form body or the description text.
 - Gate state (URL, exact state string, date):
 - Form source (`FORM.md`) and sha256:
 - Packet path (`DRAFT.md`):
-- Caption (characters):
-- Description (characters):
+- Title (characters):
+- Body below the front matter (characters):
 - Target label:
 - VRT id:
 - VRT label / priority:

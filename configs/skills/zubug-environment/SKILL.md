@@ -75,7 +75,9 @@ environment session.
 - On request, environment prepares the capture lab for a PoC video (role
   accounts, scoped sudo rules or the role panes, shared directory, display)
   and removes it afterwards; the video agent runs the unprivileged parts
-  (clients, xterm, recorder, xdotool).
+  (clients, xterm, recorder, xdotool). The tools it needs: Xvfb, xterm,
+  xdotool, xsetroot, ffmpeg, and tesseract for the frame scan
+  (@poc-video-production).
 - A test tenant is used only when the program allows it, and is recorded by
   name, never by credential.
 

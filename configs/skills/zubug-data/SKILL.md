@@ -46,7 +46,9 @@ not re-check the team.
 ## Write
 
 Only through `zb`. Never create, edit or delete store files with an editor, a
-shell redirect or `git`.
+shell redirect or `git`. Two exceptions: agents write finding artifacts
+(`FORM.md`, `NOTES.md`, `.scratch/*`) directly, and the finding history
+commit in @zubug-workflow uses `git` inside the finding directory.
 
 ```bash
 zb program set example state=open
