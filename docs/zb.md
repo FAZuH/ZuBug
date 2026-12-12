@@ -114,6 +114,7 @@ zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
   --hunt lane1 --state provisional
 zb finding show cache-poison
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
+zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding list --program example --state poc
 zb finding list --with-report-id       # only findings with a report_id
@@ -163,7 +164,16 @@ otherwise it is a string. The resulting record is validated. Every program,
 `.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and the `POC.mp4`
 symlink are tracked (`attachments/` symlinks stay gitignored). Without git
 it warns and still creates the finding;
-`finding git-init` adds the repo later. zb never commits.
+`finding git-init` adds the repo later. `finding commit <ref> --kind
+form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
+(fixed identity `zubug`, gpgsign off), refuses `FORM.vN.md` backups and
+empty commits, and writes a code-generated body (kind, finding ref,
+`form-pin` from the shared pin helper, staged files, round, optional
+`note:` line); `--round` is valid only with `--kind video`.
+`zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
+when a git repo is present: the dirty warning fires only once the repo has
+a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
+warning fires regardless.
 
 finding and hunt `set` appends an event to the owning program's
 `events.jsonl`; finding events carry `"finding": "<slug>"`.
@@ -241,7 +251,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 52 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 53 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,

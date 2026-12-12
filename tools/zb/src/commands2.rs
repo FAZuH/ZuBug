@@ -119,6 +119,186 @@ fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
     out
 }
 
+fn resolve_commit_title(kind: &str, round: Option<i64>, title: Option<String>) -> Res<String> {
+    let default_subject = match kind {
+        "form" => "form: update FORM.md".to_string(),
+        "notes" => "notes: update NOTES.md".to_string(),
+        "video" => format!("video: v{}", round.unwrap_or(1)),
+        _ => {
+            return zb_err(format!(
+                "finding commit: --kind must be form|notes|video, got '{}'",
+                kind
+            ))
+        }
+    };
+    let Some(given) = title else {
+        return Ok(default_subject);
+    };
+    let given = given.trim();
+    if given.is_empty() {
+        return zb_err("finding commit: --title must not be empty");
+    }
+    if given.contains('\n') || given.contains('\r') {
+        return zb_err("finding commit: --title must be a single line");
+    }
+    let text = if let Some((head, rest)) = given.split_once(':') {
+        let head = head.trim();
+        let head_lower = head.to_lowercase();
+        if head_lower == kind {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                return zb_err("finding commit: --title text after prefix must not be empty");
+            }
+            rest.to_string()
+        } else if ["form", "notes", "video"].contains(&head_lower.as_str()) {
+            return zb_err(format!(
+                "finding commit: --title prefix '{}:' does not match --kind '{}'",
+                head, kind
+            ));
+        } else {
+            given.to_string()
+        }
+    } else {
+        given.to_string()
+    };
+    Ok(format!("{}: {}", kind, text))
+}
+
+fn resolve_video_round(dir: &Path, round: Option<i64>) -> Res<i64> {
+    if let Some(n) = round {
+        if n < 1 {
+            return zb_err(format!("finding commit: --round must be >= 1, got {}", n));
+        }
+        return Ok(n);
+    }
+    if git_line(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        return Ok(1);
+    }
+    let log = git_line(dir, &["log", "--format=%s"])?;
+    let mut max_seen: i64 = 0;
+    for subject in log.lines() {
+        let Some(rest) = subject.strip_prefix("video: v") else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            continue;
+        }
+        if let Ok(n) = digits.parse::<i64>() {
+            max_seen = max_seen.max(n);
+        }
+    }
+    Ok(max_seen + 1)
+}
+
+pub fn cmd_finding_commit(
+    store: &Store,
+    reference: &str,
+    kind: &str,
+    round: Option<i64>,
+    title: Option<String>,
+    note: Option<String>,
+) -> Res<i32> {
+    if !matches!(kind, "form" | "notes" | "video") {
+        return zb_err(format!(
+            "finding commit: --kind must be form|notes|video, got '{}'",
+            kind
+        ));
+    }
+    if round.is_some() && kind != "video" {
+        return zb_err(format!(
+            "finding commit: --round is only valid with --kind video (got --kind {})",
+            kind
+        ));
+    }
+    if let Some(n) = &note {
+        if n.trim().is_empty() {
+            return zb_err("finding commit: --note must not be empty");
+        }
+        if n.contains('\n') || n.contains('\r') {
+            return zb_err("finding commit: --note must be a single line");
+        }
+    }
+    let (path, record) = store.load_finding(reference)?;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+    if !dir.join(".git").exists() {
+        return zb_err(format!(
+            "finding {} is not a git repository ({}); run: zb finding git-init {}",
+            reference,
+            dir.display(),
+            reference
+        ));
+    }
+    let backups = crate::git::form_backup_files(&dir);
+    if !backups.is_empty() {
+        return zb_err(format!(
+            "finding commit: refusing to commit with FORM backup file present: {} (history is git log -p FORM.md)",
+            backups.join(", ")
+        ));
+    }
+    let pin = crate::stages::form_pin(&dir)?;
+    let pin_line = format!(
+        "form-pin: {}:{}",
+        get_str_or_empty(&pin, "kind"),
+        get_str_or_empty(&pin, "value")
+    );
+    let round_v = if kind == "video" {
+        Some(resolve_video_round(&dir, round)?)
+    } else {
+        None
+    };
+    let subject = resolve_commit_title(kind, round_v, title)?;
+    git_line(&dir, &["add", "-A"])?;
+    let staged_out = git_line(&dir, &["diff", "--cached", "--name-only"])?;
+    let staged: Vec<&str> = staged_out.lines().filter(|l| !l.is_empty()).collect();
+    if staged.is_empty() {
+        return zb_err("finding commit: nothing staged after add; refusing empty commit");
+    }
+    let finding_ref = format!(
+        "{}/{}",
+        get_str_or_empty(&record, "program"),
+        get_str_or_empty(&record, "id")
+    );
+    let mut body_lines = vec![
+        format!("kind: {}", kind),
+        format!("finding: {}", finding_ref),
+        pin_line,
+        format!("files: {}", staged.join(", ")),
+    ];
+    if let Some(n) = round_v {
+        body_lines.push(format!("round: v{}", n));
+    }
+    if let Some(n) = &note {
+        let text = n.trim();
+        if !text.is_empty() {
+            body_lines.push(format!("note: {}", text));
+        }
+    }
+    git_line(
+        &dir,
+        &[
+            "-c",
+            "user.name=zubug",
+            "-c",
+            "user.email=zubug@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            &subject,
+            "-m",
+            &body_lines.join("\n"),
+        ],
+    )?;
+    let short = git_line(&dir, &["rev-parse", "--short", "HEAD"])?;
+    println!("{}", short);
+    Ok(0)
+}
+
 pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> {
     let FindingParams {
         path_arg,
