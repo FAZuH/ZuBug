@@ -1,0 +1,242 @@
+---
+name: verify-zb
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP stdio surface using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, or checking MCP tool parity. Repo-local dev tooling only; never installed."
+---
+
+# Verify zb
+
+`zb` is a Rust CLI that owns writes, validation and path lookup for a
+plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
+whose 37 tools mirror the CLI leaves. There is no TUI, no daemon and no
+server to keep alive: verification means building the real binary once and
+driving short-lived `zb` processes against a disposable store. The control
+surface is `scripts/control-zb` in this directory (pstack is the
+playbook set this skill was generated under; a lane is its control surface
+for one app shape, and `control-cli` here means the CLI+MCP surface as
+opposed to a browser UI). Commands below and in `features/` run from this
+skill's directory
+(`.opencode/skills/verify-zb/`), so the harness is spelled
+`scripts/control-zb`; from the repo root the same helper is
+`.opencode/skills/verify-zb/scripts/control-zb`. The helper resolves the
+repo root from its own location either way, so `build` and `new-run` work
+from any cwd when invoked by path.
+
+Placeholders used below are bound at the top, here (command-signature notation such as `<args...>` in usage lines is the exception: it is defined by position in the signature itself): `<repo-root>` is the checkout
+or worktree root containing `tools/zb/` and this skill tree; `<run>` is
+the directory printed by `scripts/control-zb new-run`
+(`<repo-root>/target/verify-runs/<id>/`, where `<id>` is a
+timestamp-plus-pid unique per run); recipes write that directory as the
+shell variable `"$RUN"`.
+
+Read `features/README.md` first, then the feature file for the behavior
+under proof. Replay its journey literally; never weaken a journey to make
+it pass: a missing precondition is reported with the observed failure and
+recorded in that feature's `Gotchas`.
+
+## Launch
+
+Build the binary once:
+
+```bash
+scripts/control-zb build
+```
+
+The helper resolves the repo root from its own location (`scripts/` sits
+four directories below the root), so this runs
+`CARGO_TARGET_DIR=<repo-root>/target cargo build --manifest-path
+<repo-root>/tools/zb/Cargo.toml` anchored at `<repo-root>`, never at the
+current directory, and prints the binary path
+`<repo-root>/target/debug/zb`.
+
+Binary resolution, first match wins: `$ZB_BINARY_PATH` if set and non-empty (an empty value is treated as unset, matching the helper's `-n` test), else
+`<repo-root>/target/debug/zb`, else
+`<repo-root>/tools/zb/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
+the resolved path.
+
+Create one disposable run per proof:
+
+```bash
+RUN=$(scripts/control-zb new-run)
+```
+
+`new-run` creates `target/verify-runs/<id>/` holding
+`instance/store/` (the isolated store), `instance/home/` (the isolated
+`HOME`) and `evidence/` (proof artifacts). Run dirs live under `target/`
+so they are gitignored and per-worktree, instead of the system temporary
+directory (repo rule: never write there). Launch is complete when `doctor`
+passes: the binary resolves, `--help` exits 0 and mentions `mcp`, the run
+store initialises and doctors clean, and the MCP probe answers.
+
+## Doctor
+
+```bash
+scripts/control-zb doctor "$RUN"
+```
+
+Read-only with respect to everything outside the run (it initialises the
+run store only if that store is not initialised yet). It prints one
+`PASS`/`FAIL` line per check and exits nonzero on any `FAIL`:
+
+- `binary`: the resolved binary path.
+- `help`: the resolved binary's `--help` exits 0 and its output contains `mcp`.
+- `init`: the run store was initialised (`zb --root <run>/instance/store init` exit 0),
+  or was already initialised.
+- `doctor`: `zb doctor` exit code, with its summary line
+  (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
+  store (for example `no workspace configured`) are expected.
+- `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
+  exactly 37 tools.
+
+Run `doctor` first whenever anything looks off, and after every build. The
+full transcript is saved to `<run>/evidence/doctor.log`.
+
+## Drive
+
+Drive the CLI only through the pinned passthrough:
+
+```bash
+scripts/control-zb zb "$RUN" -- program show acme
+```
+
+Every call runs the resolved binary with `--root <run>/instance/store <args>`
+and `HOME` pinned to `<run>/instance/home`, `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
+current directory set to `<run>`, and the same extra isolation the test
+fixtures use (`USER=tester`, git config pointed at `/dev/null`,
+`ZUBUG_INSTALL_REEXEC` removed; see `tools/zb/tests/common.rs`). The
+passthrough propagates the real exit code: 0 for help and successful
+commands, 2 for parse errors and gate `BLOCKED`, 1 for command failures,
+3 for gate `RULED_OUT`.
+
+Minimal offline seed (fictional `acme` program; the same sequence the
+feature map uses):
+
+```bash
+RUN=$(scripts/control-zb new-run)
+scripts/control-zb doctor "$RUN"
+scripts/control-zb zb "$RUN" -- init
+scripts/control-zb zb "$RUN" -- program add hackerone/acme --name Acme --state open
+scripts/control-zb zb "$RUN" -- program set acme offers_bounties=true 'scope=[{"asset":"api.acme.com","bounty":true}]'
+scripts/control-zb zb "$RUN" -- hunt add lane1 --program acme --asset api.acme.com
+scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title "Cache poisoning" --hunt lane1
+scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
+```
+
+The last line exits 2 with result `BLOCKED` (`no policy snapshot`). On a
+pure-CLI seed that is the honest outcome, not a failure: capturing exit 2
+plus the JSON is the proof for feature 03. A `PASS` needs a seeded policy
+snapshot (see features/03-gate-check.md).
+
+Drive MCP through the probe, which sends one verbatim JSON-RPC batch
+(`initialize`, `notifications/initialized`, `tools/list`, `ping`,
+`tools/call zb_path`) to a short-lived `zb mcp` process pinned to the run
+store:
+
+```bash
+scripts/control-zb mcp-probe "$RUN"
+```
+
+`mcp-probe` asserts protocol `2025-11-25`, 37 tools, a `ping` result, and a
+`zb_path` result containing the run store, then saves the transcript.
+
+## Evidence
+
+Everything the helper drives lands in `<run>/evidence/`:
+
+- `zb-NNN.log` per passthrough call: the command, the resolved binary, its
+  stdout, its stderr and the final `exit_code=` line. A passthrough that
+  never spawned because the binary is missing still writes its `zb-NNN.log`
+  (the command, a `binary_missing:` line naming `ZB_BINARY_PATH` when
+  set-but-invalid, and `exit_code=127`).
+- `doctor.log` from `doctor`: each check and the captured `init`/`doctor`
+  output.
+- `mcp-transcript.jsonl`, `mcp-stderr.log` and `mcp-assertions.txt` from
+  `mcp-probe` (and from the `mcp` check inside `doctor`). A probe that
+  cannot spawn (binary missing) instead appends `mcp-probe.log` (the run,
+  the `binary_missing:` reason and `exit_code=1`).
+
+Proof standard: capture the action and the resulting state, not just the
+final screen. After a mutation, read the record back through a second user
+view (`program show`, `hunt show`, `finding show`, `doctor --json`) and
+keep both transcripts. Exit codes are part of the evidence. Report an
+unreachable path with the attempted command and the unmet precondition;
+never report a skipped entry point as verified through a different path.
+
+## Cleanup
+
+```bash
+scripts/control-zb cleanup "$RUN"
+```
+
+`cleanup` removes only `<run>/instance/` (store, home and any workspace the
+run created) and keeps `<run>/evidence/` untouched; it refuses a run dir
+outside `target/verify-runs/`. There is no process to kill: `zb` has no
+server, and `zb mcp` is a short-lived stdio process that exits on stdin
+EOF. Never kill by process name. After cleanup, confirm `evidence/` still
+exists; a cleanup that eats the proof fails the run.
+
+## Helpers
+
+All subcommands of `scripts/control-zb` (executable bash; `set -u`, quoted
+throughout). `--help` prints the same list.
+
+- `scripts/control-zb build`: build `zb` with
+  `CARGO_TARGET_DIR=<repo-root>/target` and print the binary path.
+- `scripts/control-zb new-run`: create
+  `target/verify-runs/<id>/instance/{store,home}` plus `evidence/`; print
+  the run dir.
+- `scripts/control-zb doctor <run>`: the checks above (read-only outside
+  the run; initialises a fresh run store); exit 0 only when every check
+  passes.
+- `scripts/control-zb zb <run> -- <args...>`: pinned passthrough to the
+  run store; output and exit code are teed into `evidence/`, and the real
+  exit code propagates.
+- `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
+  save the transcript to `evidence/`, assert 37 tools and protocol
+  `2025-11-25`; exit nonzero on any failed assertion.
+- `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
+  keep `evidence/`.
+
+Dependencies: `cargo` for `build`, and `python3` to parse the MCP probe
+transcript (the probe fails loudly if `python3` is missing rather than
+guessing at the JSON).
+
+## Gotchas
+
+- No TUI and no long-lived server. `zb mcp` speaks one compact JSON-RPC
+  message per line on stdio and exits 0 on EOF; each verification drive is
+  a short-lived process against a run store.
+- `--root` pins the store only. Without also pinning `HOME` and emptying
+  `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution falls through the `.zubug`
+  ancestor walk to the real `~/.local/share/zubug` store. Always drive
+  through the helper (or replicate the fixture env in
+  `tools/zb/tests/common.rs` exactly). Resolution order is `--root`, then
+  `$ZUBUG_DATA`, then the nearest `.zubug` ancestor (a workspace marker
+  redirects to its store), then `~/.local/share/zubug`.
+- Bare `zb init` (no DIR argument) on a store with no workspace pointer
+  in `config.json` is store-only: it writes the `.zubug` store marker, the
+  `platforms/ vendors/ programs/ hunts/ findings/ archive/` layout and an
+  empty `ledger.jsonl`, then stops. With a workspace pointer recorded (or
+  a DIR argument) it instead takes the workspace-setup path from the
+  installed release, and fails with `no installed release ... run
+  install.sh first` when there is none (feature 05).
+- Gate `PASS` needs a seeded policy snapshot: `policy.md` under the program
+  dir plus `policy={fetched_at, source, sha256}` metadata whose hash matches
+  the normalized snapshot body (the shape `tests/part1.rs` seeds). A pure
+  CLI seed has neither, so `gate check` honestly returns `BLOCKED`, exit 2,
+  `no policy snapshot`. `policy.source` is recorded metadata the gate
+  never reads (it gates on `fetched_at` age and the `sha256` match alone;
+  seeding `source` matches `tests/part1.rs` but is not load-bearing).
+  `gate check` also mutates the program record (gate
+  state, `checked_at`, a `gate_check` event) even when blocked.
+- Network paths are excluded offline: `zb policy fetch` and the `install.sh`
+  binary download. For install, pass a locally built binary via
+  `ZB_BINARY_PATH` (feature 05).
+- Run dirs live under `target/verify-runs/` (gitignored, per-worktree)
+  instead of the system temporary directory, per the repo rule against
+  writing there. Accepted deviation from the repo scratch rule
+  (`.scratch/<topic>/`): `.scratch/` holds session specs and tickets,
+  while per-run stores belong with build output under `target/` so
+  evidence survives cleanup without dirtying the tree.
+- This skill is repo-local dev tooling. `install.sh` ships `configs/`
+  only, so nothing under `.opencode/skills/verify-zb/` is ever installed
+  into a store or workspace.
