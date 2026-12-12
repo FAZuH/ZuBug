@@ -1,0 +1,674 @@
+use serde_json::{json, Map, Value};
+use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
+
+const PROTOCOL_VERSION: &str = "2025-11-25";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Str,
+    Bool,
+    StrArray,
+    Int,
+    JsonObject,
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Positional,
+    Option(&'static str),
+    Flag(&'static str),
+    Multi(&'static str),
+    Kv,
+    JsonOption(&'static str),
+}
+
+#[derive(Clone, Copy)]
+enum Def {
+    S(&'static str),
+    I(i64),
+}
+
+struct Field {
+    name: &'static str,
+    kind: Kind,
+    required: bool,
+    mode: Mode,
+    default: Option<Def>,
+}
+
+const fn str_pos(name: &'static str, required: bool) -> Field {
+    Field {
+        name,
+        kind: Kind::Str,
+        required,
+        mode: Mode::Positional,
+        default: None,
+    }
+}
+
+const fn str_opt(name: &'static str, flag: &'static str, required: bool) -> Field {
+    Field {
+        name,
+        kind: Kind::Str,
+        required,
+        mode: Mode::Option(flag),
+        default: None,
+    }
+}
+
+const fn str_opt_default(name: &'static str, flag: &'static str, default: Def) -> Field {
+    Field {
+        name,
+        kind: Kind::Str,
+        required: false,
+        mode: Mode::Option(flag),
+        default: Some(default),
+    }
+}
+
+const fn bool_flag(name: &'static str, flag: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::Bool,
+        required: false,
+        mode: Mode::Flag(flag),
+        default: None,
+    }
+}
+
+const fn str_multi(name: &'static str, flag: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::StrArray,
+        required: false,
+        mode: Mode::Multi(flag),
+        default: None,
+    }
+}
+
+const fn kv_field(name: &'static str, required: bool) -> Field {
+    Field {
+        name,
+        kind: Kind::StrArray,
+        required,
+        mode: Mode::Kv,
+        default: None,
+    }
+}
+
+const fn int_opt(name: &'static str, flag: &'static str, default: Def) -> Field {
+    Field {
+        name,
+        kind: Kind::Int,
+        required: false,
+        mode: Mode::Option(flag),
+        default: Some(default),
+    }
+}
+
+const fn json_field(name: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::JsonObject,
+        required: false,
+        mode: Mode::JsonOption("--json"),
+        default: None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ann {
+    Read,
+    Write,
+    WriteIdempotent,
+    OpenWorldWrite,
+    DestructiveWrite,
+}
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    prefix: &'static [&'static str],
+    fields: &'static [Field],
+    annotations: Ann,
+    force_json: bool,
+    is_gate: bool,
+}
+
+const fn tool(
+    name: &'static str,
+    description: &'static str,
+    prefix: &'static [&'static str],
+    fields: &'static [Field],
+    annotations: Ann,
+    force_json: bool,
+) -> Tool {
+    Tool {
+        name,
+        description,
+        prefix,
+        fields,
+        annotations,
+        force_json,
+        is_gate: false,
+    }
+}
+
+const fn gate_tool(
+    name: &'static str,
+    description: &'static str,
+    prefix: &'static [&'static str],
+    fields: &'static [Field],
+) -> Tool {
+    Tool {
+        name,
+        description,
+        prefix,
+        fields,
+        annotations: Ann::Write,
+        force_json: true,
+        is_gate: true,
+    }
+}
+
+static TOOLS: &[Tool] = &[
+    tool("zb_path", "zb path: print the store root, or the directory of one record. Set at most one of program, vendor, platform, hunt, finding, or ledger=true; omit all for the store root.", &["path"], &[
+        str_opt("program", "--program", false),
+        str_opt("vendor", "--vendor", false),
+        str_opt("platform", "--platform", false),
+        str_opt("hunt", "--hunt", false),
+        str_opt("finding", "--finding", false),
+        bool_flag("ledger", "--ledger"),
+    ], Ann::Read, false),
+    tool("zb_platform_show", "zb platform show: print one platform record as JSON.", &["platform", "show"], &[
+        str_pos("id", true),
+    ], Ann::Read, false),
+    tool("zb_platform_list", "zb platform list: list platform records as a JSON array.", &["platform", "list"], &[], Ann::Read, true),
+    tool("zb_vendor_show", "zb vendor show: print one vendor record as JSON.", &["vendor", "show"], &[
+        str_pos("id", true),
+    ], Ann::Read, false),
+    tool("zb_vendor_list", "zb vendor list: list vendor records as a JSON array.", &["vendor", "list"], &[], Ann::Read, true),
+    tool("zb_program_show", "zb program show: print one program record as JSON.", &["program", "show"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("zb_program_list", "zb program list: list program records as a JSON array, optionally filtered by platform or state.", &["program", "list"], &[
+        str_opt("platform", "--platform", false),
+        str_opt("state", "--state", false),
+    ], Ann::Read, true),
+    tool("zb_hunt_show", "zb hunt show: print one hunt record as JSON.", &["hunt", "show"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("zb_hunt_list", "zb hunt list: list hunt records as a JSON array, optionally filtered by state, program or batch.", &["hunt", "list"], &[
+        str_opt("state", "--state", false),
+        str_opt("program", "--program", false),
+        str_opt("batch", "--batch", false),
+    ], Ann::Read, true),
+    tool("zb_finding_show", "zb finding show: print one finding record as JSON.", &["finding", "show"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("zb_finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program or state.", &["finding", "list"], &[
+        str_opt("program", "--program", false),
+        str_opt("state", "--state", false),
+    ], Ann::Read, true),
+    tool("zb_ledger_search", "zb ledger search: case-insensitive search of the ledger; returns matches as a JSON array.", &["ledger", "search"], &[
+        str_pos("text", true),
+        str_opt("field", "--field", false),
+    ], Ann::Read, true),
+    tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
+        str_pos("program", true),
+    ], Ann::Read, false),
+    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings} report. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
+    tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
+        str_opt("since", "--since", false),
+    ], Ann::Read, true),
+    tool("zb_config_show", "zb config show: print the stored config.json as JSON.", &["config", "show"], &[], Ann::Read, false),
+    tool("zb_workspace_show", "zb workspace show: print the workspace pointer, store root and installed release.", &["workspace", "show"], &[], Ann::Read, false),
+    tool("zb_workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
+        str_opt("repo", "--repo", false),
+    ], Ann::Read, false),
+    tool("zb_init", "zb init: create or repair the store layout and workspace links. rollback=true repoints configs/current at the previous release; nothing is deleted.", &["init"], &[
+        str_pos("dir", false),
+        bool_flag("rollback", "--rollback"),
+    ], Ann::Write, false),
+    tool("zb_platform_add", "zb platform add: create a platform record.", &["platform", "add"], &[
+        str_pos("id", true),
+        str_opt("name", "--name", true),
+        str_opt("url", "--url", false),
+    ], Ann::Write, false),
+    tool("zb_vendor_add", "zb vendor add: create a vendor record; each domain entry repeats --domain.", &["vendor", "add"], &[
+        str_pos("id", true),
+        str_opt("name", "--name", true),
+        str_multi("domain", "--domain"),
+    ], Ann::Write, false),
+    tool("zb_vendor_set", "zb vendor set: set key=value fields on a vendor record.", &["vendor", "set"], &[
+        str_pos("id", true),
+        kv_field("kv", true),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_program_add", "zb program add: create a program record from a platform/handle ref.", &["program", "add"], &[
+        str_pos("ref", true),
+        str_opt("name", "--name", false),
+        str_opt("vendor", "--vendor", false),
+        str_opt("url", "--url", false),
+        str_opt("policyUrl", "--policy-url", false),
+        str_opt("state", "--state", false),
+    ], Ann::Write, false),
+    tool("zb_program_set", "zb program set: set key=value fields on a program record. The CLI requires reason when setting state=ineligible.", &["program", "set"], &[
+        str_pos("ref", true),
+        kv_field("kv", true),
+        str_opt("reason", "--reason", false),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_hunt_add", "zb hunt add: create a hunt for a program.", &["hunt", "add"], &[
+        str_pos("slug", true),
+        str_opt("program", "--program", true),
+        str_opt("date", "--date", false),
+        str_opt("batch", "--batch", false),
+        str_opt("asset", "--asset", false),
+        str_opt("pin", "--pin", false),
+        str_opt("state", "--state", false),
+    ], Ann::Write, false),
+    tool("zb_hunt_set", "zb hunt set: set key=value fields on a hunt record.", &["hunt", "set"], &[
+        str_pos("ref", true),
+        kv_field("kv", true),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_hunt_link", "zb hunt link: link a finding into a hunt.", &["hunt", "link"], &[
+        str_pos("hunt", true),
+        str_pos("finding", true),
+    ], Ann::Write, false),
+    tool("zb_finding_new", "zb finding new: create a finding at a platform/handle/slug path.", &["finding", "new"], &[
+        str_pos("path", true),
+        str_opt("title", "--title", true),
+        str_opt("hunt", "--hunt", false),
+        str_opt("state", "--state", false),
+        str_opt("asset", "--asset", false),
+    ], Ann::Write, false),
+    tool("zb_finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
+        str_pos("ref", true),
+    ], Ann::Write, false),
+    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record.", &["finding", "set"], &[
+        str_pos("ref", true),
+        kv_field("kv", true),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_ledger_add", "zb ledger add: append a ledger entry for a target and verdict. json is a JSON object merged into the ledger record.", &["ledger", "add"], &[
+        str_opt("target", "--target", true),
+        str_opt("verdict", "--verdict", true),
+        str_opt("component", "--component", false),
+        str_opt("entry", "--entry", false),
+        str_opt("sink", "--sink", false),
+        str_opt("rootCause", "--root-cause", false),
+        str_opt("cwe", "--cwe", false),
+        str_opt("impact", "--impact", false),
+        str_opt("prereqs", "--prereqs", false),
+        str_opt("reason", "--reason", false),
+        str_opt("program", "--program", false),
+        str_opt("finding", "--finding", false),
+        str_opt("hunt", "--hunt", false),
+        str_opt("source", "--source", false),
+        json_field("json"),
+    ], Ann::Write, false),
+    tool("zb_policy_fetch", "zb policy fetch: fetch a program policy snapshot over the network and update the program record.", &["policy", "fetch"], &[
+        str_pos("program", true),
+        str_opt("url", "--url", false),
+    ], Ann::OpenWorldWrite, false),
+    gate_tool("zb_gate_check", "zb gate check: check a program, optionally bound to one asset, and record the verdict on the program (gate state and checked_at) plus a gate_check event, so this mutates despite the name. PASS, BLOCKED and RULED_OUT are successful tool results. maxAgeDays defaults to 30.", &["gate", "check"], &[
+        str_pos("program", true),
+        str_opt("asset", "--asset", false),
+        int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
+    ]),
+    tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
+        str_pos("dir", true),
+        str_opt_default("platform", "--platform", Def::S("hackerone")),
+    ], Ann::Write, false),
+    tool("zb_import_records", "zb import records: migrate records from a JSONL file. Destructive unless dryRun=true; conflicts abort the run unless update=true.", &["import", "records"], &[
+        str_pos("file", true),
+        str_opt("srcRoot", "--src-root", false),
+        bool_flag("update", "--update"),
+        bool_flag("dryRun", "--dry-run"),
+    ], Ann::DestructiveWrite, true),
+    tool("zb_config_set", "zb config set: set editable config keys from key=value pairs (workspace is managed by zb init and zb workspace move).", &["config", "set"], &[
+        kv_field("kv", true),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_workspace_move", "zb workspace move: re-render the installed release for a new workspace directory.", &["workspace", "move"], &[
+        str_pos("dir", true),
+    ], Ann::Write, false),
+];
+
+fn annotations_json(ann: Ann) -> Value {
+    match ann {
+        Ann::Read => {
+            json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false})
+        }
+        Ann::Write => {
+            json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false})
+        }
+        Ann::WriteIdempotent => {
+            json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true})
+        }
+        Ann::OpenWorldWrite => {
+            json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true})
+        }
+        Ann::DestructiveWrite => {
+            json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false})
+        }
+    }
+}
+
+fn property_json(field: &Field) -> Value {
+    let mut obj = Map::new();
+    match field.kind {
+        Kind::Str => {
+            obj.insert("type".to_string(), json!("string"));
+        }
+        Kind::Bool => {
+            obj.insert("type".to_string(), json!("boolean"));
+        }
+        Kind::StrArray => {
+            obj.insert("type".to_string(), json!("array"));
+            obj.insert("items".to_string(), json!({"type": "string"}));
+        }
+        Kind::Int => {
+            obj.insert("type".to_string(), json!("integer"));
+        }
+        Kind::JsonObject => {
+            obj.insert("type".to_string(), json!("object"));
+            obj.insert(
+                "description".to_string(),
+                json!("JSON object merged into the record"),
+            );
+        }
+    }
+    match field.default {
+        Some(Def::S(s)) => {
+            obj.insert("default".to_string(), json!(s));
+        }
+        Some(Def::I(n)) => {
+            obj.insert("default".to_string(), json!(n));
+        }
+        None => {}
+    }
+    Value::Object(obj)
+}
+
+fn schema_json(tool: &Tool) -> Value {
+    let mut schema = Map::new();
+    schema.insert("type".to_string(), json!("object"));
+    if !tool.fields.is_empty() {
+        let mut properties = Map::new();
+        for field in tool.fields {
+            properties.insert(field.name.to_string(), property_json(field));
+        }
+        schema.insert("properties".to_string(), Value::Object(properties));
+        let required: Vec<Value> = tool
+            .fields
+            .iter()
+            .filter(|f| f.required)
+            .map(|f| json!(f.name))
+            .collect();
+        if !required.is_empty() {
+            schema.insert("required".to_string(), Value::Array(required));
+        }
+    }
+    schema.insert("additionalProperties".to_string(), json!(false));
+    Value::Object(schema)
+}
+
+fn tools_json() -> Value {
+    Value::Array(
+        TOOLS
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": schema_json(tool),
+                    "annotations": annotations_json(tool.annotations),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn int_value(v: &Value) -> Option<i64> {
+    if let Some(i) = v.as_i64() {
+        return Some(i);
+    }
+    if let Some(u) = v.as_u64() {
+        return i64::try_from(u).ok();
+    }
+    let f = v.as_f64()?;
+    if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
+        Some(f as i64)
+    } else {
+        None
+    }
+}
+
+fn validate_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), ()> {
+    for (key, value) in args {
+        if value.is_null() {
+            continue;
+        }
+        let Some(field) = tool.fields.iter().find(|f| f.name == key.as_str()) else {
+            return Err(());
+        };
+        let ok = match field.kind {
+            Kind::Str => value.is_string(),
+            Kind::Bool => value.is_boolean(),
+            Kind::StrArray => value
+                .as_array()
+                .map(|items| items.iter().all(|item| item.is_string()))
+                .unwrap_or(false),
+            Kind::Int => int_value(value).is_some(),
+            Kind::JsonObject => value.is_object(),
+        };
+        if !ok {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+fn scalar_string(field: &Field, value: &Value) -> String {
+    match field.kind {
+        Kind::Int => int_value(value).map(|n| n.to_string()).unwrap_or_default(),
+        _ => value.as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn build_argv(tool: &Tool, args: &Map<String, Value>, root: Option<&str>) -> Vec<String> {
+    let mut argv: Vec<String> = vec![];
+    if let Some(root) = root {
+        if !root.is_empty() {
+            argv.push("--root".to_string());
+            argv.push(root.to_string());
+        }
+    }
+    for token in tool.prefix {
+        argv.push(token.to_string());
+    }
+    for field in tool.fields {
+        let Some(value) = args.get(field.name) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        match field.mode {
+            Mode::Positional => argv.push(scalar_string(field, value)),
+            Mode::Option(flag) => {
+                argv.push(flag.to_string());
+                argv.push(scalar_string(field, value));
+            }
+            Mode::Flag(flag) => {
+                if value.as_bool().unwrap_or(false) {
+                    argv.push(flag.to_string());
+                }
+            }
+            Mode::Multi(flag) => {
+                if let Some(items) = value.as_array() {
+                    for item in items {
+                        argv.push(flag.to_string());
+                        argv.push(item.as_str().unwrap_or_default().to_string());
+                    }
+                }
+            }
+            Mode::Kv => {
+                if let Some(items) = value.as_array() {
+                    for item in items {
+                        argv.push(item.as_str().unwrap_or_default().to_string());
+                    }
+                }
+            }
+            Mode::JsonOption(flag) => {
+                argv.push(flag.to_string());
+                argv.push(serde_json::to_string(value).unwrap_or_default());
+            }
+        }
+    }
+    if tool.force_json {
+        argv.push("--json".to_string());
+    }
+    argv
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn result_response(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn call_tool(
+    tool: &Tool,
+    args: &Map<String, Value>,
+    root: Option<&str>,
+) -> Result<Value, (i64, String)> {
+    let argv = build_argv(tool, args, root);
+    let exe = std::env::current_exe().map_err(|e| {
+        eprintln!("zb mcp: cannot locate current executable: {}", e);
+        (-32603_i64, "Internal error".to_string())
+    })?;
+    let output = Command::new(exe)
+        .args(&argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| {
+            eprintln!("zb mcp: failed to run zb {:?}: {}", argv, e);
+            (-32603_i64, "Internal error".to_string())
+        })?;
+    let code = output.status.code().unwrap_or(-1);
+    let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
+    let is_error =
+        if tool.is_gate && (code == 0 || code == 2 || code == 3) && !stdout_text.is_empty() {
+            false
+        } else {
+            code != 0
+        };
+    let text = if !is_error {
+        stdout_text
+    } else if !stderr_text.is_empty() && !stdout_text.is_empty() {
+        format!("{}{}", stderr_text, stdout_text)
+    } else if !stderr_text.is_empty() {
+        stderr_text
+    } else {
+        stdout_text
+    };
+    Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+}
+
+fn handle_tools_call(params: Option<&Value>, root: Option<&str>) -> Result<Value, (i64, String)> {
+    let Some(params) = params.and_then(|p| p.as_object()) else {
+        return Err((-32602, "Invalid params".to_string()));
+    };
+    let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
+        return Err((-32602, "Invalid params".to_string()));
+    };
+    let empty = Map::new();
+    let args = match params.get("arguments") {
+        None => &empty,
+        Some(Value::Object(obj)) => obj,
+        Some(_) => return Err((-32602, "Invalid params".to_string())),
+    };
+    let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
+        return Err((-32602, format!("Unknown tool: {}", name)));
+    };
+    if validate_args(tool, args).is_err() {
+        return Err((-32602, "Invalid params".to_string()));
+    }
+    call_tool(tool, args, root)
+}
+
+fn readable_id(obj: &Map<String, Value>) -> Value {
+    match obj.get("id") {
+        Some(v @ (Value::String(_) | Value::Number(_) | Value::Null)) => v.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
+    let Some(obj) = value.as_object() else {
+        return Some(error_response(Value::Null, -32600, "Invalid Request"));
+    };
+    let id = readable_id(obj);
+    let method = obj.get("method").and_then(|m| m.as_str());
+    if obj.get("jsonrpc") != Some(&json!("2.0")) || method.is_none() {
+        return Some(error_response(id, -32600, "Invalid Request"));
+    }
+    let method = method.unwrap();
+    if !obj.contains_key("id") || method.starts_with("notifications/") {
+        return None;
+    }
+    match method {
+        "initialize" => Some(result_response(
+            id,
+            json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "zb", "version": env!("CARGO_PKG_VERSION")}}),
+        )),
+        "ping" => Some(result_response(id, json!({}))),
+        "tools/list" => Some(result_response(id, json!({"tools": tools_json()}))),
+        "tools/call" => match handle_tools_call(obj.get("params"), root) {
+            Ok(result) => Some(result_response(id, result)),
+            Err((code, message)) => Some(error_response(id, code, &message)),
+        },
+        _ => Some(error_response(id, -32601, "Method not found")),
+    }
+}
+
+fn handle_line(line: &str, root: Option<&str>) -> Option<Value> {
+    match serde_json::from_str::<Value>(line) {
+        Err(_) => Some(error_response(Value::Null, -32700, "Parse error")),
+        Ok(value) => handle_value(value, root),
+    }
+}
+
+pub fn run_server(root: Option<&str>) -> i32 {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    loop {
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(response) = handle_line(line.trim_end_matches(['\n', '\r']), root) else {
+            continue;
+        };
+        let text = serde_json::to_string(&response).unwrap_or_default();
+        if writeln!(output, "{}", text).is_err() {
+            break;
+        }
+        if output.flush().is_err() {
+            break;
+        }
+    }
+    0
+}

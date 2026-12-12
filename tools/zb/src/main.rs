@@ -4,6 +4,7 @@ mod doctor;
 mod git;
 mod import_records;
 mod install_init;
+mod mcp;
 mod misc;
 mod net;
 mod secrets;
@@ -225,7 +226,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -317,6 +318,7 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
         "config",
         "status",
         "workspace",
+        "mcp",
     ];
     if !known.contains(&command.as_str()) {
         if command.starts_with('-') {
@@ -397,6 +399,22 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_status(&store, parsed.get("since"), parsed.flag("json")))
+        }
+        "mcp" => {
+            if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
+                return Err(ParseErr::Help(help_text(
+                    "mcp [-h] [--root PATH]",
+                    "mcp",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n",
+                )));
+            }
+            if !rest.is_empty() {
+                return Err(ParseErr::Error(format!(
+                    "unrecognized arguments: {}",
+                    echo_mask(&rest[0])
+                )));
+            }
+            Ok(crate::mcp::run_server(root_arg.as_deref()))
         }
         _ => run_group_inner(&store, &command, &rest),
     }
