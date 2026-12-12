@@ -1,5 +1,5 @@
 ---
-description: "Bug-bounty hunter lane: evidence-first testing on one authorized program surface. Owns FORM.md and NOTES.md at the finding top level and the package in .scratch/ (REPORT.md, COMPLIANCE.md, handoff.md), hands a PoC candidate and repro notes to the independent poc verifier, never submits or contacts a vendor, and reports a compact receipt. Use for any scoped hunt or retackle."
+description: "Bug-bounty hunter lane: evidence-first testing on one authorized program surface. Owns FORM.md and NOTES.md at the finding top level and the package in .scratch/ (generated report/compliance views, handoff.md), hands a PoC candidate and repro notes to the independent poc verifier, never submits or contacts a vendor, and reports a compact receipt. Use for any scoped hunt or retackle."
 mode: subagent
 permissions:
   - action: "*"
@@ -176,9 +176,9 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope.
 
 In the finding directory:
 
-- `.scratch/REPORT.md` from `.agents/skills/zubug-workflow/templates/report.md`: asset/version/
-  hashes, fingerprint, root cause with file:line, exact repro, controls,
-  impact, CVSS, limits.
+- The report record via `zb report set <ref> ...` (complete fingerprint on
+  first write); `zb stages generate` renders `.scratch/stages/10_HUNTER_REPORT.md`.
+  Judgment stays yours: fingerprint claims, closest prior work, limits.
 - `FORM.md` at the top level only when the finding is reportable, from
   `.agents/skills/submit-report/templates/FORM.min.md`: front matter with
   the chosen target, weakness or VRT, CWE, severity and title, then the
@@ -196,7 +196,8 @@ In the finding directory:
   duplicates and why they differ, counterarguments, the reason for any extra
   form section, review notes. Terse, simple terms, no agent notes, receipts,
   hashes, or tool output.
-- `.scratch/COMPLIANCE.md`: the separate vendor/platform checklist.
+- Compliance rows via `zb compliance set <ref> ...` (generated view at
+  `.scratch/stages/10_HUNTER_COMPLIANCE.md`).
 - `.scratch/handoff.md`: from `.agents/skills/zubug-workflow/templates/handoff.md`,
   with the PoC candidate and repro notes for the `poc` agent.
 

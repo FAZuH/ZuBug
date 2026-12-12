@@ -6,7 +6,7 @@ description: >-
   and the private filing checklist. Use for HackerOne reports. Generic draft,
   approval, and compliance process: @submit-report; form-text rules:
   DRAFT_GUIDELINES.md; the separate compliance file is
-  `.scratch/COMPLIANCE.md`.
+  `.scratch/stages/10_HUNTER_COMPLIANCE.md` (generated).
   Triggers: HackerOne report format, HackerOne submission package, HackerOne
   Description/Impact fields, paste-ready HackerOne report, evidence bundle.
 ---
@@ -27,10 +27,10 @@ in the receipt and `.scratch/` and is never pasted.
   POC.mp4 -> .scratch/video/final.mp4
   attachments/                    submission files as relative symlinks (zb finding attach)
   .scratch/
-    REPORT.md                   internal engineering record, never submitted
-    COMPLIANCE.md               vendor/platform checklist, never pasted
-    POC.md, POC-RECEIPT.md       independent verification
-    DRAFT.md, DRAFT-RECEIPT.md  local packet
+    stages/10_HUNTER_REPORT.md      internal record (generated), never submitted
+    stages/10_HUNTER_COMPLIANCE.md  vendor/platform checklist (generated), never pasted
+    stages/30_POC.md, stages/30_POC_RECEIPT.md  independent verification (generated)
+    DRAFT.md, stages/60_DRAFTER_RECEIPT.md  local packet
     evidence/                   raw transcripts, outputs, searches
     <slug>-evidence.zip         attachment bundle
     <slug>-evidence.zip.sha256
@@ -47,12 +47,12 @@ only form file.
 | `FORM.md` Description field | Summary, Description (limits as its last paragraph), Steps to reproduce, Suggested fix | severity section, test matrix, video section, duplicates paragraph, policy-clause tables, anything the filer must decide |
 | `FORM.md` Impact field | the Impact section: what the attacker concretely reads, writes, executes, or deletes | restated root cause, restated caveats |
 | `NOTES.md` | the `Attack story`, payout band with downside, severity justification, CWE alternatives, closest duplicates and why they differ, counterarguments, reasons for any extra form section, review notes | hashes, receipts, tool output |
-| `.scratch/COMPLIANCE.md` | one row per vendor and platform clause | anything pasted |
-| `.scratch/REPORT.md` | the full internal record | submission text |
+| `.scratch/stages/10_HUNTER_COMPLIANCE.md` | one row per vendor and platform clause (generated) | anything pasted |
+| `.scratch/stages/10_HUNTER_REPORT.md` | the full internal record (generated) | submission text |
 
 The test for the split: a triager who opens only the Description and Impact must
 be able to reproduce and judge the finding. A paragraph that only helps the
-filer belongs in `REPORT.md`.
+filer belongs in the generated report view.
 
 ## Form shape
 
@@ -73,15 +73,14 @@ HackerOne specifics:
 
 - `Affected version` for a package: `<package>@<version> (<dist-tag>)`, plus
   the commit when it matters.
-- Steps are action-only: one command block per step, ending in `# expected:`
-  and `# actual:` with the literal output. The negative control is its own
-  step. Analysis goes in the Description.
+- Steps are action-only; `zb check finding` lints the step shape (B7).
+  Analysis goes in the Description.
 - Suggested fix names the function and the check. Optional for the
   program, worth a bonus at most.
 
 ## Impact shape
 
-Up to four bullets, each an outcome:
+Up to four bullets (`zb check finding` warns past four), each an outcome:
 
 - what the victim loses (execution, data, key, deletion);
 - the configuration that makes it real.
@@ -98,8 +97,8 @@ paths included), target/VRT/severity honesty, shape, pre-save checklist.
 HackerOne-specific additions:
 
 - No hostnames, real usernames, private lab paths, or internal session IDs in
-  the pasted fields. Use `<path>`, `$HOME`, `127.0.0.1`, and role names
-  (`victim`, `worker-2`).
+  the pasted fields (`zb check finding` B8 scans for them). Use `<path>`,
+  `$HOME`, `127.0.0.1`, and role names (`victim`, `worker-2`).
 - Every quoted output must come from a run you can repeat. Paraphrased output is
   a defect.
 - State the version you tested and the version the program calls stable. Canary
@@ -125,33 +124,30 @@ HackerOne-specific additions:
   `zb evidence package <finding>` (stored entries only, deterministic).
   `zb evidence check <finding>` verifies the sidecar hash, `SHA256SUMS`
   against the evidence directory, and rebuilt zip bytes — it does not read
-  `REPORT.md`. Legacy deflate bundles fail check; remedy: repackage.
+  the generated report text. Legacy deflate bundles fail check; remedy: repackage.
 - One outer zip containing the PoC zip(s) plus an index that states what each
   archive proves and the exact commands. (Manual step: `zb` builds and
   verifies only the evidence zip, not the outer bundle.)
-- `sha256sum` every entry; record the outer zip's size and hash in
-  `REPORT.md`. (Manual record; `zb evidence check` verifies the sidecar,
-  not `REPORT.md` text — copy the sidecar hash/size into `REPORT.md`.)
+- The generated report view lists evidence files with sha256
+  (`zb stages generate`); the outer zip's size/hash stay a manual record
+  (`zb evidence check` verifies the sidecar, not report text).
 - Zip the PoC, never `node_modules` or the browser binary.
-- Build and verify the evidence zip with `zb evidence package <finding>`
-  and `zb evidence check <finding>`.
 - Verify the bundle after any edit. A stale hash in the report is worse than no
   hash.
 
 ## Platform mechanics
 
 - **Severity calculator.** Use the CVSS version the form shows and record it.
-  Get the number from `zb cvss score --vector <vector>` (submit-report
-  DRAFT_GUIDELINES section 6); do not hand-round a score.
+  Get the number from `zb cvss score --vector <vector>`; do not hand-round
+  (DRAFT_GUIDELINES section 6 owns the rule; `zb check finding` B1 compares).
   Editing severity after the fact opens a reason field: state the vector, then
   one line per metric. The audit entry is visible to triage.
 - **Weakness picker.** It searches CWE and CAPEC and splits common CWEs into
   sub-buckets (DOM / Generic / Reflected / Stored for CWE-79 are examples). Pick
   by mechanism, one best match; a serializer or encoding defect usually maps to
   Generic.
-- **Title.** Capped at 150 characters, with no version in it: the version
-  belongs in the Summary affected-version line and the Description. Trim the
-  title, never the substance.
+- **Title.** The 150-character cap and no-version rule are linted (B5);
+  trim the title, never the substance.
 - **Attachments.** A processed attachment survives a page reload server-side;
   the text fields do not. Keep the pasted text somewhere safe.
 - **Signal banner.** If your account/program shows a Signal floor, the report
@@ -186,14 +182,13 @@ each engagement's policy gates submission.
 
 1. Duplicate search, signed in: H1 reports for the asset, GitHub advisories,
    issues, PRs, NVD, OSV. Record what you searched, not only what you found,
-   in `.scratch/REPORT.md`; never in `FORM.md`.
+   in the generated report view; never in `FORM.md`.
 2. Current release check: `npm view <pkg> version` (or the release page), plus
    the `main` file you are citing. Say which commit you checked and when.
 3. Patch check: if a fix exists on `main` but not in the release, the finding is
    likely ineligible; confirm the tag.
-4. Compliance: write or verify the separate `.scratch/COMPLIANCE.md` from
-   @submit-report; one row per vendor/platform clause. This file does not
-   duplicate that table.
+4. Compliance: rows are recorded with `zb compliance set` (generated view
+   under `.scratch/stages/`); this file does not duplicate that table.
 5. Scope and bounty status re-read live, not from memory (see Platform
    mechanics).
 

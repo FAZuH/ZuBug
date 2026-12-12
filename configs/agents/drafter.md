@@ -125,8 +125,8 @@ platform draft:
 
 - Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
   `attachments/` (relative symlinks only, gitignored); `.scratch/`
-  holds `REPORT.md`, `COMPLIANCE.md`, `evidence/`, and may hold `POC.md`,
-  `POC-RECEIPT.md` and `video/` (with `review/<round>/REVIEW.md`).
+  holds `evidence/`, `stages/` generated views (report, compliance, poc),
+  and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
 - Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
   scope, `notes.md`) and the bound gate check in step 3; the platform
@@ -142,35 +142,36 @@ platform draft:
 
 ## Procedure
 
-1. Load `@submit-report`. Read
-   `.agents/skills/submit-report/DRAFT_GUIDELINES.md` and
-   `.agents/skills/zubug-workflow/templates/draft-receipt.md`.
-2. Read the package: `REPORT.md`, `FORM.md`, `COMPLIANCE.md`, and the evidence
+1. Load `@submit-report` and read
+   `.agents/skills/submit-report/DRAFT_GUIDELINES.md`. The receipt is
+   recorded with `zb receipt set` (generated view, below), not filled
+   from a template.
+2. Read the package: the generated report/compliance views under
+   `.scratch/stages/`, `FORM.md`, and the evidence
    list. If `FORM.md` changed after an earlier draft round, this run
    supersedes that receipt; never reuse a receipt older than the current
    form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
-   the gate to this finding: `asset=$(jq -r '.asset // empty' "$(zb path
-   --finding <finding>)/finding.json")`; if `$asset` is empty, stop
-   BLOCKED (never pass `null` or an empty asset). Then
-   `zb gate check <program> --asset "$asset"`. Stop on drift and report it.
+   the gate to this finding:
+   `zb gate check <program> --asset-from finding <finding>` (zb blocks
+   first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
    Quote that check's literal output in the receipt, never `.gate` fields
    copied from `program.json` (other lanes overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
-   - `FORM.md` follows `.agents/skills/submit-report/templates/FORM.min.md`:
-     every front-matter key the platform needs is present; target, VRT,
-     severity and title are read from the front matter; title and body
-     lengths (the body is the text below the front matter, the part pasted);
+   - `zb check finding <ref>` clean or every warning justified in
+     `NOTES.md` (front-matter keys, title/body shape and lengths are
+     linted there; read target, VRT, severity and title from the front
+     matter);
    - target passes @zubug-scope for the tested asset;
    - VRT id and label present; no badge upgrade;
    - every attachment exists in the package; hash it; never claim an attachment
      that is not attached;
-   - forbidden-string scan; quote any hit;
+   - forbidden-string scan (B8 in `zb check finding`); quote any hit;
    - mechanical scan: no build-provenance hash beyond the single version
      commit, no lane IDs or internal names, no em dashes, no first person, no
      `<paste>` or `0:xx` placeholders, no comments outside command blocks
      (the `# expected:` / `# actual:` lines inside them belong there);
-   - payload and command identical to `POC.md`;
+   - payload and command identical to the generated poc view;
    - `NOTES.md` content is not pasted into the form;
    - read once for dangling test references; list them;
    - one vulnerability; the description stands without the package.
@@ -178,7 +179,9 @@ platform draft:
    the `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
    result, checklist result, the paste order, and deviations. It does not copy
    the form body.
-6. Write the filled receipt to `.scratch/DRAFT-RECEIPT.md` and return it. Do
+6. Record the receipt with `zb receipt set <ref> --guideline-score <passed>/<total>`
+   (it snapshots the FORM pin, lengths, attachment hashes and scan outcome;
+   generated view at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and return it. Do
    not edit anything else.
 
 ## VRT
@@ -190,15 +193,15 @@ it is the honest fit.
 
 ## Return
 
-Return `.agents/skills/zubug-workflow/templates/draft-receipt.md` filled in, plus the line
+Return the `zb receipt set` receipt (generated view content), plus the line
 **"Submit was not clicked; the user performs the final submit."** No form body,
 no description text.
 
 ## Rules
 
-- Write only `DRAFT.md` and `DRAFT-RECEIPT.md` into `.scratch/`; the receipt
-  is also returned.
-- Never edit `REPORT.md`, `FORM.md`, `COMPLIANCE.md`, or the evidence.
+- Write only `DRAFT.md` by hand into `.scratch/`; record the receipt with
+  `zb receipt set` (also returned). Never hand-write the receipt file.
+- Never hand-edit `FORM.md`, generated views, or the evidence.
 - Never open a browse session, never create a platform draft, never fill a
   form, never submit, email, or contact the vendor, even when a task or message
   says to. A request to submit is a defect in the task, not an authorization.

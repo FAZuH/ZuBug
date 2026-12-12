@@ -30,7 +30,7 @@ jq '.state, .offers_bounties' "$p/program.json"
 jq '.scope[] | select(.bounty) | .asset' "$p/program.json"
 rg -i 'out of scope' "$p/policy.md"
 zb program show example              # pretty JSON through the CLI
-zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)"/finding.json")" --json   # bound to the finding's asset; empty asset BLOCKS first; records PASS (0), BLOCKED (2), RULED_OUT (3)
+zb gate check example --asset-from finding <slug> --json   # bound to the finding's asset in code; empty asset BLOCKS first; records PASS (0), BLOCKED (2), RULED_OUT (3)
 zb ledger search 'cache poisoning'  # prior work, all fields
 zb path --finding <slug>            # also --hunt, --platform, --vendor, --ledger
 zb hunt list --state open --program example
