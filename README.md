@@ -54,6 +54,10 @@ $ZUBUG_DATA/              store: hunt data
 
 Never copy hunt data back into this repo.
 
+### MCP server
+
+MCP clients can drive the store directly over stdio with `zb mcp` (add `"--root", "<store>"` before `mcp` to pin a store). Every `zb` command is listed as a tool: 37 tools, no server-side write gate; permissions belong in the client's agent configuration (see the [MCP server section](docs/zb.md#mcp-server) for a client config example and read-only deny guidance). Note `zb_gate_check` writes the gate verdict to the program record despite the name.
+
 ## Install
 
 Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
