@@ -52,7 +52,9 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   reading the code.
 - Mark each link of a chain: demonstrated, documented, or assumed. A chain that
   needs an undemonstrated link cannot carry the Impact section. Demonstrate it,
-  or lower the claim to what the run showed.
+  or lower the claim to what the run showed. Exception: a challenged
+  stand-in-only demonstration follows the challenged-stand-in rule below
+  (attempt the real chain first; lower the claim only under its conditions).
 - Name synthetic inputs and doubles ("in-process `track()` double"). Never claim
   the server-side effect a double did not exercise.
 - **Stand-in cap.** When a harness-defined double (a synthetic class, stub
@@ -61,6 +63,13 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   harness loaded. Claim only that demonstrated reach, labelled as such. An
   execution or impact claim needs the real component exercised, or a
   documented public chain whose version applicability the run verified.
+- **Challenged stand-in.** When a disproof pass or the user challenges a
+  stand-in-only demonstration, attempt the real chain first. Disclose-only /
+  lower-the-claim is acceptable only after a genuine reproduction attempt
+  fails, or when the user explicitly accepts disclosure-only. The receipt
+  (`DRAFT-RECEIPT.md` or the video receipt) states which path was taken and
+  what the attempt showed. This does not force reproduction of genuinely
+  unavailable components: the documented-chain rule above stands.
 - **Bypass conditions.** When a condition selects a safe alternate path (an
   optional component present, a configuration branch, an alternate handler),
   the Description states the condition, which configuration the run used, and
@@ -115,7 +124,24 @@ of one, never a pre-existing account.
 - Target label matches the scope string exactly.
 - VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
   the mismatch. Never pick a node to raise or lower the badge.
-- Severity follows the platform calculator on the version the form uses.
+- Score with `zb cvss score --vector <vector>` (CVSS 2.0, 3.0, 3.1, 4.0;
+  version from the vector prefix, an explicit `--version` must match). It
+  prints the canonical vector, numeric score and severity band as JSON.
+  Never compute the score by nearest-rounding or by hand.
+- CVSS 3.x uses the FIRST round-up, not nearest rounding: a raw score of
+  8.708 is 8.8, not 8.7.
+- A CVSS finding stores `severity_type` + `cvss_vector` in the finding
+  record (`zb finding set <ref> severity_type=cvss-<version>
+  cvss_vector=<vector>`); the FORM severity line is copied from
+  `zb finding show` derived `severity_score`/`severity_band`, never
+  hand-computed.
+- A program asset-tier cap is expressed as environmental requirements
+  (CR/IR/AR) on the matched asset in the vector, never by lowering the base
+  score in the front matter.
+- A user screenshot of the platform calculator or form is the source of
+  truth for version, vector and score; accompanying garbled dictation is
+  ignored. `zb cvss` output must match the screenshot; a mismatch is
+  flagged, not smoothed over.
 - Never lower the severity to match a program maximum or payout band. The
   computed severity goes in the front matter; the cap and the expected band
   are recorded in `NOTES.md` (the `report-stats` command owns that block).

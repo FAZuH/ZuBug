@@ -159,7 +159,7 @@ cmd_pull() {
 
   local filters
   if [[ $full -eq 1 ]]; then
-    filters=(--exclude=/.git)
+    filters=(--exclude=/.git --exclude=/attachments/)
   else
     local video
     video=$(remote "readlink '$RDIR/POC.mp4' 2>/dev/null || true")

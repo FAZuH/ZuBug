@@ -81,6 +81,9 @@ permissions:
     resource: "zb finding set *"
     effect: deny
   - action: shell
+    resource: "zb finding attach *"
+    effect: deny
+  - action: shell
     resource: "zb hunt set *"
     effect: deny
   - action: shell
@@ -100,7 +103,8 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 
 ## Inputs
 
-- Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`; `.scratch/`
+- Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
+  `attachments/` (relative symlinks only, gitignored); `.scratch/`
   holds `REPORT.md`, `COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`,
   `evidence/`, `POC.md`, `POC-RECEIPT.md`, `video/`, and `critic/`.
 - `POC.md` and `POC-RECEIPT.md` from the independent `poc` verifier: rules
@@ -245,7 +249,9 @@ Record each argument separately with why it fails or succeeds. One argument is n
 - Commands and payloads match `FORM.md`, or the FORM change since the pin
   is wording only.
 - Top level contains only `.scratch/`, `FORM.md`, `NOTES.md`, `POC.mp4`,
-  `finding.json`, `.gitignore` and `.git/`; the symlink resolves.
+  `attachments/`, `finding.json`, `.gitignore` and `.git/`; the `POC.mp4`
+  symlink resolves, and `attachments/` holds only relative symlinks
+  (never copies).
 - `NOTES.md` opens with the `Attack story` (plain English, a Mermaid
   diagram, the attacker's authentication and permission), is terse and
   human-facing, and is free of agent notes, receipts, hashes, and tool

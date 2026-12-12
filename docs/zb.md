@@ -25,7 +25,7 @@ separate.
 ├── vendors/<vendor>.json
 ├── programs/<platform>/<handle>/{program.json, policy.md, notes.md, events.jsonl}
 ├── hunts/<YYYY-MM-DD>-<slug>/{hunt.json, notes.md}
-├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, .gitignore, .git/, .scratch/}
+├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, attachments/, .gitignore, .git/, .scratch/}
 ├── ledger.jsonl
 └── archive/
 
@@ -64,7 +64,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; absent reads as `text`), `cvss_vector`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 
@@ -116,6 +116,11 @@ zb finding show cache-poison
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding list --program example --state poc
+zb finding list --with-report-id       # only findings with a report_id
+zb finding list --without-report-id    # only findings without one (mutually exclusive)
+zb finding attach cache-poison .scratch/evidence/run.txt   # relative symlink into attachments/
+
+zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # version from the prefix; --version must match
 
 zb ledger add --target example/api --verdict rejected --reason "known duplicate" \
   --cwe CWE-79
@@ -145,7 +150,8 @@ zb mcp                                    # MCP server over stdio (see MCP serve
 otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
 `.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and the `POC.mp4`
-symlink are tracked. Without git it warns and still creates the finding;
+symlink are tracked (`attachments/` symlinks stay gitignored). Without git
+it warns and still creates the finding;
 `finding git-init` adds the repo later. zb never commits.
 
 finding and hunt `set` appends an event to the owning program's
@@ -155,7 +161,33 @@ finding and hunt `set` appends an event to the owning program's
 requires `--reason TEXT` and appends a `ruled_out` event holding the reason.
 
 `list` prints one tab-separated line per record. `--json` prints the full
-records as a JSON array.
+records as a JSON array. `--with-report-id` / `--without-report-id` filter
+`finding list` on a non-empty `report_id` (either flag alone, never both);
+`state=submitted` marking never requires a `report_id`.
+
+`finding attach <ref> <file>...` creates `attachments/` in the finding
+directory and links each file in as a relative symlink
+(`attachments/<basename>`). Re-running with the same files is a no-op; a
+basename already linked elsewhere, a duplicate basename, or a missing
+source file is an error before anything is created. The symlinks are
+gitignored.
+
+`zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
+and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
+an explicit `--version` must match). Output is JSON with `version`, the
+canonical `vector`, the numeric `score` and the `severity` band. CVSS
+3.x uses the FIRST round-up; 4.0 uses the official macro-vector tables.
+Unknown or malformed metrics exit non-zero naming the metric.
+
+Finding severity: `severity_type` is `text` (the template default; legacy
+records without the field read as `text` and need no migration) or
+`cvss-<version>`. A CVSS finding stores only `cvss_vector` (canonical;
+`finding set` validates it against the type, rejects a hand-set `severity`,
+and switching back to `text` clears the vector to null). Scores are never
+stored: `finding show` derives `severity_score`/`severity_band`, and
+`finding list` text rows append the computed score and band for CVSS
+findings. Optional upgrade for an existing record:
+`zb finding set <ref> severity_type=cvss-3.1 cvss_vector=<vector> severity=null`.
 
 ## MCP server
 
@@ -198,14 +230,15 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 37 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 39 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
 calls, because annotations are static) and for `zb_init`,
-`idempotentHint: true` only for `zb_vendor_set` and `zb_config_set`
-(`zb_program_set`, `zb_hunt_set` and `zb_finding_set` append a timestamped
+`idempotentHint: true` only for `zb_vendor_set`, `zb_config_set` and
+`zb_finding_attach` (re-running it with the same files is a no-op;
+`zb_program_set`, `zb_hunt_set` and `zb_finding_set` append a timestamped
 event on every call, so they are not idempotent), and
 `openWorldHint: true` only for `zb_policy_fetch`, the one tool that
 reaches the network.
@@ -257,7 +290,8 @@ Apply the same split to the MCP tools exposed to an agent. A read-only
 agent (scout, video-review) should be denied every write tool:
 `zb_init`, `zb_platform_add`, `zb_vendor_add`, `zb_vendor_set`,
 `zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
-`zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_set`,
+`zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_attach`,
+`zb_finding_set`,
 `zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_import_policies`,
 `zb_import_records`, `zb_config_set` and `zb_workspace_move`.
 Scout is the one exception for `zb_policy_fetch`, matching its allowed

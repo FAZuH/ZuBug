@@ -197,8 +197,8 @@ In the finding directory:
   form section, review notes. Terse, simple terms, no agent notes, receipts,
   hashes, or tool output.
 - `.scratch/COMPLIANCE.md`: the separate vendor/platform checklist.
-- `.scratch/handoff.md`: from `.agents/skills/zubug-workflow/templates/handoff.md`, at most 300
-  words, with the PoC candidate and repro notes for the `poc` agent.
+- `.scratch/handoff.md`: from `.agents/skills/zubug-workflow/templates/handoff.md`,
+  with the PoC candidate and repro notes for the `poc` agent.
 
 ## Return
 

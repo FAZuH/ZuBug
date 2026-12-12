@@ -25,6 +25,13 @@ the `zb` CLI. It is not the data store and it is not installed.
   `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}`, `{{ZUBUG_WORKSPACE}}`. Keep them
   literal.
 
+## Process
+
+- Spec first: write the spec in `.scratch/<topic>/spec.md` and get approval
+  before editing `configs/`. Obvious corrections (direct contradictions of a
+  stated user rule, mechanical fixes) are edited directly; non-obvious
+  choices are asked, not guessed.
+
 ## Checks
 
 ```bash
