@@ -380,3 +380,138 @@ fn mcp_unknown_notification_gets_no_response() {
     assert_eq!(responses.len(), 1, "only ping responds: {:?}", responses);
     assert_eq!(responses[0]["id"], json!(2));
 }
+#[test]
+fn mcp_invalid_ids_rejected_without_executing_tools() {
+    let t = T::new();
+    t.init();
+    let evil_call = |id: Value| {
+        req_line(
+            id,
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "evilplat", "name": "Evil"}}),
+        )
+    };
+    let lines = vec![
+        json!({"jsonrpc": "2.0", "method": "ping", "params": {}}).to_string(),
+        evil_call(json!(true)),
+        evil_call(json!(1.5)),
+        evil_call(Value::Null),
+        evil_call(json!({"x": 1})),
+        evil_call(json!([1])),
+    ];
+    let (code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0);
+    assert_eq!(responses.len(), 6, "responses: {:?}", responses);
+    for response in &responses {
+        assert_eq!(response["id"], Value::Null, "response: {}", response);
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32600),
+            "response: {}",
+            response
+        );
+    }
+    assert!(
+        !t.root.join("platforms/evilplat.json").exists(),
+        "invalid-id write must not execute"
+    );
+}
+
+#[test]
+fn mcp_root_token_values_rejected_and_pinned_store_wins() {
+    let t = T::new();
+    t.init();
+    let evil = t.tmp.join("evil-store");
+    let evil_root = format!("--root={}", evil.display());
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": evil_root, "name": "Evil"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": evil_root}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_config_set", "arguments": {"kv": [evil_root]}}),
+        ),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "goodplat", "name": "Good"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(responses.len(), 4, "responses: {:?}", responses);
+    for response in &responses[..3] {
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32602),
+            "response: {}",
+            response
+        );
+    }
+    assert_eq!(
+        responses[3]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[3]
+    );
+    assert!(
+        t.root.join("platforms/goodplat.json").exists(),
+        "benign call writes to the pinned store"
+    );
+    assert!(!evil.exists(), "injected --root store must not be created");
+}
+
+#[test]
+fn mcp_leading_dash_positional_rejected_option_value_allowed() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": "--help"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_platform_show", "arguments": {"id": "-h"}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_program_add", "arguments": {"ref": "hackerone/dashx", "name": "-h"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[1]
+    );
+    assert_eq!(
+        responses[2]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[2]
+    );
+    let shown = t.zb_ok(&["program", "show", "dashx"]);
+    assert!(
+        shown.contains("\"-h\""),
+        "option value kept verbatim: {}",
+        shown
+    );
+}

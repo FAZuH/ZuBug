@@ -464,6 +464,27 @@ fn validate_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), ()> {
         if !ok {
             return Err(());
         }
+        // The child pre-scans all argv for --root (later occurrence wins),
+        // and its leaf parser treats leading-dash positionals as flags.
+        // Reject both shapes in emitted tokens. Option values are consumed
+        // verbatim by the leaf parser, so they are only checked for --root.
+        let tokens: Vec<&str> = match field.kind {
+            Kind::Str => vec![value.as_str().unwrap_or_default()],
+            Kind::StrArray => value
+                .as_array()
+                .map(|items| items.iter().filter_map(|item| item.as_str()).collect())
+                .unwrap_or_default(),
+            _ => vec![],
+        };
+        let positional_slot = matches!(field.mode, Mode::Positional | Mode::Kv);
+        for token in tokens {
+            if token == "--root" || token.starts_with("--root=") {
+                return Err(());
+            }
+            if positional_slot && token.starts_with('-') {
+                return Err(());
+            }
+        }
     }
     Ok(())
 }
@@ -477,12 +498,6 @@ fn scalar_string(field: &Field, value: &Value) -> String {
 
 fn build_argv(tool: &Tool, args: &Map<String, Value>, root: Option<&str>) -> Vec<String> {
     let mut argv: Vec<String> = vec![];
-    if let Some(root) = root {
-        if !root.is_empty() {
-            argv.push("--root".to_string());
-            argv.push(root.to_string());
-        }
-    }
     for token in tool.prefix {
         argv.push(token.to_string());
     }
@@ -527,6 +542,14 @@ fn build_argv(tool: &Tool, args: &Map<String, Value>, root: Option<&str>) -> Vec
     }
     if tool.force_json {
         argv.push("--json".to_string());
+    }
+    // Appended last: the child's --root pre-scan lets the later value win,
+    // so the operator-pinned store beats any tool argument token.
+    if let Some(root) = root {
+        if !root.is_empty() {
+            argv.push("--root".to_string());
+            argv.push(root.to_string());
+        }
     }
     argv
 }
@@ -602,10 +625,11 @@ fn handle_tools_call(params: Option<&Value>, root: Option<&str>) -> Result<Value
     call_tool(tool, args, root)
 }
 
-fn readable_id(obj: &Map<String, Value>) -> Value {
-    match obj.get("id") {
-        Some(v @ (Value::String(_) | Value::Number(_) | Value::Null)) => v.clone(),
-        _ => Value::Null,
+fn valid_request_id(value: Option<&Value>) -> Option<Value> {
+    match value {
+        Some(v @ Value::String(_)) => Some(v.clone()),
+        Some(v @ Value::Number(_)) if v.is_i64() || v.is_u64() => Some(v.clone()),
+        _ => None,
     }
 }
 
@@ -613,15 +637,20 @@ fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
     let Some(obj) = value.as_object() else {
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
-    let id = readable_id(obj);
     let method = obj.get("method").and_then(|m| m.as_str());
     if obj.get("jsonrpc") != Some(&json!("2.0")) || method.is_none() {
+        let id = valid_request_id(obj.get("id")).unwrap_or(Value::Null);
         return Some(error_response(id, -32600, "Invalid Request"));
     }
     let method = method.unwrap();
-    if !obj.contains_key("id") || method.starts_with("notifications/") {
+    if method.starts_with("notifications/") {
         return None;
     }
+    // Only notification methods may omit id. A request method without a
+    // string/integer id is invalid and must not execute.
+    let Some(id) = valid_request_id(obj.get("id")) else {
+        return Some(error_response(Value::Null, -32600, "Invalid Request"));
+    };
     match method {
         "initialize" => Some(result_response(
             id,
