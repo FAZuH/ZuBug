@@ -718,3 +718,31 @@ pub fn run_server(root: Option<&str>) -> i32 {
     }
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_table_matches_cli_leaf_registry() {
+        let mut mcp_paths: Vec<Vec<String>> = TOOLS
+            .iter()
+            .map(|tool| tool.prefix.iter().map(|s| s.to_string()).collect())
+            .collect();
+        let mut cli_paths: Vec<Vec<String>> = crate::CLI_LEAVES
+            .iter()
+            .map(|leaf| leaf.iter().map(|s| s.to_string()).collect())
+            .collect();
+        mcp_paths.sort();
+        cli_paths.sort();
+        assert_eq!(
+            mcp_paths, cli_paths,
+            "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
+        );
+        assert_eq!(cli_paths.len(), 37);
+        for tool in TOOLS {
+            let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
+            assert_eq!(tool.name, expected);
+        }
+    }
+}

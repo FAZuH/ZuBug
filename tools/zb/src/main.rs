@@ -230,20 +230,12 @@ fn top_help() -> String {
 }
 
 fn group_help(group: &str) -> String {
-    let subs = match group {
-        "platform" => "add, show, list",
-        "vendor" => "add, show, set, list",
-        "program" => "add, show, set, list",
-        "hunt" => "add, show, set, link, list",
-        "finding" => "new, show, git-init, set, list",
-        "ledger" => "add, search",
-        "policy" => "show, fetch",
-        "gate" => "check",
-        "import" => "policies, records",
-        "config" => "show, set",
-        "workspace" => "show, check, move",
-        _ => "",
-    };
+    let subs: Vec<&str> = CLI_LEAVES
+        .iter()
+        .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
+        .map(|leaf| leaf[1])
+        .collect();
+    let subs = subs.join(", ");
     help_text(
         &format!("{} [-h] {{subcommand}} ...", group),
         &format!("{} subcommands: {}", group, subs),
@@ -258,6 +250,46 @@ fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
         extra,
     )
 }
+
+pub(crate) const CLI_LEAVES: &[&[&str]] = &[
+    &["init"],
+    &["path"],
+    &["platform", "add"],
+    &["platform", "show"],
+    &["platform", "list"],
+    &["vendor", "add"],
+    &["vendor", "show"],
+    &["vendor", "set"],
+    &["vendor", "list"],
+    &["program", "add"],
+    &["program", "show"],
+    &["program", "set"],
+    &["program", "list"],
+    &["hunt", "add"],
+    &["hunt", "show"],
+    &["hunt", "set"],
+    &["hunt", "link"],
+    &["hunt", "list"],
+    &["finding", "new"],
+    &["finding", "show"],
+    &["finding", "git-init"],
+    &["finding", "set"],
+    &["finding", "list"],
+    &["ledger", "add"],
+    &["ledger", "search"],
+    &["policy", "show"],
+    &["policy", "fetch"],
+    &["gate", "check"],
+    &["import", "policies"],
+    &["import", "records"],
+    &["doctor"],
+    &["config", "show"],
+    &["config", "set"],
+    &["status"],
+    &["workspace", "show"],
+    &["workspace", "check"],
+    &["workspace", "move"],
+];
 
 const EMPTY_SPEC: Spec = Spec {
     values: &[],
@@ -302,24 +334,13 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
     }
     let command = cleaned[0].clone();
     let rest: Vec<String> = cleaned[1..].to_vec();
-    let known = [
-        "init",
-        "path",
-        "platform",
-        "vendor",
-        "program",
-        "hunt",
-        "finding",
-        "ledger",
-        "policy",
-        "gate",
-        "import",
-        "doctor",
-        "config",
-        "status",
-        "workspace",
-        "mcp",
-    ];
+    let mut known: Vec<&str> = vec![];
+    for leaf in CLI_LEAVES {
+        if !known.contains(&leaf[0]) {
+            known.push(leaf[0]);
+        }
+    }
+    known.push("mcp");
     if !known.contains(&command.as_str()) {
         if command.starts_with('-') {
             return Err(ParseErr::Error(format!(
@@ -435,20 +456,12 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
     }
     let sub = rest[0].clone();
     let sub_rest: Vec<String> = rest[1..].to_vec();
-    let valid_subs: &[&str] = match group {
-        "platform" => &["add", "show", "list"],
-        "vendor" => &["add", "show", "set", "list"],
-        "program" => &["add", "show", "set", "list"],
-        "hunt" => &["add", "show", "set", "link", "list"],
-        "finding" => &["new", "show", "git-init", "set", "list"],
-        "ledger" => &["add", "search"],
-        "policy" => &["show", "fetch"],
-        "gate" => &["check"],
-        "import" => &["policies", "records"],
-        "config" => &["show", "set"],
-        "workspace" => &["show", "check", "move"],
-        _ => &[],
-    };
+    let valid_owned: Vec<&str> = CLI_LEAVES
+        .iter()
+        .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
+        .map(|leaf| leaf[1])
+        .collect();
+    let valid_subs: &[&str] = &valid_owned;
     if !valid_subs.contains(&sub.as_str()) && !sub.starts_with('-') {
         return Err(ParseErr::Error(format!(
             "argument {}_command: invalid choice: {}",
