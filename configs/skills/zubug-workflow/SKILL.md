@@ -62,12 +62,15 @@ findings/<platform>/<handle>/<slug>/
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
+├── attachments/          zb finding attach symlinks (gitignored)
 ├── .gitignore            zb-owned whitelist
 ├── .git/                 finding history
 └── .scratch/
 ```
 
-The top level holds only those entries. `.scratch/` holds every agent
+The top level holds only those entries. `attachments/` holds only relative
+symlinks created by `zb finding attach` to the exact files submitted with
+the report; never copies, and gitignored. `.scratch/` holds every agent
 artifact: builds, logs, captures, `REPORT.md`, `POC.md`, `POC-RECEIPT.md`,
 `COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`, `handoff.md`, `evidence/`,
 `video/`, `critic/`. Every PoC rig, generator, payload and video working
@@ -84,8 +87,8 @@ rounds. Nine lanes once filled `/home` to 100% mid-run.
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
 `NOTES.md`, `.gitignore` and the `POC.mp4` symlink (git stores the link,
-not the video). `.scratch/` and `finding.json` are never tracked. There is
-no remote; never push.
+not the video). `.scratch/`, `finding.json` and `attachments/` symlinks
+are never tracked. There is no remote; never push.
 
 - `zb finding new` creates the repo. A finding without `.git/` gets it from
   `zb finding git-init <ref>` (safe to rerun). zb never commits.
@@ -120,7 +123,8 @@ no remote; never push.
 - Every `subagent` call passes `background: true`. If you need the result
   before continuing, end the turn and handle the notification.
 - Never sleep, poll or wait for a background job in the same turn.
-- Every handoff is `.scratch/handoff.md` from the template, at most 300 words.
+- Every handoff is `.scratch/handoff.md` from the template: a context packet
+  for a fresh agent, with the content list the template names. No word limit.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
   quotes the literal `zb gate check` output it relied on, never fields

@@ -25,6 +25,7 @@ in the receipt and `.scratch/` and is never pasted.
   FORM.md                       front matter (field values) + paste-ready body
   NOTES.md                      human reviewer notes
   POC.mp4 -> .scratch/video/final.mp4
+  attachments/                    submission files as relative symlinks (zb finding attach)
   .scratch/
     REPORT.md                   internal engineering record, never submitted
     COMPLIANCE.md               vendor/platform checklist, never pasted
@@ -135,6 +136,8 @@ HackerOne-specific additions:
 ## Platform mechanics
 
 - **Severity calculator.** Use the CVSS version the form shows and record it.
+  Get the number from `zb cvss score --vector <vector>` (submit-report
+  DRAFT_GUIDELINES section 6); do not hand-round a score.
   Editing severity after the fact opens a reason field: state the vector, then
   one line per metric. The audit entry is visible to triage.
 - **Weakness picker.** It searches CWE and CAPEC and splits common CWEs into
