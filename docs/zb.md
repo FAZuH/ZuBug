@@ -127,6 +127,12 @@ zb ledger add --target example/api --verdict rejected --reason "known duplicate"
 zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
 zb ledger search "cache poisoning"        # case-insensitive, all fields
 zb ledger search CWE-79 --field cwe --json
+zb ledger search "cache poisoning" --findings --json
+#   ^ also searches finding titles/fingerprints and hunt summaries (record JSON
+#   only; .scratch/.git and binaries are never read). Hits carry kind, ref, path,
+#   matched fields and the full record. Records over 2MiB or unparseable are
+#   skipped with one stderr note naming the count.
+#   Receipt example: zb ledger search "cache poisoning" --findings --json
 
 zb policy show example                     # policy.md path and metadata
 zb policy fetch example                    # H1 GraphQL when no --url
@@ -134,6 +140,11 @@ zb policy fetch example --url https://example.com/policy
 
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
 zb gate check example --asset-from hunt <ref> --json --max-age-days 7
+
+zb evidence package <finding>              # deterministic stored-entry zip of <finding>/.scratch/evidence/ + <slug>-evidence.zip.sha256 sidecar
+zb evidence check <finding>                # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
+#   ^ stored entries only: legacy deflate bundles fail check; remedy is
+#   `zb evidence package <finding>` (repackage), which changes recorded hashes.
 
 zb import policies .scratch/policies --platform hackerone
 zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
@@ -230,7 +241,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 48 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 50 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -321,7 +332,8 @@ agent (scout, video-review) should be denied every write tool:
 `zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
 `zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_attach`,
 `zb_finding_set`,
-`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_import_policies`,
+`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`,
+`zb_import_policies`,
 `zb_import_records`, `zb_config_set` and `zb_workspace_move`.
 Scout is the one exception for `zb_policy_fetch`, matching its allowed
 CLI refresh; it still never runs the gate check. Critic is read-only

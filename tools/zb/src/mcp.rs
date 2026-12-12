@@ -233,9 +233,10 @@ static TOOLS: &[Tool] = &[
         bool_flag("withReportId", "--with-report-id"),
         bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
-    tool("zb_ledger_search", "zb ledger search: case-insensitive search of the ledger; returns matches as a JSON array.", &["ledger", "search"], &[
+    tool("zb_ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
         str_pos("text", true),
         str_opt("field", "--field", false),
+        bool_flag("findings", "--findings"),
     ], Ann::Read, true),
     tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
         str_pos("program", true),
@@ -411,7 +412,14 @@ static TOOLS: &[Tool] = &[
     ], Ann::Write, false),
     tool("zb_stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
         str_pos("ref", true),
-    ], Ann::WriteIdempotent, false),    tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
+    ], Ann::WriteIdempotent, false),
+    tool("zb_evidence_package", "zb evidence package: build the deterministic evidence zip for a finding from its .scratch/evidence directory (sorted entries, SHA256SUMS.txt, fixed 1980 mtimes, stored entries) plus a .sha256 sidecar.", &["evidence", "package"], &[
+        str_pos("ref", true),
+    ], Ann::Write, false),
+    tool("zb_evidence_check", "zb evidence check: recompute the evidence zip hash against its sidecar and SHA256SUMS against the evidence directory; stale or mismatched bundles are tool errors naming the artifact.", &["evidence", "check"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
     ], Ann::Write, false),
@@ -835,7 +843,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 48);
+        assert_eq!(cli_paths.len(), 50);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

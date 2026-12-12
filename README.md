@@ -110,7 +110,7 @@ The workspace never links to the repo, so a repo edit is live only after the nex
 | `configs/plugins/` | discord-notify plugin (`discord-notify.ts`), hot-loaded from the workspace `.opencode/plugins/`. |
 | `tools/zb/` | Store CLI: a Rust crate (binary `zb`). Build and test with `cargo test --manifest-path tools/zb/Cargo.toml`. |
 | `install.sh` | Installer: downloads (or takes `ZB_BINARY_PATH`) the `zb` binary, renders a release into the store, then runs `zb init`. |
-| `tools/package_evidence.sh` | Deterministic evidence ZIP for one finding. |
+| `zb evidence package`/`check` (in `tools/zb/`) | Deterministic stored-entry evidence ZIP + sidecar for one finding. |
 | `docs/` | Human docs. |
 | `AGENTS.md` | Dev rules for working on this repo (never installed). |
 

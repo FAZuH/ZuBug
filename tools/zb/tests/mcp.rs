@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 48, "full parity tool count");
+    assert_eq!(tools.len(), 50, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -365,6 +365,52 @@ fn mcp_gate_ruled_out_is_not_tool_error() {
 }
 
 #[test]
+fn mcp_evidence_package_then_check_roundtrip() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
+    let evidence = t
+        .root
+        .join("findings/hackerone/org-alpha/x/.scratch/evidence");
+    std::fs::create_dir_all(&evidence).unwrap();
+    t.write_text(&evidence.join("a.txt"), "hello");
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_evidence_package", "arguments": {"ref": "hackerone/org-alpha/x"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_evidence_check", "arguments": {"ref": "hackerone/org-alpha/x"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("package text");
+    assert!(text.contains("bytes: "), "{}", text);
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[1]
+    );
+    let text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("check text");
+    assert!(text.contains("OK"), "{}", text);
+}
+
+#[test]
 fn mcp_gate_asset_from_finding_passes() {
     let t = T::new();
     t.init();
@@ -493,6 +539,48 @@ fn mcp_invalid_ids_rejected_without_executing_tools() {
         !t.root.join("platforms/evilplat.json").exists(),
         "invalid-id write must not execute"
     );
+}
+
+#[test]
+fn mcp_ledger_search_findings_returns_finding_hit() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/x",
+        "--title",
+        "needle title bug",
+    ]);
+    let lines = vec![
+        req_line(json!(1), "tools/list", json!({})),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": "needle", "findings": true}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let search = tool_by_name(tools, "zb_ledger_search");
+    assert_eq!(
+        search["inputSchema"]["properties"]["findings"]["type"],
+        json!("boolean")
+    );
+    assert!(responses[1].get("error").is_none(), "{}", responses[1]);
+    assert_eq!(responses[1]["result"]["isError"], json!(false));
+    let text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("search text");
+    let payload: Value = serde_json::from_str(text).expect("search JSON");
+    let hits = payload.as_array().expect("hits array");
+    assert_eq!(hits.len(), 1, "{:?}", payload);
+    assert_eq!(hits[0]["kind"], "finding");
+    assert_eq!(hits[0]["ref"], "hackerone/org-alpha/x");
+    assert_eq!(hits[0]["fields"], json!(["title"]));
 }
 
 #[test]
@@ -686,7 +774,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 48);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 50);
     writeln!(
         stdin,
         "{}",

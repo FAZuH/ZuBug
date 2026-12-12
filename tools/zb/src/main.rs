@@ -3,6 +3,7 @@ mod commands;
 mod commands2;
 mod cvss;
 mod doctor;
+mod evidence;
 mod git;
 mod import_records;
 mod install_init;
@@ -21,6 +22,7 @@ use commands::*;
 use commands2::*;
 use cvss::*;
 use doctor::*;
+use evidence::*;
 use import_records::*;
 use install_init::*;
 use misc::*;
@@ -318,7 +320,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,check,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -373,6 +375,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["policy", "show"],
     &["policy", "fetch"],
     &["gate", "check"],
+    &["evidence", "package"],
+    &["evidence", "check"],
     &["check", "finding"],
     &["compliance", "set"],
     &["report", "set"],
@@ -1146,18 +1150,19 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 None,
                 None,
                 false,
+                false,
             ))
         }
         ("ledger", "search") => {
             let spec = Spec {
                 values: &["field"],
-                bools: &["json"],
+                bools: &["json", "findings"],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "text [--field FIELD] [--json]", ""),
+                leaf_help(&cmd_path, "text [--field FIELD] [--findings] [--json]", ""),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["text"])?;
             zb(cmd_ledger(
@@ -1169,6 +1174,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 None,
                 Some(parsed.pos[0].clone()),
                 parsed.get("field"),
+                parsed.flag("findings"),
                 parsed.flag("json"),
             ))
         }
@@ -1545,6 +1551,16 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("src-root"),
                 parsed.flag("json"),
             ))
+        }
+        ("evidence", "package") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["finding"])?;
+            zb(cmd_evidence_package(store, &parsed.pos[0]))
+        }
+        ("evidence", "check") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["finding"])?;
+            zb(cmd_evidence_check(store, &parsed.pos[0]))
         }
         ("cvss", "score") => {
             let spec = Spec {
