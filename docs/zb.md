@@ -137,6 +137,7 @@ zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
 zb doctor                                 # exit 1 on errors
 zb doctor --json
+zb mcp                                    # MCP server over stdio (see MCP server)
 ```
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
@@ -155,6 +156,106 @@ requires `--reason TEXT` and appends a `ruled_out` event holding the reason.
 
 `list` prints one tab-separated line per record. `--json` prints the full
 records as a JSON array.
+
+## MCP server
+
+`zb mcp` runs an MCP server over stdio so MCP clients (agents, editors) can
+drive the store and its tools directly, with no shell in between.
+
+```bash
+zb mcp                      # store from $ZUBUG_DATA or the nearest .zubug marker
+zb --root <store> mcp       # store fixed for every tool call
+```
+
+Transport is stdio only: one compact JSON-RPC 2.0 message per line on
+stdout, flushed per response. Nothing non-MCP ever goes to stdout (logs go
+to stderr), and the server exits 0 on stdin EOF. It answers protocol version
+`2025-11-25` to every `initialize`, plus `ping`, `tools/list` and
+`tools/call`; notifications (`notifications/initialized`, unknown ones too)
+get no response, and requests may arrive in any order. Each tool call runs
+the real `zb` CLI as a child process and returns its stdout verbatim as the
+text content, so MCP and CLI behavior cannot drift.
+
+A typical MCP client stdio server entry:
+
+```json
+{
+  "mcpServers": {
+    "zb": {
+      "command": "zb",
+      "args": ["--root", "/path/to/store", "mcp"]
+    }
+  }
+}
+```
+
+Use the absolute path to the `zb` binary as `command` if `zb` is not on the
+client's PATH. Omit `--root ...` to let each child resolve the store from
+the server process's environment and working directory, as the CLI does.
+
+### Tools, annotations, errors
+
+Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
+`zb_platform_add`, `zb_program_set`, ...), 37 tools in all, always listed.
+The only command without a tool is `zb mcp` itself. There is no server-side
+write gate or flag: the server lists everything, and each tool's
+annotations say what it does — `readOnlyHint` for reads, `destructiveHint`
+for `zb_import_records` (unless called with `dryRun`), `idempotentHint` for
+the `*_set` tools and `zb_config_set`, and `openWorldHint: true` only for
+`zb_policy_fetch`, the one tool that reaches the network.
+
+Three annotations deserve a second look:
+
+- `zb_gate_check` is **mutating** despite the name: it records the verdict
+  on the program (`gate` state and `checked_at`) and appends a `gate_check`
+  event, exactly like the CLI. It is annotated `readOnlyHint: false`, and
+  its `PASS` / `BLOCKED` / `RULED_OUT` verdicts (CLI exits 0/2/3) are
+  successful tool results, never tool errors.
+- `zb_config_show` is read-only and returns the stored `config.json`.
+  `zb_workspace_check` is also read-only (verified: it writes nothing).
+- `zb_init` has `destructiveHint: false`: `rollback: true` only repoints
+  `configs/current` at the previous release; nothing is deleted.
+
+Other CLI failures (exit 1 or 2) come back as tool results with
+`isError: true` and the CLI's stderr as the text — not as JSON-RPC errors.
+So a store with `zb_doctor` errors, workspace problems or import conflicts
+reports `isError: true` with the JSON/text report in the text. Unknown
+tools and malformed `tools/call` params are JSON-RPC `-32602`, unknown
+methods `-32601`, unparseable lines `-32700`. Where a leaf supports
+`--json` (lists, ledger search, doctor, status, gate check, import
+records), the tool returns the JSON form.
+
+### Permissions live in the client, not the server
+
+Because the server lists every tool to every client, restrict writes where
+the client enforces agent permissions — for ZuBug agents, the `permissions:`
+frontmatter in `configs/agents/*.md`. Those files today express the policy
+for the CLI as shell rules, for example scout.md allows read verbs and
+denies the rest:
+
+```yaml
+permissions:
+  - action: shell
+    resource: "zb program set *"
+    effect: deny
+  - action: shell
+    resource: "zb gate check *"
+    effect: deny
+```
+
+Apply the same split to the MCP tools exposed to an agent. A read-only
+agent (critic, scout, video-review) should be denied every write tool:
+`zb_init`, `zb_platform_add`, `zb_vendor_add`, `zb_vendor_set`,
+`zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
+`zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_set`,
+`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_import_policies`,
+`zb_import_records`, `zb_config_set` and `zb_workspace_move` — including
+`zb_gate_check`, which writes. (Scout is the one exception for
+`zb_policy_fetch`, matching its allowed CLI refresh; it still never runs
+the gate check.) The exact action syntax for MCP tools is defined by the
+client, so ZuBug's agent files ship no MCP entries yet: add the denies in
+the client configuration that wires the `zb` server to an agent, mirroring
+the shell rules each agent already has.
 
 ## Import records
 
