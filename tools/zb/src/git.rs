@@ -36,3 +36,23 @@ pub fn git_line(repo: &Path, args: &[&str]) -> Res<String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
+
+pub fn form_backup_files(dir: &Path) -> Vec<String> {
+    fn is_form_backup(name: &str) -> bool {
+        name.strip_prefix("FORM.v")
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .map(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+    }
+    let mut out = vec![];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_form_backup(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    out
+}
