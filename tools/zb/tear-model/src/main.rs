@@ -587,6 +587,10 @@ impl Host for ZbConcurrentHost {
     }
 }
 
+/// Concurrent ledger appends: every issued `LedgerAdd` must land exactly once.
+/// Proven plant: seek-to-end-then-write (no O_APPEND, no flock) loses a line and
+/// fails `ledger-search-finds-added`; flock-skip alone does not, because one
+/// `write_all` under O_APPEND is atomic at these line sizes.
 pub struct ZbConcurrentTest;
 
 impl Test for ZbConcurrentTest {
