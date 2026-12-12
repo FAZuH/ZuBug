@@ -36,16 +36,14 @@ for that platform.
   Age is checked either way. No recorded (well-formed) hash also BLOCKS —
   refetch the online policy to record one. Judging a snapshot against the
   live list remains the agent's recheck duty.
-- Bind every gate check to a recorded asset, never to a placeholder:
-  before a finding exists (GateTest) bind pre-finding from hunt.json,
-  `asset=$(jq -r '.asset // empty' "<hunt>/hunt.json")`; after a finding
-  exists bind from finding.json everywhere,
-  `asset=$(jq -r '.asset // empty' "<finding>/finding.json")`. An empty or
-  null `asset` BLOCKS before the gate runs — never pass the string `null`.
-  `zb gate check <program> --asset "$asset"` enforces the rule against the
-  saved program record: PASS requires the open/paid/policy checks plus a
-  row whose asset equals the tested asset with `bounty: true`. A different
-  row being bounty does not pass an asset check.
+- Bind every gate check to a recorded asset, never to a placeholder: run
+  `zb gate check <program> --asset-from finding <ref>` once a finding
+  exists, or `--asset-from hunt <ref>` before one does. zb resolves the
+  asset in code and fails before writing any gate event when the ref is
+  missing or its asset is empty, null, or omitted. PASS still requires the
+  open/paid/policy checks plus a row whose asset equals the tested asset
+  with `bounty: true`; a different row being bounty does not pass an asset
+  check.
 
 ## Evidence to record
 
