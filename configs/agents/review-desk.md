@@ -92,7 +92,7 @@ grep -H -i -m1 'verdict' "$d/.scratch/critic"/*/CRITIQUE.md "$d/.scratch/video/r
 
 ```bash
 ref=<ref>
-d=$(zb path --finding "$ref"); jq -r '"state=\(.state) severity=\(.severity // "-") payout=\(.payout // "-") report_id=\(.report_id // "-")"' "$d/finding.json"; for f in FORM.md NOTES.md POC.mp4 .scratch/video/final.mp4 .scratch/video/RECEIPT.md; do [ -e "$d/$f" ] && echo "ok      $f" || echo "MISSING $f"; done; for r in $(ls "$d/.scratch/video/review" 2>/dev/null); do echo "video/$r: $(grep -i -m1 'verdict' "$d/.scratch/video/review/$r/REVIEW.md" 2>/dev/null || echo no-verdict)"; done; for r in $(ls "$d/.scratch/critic" 2>/dev/null); do echo "critic/$r: $(grep -i -m1 'VERDICT' "$d/.scratch/critic/$r/CRITIQUE.md" 2>/dev/null || echo no-verdict)"; done
+d=$(zb path --finding "$ref"); jq -r '"state=\(.state) severity=\(.severity // "-") payout=\(.payout // "-") report_id=\(.report_id // "-")"' "$d/finding.json"; for f in FORM.md NOTES.md POC.mp4 .scratch/video/final.mp4 .scratch/stages/40_VIDEO_RECEIPT.md; do [ -e "$d/$f" ] && echo "ok      $f" || echo "MISSING $f"; done; for r in $(ls "$d/.scratch/video/review" 2>/dev/null); do echo "video/$r: $(grep -i -m1 'verdict' "$d/.scratch/video/review/$r/REVIEW.md" 2>/dev/null || echo no-verdict)"; done; for r in $(ls "$d/.scratch/critic" 2>/dev/null); do echo "critic/$r: $(grep -i -m1 'VERDICT' "$d/.scratch/critic/$r/CRITIQUE.md" 2>/dev/null || echo no-verdict)"; done
 ```
 
 The first line that is `MISSING`, or the latest round's verdict when it is
@@ -123,7 +123,7 @@ ask `zb path`.
 | `poc` | With the independent `poc` verifier. |
 | `poc_verified` | PoC PASS: rules checklist pass/NA, fresh-env repro and control, `POC.md` and receipt. |
 | `verified` | Video review PASS. |
-| `draft` | Drafter packet written: `DRAFT.md` and `DRAFT-RECEIPT.md`. |
+| `draft` | Drafter packet written: `DRAFT.md` and the generated drafter receipt. |
 | `reportable` | Critic READY. The user decision is next. |
 | `submitted` | The user submitted; `report_id` and `submitted` set. |
 | `duplicate`, `informative` | Platform outcome. |
@@ -142,11 +142,13 @@ $d/FORM.md            front matter (field values) + paste-ready body; the only f
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
 $d/attachments/       relative symlinks only (zb finding attach), gitignored
-$d/.scratch/REPORT.md, COMPLIANCE.md
-$d/.scratch/POC.md, POC-RECEIPT.md
-$d/.scratch/DRAFT.md, DRAFT-RECEIPT.md
+$d/.scratch/DRAFT.md
+$d/.scratch/stages/  generated views: 10_HUNTER_REPORT.md, 10_HUNTER_COMPLIANCE.md,
+                     30_POC.md, 30_POC_RECEIPT.md, 40_VIDEO_SCRIPT.md,
+                     40_VIDEO_RECEIPT.md, 60_DRAFTER_RECEIPT.md
 $d/.scratch/evidence/
-$d/.scratch/video/    final.mp4, CAPTURE-NOTES.md, RECEIPT.md, raw capture, review/<NN>/REVIEW.md
+$d/.scratch/video/    final.mp4, CAPTURE-NOTES.md, raw capture, review/<NN>/REVIEW.md
+$d/.scratch/stages/40_VIDEO_RECEIPT.md  generated video receipt view
 $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```
 
@@ -182,8 +184,9 @@ Four gates, in order:
 3. **Live scope recheck** (@zubug-scope): a passed, current recheck for
    the tested asset recorded in `DRAFT.md` (source, date, exact tested
    asset, bounty value, row instruction if any). The finding's own `asset`
-   must be non-null (`jq -r '.asset // empty'` on `finding.json` is
-   non-empty) and equal to the asset rechecked in that evidence. Without
+   must be non-null and equal to the asset rechecked in that evidence
+   (`zb gate check <program> --asset-from finding <ref>` blocks on an
+   empty asset). Without
    it the finding is not ready: do not answer payout-band or submit-link
    questions for it beyond naming the missing recheck.
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,

@@ -1,22 +1,9 @@
-# PoC receipt: <finding>
+# PoC receipt template (generated)
 
-Return this to the orchestrator with `POC.md`. Do not paste raw logs or the
-report body. Every rules field must match `POC.md`.
-
-- Title:
-- Finding path:
-- Program / engagement:
-- Rules sources (path or URL + sha256 for local files + date consulted):
-- Scope confirmed per @zubug-scope (exact tested-asset string, `yes` / `no`):
-- Synthetic data (`yes` / `no`):
-- Third-party or other-tenant data or accounts (`none` / list):
-- Destructive actions (`none` / list):
-- Rules checklist (item: `pass` / `NA` / `fail`):
-- Negative control (fixed build, patched version, or alternate tenant):
-- Fresh-env rerun (`yes` / `no`, environment):
-- Tier: `A` / `B` / `needs_validation`
-- Evidence paths + sha256:
-- Exceptions or approvals needed (rule text + source path or URL):
-- Verdict: `PASS` | `BLOCKED` | `NEEDS_APPROVAL` | `NEGATIVE`
-- Deviations / flags:
-- **Submit was not clicked; the user performs the final submit.**
+`POC.md` and `POC-RECEIPT.md` are generated views of the structured poc
+block in `finding.json`. Write the block with `zb poc set`, then refine it
+with `zb poc section|checklist|verdict`; `zb stages generate <ref>` renders
+`.scratch/stages/30_POC.md` and `.scratch/stages/30_POC_RECEIPT.md`. The
+view shape lives in the Rust renderers; `zb check finding` warns B12 on
+drift. The poc agent still returns its own STATE receipt line to the
+orchestrator.

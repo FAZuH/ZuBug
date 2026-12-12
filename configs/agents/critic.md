@@ -105,9 +105,9 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 
 - Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
   `attachments/` (relative symlinks only, gitignored); `.scratch/`
-  holds `REPORT.md`, `COMPLIANCE.md`, `DRAFT.md`, `DRAFT-RECEIPT.md`,
-  `evidence/`, `POC.md`, `POC-RECEIPT.md`, `video/`, and `critic/`.
-- `POC.md` and `POC-RECEIPT.md` from the independent `poc` verifier: rules
+  holds `DRAFT.md`, `evidence/`, `video/`, `critic/`, and `stages/`
+  generated views (report, compliance, poc, drafter receipt).
+- The generated poc views (`30_POC.md`, `30_POC_RECEIPT.md`) from the independent `poc` verifier: rules
   sources and hashes, rules checklist, scope, data type, negative control,
   fresh-env rerun, tier, evidence hashes, verdict, deviations.
 - The `video-review` verdict and the `poc-video` receipt: capture method,
@@ -116,10 +116,9 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 - The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
 - Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
   scope, `notes.md`) and the bound gate check:
-  `asset=$(jq -r '.asset // empty' "$(zb path --finding <finding>)/finding.json")`;
-  a missing or null `asset` is a blocking defect and the gate must not run
-  with it (never pass `null`), else `zb gate check <program> --asset
-  "$asset"`. The platform format skill where relevant
+  `zb gate check <program> --asset-from finding <finding>`
+  (an empty/null asset blocks there and is a blocking defect; never pass
+  `null` yourself). The platform format skill where relevant
   (`hackerone-report-format`).
 - Prior findings: `zb ledger search '<vendor/component>'` and `rg` over the
   store's `findings/` and `hunts/`.
@@ -144,7 +143,7 @@ An "intended design" claim is PROVEN only by exact wording quoted from repositor
 
 ### 2. Reproduction fidelity
 
-- Claimed version, commit, image digest, and artifact hash match `REPORT.md` and the transcript.
+- Claimed version, commit, image digest, and artifact hash match the generated report view and the transcript.
 - The transcript is a literal run: same commands, same output, same exit code. A hand-written summary of a run is not evidence.
 - Negative controls exist and are shown failing or no-op, not asserted.
 - A clean environment is used (fresh directory or fresh extraction), and the report says so.
@@ -167,7 +166,7 @@ Never let a search of issues, PRs, and disclosed reports stand in for a novelty 
 
 Scan the Description, Impact, and every attachment member for: machine hostname, user name, home or lab paths, SSH material, real credentials or tokens, private IP ranges, internal DNS, cloud project or account IDs, and lab topology.
 
-Synthetic CIDRs, loopback, and made-up node names are fine. A real identifier in submitted text is blocking; in `REPORT.md` it is allowed because that file is never pasted.
+Synthetic CIDRs, loopback, and made-up node names are fine. A real identifier in submitted text is blocking; in internal generated views it is allowed because they are never pasted.
 
 ### 5. Form conformance - both layers
 

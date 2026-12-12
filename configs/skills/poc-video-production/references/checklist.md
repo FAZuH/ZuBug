@@ -11,11 +11,13 @@ finding's `.scratch/video` directory as an absolute path.
 
 ## Pre-record
 
-- [ ] `CONTRACT.md` filled; every case names the on-screen event it must
-      show and ends in a readback.
-- [ ] FORM pin recorded in the contract (@zubug-workflow "Finding history").
-- [ ] `bash .agents/skills/poc-video-production/scripts/record.sh --check <v>/plan.txt` passes; panes and roles match
-      the contract.
+- [ ] Generated video script exists (`zb video set` + `zb stages generate`:
+      `40_VIDEO_SCRIPT.md`); every case names its on-screen event and ends
+      in a readback.
+- [ ] FORM pin captured in the video record (script header; `zb check
+      finding` B21 warns when it drifts).
+- [ ] `bash .agents/skills/poc-video-production/scripts/record.sh --check <v>/video-commands.txt` passes; panes and roles match
+      the script.
 - [ ] Host load acceptable: `record.sh --check` warns when the 1-minute load
       exceeds the CPU count. Wall time tracks load, not the plan, so record
       when load settles; a take that blows the 20-60 s budget is discarded.
@@ -28,18 +30,15 @@ finding's `.scratch/video` directory as an absolute path.
 
 ## Post-record
 
-- [ ] `ffprobe`: 1920x1080, 15 fps, H.264, yuv420p, no audio, 20-60 s,
-      under 10 MB; frame count = duration x 15.
-- [ ] Full decode: `ffmpeg -v error -i <v>/final.mp4 -f null -` prints
-      nothing.
+- [ ] `zb finding video-check <ref>` passes (ffprobe specs, full decode,
+      receipt/trim compares, POC.mp4 symlink target — B20 lives there).
 - [ ] `bash .agents/skills/poc-video-production/scripts/frames.sh <v>/final.mp4 <out> --sheet 6 <t>...`: the contact
       sheet and an exact frame at each case readback, each one read.
 - [ ] `bash .agents/skills/poc-video-production/scripts/scan.sh <v>/final.mp4 <out> --patterns <file>`:
       no hit. On `OCR: skipped`, mark NA with that reason, never pass, and
       read the sheet and readback frames for identifiers.
 - [ ] `bash .agents/skills/poc-video-production/scripts/fillcheck.sh <v>/final.mp4 <out>`: pass.
-- [ ] Duration and frame count match the receipt; trim matches
-      `capture.log`.
+- [ ] Duration/frame/trim match the receipt (asserted by video-check).
 - [ ] Thumbnail: the frame that shows the whole chain.
 - [ ] Cleanup checks recorded off camera (capture-recipe "Cleanup (off camera)");
       final frames show the readback, not teardown.
@@ -58,7 +57,8 @@ finding's `.scratch/video` directory as an absolute path.
 - [ ] Plain screen: no title card, overlay or caption.
 - [ ] File output ends on its own line; the next prompt is not glued to it.
 - [ ] Long commands are readable `\` continuations, not wrapped lines.
-- [ ] Commands and payloads match `FORM.md` at the pinned version.
+- [ ] Commands and payloads match `FORM.md` at the pinned version
+      (`zb check finding` B21 warns on mismatch).
 - [ ] No internal ID, lane name, hostname, home path, session ID or
       credential in frames, file name or metadata.
 
@@ -66,7 +66,8 @@ finding's `.scratch/video` directory as an absolute path.
 
 - [ ] `final.mp4`, `CAPTURE-NOTES.md` (disclosures: harness, scripted input,
       off-camera setup, addresses), `RECEIPT.md`.
-- [ ] `POC.mp4 -> .scratch/video/final.mp4`, relative, resolves.
+- [ ] `POC.mp4 -> .scratch/video/final.mp4`, relative, resolves (asserted
+      by video-check).
 
 ## When FORM.md changed after the pin
 
