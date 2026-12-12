@@ -37,21 +37,88 @@ pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
     Ok(notes)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn cmd_finding(
-    store: &Store,
-    sub: &str,
-    path_arg: Option<String>,
-    reference: Option<String>,
-    title: Option<String>,
-    hunt: Option<String>,
-    state: Option<String>,
-    asset: Option<String>,
-    kv: Vec<String>,
-    program_filter: Option<String>,
-    state_filter: Option<String>,
-    as_json: bool,
-) -> Res<i32> {
+fn has_report_id(record: &Value) -> bool {
+    record
+        .get("report_id")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn severity_kind(record: &Value) -> &str {
+    match record.get("severity_type").and_then(|v| v.as_str()) {
+        Some(s) if s.starts_with("cvss-") => s,
+        _ => "text",
+    }
+}
+
+fn derived_severity(record: &Value) -> Res<(Value, Value)> {
+    let kind = severity_kind(record);
+    if kind == "text" {
+        return Ok((Value::Null, Value::Null));
+    }
+    let version = &kind["cvss-".len()..];
+    let vector = record
+        .get("cvss_vector")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let payload = crate::cvss::score_cvss_vector(vector, Some(version))?;
+    Ok((payload["score"].clone(), payload["severity"].clone()))
+}
+
+fn relative_link_target(from_dir: &Path, target: &Path) -> PathBuf {
+    let from: Vec<_> = from_dir.components().collect();
+    let to: Vec<_> = target.components().collect();
+    let mut common = 0;
+    while common < from.len().min(to.len()) && from[common] == to[common] {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for comp in &to[common..] {
+        out.push(comp.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+#[derive(Default)]
+pub struct FindingParams {
+    pub path_arg: Option<String>,
+    pub reference: Option<String>,
+    pub title: Option<String>,
+    pub hunt: Option<String>,
+    pub state: Option<String>,
+    pub asset: Option<String>,
+    pub kv: Vec<String>,
+    pub files: Vec<String>,
+    pub program_filter: Option<String>,
+    pub state_filter: Option<String>,
+    pub as_json: bool,
+    pub with_report_id: bool,
+    pub without_report_id: bool,
+}
+
+pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> {
+    let FindingParams {
+        path_arg,
+        reference,
+        title,
+        hunt,
+        state,
+        asset,
+        kv,
+        files,
+        program_filter,
+        state_filter,
+        as_json,
+        with_report_id,
+        without_report_id,
+    } = params;
     match sub {
         "new" => {
             let (platform, handle, slug) = split_finding_path(&path_arg.unwrap())?;
@@ -113,6 +180,8 @@ pub fn cmd_finding(
                 ("asset", opt_str(&asset_val)),
                 ("cwe", Value::Null),
                 ("severity", Value::Null),
+                ("severity_type", Value::String("text".to_string())),
+                ("cvss_vector", Value::Null),
                 ("report_id", Value::Null),
                 ("duplicate_of", Value::Null),
                 ("submitted", Value::Null),
@@ -153,7 +222,12 @@ pub fn cmd_finding(
         }
         "show" => {
             let (_, record) = store.load_finding(&reference.unwrap())?;
-            print_json(&record);
+            let (score, band) = derived_severity(&record)?;
+            let mut shown = record.clone();
+            let obj = obj_mut(&mut shown)?;
+            obj.insert("severity_score".to_string(), score);
+            obj.insert("severity_band".to_string(), band);
+            print_json(&shown);
         }
         "git-init" => {
             let (path, _) = store.load_finding(&reference.unwrap())?;
@@ -220,8 +294,31 @@ pub fn cmd_finding(
                     ));
                 }
             }
+            let old_kind = severity_kind(&record).to_string();
             let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             apply_assignments(&mut record, &assignments)?;
+            let switched_to_text = amap.get("severity_type").and_then(|v| v.as_str())
+                == Some("text")
+                && old_kind != "text";
+            if switched_to_text {
+                if let Some(obj) = record.as_object_mut() {
+                    obj.insert("cvss_vector".to_string(), Value::Null);
+                }
+            }
+            let resulting_kind = severity_kind(&record).to_string();
+            if resulting_kind.starts_with("cvss-") {
+                let version = resulting_kind["cvss-".len()..].to_string();
+                let stored_vector = record
+                    .get("cvss_vector")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if let Some(vector_text) = stored_vector {
+                    let canonical = crate::cvss::canonical_for_version(&vector_text, &version)?;
+                    if let Some(obj) = record.as_object_mut() {
+                        obj.insert("cvss_vector".to_string(), Value::String(canonical));
+                    }
+                }
+            }
             validate_record("finding", &record)?;
             save_json(&path, &record)?;
             let mut data = make_obj(vec![("fields", assignments.clone())]);
@@ -239,6 +336,70 @@ pub fn cmd_finding(
                 Some(&get_str_or_empty(&record, "id")),
             )?;
         }
+        "attach" => {
+            let (path, _) = store.load_finding(&reference.unwrap())?;
+            let directory = path.parent().unwrap().to_path_buf();
+            let attachments = directory.join("attachments");
+            match std::fs::symlink_metadata(&attachments) {
+                Ok(md) if md.file_type().is_symlink() => {
+                    return zb_err(format!(
+                        "finding attach: {} is a symlink; refusing to attach through it",
+                        path_text_str(&attachments.display().to_string())
+                    ));
+                }
+                Ok(md) if !md.is_dir() => {
+                    return zb_err(format!(
+                        "finding attach: {} is not a directory",
+                        path_text_str(&attachments.display().to_string())
+                    ));
+                }
+                _ => {}
+            }
+            let mut planned: Vec<(PathBuf, PathBuf, bool)> = vec![];
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for item in &files {
+                let resolved = resolve_path(&PathBuf::from(item));
+                if !resolved.is_file() {
+                    return zb_err(format!(
+                        "finding attach: source file not found: {}",
+                        path_text_str(item)
+                    ));
+                }
+                let base = resolved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !seen.insert(base.to_lowercase()) {
+                    return zb_err(format!(
+                        "finding attach: duplicate file name {} in arguments",
+                        base
+                    ));
+                }
+                let destination = attachments.join(&base);
+                let dest_is_link = std::fs::symlink_metadata(&destination)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if dest_is_link && destination.canonicalize().ok().as_ref() == Some(&resolved) {
+                    planned.push((destination, resolved, true));
+                } else if destination.exists() || dest_is_link {
+                    return zb_err(format!(
+                        "finding attach: attachments/{} already exists and points elsewhere; refusing to repoint",
+                        base
+                    ));
+                } else {
+                    planned.push((destination, resolved, false));
+                }
+            }
+            std::fs::create_dir_all(&attachments).map_err(|e| os_error_text(&e))?;
+            for (destination, resolved, existing) in planned {
+                if !existing {
+                    let target = relative_link_target(&attachments, &resolved);
+                    std::os::unix::fs::symlink(&target, &destination)
+                        .map_err(|e| os_error_text(&e))?;
+                }
+                println!("{}", destination.display());
+            }
+        }
         "list" => {
             let mut records: Vec<Value> = glob_rel(&store.root, "findings/*/*/*/finding.json")
                 .iter()
@@ -252,14 +413,45 @@ pub fn cmd_finding(
                 records
                     .retain(|r| obj_get(r, "state").and_then(|v| v.as_str()) == Some(sf.as_str()));
             }
+            if with_report_id {
+                records.retain(|r| has_report_id(r));
+            } else if without_report_id {
+                records.retain(|r| !has_report_id(r));
+            }
+            let mut derived_lines: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            if !as_json {
+                for r in &records {
+                    if severity_kind(r) != "text" {
+                        let (score, band) = derived_severity(r)?;
+                        derived_lines.insert(
+                            format!(
+                                "{}/{}",
+                                get_str_or_empty(r, "program"),
+                                get_str_or_empty(r, "id")
+                            ),
+                            format!("{}\t{}", score, band.as_str().unwrap_or("")),
+                        );
+                    }
+                }
+            }
             print_records(&records, as_json, |r| {
-                format!(
+                let base = format!(
                     "{}/{}\t{}\t{}",
                     get_str_or_empty(r, "program"),
                     get_str_or_empty(r, "id"),
                     get_str_or_empty(r, "state"),
                     get_str_or_empty(r, "title")
-                )
+                );
+                let key = format!(
+                    "{}/{}",
+                    get_str_or_empty(r, "program"),
+                    get_str_or_empty(r, "id")
+                );
+                match derived_lines.get(&key) {
+                    Some(derived) => format!("{}\t{}", base, derived),
+                    None => base,
+                }
             });
         }
         _ => unreachable!(),
