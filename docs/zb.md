@@ -262,7 +262,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 55 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 57 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -335,6 +335,18 @@ Three annotations deserve a second look:
   size bound, codec/pixel-format and decode checks stay exact.
   video-check also requires `.scratch/video/capture.log` (with a matching
   last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
+- Notify gate (message sending stays outside zb): `zb finding notify-check <ref> [--round N]`
+  (`zb_finding_notify_check`, read-only) passes only when the finding state is
+  `verified`, the poc verdict is PASS, the latest video-review round (highest
+  numeric dir under `.scratch/video/review/`; its `REVIEW.md` first
+  non-empty line `Verdict: ...`)
+  is PASS, and the program `events.jsonl` has no prior notify event for this
+  finding+round (exact-round matching only: roundless legacy events
+  never block; when `data.finding` is present it must equal the full
+  ref). Sequence:
+  notify-check -> send via the notify plugin -> `zb finding notify-record <ref>`
+  (`zb_finding_notify_record`), which re-runs the gate and appends exactly one
+  dedup notify event; a second record for the same round refuses.
 - `zb_config_show` is read-only and returns the stored `config.json`.
   `zb_workspace_check` is also read-only (verified: it writes nothing).
 - `zb_init` has `destructiveHint: true`: it replaces workspace symlinks,

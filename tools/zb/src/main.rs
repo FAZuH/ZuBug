@@ -373,6 +373,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "set"],
     &["finding", "attach"],
     &["finding", "video-check"],
+    &["finding", "notify-check"],
+    &["finding", "notify-record"],
     &["video", "set"],
     &["finding", "list"],
     &["ledger", "add"],
@@ -1628,6 +1630,42 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     duration_s: parse_i64_opt(&parsed, "duration-s")?,
                     frame_count: parse_i64_opt(&parsed, "frame-count")?,
                 },
+            ))
+        }
+        ("finding", "notify-check") => {
+            let spec = Spec {
+                values: &["round"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref [--round N]", "read-only notify eligibility gate (state verified, PoC PASS, latest video-review PASS, no prior notify for the round); sequence: check -> send via plugin -> zb finding notify-record after a successful send\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_notify_check(
+                store,
+                parsed.pos[0].clone(),
+                parse_i64_opt(&parsed, "round")?,
+            ))
+        }
+        ("finding", "notify-record") => {
+            let spec = Spec {
+                values: &["round"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref [--round N]", "re-run the notify eligibility gate and append one dedup notify event on pass\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_notify_record(
+                store,
+                parsed.pos[0].clone(),
+                parse_i64_opt(&parsed, "round")?,
             ))
         }
         ("import", "policies") => {
