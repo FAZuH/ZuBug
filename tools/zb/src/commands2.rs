@@ -103,6 +103,22 @@ pub struct FindingParams {
     pub without_report_id: bool,
 }
 
+fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for block in ["compliance", "report", "poc", "draft_receipt"] {
+        let leaf = format!("{}.view_sha256", block);
+        let wholesale = amap
+            .get(block)
+            .and_then(|v| v.as_object())
+            .map(|o| o.contains_key("view_sha256"))
+            .unwrap_or(false);
+        if wholesale || amap.contains_key(&leaf) {
+            out.push(block);
+        }
+    }
+    out
+}
+
 pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> {
     let FindingParams {
         path_arg,
@@ -319,8 +335,29 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                     }
                 }
             }
+            let stage_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let skip_hash_blocks = explicit_stage_hash_blocks(&amap);
+            let stage_views = crate::stages::refresh_stage_views_except(
+                &stage_dir,
+                &mut record,
+                &skip_hash_blocks,
+            )?;
             validate_record("finding", &record)?;
+            if skip_hash_blocks.contains(&"report") {
+                if let Some(Value::Object(report_block)) = record.get("report") {
+                    if let Some(Value::String(given)) = report_block.get("view_sha256") {
+                        let expected = crate::stages::report_expected_hash(&stage_dir, &record);
+                        if *given != expected {
+                            return zb_err(format!(
+                                "finding: report.view_sha256 is a derived read-only field (expected: sha256 of the generated view, {})",
+                                expected
+                            ));
+                        }
+                    }
+                }
+            }
             save_json(&path, &record)?;
+            crate::stages::write_stage_views(&stage_views)?;
             let mut data = make_obj(vec![("fields", assignments.clone())]);
             let cur_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             if cur_state != old_state {

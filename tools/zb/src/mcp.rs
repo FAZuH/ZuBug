@@ -97,6 +97,26 @@ const fn kv_field(name: &'static str, required: bool) -> Field {
     }
 }
 
+const fn int_opt_nodefault(name: &'static str, flag: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::Int,
+        required: false,
+        mode: Mode::Option(flag),
+        default: None,
+    }
+}
+
+const fn int_req(name: &'static str, flag: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::Int,
+        required: true,
+        mode: Mode::Option(flag),
+        default: None,
+    }
+}
+
 const fn int_opt(name: &'static str, flag: &'static str, default: Def) -> Field {
     Field {
         name,
@@ -327,9 +347,72 @@ static TOOLS: &[Tool] = &[
         str_opt("assetFrom", "--asset-from", false),
         int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
     ]),
-    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
+    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 plus stage-view drift B12/B13/B14/B18 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
+    tool("zb_compliance_set", "zb compliance set: write one compliance row and/or the verdict (statuses PASS, PASS_NOTE, FLAG, NA; stored PASS_NOTE is the checklist PASS (note)). First write scaffolds version 1 with all 27 rows; re-renders 10_HUNTER_COMPLIANCE.md and updates compliance.view_sha256 in the same operation.", &["compliance", "set"], &[
+        str_pos("ref", true),
+        int_opt_nodefault("n", "--n"),
+        str_opt("status", "--status", false),
+        str_opt("evidence", "--evidence", false),
+        str_opt("checkedAt", "--checked-at", false),
+        str_opt("verdict", "--verdict", false),
+        int_opt_nodefault("version", "--version"),
+    ], Ann::Write, false),
+    tool("zb_report_set", "zb report set: write hunter report record fields; first write requires the complete 8-field fingerprint (target, component, entryPoint, sink, rootCause, cwe, impact, prerequisites). Re-renders 10_HUNTER_REPORT.md and updates report.view_sha256.", &["report", "set"], &[
+        str_pos("ref", true),
+        str_opt("target", "--target", false),
+        str_opt("component", "--component", false),
+        str_opt("entryPoint", "--entry-point", false),
+        str_opt("sink", "--sink", false),
+        str_opt("rootCause", "--root-cause", false),
+        str_opt("cwe", "--cwe", false),
+        str_opt("impact", "--impact", false),
+        str_opt("prerequisites", "--prerequisites", false),
+        str_opt("affectedVersion", "--affected-version", false),
+        str_opt("classification", "--classification", false),
+        str_opt("duplicateSearch", "--duplicate-search", false),
+        str_opt("remediation", "--remediation", false),
+        str_opt("negativeControls", "--negative-controls", false),
+        str_opt("limitations", "--limitations", false),
+    ], Ann::Write, false),
+    tool("zb_poc_set", "zb poc set: create or update the poc block. First write requires tier, verdict, versionDigest, sectionsFile (JSON object with the 9 section texts) and checklistFile (JSON array of 7 items). Asset is taken from the finding. Re-renders 30_POC.md/30_POC_RECEIPT.md and updates poc.view_sha256.", &["poc", "set"], &[
+        str_pos("ref", true),
+        str_opt("tier", "--tier", false),
+        str_opt("verdict", "--verdict", false),
+        str_opt("versionDigest", "--version-digest", false),
+        str_opt("sectionsFile", "--sections-file", false),
+        str_opt("checklistFile", "--checklist-file", false),
+        str_multi("evidence", "--evidence"),
+        str_multi("deviations", "--deviation"),
+    ], Ann::Write, false),
+    tool("zb_poc_section", "zb poc section: replace one poc section text (--section NAME with exactly one of --text or --file). Requires an existing poc block. Re-renders the poc views and updates poc.view_sha256.", &["poc", "section"], &[
+        str_pos("ref", true),
+        str_opt("section", "--section", true),
+        str_opt("text", "--text", false),
+        str_opt("file", "--file", false),
+    ], Ann::Write, false),
+    tool("zb_poc_checklist", "zb poc checklist: set one poc checklist item (--n 1-7, --status pass|NA|fail, optional --evidence). Re-renders the poc views and updates poc.view_sha256; PASS verdicts with a fail item are rejected.", &["poc", "checklist"], &[
+        str_pos("ref", true),
+        int_req("n", "--n"),
+        str_opt("status", "--status", true),
+        str_opt("evidence", "--evidence", false),
+    ], Ann::Write, false),
+    tool("zb_poc_verdict", "zb poc verdict: set the poc verdict (and optionally tier/versionDigest). PASS is rejected with a fail checklist item or tier needs_validation. Re-renders the poc views and updates poc.view_sha256.", &["poc", "verdict"], &[
+        str_pos("ref", true),
+        str_opt("verdict", "--verdict", true),
+        str_opt("tier", "--tier", false),
+        str_opt("versionDigest", "--version-digest", false),
+    ], Ann::Write, false),
+    tool("zb_receipt_set", "zb receipt set: write the draft receipt judgment fields (guidelineScore like 18/18, deviations, flags) and snapshot the FORM pin (commit when FORM is committed+clean, else sha256). Re-renders 60_DRAFTER_RECEIPT.md and updates draft_receipt.view_sha256.", &["receipt", "set"], &[
+        str_pos("ref", true),
+        str_opt("guidelineScore", "--guideline-score", false),
+        str_multi("deviations", "--deviation"),
+        str_multi("flags", "--flag"),
+    ], Ann::Write, false),
+    tool("zb_stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
+        str_pos("ref", true),
+    ], Ann::WriteIdempotent, false),
     tool("zb_evidence_package", "zb evidence package: build the deterministic evidence zip for a finding from its .scratch/evidence directory (sorted entries, SHA256SUMS.txt, fixed 1980 mtimes, stored entries) plus a .sha256 sidecar.", &["evidence", "package"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
@@ -760,7 +843,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 42);
+        assert_eq!(cli_paths.len(), 50);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
