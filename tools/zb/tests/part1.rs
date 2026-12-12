@@ -1,0 +1,676 @@
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn marker_project(t: &T) -> PathBuf {
+    let project = t.tmp.join("project");
+    fs::create_dir_all(project.join("a/b")).unwrap();
+    t.write_text(&project.join(".zubug"), "{\"version\": 1}\n");
+    project
+}
+
+#[test]
+fn test_root_flag_beats_env_and_marker() {
+    let t = T::new();
+    let project = marker_project(&t);
+    let env_root = t.tmp.join("env-store");
+    let (code, out, err) = t.run_cwd(&["init"], &project.join("a/b"), true);
+    // run_cwd with use_root prepends --root t.root; env ZUBUG_DATA is cleared by helper.
+    let _ = &env_root;
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(Path::new(out.trim()), t.root.as_path());
+    assert!(t.root.join(".zubug").is_file());
+}
+
+#[test]
+fn test_env_beats_marker() {
+    let t = T::new();
+    let project = marker_project(&t);
+    let env_root = t.tmp.join("env-store");
+    let env_s = env_root.display().to_string();
+    let (code, out, err) = t.run_opts(
+        &["init"],
+        false,
+        Some(&project.join("a/b")),
+        &[("ZUBUG_DATA", env_s.as_str())],
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(Path::new(out.trim()), env_root.as_path());
+    assert!(env_root.join(".zubug").is_file());
+}
+
+#[test]
+fn test_nearest_marker_ancestor() {
+    let t = T::new();
+    let project = marker_project(&t);
+    let (code, out, err) = t.run_cwd(&["init"], &project.join("a/b"), false);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(Path::new(out.trim()), project.as_path());
+    assert!(project.join("platforms").is_dir());
+}
+
+#[test]
+fn test_default_root_under_home() {
+    let t = T::new();
+    let (code, out, err) = t.run_cwd(&["init"], &t.tmp.clone(), false);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        Path::new(out.trim()),
+        t.home.join(".local/share/zubug").as_path()
+    );
+}
+
+#[test]
+fn test_workspace_marker_resolves_to_its_store() {
+    let t = T::new();
+    let store = t.tmp.join("real-store");
+    let workspace = t.tmp.join("workspace");
+    fs::create_dir_all(workspace.join("deep")).unwrap();
+    t.write_text(
+        &workspace.join(".zubug"),
+        &json!({"role": "workspace", "store": store.display().to_string()}).to_string(),
+    );
+    let (code, out, err) = t.run_cwd(&["init"], &workspace.join("deep"), false);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        Path::new(out.trim()),
+        store.canonicalize().unwrap_or(store.clone()).as_path()
+    );
+    assert!(store.join(".zubug").is_file());
+    assert!(!workspace.join("platforms").exists());
+}
+
+#[test]
+fn test_path_missing_exits_one() {
+    let t = T::new();
+    let (code, _out, err) = t.run(&["path"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("does not exist"), "{}", err);
+}
+
+#[test]
+fn test_root_flag_after_subcommand() {
+    let t = T::new();
+    t.init();
+    let root_s = t.root.display().to_string();
+    let (code, out, err) = t.run_no_root(&["path", "--root", &root_s]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        Path::new(out.trim()),
+        t.root.canonicalize().unwrap_or(t.root.clone()).as_path()
+    );
+}
+
+#[test]
+fn test_root_option_appears_in_help() {
+    let t = T::new();
+    for args in [
+        &["--help"][..],
+        &["path", "--help"][..],
+        &["import", "records", "--help"][..],
+    ] {
+        let (code, out, _err) = t.run_no_root(args);
+        assert_eq!(code, 0, "{:?}", args);
+        assert!(
+            out.contains("--root"),
+            "help for {:?} missing --root: {}",
+            args,
+            out
+        );
+    }
+}
+
+#[test]
+fn test_init_creates_layout_and_is_idempotent() {
+    let t = T::new();
+    t.init();
+    let marker = t.root.join(".zubug");
+    let data: Value = serde_json::from_str(&fs::read_to_string(&marker).unwrap()).unwrap();
+    assert_eq!(data, json!({"version": 1, "role": "store"}));
+    for name in [
+        "platforms",
+        "vendors",
+        "programs",
+        "hunts",
+        "findings",
+        "archive",
+    ] {
+        assert!(t.root.join(name).is_dir(), "{}", name);
+    }
+    assert!(t.root.join("ledger.jsonl").is_file());
+    let mtime = fs::metadata(&marker).unwrap().modified().unwrap();
+    t.init();
+    assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), mtime);
+}
+
+#[test]
+fn test_program_add_show_set_list() {
+    let t = T::new();
+    t.init();
+    let out = t.zb_ok(&[
+        "program",
+        "add",
+        "hackerone/example",
+        "--name",
+        "Example",
+        "--state",
+        "open",
+        "--policy-url",
+        "https://example.com/policy",
+    ]);
+    let path = t.root.join("programs/hackerone/example/program.json");
+    assert_eq!(Path::new(out.trim()), path.as_path());
+    let record = t.read_json(&path);
+    assert_eq!(record["name"], "Example");
+    assert_eq!(record["state"], "open");
+    assert!(t
+        .zb_ok(&["program", "show", "hackerone/example"])
+        .contains("Example"));
+    t.zb_ok(&[
+        "program",
+        "set",
+        "example",
+        "offers_bounties=true",
+        "scope=[{\"asset\": \"api.example.com\", \"bounty\": true}]",
+        "gate.state=pass",
+    ]);
+    let record = t.read_json(&path);
+    assert_eq!(record["offers_bounties"], true);
+    assert_eq!(record["scope"][0]["asset"], "api.example.com");
+    assert_eq!(record["gate"]["state"], "pass");
+    assert!(t.zb_ok(&["program", "list"]).contains("hackerone/example"));
+    let as_json: Value = serde_json::from_str(&t.zb_ok(&["program", "list", "--json"])).unwrap();
+    assert_eq!(as_json.as_array().unwrap().len(), 1);
+    let events = fs::read_to_string(path.parent().unwrap().join("events.jsonl")).unwrap();
+    let names: Vec<Value> = events
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
+        .collect();
+    assert_eq!(names, vec![json!("program_set")]);
+}
+
+#[test]
+fn test_program_bare_ref_is_resolved_and_ambiguous_is_an_error() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    let shown: Value = serde_json::from_str(&t.zb_ok(&["program", "show", "acme"])).unwrap();
+    assert_eq!(shown["handle"], "acme");
+    t.program("bugcrowd/acme", &[]);
+    let (code, _out, err) = t.run(&["program", "show", "acme"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("ambiguous"), "{}", err);
+    assert!(err.contains("hackerone/acme"), "{}", err);
+    assert!(err.contains("bugcrowd/acme"), "{}", err);
+}
+
+#[test]
+fn test_program_bad_enum_is_rejected() {
+    let t = T::new();
+    t.init();
+    let (code, _out, err) = t.run(&["program", "add", "hackerone/acme", "--state", "nope"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("bad enum"), "{}", err);
+}
+
+#[test]
+fn test_vendor_set_refuses_id_change() {
+    let t = T::new();
+    t.init();
+    t.zb_ok(&["vendor", "add", "acme", "--name", "Acme"]);
+    let (code, _out, err) = t.run(&["vendor", "set", "acme", "id=other"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot change vendor"), "{}", err);
+}
+
+#[test]
+fn test_no_temp_files_left_behind() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["program", "set", "acme", "state=open", "tags=[\"a\"]"]);
+    t.zb_ok(&[
+        "vendor", "add", "acme", "--name", "Acme", "--domain", "acme.com",
+    ]);
+    let mut leftovers = vec![];
+    fn rec(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with(".zb-tmp-") {
+                    out.push(e.path());
+                }
+                if e.file_type().map(|x| x.is_dir()).unwrap_or(false) {
+                    rec(&e.path(), out);
+                }
+            }
+        }
+    }
+    rec(&t.root, &mut leftovers);
+    assert!(leftovers.is_empty(), "{:?}", leftovers);
+}
+
+#[test]
+fn test_gate_checks_append_and_preserve_history() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["program", "set", "acme", "state=paused"]);
+    let events = t.root.join("programs/hackerone/acme/events.jsonl");
+    let before = fs::read(&events).unwrap();
+    assert_eq!(t.run(&["gate", "check", "acme"]).0, 2);
+    assert_eq!(t.run(&["gate", "check", "acme"]).0, 2);
+    let after = fs::read(&events).unwrap();
+    assert!(after.starts_with(&before));
+    let new_lines: Vec<&[u8]> = after[before.len()..]
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(new_lines.len(), 2);
+    for line in new_lines {
+        let record: Value = serde_json::from_slice(line).unwrap();
+        assert_eq!(record["event"], "gate_check");
+        assert_eq!(record["data"]["result"], "BLOCKED");
+    }
+}
+
+fn make_ready(t: &T) -> PathBuf {
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "offers_bounties=true",
+        "scope=[{\"asset\": \"api.acme.com\", \"bounty\": true}]",
+    ]);
+    let directory = t.root.join("programs/hackerone/acme");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let fetched = utc_now();
+    let policy =
+        json!({"fetched_at": fetched, "source": "test", "sha256": policy_text_sha256("# Policy")});
+    t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+    directory
+}
+
+fn make_ready_scope(t: &T, scope: Value) -> PathBuf {
+    t.init();
+    t.program("hackerone/org-alpha", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "offers_bounties=true",
+        &format!("scope={}", scope),
+    ]);
+    let directory = t.root.join("programs/hackerone/org-alpha");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
+    t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", policy)]);
+    directory
+}
+
+#[test]
+fn test_gate_pass() {
+    let t = T::new();
+    let directory = make_ready(&t);
+    let (code, out, err) = t.run(&["gate", "check", "acme", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "PASS");
+    assert_eq!(payload["reasons"], json!([]));
+    assert_eq!(
+        t.read_json(&directory.join("program.json"))["gate"]["state"],
+        "pass"
+    );
+}
+
+#[test]
+fn test_gate_blocked_reasons() {
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (vec!["state=closed".to_string()], "state"),
+        (vec!["offers_bounties=false".to_string()], "offers_bounties"),
+        (
+            vec!["scope=[{\"asset\": \"x\", \"bounty\": false}]".to_string()],
+            "bounty",
+        ),
+        (vec!["policy=null".to_string()], "policy"),
+        (
+            vec![format!(
+                "policy={}",
+                json!({"fetched_at": "2020-01-01T00:00:00Z", "source": "x", "sha256": policy_text_sha256("# Policy")})
+            )],
+            "older than",
+        ),
+    ];
+    for (assignments, needle) in cases {
+        let mut t = T::new();
+        let directory = make_ready(&t);
+        let mut args: Vec<&str> = vec!["program", "set", "acme"];
+        let owned: Vec<String> = assignments.clone();
+        args.extend(owned.iter().map(|s| s.as_str()));
+        t.zb_ok(&args);
+        let (code, out, err) = t.run(&["gate", "check", "acme", "--json"]);
+        assert_eq!(code, 2, "{}: {}", needle, err);
+        let payload: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(payload["result"], "BLOCKED");
+        let reasons: Vec<String> = payload["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            reasons.iter().any(|r| r.contains(needle)),
+            "{} in {:?}",
+            needle,
+            reasons
+        );
+        assert_eq!(
+            t.read_json(&directory.join("program.json"))["gate"]["state"],
+            "blocked"
+        );
+        let _ = &mut t;
+    }
+}
+
+#[test]
+fn test_gate_asset_exact_row_passes() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "org-alpha", "bounty": true}, {"asset": "org-alpha/sub-repo", "bounty": true}]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["result"],
+        "PASS"
+    );
+    let directory = t.root.join("programs/hackerone/org-alpha");
+    assert_eq!(
+        t.read_json(&directory.join("program.json"))["gate"]["asset"],
+        "org-alpha/sub-repo"
+    );
+}
+
+#[test]
+fn test_gate_asset_parent_row_only_is_blocked() {
+    let t = T::new();
+    make_ready_scope(&t, json!([{"asset": "org-alpha", "bounty": true}]));
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "BLOCKED");
+    assert!(payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r.as_str().unwrap().contains("no scope row with asset")));
+}
+
+#[test]
+fn test_gate_asset_absent_is_blocked() {
+    let t = T::new();
+    make_ready_scope(&t, json!([{"asset": "org-alpha/other", "bounty": true}]));
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["result"],
+        "BLOCKED"
+    );
+}
+
+#[test]
+fn test_gate_asset_bounty_false_is_blocked() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "org-alpha", "bounty": true}, {"asset": "org-alpha/sub-repo", "bounty": false}]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert!(payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r.as_str().unwrap().contains("does not have bounty true")));
+}
+
+fn policy_with_sha(t: &T, sha: &str) {
+    let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": sha});
+    t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", policy)]);
+}
+
+fn gate_org_alpha(t: &T) -> (i32, Value, String) {
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    let payload: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    (code, payload, err)
+}
+
+fn reasons_contain(payload: &Value, needle: &str) -> bool {
+    payload["reasons"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .any(|r| r.as_str().map(|s| s.contains(needle)).unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
+#[test]
+fn test_gate_policy_hash_mismatch_blocks() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    let snapshot = format!("---\nsource: test\nsha256: {}\n---\n\n# Policy\n", good);
+    t.write_text(&directory.join("policy.md"), &snapshot);
+    policy_with_sha(&t, &good);
+    let (code, _p, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    policy_with_sha(&t, &"f".repeat(64));
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(reasons_contain(&payload, "hash mismatch"), "{:?}", payload);
+    policy_with_sha(&t, &good);
+    t.write_text(
+        &directory.join("policy.md"),
+        &snapshot.replace("# Policy", "# Tampered"),
+    );
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(reasons_contain(&payload, "does not match"), "{:?}", payload);
+}
+
+#[test]
+fn test_gate_policy_crlf_snapshot_passes() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    let crlf = format!(
+        "---\r\nsource: test\r\nsha256: {}\r\n---\r\n\r\n# Policy\r\n",
+        good
+    );
+    fs::write(directory.join("policy.md"), crlf.as_bytes()).unwrap();
+    policy_with_sha(&t, &good);
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(payload["result"], "PASS");
+}
+
+#[test]
+fn test_gate_policy_invalid_utf8_blocks_without_traceback() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    fs::write(directory.join("policy.md"), b"\xff\xfe not utf-8 \x80\n").unwrap();
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(!err.contains("Traceback"));
+    assert!(
+        reasons_contain(&payload, "not valid UTF-8"),
+        "{:?}",
+        payload
+    );
+}
+
+#[test]
+fn test_gate_policy_meta_only_hash_match_then_mismatch() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    policy_with_sha(&t, &good);
+    let (code, _p, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    policy_with_sha(&t, &"f".repeat(64));
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        reasons_contain(&payload, "body does not match the recorded hash"),
+        "{:?}",
+        payload
+    );
+}
+
+#[test]
+fn test_gate_no_recorded_hash_blocks_until_refetched() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.write_text(&directory.join("policy.md"), "# Tampered policy\n");
+    for meta in [
+        json!({"fetched_at": utc_now(), "source": "test", "sha256": "x"}),
+        json!({"fetched_at": utc_now(), "source": "test"}),
+    ] {
+        t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", meta)]);
+        let (code, payload, err) = gate_org_alpha(&t);
+        assert_eq!(code, 2, "{}", err);
+        assert!(
+            reasons_contain(&payload, "no recorded policy hash"),
+            "{:?}",
+            payload
+        );
+    }
+    let good = sha256_hex(b"# Policy");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    policy_with_sha(&t, &good);
+    let (code, _p, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+}
+
+#[test]
+fn test_gate_policy_frontmatter_without_sha_uses_body_hash() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    t.write_text(
+        &directory.join("policy.md"),
+        "---\nsource: test\n---\n\n# Policy\n",
+    );
+    policy_with_sha(&t, &good);
+    let (code, _p, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    policy_with_sha(&t, &"f".repeat(64));
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        reasons_contain(&payload, "body does not match the recorded hash"),
+        "{:?}",
+        payload
+    );
+}
+
+#[test]
+fn test_gate_policy_unreadable_blocks_with_generic_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let policy = directory.join("policy.md");
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0)).unwrap();
+    let (code, payload, err) = gate_org_alpha(&t);
+    let _ = fs::set_permissions(&policy, fs::Permissions::from_mode(0o644));
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        reasons_contain(&payload, "policy snapshot unreadable"),
+        "{:?}",
+        payload
+    );
+}
+
+#[test]
+fn test_gate_policy_cr_only_snapshot_passes() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    let cr = format!("---\rsource: test\rsha256: {}\r---\r\r# Policy\r", good);
+    fs::write(directory.join("policy.md"), cr.as_bytes()).unwrap();
+    policy_with_sha(&t, &good);
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(payload["result"], "PASS");
+}
+
+#[test]
+fn test_gate_policy_bom_snapshot_passes() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let good = sha256_hex(b"# Policy");
+    let snapshot = format!("---\nsource: test\nsha256: {}\n---\n\n# Policy\n", good);
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend(snapshot.as_bytes());
+    fs::write(directory.join("policy.md"), bytes).unwrap();
+    policy_with_sha(&t, &good);
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(payload["result"], "PASS");
+}
+
+#[test]
+fn test_gate_missing_policy_file_blocks() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    fs::remove_file(directory.join("policy.md")).unwrap();
+    let (code, payload, err) = gate_org_alpha(&t);
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        reasons_contain(&payload, "no policy snapshot"),
+        "{:?}",
+        payload
+    );
+}

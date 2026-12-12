@@ -1,0 +1,823 @@
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::commands2::policy_snapshot_hashes;
+use crate::install_init::{workspace_links, WORKSPACE_LINKS};
+use crate::misc::{config_problems, load_config};
+use crate::secrets::{redact, scan_secrets_keys, unparsed_detail, value_looks_secret};
+use crate::store::*;
+use crate::util::*;
+
+fn rel(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.display().to_string())
+}
+
+fn record_kind(root: &Path, path: &Path) -> Option<&'static str> {
+    let Ok(relp) = path.strip_prefix(root) else {
+        return None;
+    };
+    let parts: Vec<String> = relp
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    match parts.len() {
+        2 if parts[0] == "platforms" && parts[1].ends_with(".json") => Some("platform"),
+        2 if parts[0] == "vendors" && parts[1].ends_with(".json") => Some("vendor"),
+        4 if parts[0] == "programs" && parts[3] == "program.json" => Some("program"),
+        3 if parts[0] == "hunts" && parts[2] == "hunt.json" => Some("hunt"),
+        5 if parts[0] == "findings" && parts[4] == "finding.json" => Some("finding"),
+        _ => None,
+    }
+}
+
+fn dangling_refs(store: &Store, kind: &str, record: &Value) -> Vec<String> {
+    let mut problems = vec![];
+    match kind {
+        "program" => {
+            if let Some(vendor) = get_str(record, "vendor") {
+                if !vendor.is_empty() {
+                    let exists = store
+                        .vendor_file(&vendor)
+                        .map(|p| p.is_file())
+                        .unwrap_or(false);
+                    if !exists {
+                        problems.push(format!(
+                            "dangling ref: program.vendor \'{}\'",
+                            name_text_str(&vendor)
+                        ));
+                    }
+                }
+            }
+        }
+        "vendor" => {
+            if let Some(programs) = record.get("programs").and_then(|v| v.as_array()) {
+                for reference in programs {
+                    let ref_s = reference
+                        .as_str()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| python_str(reference));
+                    if let Err(exc) = store.resolve_program(&ref_s) {
+                        problems.push(format!(
+                            "dangling ref: vendor.programs \'{}\' ({})",
+                            name_text_str(&ref_s),
+                            exc
+                        ));
+                    }
+                }
+            }
+        }
+        "hunt" => {
+            if let Some(program) = get_str(record, "program") {
+                if !program.is_empty() {
+                    if let Err(exc) = store.resolve_program(&program) {
+                        problems.push(format!(
+                            "dangling ref: hunt.program \'{}\' ({})",
+                            name_text_str(&program),
+                            exc
+                        ));
+                    }
+                }
+            }
+            if let Some(findings) = record.get("findings").and_then(|v| v.as_array()) {
+                for reference in findings {
+                    let ref_s = reference
+                        .as_str()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| python_str(reference));
+                    if let Err(exc) = store.resolve_finding(&ref_s) {
+                        problems.push(format!(
+                            "dangling ref: hunt.findings \'{}\' ({})",
+                            name_text_str(&ref_s),
+                            exc
+                        ));
+                    }
+                }
+            }
+        }
+        "finding" => {
+            let program = get_str(record, "program").unwrap_or_default();
+            if store.resolve_program(&program).is_err() {
+                problems.push(format!(
+                    "dangling ref: finding.program \'{}\'",
+                    name_text_str(&program)
+                ));
+            }
+            if let Some(hunt) = get_str(record, "hunt") {
+                if !hunt.is_empty() && store.load_hunt(&hunt).is_err() {
+                    problems.push(format!(
+                        "dangling ref: finding.hunt \'{}\'",
+                        name_text_str(&hunt)
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    problems
+}
+
+fn doctor_report(errors_orig: Vec<String>, warnings_orig: Vec<String>, as_json: bool) -> i32 {
+    let errors: Vec<String> = errors_orig.iter().map(|e| redact(e)).collect();
+    let warnings: Vec<String> = warnings_orig.iter().map(|e| redact(e)).collect();
+    if as_json {
+        print_json(&make_obj(vec![
+            (
+                "errors",
+                Value::Array(errors.iter().map(|e| Value::String(e.clone())).collect()),
+            ),
+            (
+                "warnings",
+                Value::Array(warnings.iter().map(|e| Value::String(e.clone())).collect()),
+            ),
+        ]));
+    } else {
+        for m in &errors {
+            println!("ERROR {}", m);
+        }
+        for m in &warnings {
+            println!("WARN {}", m);
+        }
+        println!(
+            "doctor: {} errors, {} warnings",
+            errors.len(),
+            warnings.len()
+        );
+    }
+    if errors.is_empty() {
+        0
+    } else {
+        1
+    }
+}
+
+fn finding_scratch_path(root: &Path, path: &Path) -> bool {
+    let Ok(relp) = path.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<String> = relp
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    parts.len() > 5 && parts[0] == "findings" && parts[4] == ".scratch"
+}
+
+fn program_policy_path(root: &Path, path: &Path) -> bool {
+    let Ok(relp) = path.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<String> = relp
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    parts.len() == 4 && parts[0] == "programs" && parts[3] == "policy.md"
+}
+
+fn load_scan_exemptions(root: &Path) -> HashMap<PathBuf, String> {
+    let mut exemptions: HashMap<PathBuf, String> = HashMap::new();
+    for finding_json in glob_rel(root, "findings/*/*/*/finding.json") {
+        if !finding_json.is_file() {
+            continue;
+        }
+        let Ok(data) = read_json(&finding_json) else {
+            continue;
+        };
+        let Some(entries) = data.get("scan_exempt") else {
+            continue;
+        };
+        if validate_scan_exempt(entries).is_err() {
+            continue;
+        }
+        if let Some(arr) = entries.as_array() {
+            for entry in arr {
+                let Some(p) = entry.get("path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(sha) = entry.get("sha256").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let base = finding_json.parent().unwrap().to_path_buf();
+                exemptions.insert(base.join(p), sha.to_string());
+            }
+        }
+    }
+    exemptions
+}
+
+pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
+    let root = store.root.clone();
+    let mut errors: Vec<String> = vec![];
+    let mut warnings: Vec<String> = vec![];
+    if !root.exists() {
+        errors.push(format!("store root does not exist: {}", root.display()));
+        return Ok(doctor_report(errors, warnings, as_json));
+    }
+    let archive = root.join("archive");
+    let marker_path = root.join(MARKER);
+    if !marker_path.is_file() {
+        errors.push(format!("{}: missing store marker", MARKER));
+    } else {
+        let marker = marker_data(&marker_path);
+        let role = obj_get(&marker, "role").cloned().unwrap_or(Value::Null);
+        if role.as_str() == Some(WORKSPACE_ROLE) {
+            errors.push(format!(
+                "{}: is a workspace marker, not a store marker",
+                MARKER
+            ));
+        } else if !matches!(role, Value::Null) && role.as_str() != Some("store") {
+            errors.push(format!("{}: unknown role {}", MARKER, mask_value(&role)));
+        }
+    }
+    for program_path in glob_rel(&root, "programs/*/*/program.json") {
+        if !program_path.is_file() {
+            continue;
+        }
+        let Ok(program) = read_json(&program_path) else {
+            continue;
+        };
+        if get_str(&program, "state").as_deref() == Some("open")
+            && obj_get(&program, "offers_bounties") == Some(&Value::Bool(true))
+            && !value_is_truthy(obj_get(&program, "payout"))
+        {
+            warnings.push(format!(
+                "{}: payout band not recorded; refresh the snapshot (zb policy fetch)",
+                rel(&root, &program_path)
+            ));
+        }
+    }
+    for policy_path in glob_rel(&root, "programs/*/*/policy.md") {
+        if !policy_path.is_file() {
+            continue;
+        }
+        let (front_sha, body_sha, problem) = policy_snapshot_hashes(&policy_path);
+        if let Some(p) = problem {
+            let label = if p == "utf8" { "utf8" } else { "unreadable" };
+            errors.push(format!(
+                "{}: policy snapshot {}",
+                rel(&root, &policy_path),
+                label
+            ));
+        } else if front_sha.is_some() && front_sha != body_sha {
+            errors.push(format!("{}: frontmatter sha256 does not match the policy body; refresh the snapshot (zb policy fetch)", rel(&root, &policy_path)));
+        }
+    }
+    for path in walk_all(&root) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if name.starts_with(".zb-tmp-") {
+            errors.push(format!("{}: leftover temp file", rel(&root, &path)));
+        }
+    }
+    let exemptions = load_scan_exemptions(&root);
+    let mut exemption_items: Vec<(&PathBuf, &String)> = exemptions.iter().collect();
+    exemption_items.sort_by(|a, b| a.0.cmp(b.0));
+    for (path, _) in &exemption_items {
+        if !path.is_file() {
+            warnings.push(format!(
+                "{}: stale scan_exempt: file not found",
+                rel(&root, path)
+            ));
+        }
+    }
+    let key_check = |path: &Path| -> (bool, Option<String>) {
+        match exemptions.get(path) {
+            None => (true, None),
+            Some(expected) => {
+                let data = std::fs::read(path).unwrap_or_default();
+                if sha256_hex(&data) == *expected {
+                    (false, None)
+                } else {
+                    (
+                        true,
+                        Some(format!(
+                            "{}: stale scan_exempt: sha256 no longer matches the file",
+                            rel(&root, path)
+                        )),
+                    )
+                }
+            }
+        }
+    };
+    // JSON files
+    for path in rglob_suffix(&root, "*.json") {
+        if !path.is_file() {
+            continue;
+        }
+        // scan_unparsed_evidence
+        if finding_scratch_path(&root, &path) {
+            let text =
+                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).to_string();
+            if let Some(detail) = unparsed_detail(&text, ".json") {
+                warnings.push(format!("{}: {}", rel(&root, &path), detail));
+                if let Some(found) = value_looks_secret(&text) {
+                    errors.push(format!(
+                        "{}: secret-looking value: {}",
+                        rel(&root, &path),
+                        mask_value_str(&found)
+                    ));
+                }
+                let (_, stale) = key_check(&path);
+                if let Some(s) = stale {
+                    warnings.push(s);
+                }
+                continue;
+            }
+        }
+        let archived = path_is_under(&path, &archive);
+        let mut target_is_warnings = archived;
+        if std::str::from_utf8(&std::fs::read(&path).unwrap_or_default()).is_err() {
+            let line = format!("{}: not valid UTF-8", rel(&root, &path));
+            if target_is_warnings {
+                warnings.push(line);
+            } else {
+                errors.push(line);
+            }
+            continue;
+        }
+        let data = match read_json(&path) {
+            Ok(d) => d,
+            Err(msg) => {
+                if target_is_warnings {
+                    warnings.push(msg);
+                } else {
+                    errors.push(msg);
+                }
+                continue;
+            }
+        };
+        if !archived {
+            if let Some(kind) = record_kind(&root, &path) {
+                if let Err(msg) = validate_record(kind, &data) {
+                    errors.push(format!("{}: {}", rel(&root, &path), msg));
+                }
+                for problem in dangling_refs(store, kind, &data) {
+                    errors.push(format!("{}: {}", rel(&root, &path), problem));
+                }
+            }
+        }
+        let (check_keys, stale) = key_check(&path);
+        let hits = scan_secrets_keys(&data, check_keys);
+        for hit in &hits {
+            let line = format!("{}: {}", rel(&root, &path), hit);
+            if archived {
+                warnings.push(line);
+            } else {
+                errors.push(line);
+            }
+        }
+        if let Some(s) = stale {
+            if !hits.is_empty() {
+                if archived {
+                    warnings.push(s);
+                } else {
+                    errors.push(s);
+                }
+            } else {
+                warnings.push(s);
+            }
+        }
+        let _ = &mut target_is_warnings;
+    }
+    // JSONL files
+    for path in rglob_suffix(&root, "*.jsonl") {
+        if !path.is_file() {
+            continue;
+        }
+        let archived = path_is_under(&path, &archive);
+        let evidence = finding_scratch_path(&root, &path);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                let line = format!("{}: {}", rel(&root, &path), os_error_text(&e));
+                if archived {
+                    warnings.push(line);
+                } else {
+                    errors.push(line);
+                }
+                continue;
+            }
+        };
+        let text: String = if evidence {
+            String::from_utf8_lossy(&bytes).to_string()
+        } else {
+            match String::from_utf8(bytes.clone()) {
+                Ok(t) => t,
+                Err(e) => {
+                    let line = format!("{}: {}", rel(&root, &path), e);
+                    if archived {
+                        warnings.push(line);
+                    } else {
+                        errors.push(line);
+                    }
+                    continue;
+                }
+            }
+        };
+        let unparsed = if evidence {
+            unparsed_detail(&text, ".jsonl")
+        } else {
+            None
+        };
+        if let Some(u) = &unparsed {
+            warnings.push(format!("{}: {}", rel(&root, &path), u));
+        }
+        let (check_keys, stale) = key_check(&path);
+        let mut found_hits = false;
+        for (idx, line_text) in text.lines().enumerate() {
+            let number = idx + 1;
+            if line_text.trim().is_empty() {
+                continue;
+            }
+            let parsed: Result<Value, serde_json::Error> = serde_json::from_str(line_text);
+            let record = match parsed {
+                Ok(v) => v,
+                Err(e) => {
+                    if !evidence {
+                        let line = format!(
+                            "{}:{}: invalid JSONL line: {}",
+                            rel(&root, &path),
+                            number,
+                            e
+                        );
+                        if archived {
+                            warnings.push(line);
+                        } else {
+                            errors.push(line);
+                        }
+                        continue;
+                    }
+                    if let Some(found) = value_looks_secret(line_text) {
+                        found_hits = true;
+                        let line = format!(
+                            "{}:{}: secret-looking value: {}",
+                            rel(&root, &path),
+                            number,
+                            mask_value_str(&found)
+                        );
+                        if archived {
+                            warnings.push(line);
+                        } else {
+                            errors.push(line);
+                        }
+                    }
+                    continue;
+                }
+            };
+            if unparsed.is_none() && !record.is_object() {
+                let line = format!(
+                    "{}:{}: JSONL line is not an object",
+                    rel(&root, &path),
+                    number
+                );
+                if archived {
+                    warnings.push(line);
+                } else {
+                    errors.push(line);
+                }
+                continue;
+            }
+            if !archived && unparsed.is_none() {
+                let fname = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if fname == "events.jsonl" {
+                    for key in ["ts", "event"] {
+                        if !value_is_truthy(obj_get(&record, key)) {
+                            errors.push(format!(
+                                "{}:{}: missing required key \'{}\'",
+                                rel(&root, &path),
+                                number,
+                                key
+                            ));
+                        }
+                    }
+                }
+                if fname == "ledger.jsonl" {
+                    for key in ["ts", "target", "verdict"] {
+                        if !value_is_truthy(obj_get(&record, key)) {
+                            errors.push(format!(
+                                "{}:{}: missing required key \'{}\'",
+                                rel(&root, &path),
+                                number,
+                                key
+                            ));
+                        }
+                    }
+                    if let Some(verdict) = record.get("verdict") {
+                        if value_is_truthy(Some(verdict)) {
+                            let ok = verdict
+                                .as_str()
+                                .map(|s| LEDGER_VERDICTS.contains(&s))
+                                .unwrap_or(false);
+                            if !ok {
+                                errors.push(format!(
+                                    "{}:{}: bad enum for verdict: {}",
+                                    rel(&root, &path),
+                                    number,
+                                    mask_value(verdict)
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            let hits = scan_secrets_keys(&record, check_keys);
+            for hit in &hits {
+                found_hits = true;
+                let line = format!("{}:{}: {}", rel(&root, &path), number, hit);
+                if archived {
+                    warnings.push(line);
+                } else {
+                    errors.push(line);
+                }
+            }
+        }
+        if let Some(s) = stale {
+            if found_hits {
+                if archived {
+                    warnings.push(s);
+                } else {
+                    errors.push(s);
+                }
+            } else {
+                warnings.push(s);
+            }
+        }
+    }
+    // Markdown files
+    for path in rglob_suffix(&root, "*.md") {
+        if !path.is_file() {
+            continue;
+        }
+        if path.file_name().map(|n| n.to_string_lossy()) == Some("policy.md".into())
+            && program_policy_path(&root, &path)
+        {
+            continue;
+        }
+        let archived = path_is_under(&path, &archive);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                let line = format!("{}: {}", rel(&root, &path), os_error_text(&e));
+                if archived {
+                    warnings.push(line);
+                } else {
+                    errors.push(line);
+                }
+                continue;
+            }
+        };
+        if let Some(found) = value_looks_secret(&text) {
+            let line = format!(
+                "{}: secret-looking value: {}",
+                rel(&root, &path),
+                mask_value_str(&found)
+            );
+            if archived {
+                warnings.push(line);
+            } else {
+                errors.push(line);
+            }
+        }
+    }
+    // Finding directory entries
+    for finding_json in glob_rel(&root, "findings/*/*/*/finding.json") {
+        if !finding_json.is_file() {
+            continue;
+        }
+        let directory = finding_json.parent().unwrap().to_path_buf();
+        let poc = directory.join("POC.mp4");
+        let poc_is_link = std::fs::symlink_metadata(&poc)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if poc_is_link && !poc.exists() {
+            errors.push(format!("{}: broken symlink", rel(&root, &poc)));
+        }
+        let allowed: [&str; 7] = [
+            "finding.json",
+            "FORM.md",
+            "NOTES.md",
+            "POC.mp4",
+            ".scratch",
+            ".git",
+            ".gitignore",
+        ];
+        if let Ok(entries) = std::fs::read_dir(&directory) {
+            let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for entry in names {
+                let name = entry
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !allowed.contains(&name.as_str()) {
+                    warnings.push(format!(
+                        "{}: unexpected entry in finding directory",
+                        rel(&root, &entry)
+                    ));
+                }
+            }
+        }
+    }
+    // Program policy warnings
+    for program_json in glob_rel(&root, "programs/*/*/program.json") {
+        if !program_json.is_file() {
+            continue;
+        }
+        let directory = program_json.parent().unwrap().to_path_buf();
+        let Ok(record) = read_json(&program_json) else {
+            continue;
+        };
+        if !directory.join("policy.md").is_file() {
+            warnings.push(format!("{}: no policy.md", rel(&root, &directory)));
+        }
+        let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
+        if let Some(fetched) = meta.get("fetched_at") {
+            if value_is_truthy(Some(fetched)) {
+                match fetched.as_str().and_then(|s| parse_ts(s).ok()) {
+                    None => warnings.push(format!(
+                        "{}: invalid policy fetched_at {}",
+                        rel(&root, &directory),
+                        mask_value(fetched)
+                    )),
+                    Some(ts) => {
+                        let age = chrono::Utc::now() - ts;
+                        if age.num_seconds() > 30 * 86400 {
+                            warnings.push(format!(
+                                "{}: policy snapshot is older than 30 days",
+                                rel(&root, &directory)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut config_data: Option<Value> = None;
+    if root.join("config.json").is_file() {
+        match read_json(&root.join("config.json")) {
+            Ok(data) => {
+                errors.extend(config_problems(&data));
+                config_data = Some(data);
+            }
+            Err(msg) => errors.push(msg),
+        }
+    }
+    let configs_dir = root.join("configs");
+    let releases_dir = configs_dir.join("releases");
+    let current = configs_dir.join("current");
+    let current_is_link = std::fs::symlink_metadata(&current)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if current_is_link {
+        if !current.exists() {
+            errors.push("configs/current: broken symlink".to_string());
+        } else if let Some(cfg) = &config_data {
+            if cfg.is_object() {
+                let installed = cfg.get("installed").cloned().unwrap_or(Value::Null);
+                let release_id = installed
+                    .get("release")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if let Some(rid) = release_id {
+                    if !rid.is_empty() {
+                        let resolved_name = resolve_path(&current)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        if resolved_name != rid {
+                            errors.push(format!(
+                                "configs/current: points to {}, config says {}",
+                                resolved_name,
+                                name_text_str(&rid)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    } else if current.exists() {
+        errors.push("configs/current: not a symlink".to_string());
+    } else if releases_dir.is_dir() {
+        let any = std::fs::read_dir(&releases_dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false);
+        if any {
+            errors.push("configs/current: missing".to_string());
+        }
+    }
+    if releases_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&releases_dir) {
+            let mut releases: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            releases.sort();
+            for release in releases {
+                let name = release
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if name.starts_with(".staging-") {
+                    errors.push(format!(
+                        "{}: leftover staging directory",
+                        rel(&root, &release)
+                    ));
+                    continue;
+                }
+                if !release.is_dir() {
+                    errors.push(format!(
+                        "{}: unexpected entry in configs/releases",
+                        rel(&root, &release)
+                    ));
+                    continue;
+                }
+                let mut writable = 0;
+                let mut all = vec![release.clone()];
+                all.extend(walk_all(&release));
+                for p in &all {
+                    use std::os::unix::fs::MetadataExt;
+                    if let Ok(m) = std::fs::symlink_metadata(p) {
+                        if m.mode() & 0o222 != 0 {
+                            writable += 1;
+                        }
+                    }
+                }
+                if writable > 0 {
+                    errors.push(format!(
+                        "{}: release is writable ({} entries)",
+                        rel(&root, &release),
+                        writable
+                    ));
+                }
+            }
+        }
+    }
+    let workspace_val: Option<String> = config_data.as_ref().and_then(|c| get_str(c, "workspace"));
+    match workspace_val {
+        None => warnings.push("no workspace configured".to_string()),
+        Some(ws_s) if ws_s.is_empty() => warnings.push("no workspace configured".to_string()),
+        Some(ws_s) => {
+            let ws = expanduser_str(&ws_s);
+            if !ws.is_dir() {
+                errors.push(format!("workspace: {} does not exist", ws.display()));
+            } else {
+                for (link, target) in workspace_links(store, &ws) {
+                    let is_link = std::fs::symlink_metadata(&link)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false);
+                    if !is_link {
+                        errors.push(format!(
+                            "workspace: {}: missing or not a symlink",
+                            link.display()
+                        ));
+                    } else if !link.exists() {
+                        errors.push(format!("workspace: {}: broken symlink", link.display()));
+                    } else if resolve_path(&link) != resolve_path(&target) {
+                        errors.push(format!("workspace: {}: points elsewhere", link.display()));
+                    }
+                }
+                let marker = ws.join(".zubug");
+                if !marker.is_file() {
+                    errors.push(format!("workspace: {}: missing", marker.display()));
+                } else {
+                    let data = marker_data(&marker);
+                    let role_v = obj_get(&data, "role").cloned().unwrap_or(Value::Null);
+                    let store_field = get_str(&data, "store").unwrap_or_default();
+                    if role_v.as_str() != Some(WORKSPACE_ROLE) {
+                        errors.push(format!(
+                            "workspace: {}: bad role {}",
+                            marker.display(),
+                            mask_value(&role_v)
+                        ));
+                    } else if store_field.is_empty() {
+                        errors.push(format!("workspace: {}: store is empty", marker.display()));
+                    } else if resolve_path(&expanduser_str(&store_field)) != resolve_path(&root) {
+                        errors.push(format!(
+                            "workspace: {}: store does not match {}",
+                            marker.display(),
+                            root.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let _ = WORKSPACE_LINKS;
+    let _ = load_config;
+    Ok(doctor_report(errors, warnings, as_json))
+}
+
+fn path_is_under(path: &Path, dir: &Path) -> bool {
+    // Python: archive in path.parents (archive == root/archive)
+    let mut cur = path.parent();
+    while let Some(p) = cur {
+        if p == dir {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
+}

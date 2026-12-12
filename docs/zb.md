@@ -4,10 +4,10 @@
 store. Agents read the store with `rg`, `jq`, `sed` and `find`; `zb` is the
 only writer of JSON records.
 
-`tools/zb.py` is one Python file, standard library only. It runs with
-`uv run` (PEP 723 header) or with `python3 tools/zb.py`. `zb` is POSIX-only
-(`fcntl` locking; Windows is not supported), and its recipes assume a
-POSIX shell with `jq` and `rg`.
+`tools/zb/` is a Rust crate whose binary is `zb`. `zb` is POSIX-only
+(file locking via `flock`; Windows is not supported), shells out to `git`
+and `curl` (for policy fetches); `install.sh` additionally needs `python3`.
+Its recipes assume a POSIX shell with `jq` and `rg`.
 
 ## Store and workspace
 
@@ -39,7 +39,7 @@ separate.
 ```
 
 The workspace never links to the repo. A repo edit reaches agents only after
-the next `zb install`.
+the next `./install.sh`.
 
 ## Root
 
@@ -200,7 +200,7 @@ zb config show
 zb config set payout_gate=1000
 ```
 
-`workspace` is managed by `zb install` and `zb workspace move`; `config set`
+`workspace` is managed by `zb init` and `zb workspace move`; `config set`
 refuses it.
 
 `config.json` holds:
@@ -228,12 +228,12 @@ reason without checking policy.
 ## Install and workspace
 
 ```bash
-uv run tools/zb.py install <workspace>     # first time: run the repo copy
-zb install                                 # later: ~/.local/bin/zb exists (add that directory to PATH if needed, or call zb by full path)
-zb install --repo <repo>                    # repo default: parent of tools/
-zb install --allow-dirty                    # release id gets a -dirty suffix
-zb install --rollback                      # repoint current to the previous release
-zb install --cache ~/.cache/zubug
+./install.sh <workspace>   # first time: render a release, then run zb init on it
+./install.sh               # later: render a new release and switch to it
+./install.sh --allow-dirty  # release id gets a -dirty suffix
+zb init                    # store layout only; also repairs workspace links when a pointer and release exist
+zb init <workspace>        # set up or repair the workspace links from configs/current
+zb init --rollback         # repoint current to the previous release
 
 zb workspace show
 zb workspace check                         # exit 1 on problems
@@ -241,41 +241,62 @@ zb workspace check --repo <repo>           # also compare the release commit
 zb workspace move <workspace2>
 ```
 
-The first install creates the workspace, so its target must be absent or
-empty. That install also links `zb` into `~/.local/bin` (add that directory
-to PATH if needed, or call `zb` by its full path), so only the first
-run needs the repo copy (`uv run tools/zb.py ...`, or `./tools/zb.py` through
-its uv shebang).
+Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
+needs only `git` and `curl` at runtime; `python3` is required by
+`install.sh` alone. "FAZuH/agent installed" means the agent setup deployed
+on this machine: `$FAZUH_AGENT_HOME` (default `~/.local/share/fazuh-agent`)
+contains `config/instructions/global-instruction.md`. `install.sh` checks
+only that marker file exists; deploying the agent itself follows
+FAZuH/agent's own instructions.
 
-`zb install` refuses a repo with changes under `configs/` or
-`tools/zb.py` unless `--allow-dirty` is given. It copies `configs/` into a
-staging directory, renders `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}` and
-`{{ZUBUG_WORKSPACE}}`, copies `tools/zb.py` to `bin/zb`, renames the
-staging directory to `releases/<release>` and makes it read-only. The release
-id is `<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps
-`configs/current` atomically and repairs the workspace links and marker.
+The first install creates the workspace, so its target must be absent or
+empty. `install.sh` requires FAZuH/agent installed locally
+(`$FAZUH_AGENT_HOME`, default `~/.local/share/fazuh-agent`), downloads the
+prebuilt `zb` binary for the detected OS/arch from the latest GitHub release
+(assets are named `zb-<os>-<arch>`; set `ZB_BINARY_PATH` to use a local
+binary instead), and refuses a repo with changes under `configs/` or
+`install.sh` unless `--allow-dirty` is given. It copies `configs/` into a
+staging directory, renders `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}` (from
+`$ZUBUG_CACHE`, default `~/.cache/zubug`) and `{{ZUBUG_WORKSPACE}}`, copies
+the binary to `bin/zb`, renames the staging directory to
+`releases/<release>` and makes it read-only. The release id is
+`<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps `configs/current`
+atomically, records the release in `config.json`, and runs `zb init [DIR]`
+from the new release, which repairs the workspace links and marker, saves
+the workspace pointer and links `zb` into `~/.local/bin` (add that directory
+to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
+workspace pointer only creates the store layout. If a release directory
+with the same id already exists, `install.sh` refuses before changing
+anything.
+
+Release binaries are not published yet: until the maintainer uploads
+`zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
+fresh clone. Interim path: build the binary yourself
+(`cargo build --release --manifest-path tools/zb/Cargo.toml`) and run
+`ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 
 `zb workspace check` checks the pointer, the workspace, the workspace links, the
 workspace marker, the rendered `{{ZUBUG_WORKSPACE}}` text and the installed
 commit against the repo HEAD. `zb workspace move` re-renders the active
-release with the new workspace path; `zb install --rollback` re-renders the
+release with the new workspace path; `zb init --rollback` re-renders the
 release it rolls back to, so the check stays green after a move.
 
 ### Remote node and troubleshooting
 
-- `uv` must be on PATH in every shell that runs `zb` (its shebang is
-  `uv run --script`); `zb doctor` warns when it is not found. Subagent
-  shells need the same PATH as the orchestrator shell.
-- Run `zb` from inside the checkout (or the store/workspace), not from
-  another user's home: `uv run --script` inspects the cwd's `.venv`
-  ancestors and can fail with `Permission denied` on a foreign home.
+- `zb` is a compiled binary (no interpreter to locate), but it shells out
+  to `git` and `curl`; both must be on PATH in every shell that runs it.
+  Subagent shells need the same PATH as the orchestrator shell.
+- If `zb` is not found, `~/.local/bin` is probably missing from PATH (see
+  `zb init` above), or no install has happened yet: run `./install.sh` from
+  the checkout first.
 - A remote node whose `zb` account has no GitHub https credentials cannot
   `git fetch` origin. Apply by bundle instead: `git bundle create
   apply.bundle <old>..main` locally, copy it over, then as the store
   account in the checkout `git fetch <bundle> main && git merge --ff-only
-  FETCH_HEAD`, then `zb install --repo <checkout>` from the checkout dir.
-  An install started from an older release binary re-execs the new binary
-  once, so one install suffices.
+  FETCH_HEAD`, then `./install.sh` from the checkout dir.
+  `install.sh` runs the new release's `zb init` itself; a `zb init`
+  started from an older release binary hands off to the current release
+  binary once, so one install suffices.
 
 ## Agent recipes
 
@@ -372,7 +393,7 @@ workspace links or marker. A program snapshot whose frontmatter `sha256:`
 does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
-Warnings: `uv` not found on PATH, no workspace configured, policy snapshot older than 30 days, program
+Warnings: no workspace configured, policy snapshot older than 30 days, program
 without `policy.md`, an open bounty program with no payout band recorded
 (`payout` empty; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
