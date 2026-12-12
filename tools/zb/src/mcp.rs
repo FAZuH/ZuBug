@@ -320,9 +320,10 @@ static TOOLS: &[Tool] = &[
         str_pos("program", true),
         str_opt("url", "--url", false),
     ], Ann::OpenWorldWrite, false),
-    gate_tool("zb_gate_check", "zb gate check: check a program, optionally bound to one asset, and record the verdict on the program (gate state and checked_at) plus a gate_check event, so this mutates despite the name. PASS, BLOCKED and RULED_OUT are successful tool results. maxAgeDays defaults to 30.", &["gate", "check"], &[
+    gate_tool("zb_gate_check", "zb gate check: check a program, optionally bound to one asset, and record the verdict on the program (gate state and checked_at) plus a gate_check event, so this mutates despite the name. PASS, BLOCKED and RULED_OUT are successful tool results. maxAgeDays defaults to 30. assetFrom binds the check to the asset recorded on a finding or hunt, as 'finding:<ref>' or 'hunt:<ref>'; zb resolves it in code and fails before recording anything when the ref is missing, its asset is empty or null, or asset disagrees with it.", &["gate", "check"], &[
         str_pos("program", true),
         str_opt("asset", "--asset", false),
+        str_opt("assetFrom", "--asset-from", false),
         int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
     ]),
     tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
