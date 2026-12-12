@@ -1,5 +1,7 @@
 ---
 # Platform form fields. Never pasted. Drop a key the platform does not have.
+# CVSS findings: severity_type + cvss_vector live in the finding record;
+# copy rating/score from `zb finding show` derived values, never by hand.
 platform: <hackerone | bugcrowd>
 target: <program scope row, exact>
 asset: <asset>

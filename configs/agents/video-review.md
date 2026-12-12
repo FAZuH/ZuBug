@@ -90,6 +90,9 @@ permissions:
     resource: "zb finding set *"
     effect: deny
   - action: shell
+    resource: "zb finding attach *"
+    effect: deny
+  - action: shell
     resource: "zb hunt set *"
     effect: deny
   - action: shell

@@ -65,6 +65,9 @@ host copy stays canonical; the local copy is a review mirror.
 | Review (default) | `finding.json`, `FORM.md`, `NOTES.md`, `.gitignore`, the `POC.mp4` symlink and the one video it points to, `.scratch/*-evidence.zip` and its `.sha256`, Markdown up to four levels under `.scratch/` (reports, receipts, reviews, critiques) |
 | `--full` | the whole finding directory |
 
+`attachments/` is never copied in either mode: its symlinks stay on the host
+and are never materialized as copies on the local copy.
+
 The finding's `.git/` is mirrored exactly in both modes. When the host
 finding has no repo, the local copy gets one with the finding whitelist
 (`FORM.md`, `NOTES.md`, `POC.mp4`, `.gitignore`) and an initial commit, so
@@ -76,9 +79,16 @@ video takes and `.scratch/work/` stay on the host unless `--full` is used.
 
 - **Local edits not pushed:** `pull` refuses. Push them, or rerun `pull`
   with `--force` to take the host version.
-- **Host changed since the last sync:** `push` refuses. Rerun `pull --force`
-  to take the host version, then redo the edit; `push --force` overwrites
-  the host only when the reviewer has read the host change.
+- **Host changed since the last sync (diverged `FORM.md`/`NOTES.md`):**
+  `push` refuses, and `pull` with local edits refuses the same way. Stop and
+  reconcile instead of overwriting either side: show the diff both ways
+  (local against host), merge line-level keeping both sides' non-conflicting
+  changes, then commit the merged result in the finding repo (`push
+  --commit`). The script still needs `--force` to transport a push whose
+  host hash diverged; after a reconcile that preserves both sides that is a
+  merged push, not a blind overwrite. Discarding one side entirely
+  (`pull --force` or `push --force` as an overwrite) is allowed only on an
+  explicit user say-so in that moment, never as a standing flag in state.
 - **Commits** happen on the host, through `push --commit`. The local `.git/`
   is a mirror that the next pull replaces, so a commit made locally is
   lost.

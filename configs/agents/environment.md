@@ -111,6 +111,9 @@ permissions:
     resource: "zb finding set *"
     effect: deny
   - action: shell
+    resource: "zb finding attach *"
+    effect: deny
+  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
