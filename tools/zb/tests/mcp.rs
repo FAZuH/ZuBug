@@ -1,0 +1,657 @@
+mod common;
+use common::*;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn req_line(id: Value, method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
+    let mut child = Command::new(zb_bin())
+        .args(["--root", &t.root.display().to_string(), "mcp"])
+        .env("HOME", &t.home)
+        .env("ZUBUG_DATA", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb mcp");
+    {
+        let stdin = child.stdin.as_mut().expect("mcp stdin");
+        for line in lines {
+            writeln!(stdin, "{}", line).expect("write mcp line");
+        }
+    }
+    let out = child.wait_with_output().expect("wait zb mcp");
+    let code = out.status.code().unwrap_or(1);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let mut responses = Vec::new();
+    for line in stdout.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed: Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("stdout line is not JSON-RPC: {} ({})", line, e));
+        assert_eq!(
+            parsed["jsonrpc"],
+            json!("2.0"),
+            "response envelope: {}",
+            line
+        );
+        responses.push(parsed);
+    }
+    (code, responses, stderr)
+}
+
+fn tool_by_name<'a>(tools: &'a [Value], name: &str) -> &'a Value {
+    tools
+        .iter()
+        .find(|tool| tool["name"] == json!(name))
+        .unwrap_or_else(|| panic!("tool {} missing from tools/list", name))
+}
+
+#[test]
+fn mcp_transcript_initialize_list_ping_and_read_call() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        req_line(
+            json!(1),
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        ),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        req_line(json!("list-2"), "tools/list", json!({})),
+        req_line(json!(3), "ping", json!({})),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "zb_path", "arguments": {}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses.len(),
+        4,
+        "initialized notification must not respond: {:?}",
+        responses
+    );
+    assert_eq!(responses[0]["id"], json!(1));
+    assert_eq!(responses[1]["id"], json!("list-2"));
+    assert_eq!(responses[2]["id"], json!(3));
+    assert_eq!(responses[3]["id"], json!(4));
+    let init = &responses[0]["result"];
+    assert_eq!(init["protocolVersion"], json!("2025-11-25"));
+    assert!(
+        init["capabilities"]["tools"].is_object(),
+        "capabilities: {}",
+        init
+    );
+    assert_eq!(init["serverInfo"]["name"], json!("zb"));
+    assert_eq!(
+        init["serverInfo"]["version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
+    let tools = responses[1]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert_eq!(tools.len(), 37, "full parity tool count");
+    assert_eq!(responses[2]["result"], json!({}), "ping result");
+    let call = &responses[3]["result"];
+    assert_eq!(call["isError"], json!(false));
+    let text = call["content"][0]["text"].as_str().expect("call text");
+    assert!(
+        text.contains(&t.root.display().to_string()),
+        "zb_path text: {}",
+        text
+    );
+}
+
+#[test]
+fn mcp_tools_list_schemas_and_annotations() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(json!(1), "tools/list", json!({}))];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .clone();
+    for tool in &tools {
+        let name = tool["name"].as_str().expect("tool name");
+        assert!(
+            tool["description"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "{} description",
+            name
+        );
+        assert_eq!(
+            tool["inputSchema"]["type"],
+            json!("object"),
+            "{} schema type",
+            name
+        );
+        assert_eq!(
+            tool["inputSchema"]["additionalProperties"],
+            json!(false),
+            "{} additionalProperties",
+            name
+        );
+        assert!(tool["annotations"].is_object(), "{} annotations", name);
+        assert!(tool.get("title").is_none(), "{} must omit title", name);
+        assert!(
+            tool.get("outputSchema").is_none(),
+            "{} must omit outputSchema",
+            name
+        );
+    }
+    let mut names: Vec<String> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    let total = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), total, "tool names unique");
+    let gate = tool_by_name(&tools, "zb_gate_check");
+    assert_eq!(
+        gate["annotations"]["readOnlyHint"],
+        json!(false),
+        "gate_check mutates"
+    );
+    assert_eq!(
+        gate["inputSchema"]["properties"]["maxAgeDays"]["type"],
+        json!("integer")
+    );
+    let fetch = tool_by_name(&tools, "zb_policy_fetch");
+    assert_eq!(fetch["annotations"]["openWorldHint"], json!(true));
+    assert_eq!(fetch["annotations"]["readOnlyHint"], json!(false));
+    let import = tool_by_name(&tools, "zb_import_records");
+    assert_eq!(import["annotations"]["destructiveHint"], json!(true));
+    assert_eq!(import["annotations"]["readOnlyHint"], json!(false));
+    let config_show = tool_by_name(&tools, "zb_config_show");
+    assert_eq!(config_show["annotations"]["readOnlyHint"], json!(true));
+    let program_set = tool_by_name(&tools, "zb_program_set");
+    assert_eq!(program_set["annotations"]["readOnlyHint"], json!(false));
+    for name in ["zb_program_set", "zb_hunt_set", "zb_finding_set"] {
+        assert!(
+            tool_by_name(&tools, name)["annotations"]
+                .get("idempotentHint")
+                .is_none(),
+            "{} appends timestamped events, so it is not idempotent",
+            name
+        );
+    }
+    for name in ["zb_vendor_set", "zb_config_set"] {
+        assert_eq!(
+            tool_by_name(&tools, name)["annotations"]["idempotentHint"],
+            json!(true),
+            "{}",
+            name
+        );
+    }
+    let init_tool = tool_by_name(&tools, "zb_init");
+    assert_eq!(
+        init_tool["annotations"]["destructiveHint"],
+        json!(true),
+        "zb_init replaces links and can remove stale ones"
+    );
+    let list = tool_by_name(&tools, "zb_program_list");
+    assert_eq!(list["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(list["annotations"]["destructiveHint"], json!(false));
+    let path = tool_by_name(&tools, "zb_path");
+    assert_eq!(
+        path["inputSchema"]["properties"]["ledger"]["type"],
+        json!("boolean")
+    );
+    let vendor_add = tool_by_name(&tools, "zb_vendor_add");
+    assert_eq!(
+        vendor_add["inputSchema"]["properties"]["domain"]["type"],
+        json!("array")
+    );
+    assert_eq!(vendor_add["inputSchema"]["required"], json!(["id", "name"]));
+}
+
+#[test]
+fn mcp_garbage_line_returns_parse_error_with_null_id() {
+    let t = T::new();
+    t.init();
+    let (code, responses, _stderr) = run_mcp(&t, &["{not json".to_string()]);
+    assert_eq!(code, 0);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["id"], Value::Null);
+    assert_eq!(responses[0]["error"]["code"], json!(-32700));
+}
+
+#[test]
+fn mcp_unknown_method_returns_method_not_found() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(json!(9), "server/discover", json!({}))];
+    let (code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0);
+    assert_eq!(responses[0]["id"], json!(9));
+    assert_eq!(responses[0]["error"]["code"], json!(-32601));
+}
+
+#[test]
+fn mcp_unknown_tool_returns_invalid_params() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(5),
+        "tools/call",
+        json!({"name": "zb_nope", "arguments": {}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(responses[0]["id"], json!(5));
+    assert_eq!(responses[0]["error"]["code"], json!(-32602));
+    assert_eq!(
+        responses[0]["error"]["message"],
+        json!("Unknown tool: zb_nope")
+    );
+}
+
+#[test]
+fn mcp_malformed_tools_call_returns_invalid_params() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        req_line(json!(1), "tools/call", json!({"arguments": {}})),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_path", "arguments": "x"}),
+        ),
+        req_line(json!(3), "tools/call", json!({"name": 7, "arguments": {}})),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(responses.len(), 3);
+    for response in &responses {
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32602),
+            "response: {}",
+            response
+        );
+    }
+}
+
+#[test]
+fn mcp_invalid_envelope_returns_invalid_request() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        json!({"jsonrpc": "1.0", "id": 7, "method": "ping"}).to_string(),
+        json!({"jsonrpc": "2.0", "id": 8}).to_string(),
+        json!({"jsonrpc": "2.0", "id": 9, "method": 3}).to_string(),
+        "[1,2]".to_string(),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(responses.len(), 4);
+    assert_eq!(responses[0]["id"], json!(7));
+    assert_eq!(responses[0]["error"]["code"], json!(-32600));
+    assert_eq!(responses[1]["id"], json!(8));
+    assert_eq!(responses[1]["error"]["code"], json!(-32600));
+    assert_eq!(responses[2]["id"], json!(9));
+    assert_eq!(responses[2]["error"]["code"], json!(-32600));
+    assert_eq!(responses[3]["id"], Value::Null);
+    assert_eq!(responses[3]["error"]["code"], json!(-32600));
+}
+
+#[test]
+fn mcp_bad_ref_call_is_tool_error_not_rpc_error() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_program_show", "arguments": {"ref": "nope/missing"}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert!(
+        responses[0].get("error").is_none(),
+        "must be tool result, not RPC error: {}",
+        responses[0]
+    );
+    assert_eq!(responses[0]["result"]["isError"], json!(true));
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(!text.is_empty(), "tool error text");
+    assert_eq!(responses[0]["result"]["content"][0]["type"], json!("text"));
+}
+
+#[test]
+fn mcp_gate_ruled_out_is_not_tool_error() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=ineligible",
+        "--reason",
+        "team rejects all reports",
+    ]);
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_gate_check", "arguments": {"program": "acme"}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert!(responses[0].get("error").is_none(), "{}", responses[0]);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "gate verdicts are not tool errors: {}",
+        responses[0]
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("gate text");
+    assert!(text.contains("RULED_OUT"), "gate text: {}", text);
+}
+
+#[test]
+fn mcp_write_tool_then_cli_read_roundtrip() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_platform_add", "arguments": {"id": "hackerone", "name": "HackerOne", "url": "https://hackerone.com"}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let shown = t.zb_ok(&["platform", "show", "hackerone"]);
+    assert!(
+        shown.contains("HackerOne"),
+        "CLI show after MCP write: {}",
+        shown
+    );
+}
+
+#[test]
+fn mcp_unknown_notification_gets_no_response() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        json!({"jsonrpc": "2.0", "method": "notifications/unknown-thing", "params": {}})
+            .to_string(),
+        req_line(json!(2), "ping", json!({})),
+    ];
+    let (code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0);
+    assert_eq!(responses.len(), 1, "only ping responds: {:?}", responses);
+    assert_eq!(responses[0]["id"], json!(2));
+}
+#[test]
+fn mcp_invalid_ids_rejected_without_executing_tools() {
+    let t = T::new();
+    t.init();
+    let evil_call = |id: Value| {
+        req_line(
+            id,
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "evilplat", "name": "Evil"}}),
+        )
+    };
+    let lines = vec![
+        json!({"jsonrpc": "2.0", "method": "ping", "params": {}}).to_string(),
+        evil_call(json!(true)),
+        evil_call(json!(1.5)),
+        evil_call(Value::Null),
+        evil_call(json!({"x": 1})),
+        evil_call(json!([1])),
+    ];
+    let (code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0);
+    assert_eq!(responses.len(), 6, "responses: {:?}", responses);
+    for response in &responses {
+        assert_eq!(response["id"], Value::Null, "response: {}", response);
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32600),
+            "response: {}",
+            response
+        );
+    }
+    assert!(
+        !t.root.join("platforms/evilplat.json").exists(),
+        "invalid-id write must not execute"
+    );
+}
+
+#[test]
+fn mcp_root_token_values_rejected_and_pinned_store_wins() {
+    let t = T::new();
+    t.init();
+    let evil = t.tmp.join("evil-store");
+    let evil_root = format!("--root={}", evil.display());
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": evil_root, "name": "Evil"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": evil_root}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_config_set", "arguments": {"kv": [evil_root]}}),
+        ),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "goodplat", "name": "Good"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(responses.len(), 4, "responses: {:?}", responses);
+    for response in &responses[..3] {
+        assert_eq!(
+            response["error"]["code"],
+            json!(-32602),
+            "response: {}",
+            response
+        );
+    }
+    assert_eq!(
+        responses[3]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[3]
+    );
+    assert!(
+        t.root.join("platforms/goodplat.json").exists(),
+        "benign call writes to the pinned store"
+    );
+    assert!(!evil.exists(), "injected --root store must not be created");
+}
+
+#[test]
+fn mcp_leading_dash_positional_rejected_option_value_allowed() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": "--help"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_platform_show", "arguments": {"id": "-h"}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_program_add", "arguments": {"ref": "hackerone/dashx", "name": "-h"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[1]
+    );
+    assert_eq!(
+        responses[2]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[2]
+    );
+    let shown = t.zb_ok(&["program", "show", "dashx"]);
+    assert!(
+        shown.contains("\"-h\""),
+        "option value kept verbatim: {}",
+        shown
+    );
+}
+
+#[test]
+fn mcp_success_stderr_warning_surfaces_in_result_text() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/warnx", "--title", "Warn"]);
+    let ignore = t.root.join("findings/hackerone/acme/warnx/.gitignore");
+    std::fs::write(&ignore, "tampered\n").expect("tamper gitignore");
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_finding_git_init", "arguments": {"ref": "warnx"}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "warning path exits 0: {}",
+        responses[0]
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("result text");
+    assert!(
+        text.contains("[stderr]")
+            && text.contains("warning:")
+            && text.contains(".gitignore differs"),
+        "stderr warning must reach the result text under a [stderr] heading: {}",
+        text
+    );
+}
+
+#[test]
+fn mcp_live_session_flushes_before_eof() {
+    use std::io::BufRead;
+    let t = T::new();
+    t.init();
+    let mut child = Command::new(zb_bin())
+        .args(["--root", &t.root.display().to_string(), "mcp"])
+        .env("HOME", &t.home)
+        .env("ZUBUG_DATA", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn live zb mcp");
+    let stdout = child.stdout.take().expect("child stdout");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let read_response = |label: &str| -> Value {
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("timed out waiting for live response: {}", label));
+        serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("live line is not JSON: {} ({})", line, e))
+    };
+    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({}))).expect("write initialize");
+    stdin.flush().expect("flush initialize");
+    let init = read_response("initialize");
+    assert_eq!(init["id"], json!(1));
+    assert_eq!(init["result"]["protocolVersion"], json!("2025-11-25"));
+    stdin
+        .write_all(&[0xff, 0xfe, b'\n'])
+        .expect("write bad utf8");
+    stdin.flush().expect("flush bad utf8");
+    let bad = read_response("invalid utf8");
+    assert_eq!(bad["id"], Value::Null);
+    assert_eq!(bad["error"]["code"], json!(-32700), "{}", bad);
+    writeln!(stdin, "{}", req_line(json!(2), "tools/list", json!({}))).expect("write tools/list");
+    stdin.flush().expect("flush tools/list");
+    let list = read_response("tools/list");
+    assert_eq!(list["id"], json!(2));
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 37);
+    writeln!(
+        stdin,
+        "{}",
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "liveone", "name": "LiveOne"}})
+        )
+    )
+    .expect("write platform_add");
+    stdin.flush().expect("flush platform_add");
+    let added = read_response("platform_add");
+    assert_eq!(added["id"], json!(3));
+    assert_eq!(added["result"]["isError"], json!(false), "{}", added);
+    writeln!(stdin, "{}", req_line(json!(4), "ping", json!({}))).expect("write ping");
+    stdin.flush().expect("flush ping");
+    let ping = read_response("ping");
+    assert_eq!(ping["id"], json!(4));
+    assert_eq!(ping["result"], json!({}));
+    drop(stdin);
+    let status = child.wait().expect("wait live zb mcp");
+    assert!(status.success(), "live server exit {:?}", status.code());
+    assert!(t.root.join("platforms/liveone.json").exists());
+}
