@@ -562,8 +562,10 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
         .as_str()
         .expect("result text");
     assert!(
-        text.contains("warning:") && text.contains(".gitignore differs"),
-        "stderr warning must reach the result text: {}",
+        text.contains("[stderr]")
+            && text.contains("warning:")
+            && text.contains(".gitignore differs"),
+        "stderr warning must reach the result text under a [stderr] heading: {}",
         text
     );
 }
