@@ -309,7 +309,7 @@ static TOOLS: &[Tool] = &[
         str_opt("state", "--state", false),
         str_opt("asset", "--asset", false),
     ], Ann::Write, false),
-    tool("zb_finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
+    tool("zb_finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md, finding.json and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
     tool("zb_finding_commit", "zb finding commit: stage the finding git whitelist and commit with fixed identity; title defaults from kind (--title overrides text after the enforced prefix), body is code-generated provenance (kind, finding ref, form-pin, staged files, round) plus optional note line.", &["finding", "commit"], &[
@@ -318,6 +318,19 @@ static TOOLS: &[Tool] = &[
         int_opt_nodefault("round", "--round"),
         str_opt("title", "--title", false),
         str_opt("note", "--note", false),
+    ], Ann::Write, false),
+    tool("zb_finding_sync_setup", "zb finding sync-setup: clone or add the host git remote for a finding (ssh alias or --remote-url test seam), verify reachability via ls-remote, fetch, and print ahead/behind counts.", &["finding", "sync-setup"], &[
+        str_pos("ref", true),
+        str_opt("host", "--host", false),
+        str_opt("serverDir", "--server-dir", false),
+        str_opt("remoteName", "--remote-name", false),
+        str_opt("remoteUrl", "--remote-url", false),
+    ], Ann::Write, false),
+    tool("zb_finding_fetch_blobs", "zb finding fetch-blobs: rsync untracked blobs only (video target, .scratch/evidence/, evidence zips) from the server finding directory; tracked files are never copied and local extras are never deleted.", &["finding", "fetch-blobs"], &[
+        str_pos("ref", true),
+        str_opt("host", "--host", false),
+        str_opt("serverDir", "--server-dir", false),
+        str_opt("remoteUrl", "--remote-url", false),
     ], Ann::Write, false),
     tool("zb_finding_attach", "zb finding attach: link files into the finding attachments/ directory as relative symlinks (gitignored); idempotent, never repoints an existing link.", &["finding", "attach"], &[
         str_pos("ref", true),
@@ -867,7 +880,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 55);
+        assert_eq!(cli_paths.len(), 57);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

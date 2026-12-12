@@ -115,6 +115,8 @@ zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
 zb finding show cache-poison
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
+zb finding sync-setup cache-poison --host <ssh-alias>   # native git: clone or add host remote + fetch
+zb finding fetch-blobs cache-poison --host <ssh-alias>  # rsync untracked blobs only (video target, evidence, evidence zips)
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding list --program example --state poc
 zb finding list --with-report-id       # only findings with a report_id
@@ -161,8 +163,10 @@ zb mcp                                    # MCP server over stdio (see MCP serve
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
-`.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and the `POC.mp4`
-symlink are tracked (`attachments/` symlinks stay gitignored). Without git
+`.gitignore`: only `FORM.md`, `NOTES.md`, `finding.json`, `.gitignore` and
+the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
+Git-init also sets `receive.denyCurrentBranch=updateInstead` on the repo.
+Without git
 it warns and still creates the finding;
 `finding git-init` adds the repo later. `finding commit <ref> --kind
 form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
@@ -173,7 +177,14 @@ empty commits, and writes a code-generated body (kind, finding ref,
 `zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
 when a git repo is present: the dirty warning fires only once the repo has
 a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
-warning fires regardless.
+warning fires regardless. Native git sync replaces rsync for tracked
+files: `finding sync-setup <ref> --host <ssh-alias>` discovers the server
+finding dir via `ssh <alias> zb path --finding <ref>` (override with
+`--server-dir`), clones or adds the `host` remote, fetches, and — when
+attaching an existing repo — prints ahead/behind counts.
+`finding fetch-blobs` rsyncs only untracked blobs (video target,
+`.scratch/evidence/`, evidence zips) and never tracked files. Both accept
+`--remote-url` as a test seam replacing alias:path construction.
 
 finding and hunt `set` appends an event to the owning program's
 `events.jsonl`; finding events carry `"finding": "<slug>"`.
@@ -251,7 +262,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 55 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 57 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -377,7 +388,8 @@ agent (scout, video-review) should be denied every write tool:
 `zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
 `zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_attach`,
 `zb_finding_set`,
-`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`, `zb_video_set`,
+`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`,
+`zb_finding_sync_setup`, `zb_finding_fetch_blobs`, `zb_video_set`,
 `zb_import_policies`,
 `zb_import_records`, `zb_config_set` and `zb_workspace_move`.
 Scout is the one exception for `zb_policy_fetch`, matching its allowed

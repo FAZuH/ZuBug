@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 55, "full parity tool count");
+    assert_eq!(tools.len(), 57, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -687,15 +687,18 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
     let t = T::new();
     t.init();
     t.program("hackerone/acme", &[]);
-    t.zb_ok(&["finding", "new", "hackerone/acme/warnx", "--title", "Warn"]);
-    let ignore = t.root.join("findings/hackerone/acme/warnx/.gitignore");
-    std::fs::write(&ignore, "tampered\n").expect("tamper gitignore");
+    // A regular file where .git belongs makes the auto git-init inside
+    // finding new fail softly: finding is created, warning goes to stderr.
+    let dir = t.root.join("findings/hackerone/acme/warnx");
+    std::fs::create_dir_all(&dir).expect("pre-create finding dir");
+    std::fs::write(dir.join(".git"), "").expect("plant fake .git file");
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "zb_finding_git_init", "arguments": {"ref": "warnx"}}),
+        json!({"name": "zb_finding_new", "arguments": {"path": "hackerone/acme/warnx", "title": "Warn"}}),
     )];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert!(responses[0].get("error").is_none(), "{}", responses[0]);
     assert_eq!(
         responses[0]["result"]["isError"],
         json!(false),
@@ -706,9 +709,7 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
         .as_str()
         .expect("result text");
     assert!(
-        text.contains("[stderr]")
-            && text.contains("warning:")
-            && text.contains(".gitignore differs"),
+        text.contains("[stderr]") && text.contains("warning:") && text.contains("git-init"),
         "stderr warning must reach the result text under a [stderr] heading: {}",
         text
     );
@@ -774,7 +775,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 55);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 57);
     writeln!(
         stdin,
         "{}",
@@ -1047,11 +1048,16 @@ fn mcp_stage_tools_drive_writes_and_check_clean() {
             json!({"ref": "x", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
         ),
         call(4, "zb_stages_generate", json!({"ref": "x"})),
-        call(5, "zb_check_finding", json!({"ref": "x"})),
+        call(
+            5,
+            "zb_finding_commit",
+            json!({"ref": "x", "kind": "notes", "title": "stage records"}),
+        ),
+        call(6, "zb_check_finding", json!({"ref": "x"})),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
-    assert_eq!(responses.len(), 5);
+    assert_eq!(responses.len(), 6);
     for (i, response) in responses.iter().enumerate() {
         assert_eq!(
             response["result"]["isError"],

@@ -16,7 +16,8 @@ fn opt_str(v: &Option<String>) -> Value {
     }
 }
 
-pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
+pub const FINDING_GITIGNORE: &str =
+    "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n";
 
 pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
     let mut notes: Vec<String> = vec![];
@@ -27,12 +28,19 @@ pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
     } else {
         let current = std::fs::read_to_string(&ignore).unwrap_or_default();
         if current != FINDING_GITIGNORE {
-            notes.push("warning: .gitignore differs from the zb whitelist; left as is".to_string());
+            atomic_write(&ignore, FINDING_GITIGNORE)?;
+            notes.push("updated .gitignore to the zb whitelist".to_string());
         }
     }
     if !directory.join(".git").exists() {
         git_line(directory, &["-c", "init.defaultBranch=main", "init", "-q"])?;
         notes.push("initialized git repo".to_string());
+    }
+    if directory.join(".git").exists() {
+        git_line(
+            directory,
+            &["config", "receive.denyCurrentBranch", "updateInstead"],
+        )?;
     }
     Ok(notes)
 }
@@ -296,6 +304,372 @@ pub fn cmd_finding_commit(
     )?;
     let short = git_line(&dir, &["rev-parse", "--short", "HEAD"])?;
     println!("{}", short);
+    Ok(0)
+}
+
+fn validate_sync_server_dir(server_dir: &str) -> Res<()> {
+    let ok = server_dir.starts_with('/')
+        && !server_dir.split('/').any(|seg| seg == "..")
+        && server_dir
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
+    if !ok {
+        return zb_err(format!(
+            "sync: --server-dir must be an absolute path with safe characters, got '{}'",
+            server_dir
+        ));
+    }
+    Ok(())
+}
+
+fn discover_server_dir(host: &str, reference: &str) -> Res<String> {
+    use std::process::{Command, Stdio};
+    let safe_ref = !reference.is_empty()
+        && !reference.starts_with('-')
+        && !reference.split('/').any(|seg| seg == "..")
+        && reference
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
+    if !safe_ref {
+        return zb_err(format!(
+            "sync: cannot discover server finding dir for unsafe finding ref '{}'; pass --server-dir <path> explicitly",
+            reference
+        ));
+    }
+    let remote_cmd = format!(
+        "env HOME=$HOME PATH=$HOME/.local/bin:/usr/bin:/bin zb path --finding {}",
+        reference
+    );
+    let out = Command::new("ssh")
+        .arg(host)
+        .arg(&remote_cmd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            format!(
+                "sync: cannot run ssh {} to discover the server finding dir: {}; remedy: pass --server-dir <path> explicitly",
+                host,
+                os_error_text(&e)
+            )
+        })?;
+    if !out.status.success() {
+        return zb_err(format!(
+            "sync: server dir discovery via ssh {} failed (exit {}): {}; remedy: pass --server-dir <path> explicitly, or fix the alias/zb-on-server setup",
+            host,
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let Some(last) = stdout.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return zb_err(format!(
+            "sync: server dir discovery via ssh {} returned no path; remedy: pass --server-dir <path> explicitly",
+            host
+        ));
+    };
+    let discovered = last.trim();
+    validate_sync_server_dir(discovered).map_err(|_| {
+        format!(
+            "sync: discovered server dir '{}' is not a safe absolute path; remedy: pass --server-dir <path> explicitly",
+            discovered
+        )
+    })?;
+    Ok(discovered.to_string())
+}
+
+fn derive_server_dir(
+    server_dir: &Option<String>,
+    remote_url: &Option<String>,
+    host: &Option<String>,
+    canonical_ref: &str,
+) -> Res<String> {
+    if let Some(s) = server_dir {
+        validate_sync_server_dir(s)?;
+        return Ok(s.clone());
+    }
+    if remote_url.is_some() {
+        return Ok(String::new());
+    }
+    let Some(h) = host else {
+        return zb_err(
+            "sync: --host <ssh-alias> is required to discover the server finding dir (or pass --server-dir <path>, or --remote-url <url> test seam)"
+                .to_string(),
+        );
+    };
+    check_component("host", h)?;
+    discover_server_dir(h, canonical_ref)
+}
+
+fn sync_remote_url(
+    cmd: &str,
+    host: &Option<String>,
+    server_dir: &str,
+    remote_url: &Option<String>,
+) -> Res<String> {
+    if let Some(u) = remote_url {
+        if u.trim().is_empty() {
+            return zb_err(format!("{}: --remote-url must not be empty", cmd));
+        }
+        if u.starts_with('-') {
+            return zb_err(format!(
+                "{}: --remote-url must not start with '-' (option injection guard)",
+                cmd
+            ));
+        }
+        return Ok(u.clone());
+    }
+    let Some(h) = host else {
+        return zb_err(format!(
+            "{}: --host <ssh-alias> is required (or --remote-url <url> test seam)",
+            cmd
+        ));
+    };
+    check_component("host", h)?;
+    Ok(format!("{}:{}", h, server_dir))
+}
+
+fn resolve_local_finding_dir(store: &Store, reference: &str) -> Res<(PathBuf, String)> {
+    match store.load_finding(reference) {
+        Ok((path, record)) => {
+            let dir = path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+            let program = get_str_or_empty(&record, "program");
+            let id = get_str_or_empty(&record, "id");
+            let canonical = if !program.is_empty() && !id.is_empty() {
+                format!("{}/{}", program, id)
+            } else {
+                reference.to_string()
+            };
+            Ok((dir, canonical))
+        }
+        Err(first) => match split_finding_path(reference) {
+            Ok((platform, handle, slug)) => Ok((
+                store.finding_dir(&platform, &handle, &slug)?,
+                reference.to_string(),
+            )),
+            Err(_) => Err(first),
+        },
+    }
+}
+
+fn try_server_updateinstead(host: &str, server_dir: &str) {
+    use std::process::{Command, Stdio};
+    let remote_cmd = format!(
+        "git -C {} config receive.denyCurrentBranch updateInstead",
+        server_dir
+    );
+    let result = Command::new("ssh")
+        .arg(host)
+        .arg(&remote_cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let ok = matches!(result, Ok(status) if status.success());
+    if !ok {
+        eprintln!(
+            "zb: warning: could not set receive.denyCurrentBranch=updateInstead on {}:{}; set it manually: ssh {} {}",
+            host, server_dir, host, remote_cmd
+        );
+    }
+}
+
+fn print_ahead_behind(dir: &Path, name: &str) -> Res<()> {
+    let branch = git_line(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_else(|_| "HEAD".to_string());
+    let remote_ref = format!("refs/remotes/{}/{}", name, branch);
+    if git_line(dir, &["rev-parse", "--verify", "-q", &remote_ref]).is_err() {
+        println!(
+            "ahead/behind vs {}/{}: unknown (no remote ref)",
+            name, branch
+        );
+        return Ok(());
+    }
+    let counts = git_line(
+        dir,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("HEAD...{}", remote_ref),
+        ],
+    )?;
+    let parts: Vec<&str> = counts.split_whitespace().collect();
+    println!(
+        "ahead/behind vs {}/{}: {}/{}",
+        name,
+        branch,
+        parts.first().copied().unwrap_or("?"),
+        parts.get(1).copied().unwrap_or("?")
+    );
+    Ok(())
+}
+
+pub fn cmd_finding_sync_setup(
+    store: &Store,
+    reference: &str,
+    host: Option<String>,
+    server_dir: Option<String>,
+    remote_name: Option<String>,
+    remote_url: Option<String>,
+) -> Res<i32> {
+    let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
+    let name = remote_name.unwrap_or_else(|| "host".to_string());
+    check_component("remote name", &name)?;
+    let server_dir_str = derive_server_dir(&server_dir, &remote_url, &host, &canonical_ref)?;
+    let server_label = if server_dir_str.is_empty() {
+        "<remote-url>"
+    } else {
+        server_dir_str.as_str()
+    };
+    let url = sync_remote_url("sync-setup", &host, &server_dir_str, &remote_url)?;
+    git_line(&store.root, &["ls-remote", &url, "HEAD"]).map_err(|e| {
+        format!(
+            "sync-setup: cannot reach {} (server dir {}): {}; remedy: check the ssh alias resolves in ~/.ssh/config and your key is authorized for the account the alias logs in as (install your public key into that account's ~/.ssh/authorized_keys), then retry",
+            url, server_label, e
+        )
+    })?;
+    if remote_url.is_none() {
+        if let Some(h) = &host {
+            try_server_updateinstead(h, &server_dir_str);
+        }
+    }
+    if dir.join(".git").exists() {
+        match git_line(&dir, &["remote", "get-url", &name]) {
+            Ok(existing) => {
+                if existing.trim() != url {
+                    return zb_err(format!(
+                        "sync-setup: remote '{}' already points to {} (wanted {}); refusing to overwrite — remove or rename the remote first",
+                        name,
+                        existing.trim(),
+                        url
+                    ));
+                }
+            }
+            Err(_) => {
+                git_line(&dir, &["remote", "add", &name, &url])?;
+            }
+        }
+        git_line(&dir, &["fetch", &name])?;
+        println!("remote {} -> {}", name, url);
+        print_ahead_behind(&dir, &name)?;
+    } else if dir.exists()
+        && std::fs::read_dir(&dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+    {
+        return zb_err(format!(
+            "sync-setup: {} exists but is not a git repository (legacy rsync copy?); move it aside and re-run sync-setup to clone fresh: mv {} {}.pre-sync",
+            dir.display(),
+            dir.display(),
+            dir.display()
+        ));
+    } else {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
+        }
+        let anchor = dir.parent().unwrap_or(&store.root);
+        git_line(anchor, &["clone", &url, &dir.display().to_string()])?;
+        if name != "origin" {
+            git_line(&dir, &["remote", "rename", "origin", &name])?;
+        }
+        println!("cloned {} -> {} (remote {})", url, dir.display(), name);
+    }
+    Ok(0)
+}
+
+fn blob_rel_paths(finding_dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if let Ok(target) = std::fs::read_link(finding_dir.join("POC.mp4")) {
+        let rel = target
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let safe =
+            target.is_relative() && !rel.is_empty() && !rel.split('/').any(|seg| seg == "..");
+        if safe {
+            out.push(rel);
+        } else {
+            eprintln!(
+                "zb: warning: fetch-blobs: skipping unsafe POC.mp4 target '{}' (absolute or contains '..')",
+                target.display()
+            );
+        }
+    }
+    out.push(".scratch/evidence/".to_string());
+    let slug = finding_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !slug.is_empty() {
+        out.push(format!(".scratch/{}-evidence.zip", slug));
+        out.push(format!(".scratch/{}-evidence.zip.sha256", slug));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+pub fn cmd_finding_fetch_blobs(
+    store: &Store,
+    reference: &str,
+    host: Option<String>,
+    server_dir: Option<String>,
+    remote_url: Option<String>,
+) -> Res<i32> {
+    use std::process::Command;
+    let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
+    if !dir.join("finding.json").is_file() {
+        return zb_err(format!(
+            "fetch-blobs: finding {} not found locally ({}); run zb finding sync-setup {} first",
+            reference,
+            dir.display(),
+            reference
+        ));
+    }
+    let server_dir_str = derive_server_dir(&server_dir, &remote_url, &host, &canonical_ref)?;
+    let base = sync_remote_url("fetch-blobs", &host, &server_dir_str, &remote_url)?;
+    let blobs = blob_rel_paths(&dir);
+    for rel in &blobs {
+        let trimmed = rel.trim_end_matches('/');
+        let src = format!("{}/{}", base.trim_end_matches('/'), rel);
+        let dst = dir.join(trimmed);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
+        }
+        let out = Command::new("rsync")
+            .arg("-a")
+            .arg(&src)
+            .arg(&dst)
+            .output()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "fetch-blobs: rsync is not installed; install rsync or copy blobs manually from the server finding directory".to_string()
+                } else {
+                    os_error_text(&e)
+                }
+            })?;
+        if !out.status.success() {
+            let optional = rel.ends_with("-evidence.zip") || rel.ends_with("-evidence.zip.sha256");
+            if optional {
+                eprintln!(
+                    "zb: warning: fetch-blobs: optional blob {} not fetched ({}); package evidence on the server first if needed",
+                    rel,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                continue;
+            }
+            return zb_err(format!(
+                "fetch-blobs: rsync failed for {}: {}",
+                rel,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        println!("fetched {}", rel);
+    }
     Ok(0)
 }
 
