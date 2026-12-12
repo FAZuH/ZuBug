@@ -367,6 +367,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "new"],
     &["finding", "show"],
     &["finding", "git-init"],
+    &["finding", "commit"],
     &["finding", "set"],
     &["finding", "attach"],
     &["finding", "video-check"],
@@ -1010,6 +1011,44 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     reference: Some(parsed.pos[0].clone()),
                     ..Default::default()
                 },
+            ))
+        }
+        ("finding", "commit") => {
+            let spec = Spec {
+                values: &["kind", "round", "title", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --kind KIND [--round N] [--title TITLE] [--note NOTE]",
+                    "commit whitelisted finding changes with code-generated title/body provenance\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let kind = req_opt(&parsed, "kind")?;
+            let round: Option<i64> = match parsed.get("round") {
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        return Err(ParseErr::Error(format!(
+                            "argument --round: invalid int value: {}",
+                            echo_mask(&v)
+                        )))
+                    }
+                },
+                None => None,
+            };
+            zb(cmd_finding_commit(
+                store,
+                &parsed.pos[0],
+                &kind,
+                round,
+                parsed.get("title"),
+                parsed.get("note"),
             ))
         }
         ("finding", "set") => {

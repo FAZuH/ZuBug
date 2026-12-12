@@ -1526,6 +1526,34 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             );
         }
     }
+    if dir.join(".git").exists() {
+        let has_head = crate::git::git_line(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+        if has_head {
+            if let Ok(status) = crate::git::git_line(&dir, &["status", "--porcelain"]) {
+                if !status.is_empty() {
+                    let count = status.lines().count();
+                    warn(
+                    &mut warnings,
+                    "B16",
+                    format!(
+                        "finding git tree is dirty ({} uncommitted path(s)); commit with zb finding commit",
+                        count
+                    ),
+                );
+                }
+            }
+        }
+        for name in crate::git::form_backup_files(&dir) {
+            warn(
+                &mut warnings,
+                "B16",
+                format!(
+                    "FORM backup file present: {} (history is git log -p FORM.md)",
+                    name
+                ),
+            );
+        }
+    }
     let mut any_unjustified = false;
     let mut remaining = justified;
     for w in &warnings {
