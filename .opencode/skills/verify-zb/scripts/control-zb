@@ -57,9 +57,62 @@ abs_path() {
   esac
 }
 
+canonical_path() {
+  local p=$1
+  if [ -d "$p" ]; then
+    (CDPATH= cd -- "$p" 2>/dev/null && pwd -P) && return 0
+  fi
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$p" 2>/dev/null && return 0
+  fi
+  abs_path "$p"
+}
+
+inside_verify_runs() {
+  local canon=$1 parent
+  parent=$(canonical_path "$RUNS_PARENT")
+  case "$canon" in
+    "$parent"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+pinned_env() {
+  local home=$1
+  shift
+  env -u ZUBUG_INSTALL_REEXEC HOME="$home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$@"
+}
+
+binary_missing_reason() {
+  if [ -n "${ZB_BINARY_PATH:-}" ]; then
+    printf 'ZB_BINARY_PATH=%s is set but is not an executable file' "$(abs_path "$ZB_BINARY_PATH")"
+  else
+    printf 'no executable zb at %s/target/debug/zb, %s/tools/zb/target/debug/zb, or on PATH (ZB_BINARY_PATH unset)' "$REPO_ROOT" "$REPO_ROOT"
+  fi
+}
+
+next_zb_log() {
+  local run=$1 ctr n
+  ctr="$run/evidence/zb-counter.txt"
+  n=0
+  if [ -f "$ctr" ]; then
+    n=$(cat "$ctr")
+  fi
+  case "$n" in
+    ''|*[!0-9]*) n=0 ;;
+  esac
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$ctr"
+  printf '%s/zb-%03d.log' "$run/evidence" "$n"
+}
+
 require_run() {
   local run
-  run=$(abs_path "$1")
+  run=$(canonical_path "$(abs_path "$1")")
+  if ! inside_verify_runs "$run"; then
+    printf 'error: refusing run dir outside %s: %s\n' "$(canonical_path "$RUNS_PARENT")" "$run" >&2
+    return 1
+  fi
   if [ -d "$run/instance/store" ] && [ -d "$run/instance/home" ] && [ -d "$run/evidence" ]; then
     printf '%s\n' "$run"
     return 0
@@ -75,7 +128,7 @@ run_pinned() {
   local home="$run/instance/home"
   (
     CDPATH= cd -- "$run" || exit 127
-    env -u ZUBUG_INSTALL_REEXEC HOME="$home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --root "$store" "$@"
+    pinned_env "$home" "$BIN" --root "$store" "$@"
   )
 }
 
@@ -95,7 +148,7 @@ probe_run() {
 BATCH
   (
     CDPATH= cd -- "$run" || exit 127
-    env -u ZUBUG_INSTALL_REEXEC HOME="$run/instance/home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --root "$store" mcp <"$input"
+    pinned_env "$run/instance/home" "$BIN" --root "$store" mcp <"$input"
   ) >"$transcript" 2>"$stderr_file"
   PROBE_SERVER_RC=$?
   rm -f "$input"
@@ -225,13 +278,13 @@ cmd_doctor() {
   if [ -n "$BIN" ] && [ -x "$BIN" ]; then
     dpass "binary: $BIN"
   else
-    dfail "binary: no zb binary found (run build or set ZB_BINARY_PATH)"
+    dfail "binary: $(binary_missing_reason) (run build or set ZB_BINARY_PATH)"
     return 1
   fi
 
   (
     CDPATH= cd -- "$run" || exit 127
-    env -u ZUBUG_INSTALL_REEXEC HOME="$run/instance/home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --help
+    pinned_env "$run/instance/home" "$BIN" --help
   ) >"$out" 2>"$err"
   rc=$?
   {
@@ -308,29 +361,30 @@ cmd_doctor() {
 }
 
 cmd_zb() {
-  local run ctr n logfile tmpout tmperr rc a
+  local run logfile tmpout tmperr rc a reason
   if [ $# -lt 3 ] || [ "$2" != "--" ]; then
     usage >&2
     return 2
   fi
   run=$(require_run "$1") || return 1
   shift 2
+  logfile=$(next_zb_log "$run")
   BIN=$(resolve_binary || true)
   if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    printf 'error: no zb binary found (run build or set ZB_BINARY_PATH)\n' >&2
+    reason=$(binary_missing_reason)
+    printf 'error: %s\n' "$reason" >&2
+    {
+      printf '$ zb'
+      for a in "$@"; do
+        printf ' %q' "$a"
+      done
+      printf '\n'
+      printf 'binary_missing: %s\n' "$reason"
+      printf 'exit_code=127\n'
+    } >>"$logfile"
+    printf 'evidence: %s\n' "$logfile" >&2
     return 127
   fi
-  ctr="$run/evidence/zb-counter.txt"
-  n=0
-  if [ -f "$ctr" ]; then
-    n=$(cat "$ctr")
-  fi
-  case "$n" in
-    ''|*[!0-9]*) n=0 ;;
-  esac
-  n=$((n + 1))
-  printf '%s\n' "$n" >"$ctr"
-  logfile=$(printf '%s/zb-%03d.log' "$run/evidence" "$n")
   tmpout="$run/evidence/.call-out.$$"
   tmperr="$run/evidence/.call-err.$$"
   run_pinned "$run" "$@" >"$tmpout" 2>"$tmperr"
@@ -363,7 +417,14 @@ cmd_mcp_probe() {
   run=$(require_run "$1") || return 1
   BIN=$(resolve_binary || true)
   if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    printf 'FAIL mcp: no zb binary found (run build or set ZB_BINARY_PATH)\n' >&2
+    local reason
+    reason=$(binary_missing_reason)
+    {
+      printf 'mcp-probe: run=%s\n' "$run"
+      printf 'binary_missing: %s\n' "$reason"
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/mcp-probe.log"
+    printf 'FAIL mcp: %s (see evidence/mcp-probe.log)\n' "$reason" >&2
     return 1
   fi
   probe_run "$run"
@@ -378,31 +439,26 @@ cmd_mcp_probe() {
 }
 
 cmd_cleanup() {
-  local run
+  local run parent
   if [ $# -ne 1 ]; then
     usage >&2
     return 2
   fi
-  run=$(abs_path "$1")
-  while [ "${#run}" -gt 1 ]; do
-    case "$run" in
-      */) run=${run%/} ;;
-      *) break ;;
-    esac
-  done
+  run=$(canonical_path "$(abs_path "$1")")
+  parent=$(canonical_path "$RUNS_PARENT")
   case "$run" in
-    */../*|*/..)
-      printf 'error: refusing run dir with .. components: %s\n' "$run" >&2
-      return 1
-      ;;
-    "$RUNS_PARENT"/*) ;;
+    "$parent"/*) ;;
     *)
-      printf 'error: refusing cleanup outside %s: %s\n' "$RUNS_PARENT" "$run" >&2
+      printf 'error: refusing cleanup outside %s: %s\n' "$parent" "$run" >&2
       return 1
       ;;
   esac
   if [ ! -d "$run/evidence" ]; then
     printf 'error: not a verify-zb run dir (no evidence/): %s\n' "$run" >&2
+    return 1
+  fi
+  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ]; then
+    printf 'error: refusing cleanup: instance, instance/store or instance/home is a symlink under %s\n' "$run" >&2
     return 1
   fi
   rm -rf -- "$run/instance" || return 1
