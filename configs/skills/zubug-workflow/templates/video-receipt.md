@@ -1,29 +1,10 @@
-# Video receipt: <finding>
+# Video receipt template (generated)
 
-Return this to the orchestrator with `final.mp4`. Do not paste the transcript.
-
-- Finding path:
-- PoC receipt verdict:
-- FORM pin (`<commit>`, or `<sha256>` when `FORM.md` is uncommitted):
-- Record contract (`.scratch/video/CONTRACT.md`) and plan (`plan.txt`):
-- Display setup (resolution, panes, geometry, virtual display):
-- Roles and accounts (attacker, victim, shared path):
-- Capture command (recorder, x11grab, resolution, fps, codec, CRF, frame rate mode):
-- Duration / frame count / codec:
-- Panes (roles, layout, all present at t=0):
-- Role-boundary step on camera (container entry, service start):
-- Off-camera setup (disclosed in `CAPTURE-NOTES.md`):
-- Payload / command, matched to the pinned `FORM.md`:
-- Chain shown on video vs chain in FORM steps (same / differs because <hop>):
-- Scripted keystrokes disclosed (`yes` / `no`):
-- Forbidden-string scan (command, hits):
-- Raw capture and trim (source, start, end):
-- Verification (ffprobe, decode, contact sheet, exact frames):
-- Neutrality scan (file name, metadata, frame text):
-- Cleanup checks (process, port, container, account, shared dir):
-- Thumbnail:
-- Output paths (`final.mp4`, `CAPTURE-NOTES.md`, `RECEIPT.md`):
-- `POC.mp4` symlink target:
-- Rework count (REWORK verdicts in `.scratch/video/review/*/REVIEW.md`):
-- Takes (lines in `.scratch/video/takes.log`):
-- Verdict: `video_ready` | `blocked`
+The video receipt is a generated view of the structured video block in
+`finding.json`: write the block with `zb video set <ref> --from-file <file>`,
+complete it with `--duration-s/--frame-count` after recording, and render
+with `zb stages generate <ref>` (`.scratch/stages/40_VIDEO_RECEIPT.md`,
+beside `40_VIDEO_SCRIPT.md` and `.scratch/video/video-commands.txt`).
+Spec asserts live in `zb finding video-check`; `zb check finding` warns
+B21 on drift. Capture-time facts (take count, cleanup checks) stay in
+`CAPTURE-NOTES.md`, written by hand.

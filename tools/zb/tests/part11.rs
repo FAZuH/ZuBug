@@ -279,19 +279,12 @@ fn compliance_registry_texts_match_checklist_and_render_in_order() {
     .expect("checklist template");
     let mut rules: Vec<(u64, String)> = Vec::new();
     for line in checklist.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('|') {
+        let Some((num, rest)) = line.trim().split_once(". ") else {
             continue;
-        }
-        let inner = trimmed.trim_start_matches('|').trim_end_matches('|');
-        let cells: Vec<&str> = inner.split('|').collect();
-        if cells.len() < 4 {
-            continue;
-        }
-        if let Ok(n) = cells[0].trim().parse::<u64>() {
+        };
+        if let Ok(n) = num.parse::<u64>() {
             if (1..=27).contains(&n) {
-                let rule = cells[1..cells.len() - 2].join("|").trim().to_string();
-                rules.push((n, rule));
+                rules.push((n, rest.trim().to_string()));
             }
         }
     }

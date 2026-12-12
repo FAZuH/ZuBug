@@ -113,9 +113,10 @@ Skills: @poc-video-production (the checklist and the scripts), @zubug-data.
 
 ## Inputs
 
-- `.scratch/video/final.mp4`, `CONTRACT.md`, `plan.txt`, `capture.log`,
-  `takes.log`, `CAPTURE-NOTES.md`, `RECEIPT.md`.
-- `FORM.md` and the FORM pin in the contract.
+- `.scratch/video/final.mp4`, `video-commands.txt`, `capture.log`,
+  `takes.log`, `CAPTURE-NOTES.md`, and the generated
+  `.scratch/stages/40_VIDEO_SCRIPT.md` / `40_VIDEO_RECEIPT.md` views.
+- `FORM.md` and the FORM pin in the video script header.
 - The `POC.mp4` symlink.
 
 ## Checklist
