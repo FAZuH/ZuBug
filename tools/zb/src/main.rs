@@ -368,6 +368,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "show"],
     &["finding", "git-init"],
     &["finding", "commit"],
+    &["finding", "sync-setup"],
+    &["finding", "fetch-blobs"],
     &["finding", "set"],
     &["finding", "attach"],
     &["finding", "video-check"],
@@ -1049,6 +1051,55 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 round,
                 parsed.get("title"),
                 parsed.get("note"),
+            ))
+        }
+        ("finding", "sync-setup") => {
+            let spec = Spec {
+                values: &["host", "server-dir", "remote-name", "remote-url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --host ALIAS [--server-dir PATH] [--remote-name NAME] [--remote-url URL]",
+                    "clone or add the host remote for a finding and fetch (native git sync)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_sync_setup(
+                store,
+                &parsed.pos[0],
+                parsed.get("host"),
+                parsed.get("server-dir"),
+                parsed.get("remote-name"),
+                parsed.get("remote-url"),
+            ))
+        }
+        ("finding", "fetch-blobs") => {
+            let spec = Spec {
+                values: &["host", "server-dir", "remote-url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --host ALIAS [--server-dir PATH] [--remote-url URL]",
+                    "rsync untracked finding blobs (video target, evidence) from the server; tracked files are git's\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_fetch_blobs(
+                store,
+                &parsed.pos[0],
+                parsed.get("host"),
+                parsed.get("server-dir"),
+                parsed.get("remote-url"),
             ))
         }
         ("finding", "set") => {

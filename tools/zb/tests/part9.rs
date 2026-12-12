@@ -386,7 +386,11 @@ fn attach_creates_relative_symlinks_and_is_idempotent() {
     assert_eq!(fs::read_link(&link).unwrap(), before);
     assert_eq!(
         git_status_entries(&directory),
-        vec![".gitignore".to_string(), "NOTES.md".to_string()]
+        vec![
+            ".gitignore".to_string(),
+            "NOTES.md".to_string(),
+            "finding.json".to_string()
+        ]
     );
 }
 
