@@ -31,9 +31,11 @@ Build the binary once:
 scripts/control-zb build
 ```
 
-This runs `CARGO_TARGET_DIR=$PWD/target cargo build --manifest-path
-tools/zb/Cargo.toml` from the repo root (resolved from the script location)
-and prints the binary path,
+The helper resolves the repo root from its own location (`scripts/` sits
+four directories below the root), so this runs
+`CARGO_TARGET_DIR=<repo-root>/target cargo build --manifest-path
+<repo-root>/tools/zb/Cargo.toml` anchored at `<repo-root>`, never at the
+current directory, and prints the binary path
 `<repo-root>/target/debug/zb`.
 
 Binary resolution, first match wins: `$ZB_BINARY_PATH` if set, else
