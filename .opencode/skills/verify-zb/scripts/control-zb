@@ -28,10 +28,14 @@ resolve_binary() {
   local cand found
   if [ -n "${ZB_BINARY_PATH:-}" ]; then
     case "$ZB_BINARY_PATH" in
-      /*) printf '%s\n' "$ZB_BINARY_PATH" ;;
-      *) printf '%s/%s\n' "$ORIG_PWD" "$ZB_BINARY_PATH" ;;
+      /*) cand="$ZB_BINARY_PATH" ;;
+      *) cand="$ORIG_PWD/$ZB_BINARY_PATH" ;;
     esac
-    return 0
+    if [ -f "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+    return 1
   fi
   for cand in "$REPO_ROOT/target/debug/zb" "$REPO_ROOT/tools/zb/target/debug/zb"; do
     if [ -x "$cand" ]; then
@@ -60,7 +64,7 @@ abs_path() {
 canonical_path() {
   local p=$1
   if [ -d "$p" ]; then
-    (CDPATH= cd -- "$p" 2>/dev/null && pwd -P) && return 0
+    (CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P) && return 0
   fi
   if command -v realpath >/dev/null 2>&1; then
     realpath -m -- "$p" 2>/dev/null && return 0
@@ -111,6 +115,10 @@ require_run() {
   run=$(canonical_path "$(abs_path "$1")")
   if ! inside_verify_runs "$run"; then
     printf 'error: refusing run dir outside %s: %s\n' "$(canonical_path "$RUNS_PARENT")" "$run" >&2
+    return 1
+  fi
+  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ]; then
+    printf 'error: refusing run dir with symlinked instance, instance/store or instance/home: %s\n' "$run" >&2
     return 1
   fi
   if [ -d "$run/instance/store" ] && [ -d "$run/instance/home" ] && [ -d "$run/evidence" ]; then
@@ -257,7 +265,7 @@ cmd_new_run() {
   done
   run="$RUNS_PARENT/$id"
   mkdir -p "$run/instance/store" "$run/instance/home" "$run/evidence" || return 1
-  printf '%s\n' "$run"
+  canonical_path "$run"
 }
 
 cmd_doctor() {
@@ -278,7 +286,7 @@ cmd_doctor() {
   if [ -n "$BIN" ] && [ -x "$BIN" ]; then
     dpass "binary: $BIN"
   else
-    dfail "binary: $(binary_missing_reason) (run build or set ZB_BINARY_PATH)"
+    dfail "binary: $(binary_missing_reason) (run build, or set ZB_BINARY_PATH to an executable zb)"
     return 1
   fi
 

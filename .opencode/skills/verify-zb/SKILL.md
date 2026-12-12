@@ -21,7 +21,7 @@ skill's directory
 repo root from its own location either way, so `build` and `new-run` work
 from any cwd when invoked by path.
 
-Placeholders used below are bound once, here: `<repo-root>` is the checkout
+Placeholders used below are bound at the top, here (command-signature notation such as `<args...>` in usage lines is the exception: it is defined by position in the signature itself): `<repo-root>` is the checkout
 or worktree root containing `tools/zb/` and this skill tree; `<run>` is
 the directory printed by `scripts/control-zb new-run`
 (`<repo-root>/target/verify-runs/<id>/`, where `<id>` is a
@@ -48,7 +48,7 @@ four directories below the root), so this runs
 current directory, and prints the binary path
 `<repo-root>/target/debug/zb`.
 
-Binary resolution, first match wins: `$ZB_BINARY_PATH` if set, else
+Binary resolution, first match wins: `$ZB_BINARY_PATH` if set and non-empty (an empty value is treated as unset, matching the helper's `-n` test), else
 `<repo-root>/target/debug/zb`, else
 `<repo-root>/tools/zb/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
 the resolved path.
@@ -143,11 +143,16 @@ scripts/control-zb mcp-probe "$RUN"
 Everything the helper drives lands in `<run>/evidence/`:
 
 - `zb-NNN.log` per passthrough call: the command, the resolved binary, its
-  stdout, its stderr and the final `exit_code=` line.
+  stdout, its stderr and the final `exit_code=` line. A passthrough that
+  never spawned because the binary is missing still writes its `zb-NNN.log`
+  (the command, a `binary_missing:` line naming `ZB_BINARY_PATH` when
+  set-but-invalid, and `exit_code=127`).
 - `doctor.log` from `doctor`: each check and the captured `init`/`doctor`
   output.
 - `mcp-transcript.jsonl`, `mcp-stderr.log` and `mcp-assertions.txt` from
-  `mcp-probe` (and from the `mcp` check inside `doctor`).
+  `mcp-probe` (and from the `mcp` check inside `doctor`). A probe that
+  cannot spawn (binary missing) instead appends `mcp-probe.log` (the run,
+  the `binary_missing:` reason and `exit_code=1`).
 
 Proof standard: capture the action and the resulting state, not just the
 final screen. After a mutation, read the record back through a second user
