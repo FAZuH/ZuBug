@@ -496,6 +496,48 @@ fn mcp_invalid_ids_rejected_without_executing_tools() {
 }
 
 #[test]
+fn mcp_ledger_search_findings_returns_finding_hit() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/x",
+        "--title",
+        "needle title bug",
+    ]);
+    let lines = vec![
+        req_line(json!(1), "tools/list", json!({})),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_ledger_search", "arguments": {"text": "needle", "findings": true}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let search = tool_by_name(tools, "zb_ledger_search");
+    assert_eq!(
+        search["inputSchema"]["properties"]["findings"]["type"],
+        json!("boolean")
+    );
+    assert!(responses[1].get("error").is_none(), "{}", responses[1]);
+    assert_eq!(responses[1]["result"]["isError"], json!(false));
+    let text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("search text");
+    let payload: Value = serde_json::from_str(text).expect("search JSON");
+    let hits = payload.as_array().expect("hits array");
+    assert_eq!(hits.len(), 1, "{:?}", payload);
+    assert_eq!(hits[0]["kind"], "finding");
+    assert_eq!(hits[0]["ref"], "hackerone/org-alpha/x");
+    assert_eq!(hits[0]["fields"], json!(["title"]));
+}
+
+#[test]
 fn mcp_root_token_values_rejected_and_pinned_store_wins() {
     let t = T::new();
     t.init();
