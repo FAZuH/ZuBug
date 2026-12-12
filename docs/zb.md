@@ -132,8 +132,8 @@ zb policy show example                     # policy.md path and metadata
 zb policy fetch example                    # H1 GraphQL when no --url
 zb policy fetch example --url https://example.com/policy
 
-zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")"   # bound to finding.asset; empty BLOCKS first; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
-zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")" --json --max-age-days 7
+zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
+zb gate check example --asset-from hunt <ref> --json --max-age-days 7
 
 zb import policies .scratch/policies --platform hackerone
 zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
@@ -377,6 +377,20 @@ staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` and 3 on
 `RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
 reason without checking policy.
 
+Bound mode: `--asset-from finding|hunt <ref>` (also accepted as one token,
+`--asset-from finding:<ref>`) resolves the tested asset in code from the
+finding or hunt record, so no `jq` extraction is needed. Malformed use
+(empty kind or ref, a kind other than `finding`/`hunt`) is a parse
+error. In bound mode a missing ref, a record belonging to a different
+program than the `gate check` argument, or a record whose `asset` is
+empty, null, or omitted, fails nonzero before any gate event is written
+and before the program record is touched. When `--asset` is given
+alongside `--asset-from`, the two must agree; a disagreement fails before
+any event is written, naming both values. Without `--asset-from`,
+`--asset` alone (or no asset at all) keeps the previous behavior. The MCP
+`zb_gate_check` tool mirrors this with its `assetFrom` argument
+(`finding:<ref>` or `hunt:<ref>`).
+
 ## Install and workspace
 
 ```bash
@@ -459,7 +473,7 @@ jq '.scope[] | select(.bounty)' "$p/program.json"
 rg -i 'out of scope' "$p/policy.md"
 
 # Is the program open and paid before a PoC?
-zb gate check example --asset "$(jq -r '.asset // empty' "$(zb path --finding <slug>)/finding.json")" --json | jq -r '.result, (.reasons[]?)'
+zb gate check example --asset-from finding <slug> --json | jq -r '.result, (.reasons[]?)'
 
 # Have I worked this before?
 zb ledger search 'cache poisoning'

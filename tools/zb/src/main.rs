@@ -192,6 +192,78 @@ fn parse_leaf(tokens: &[String], spec: Spec, help: String) -> Result<Parsed, Par
     Ok(parsed)
 }
 
+fn split_asset_from_value(value: &str) -> Option<(String, String)> {
+    if let Some((kind, reference)) = value.split_once(':') {
+        return Some((kind.to_string(), reference.to_string()));
+    }
+    let ws = value.find(|c: char| c.is_whitespace())?;
+    let (kind, rest) = value.split_at(ws);
+    Some((kind.to_string(), rest.trim().to_string()))
+}
+
+fn extract_asset_from(
+    tokens: &[String],
+) -> Result<(Vec<String>, Option<(String, String)>), ParseErr> {
+    let expected =
+        || ParseErr::Error("argument --asset-from: expected finding|hunt <ref>".to_string());
+    let validate = |pair: (String, String)| -> Result<(String, String), ParseErr> {
+        if (pair.0 == "finding" || pair.0 == "hunt") && !pair.1.trim().is_empty() {
+            Ok(pair)
+        } else {
+            Err(expected())
+        }
+    };
+    let mut rest: Vec<String> = vec![];
+    let mut found: Option<(String, String)> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok == "--" {
+            rest.push(tok.clone());
+            rest.extend(tokens[i + 1..].iter().cloned());
+            break;
+        }
+        if tok == "--asset-from" {
+            if found.is_some() {
+                return Err(ParseErr::Error(
+                    "argument --asset-from: given more than once".to_string(),
+                ));
+            }
+            let first = tokens
+                .get(i + 1)
+                .filter(|t| !t.starts_with("--"))
+                .ok_or_else(expected)?;
+            if let Some(pair) = split_asset_from_value(first) {
+                found = Some(validate(pair)?);
+                i += 2;
+            } else {
+                let reference = tokens
+                    .get(i + 2)
+                    .filter(|t| !t.starts_with("--"))
+                    .ok_or_else(expected)?;
+                found = Some(validate((first.clone(), reference.clone()))?);
+                i += 3;
+            }
+            continue;
+        }
+        if let Some(value) = tok.strip_prefix("--asset-from=") {
+            if found.is_some() {
+                return Err(ParseErr::Error(
+                    "argument --asset-from: given more than once".to_string(),
+                ));
+            }
+            found = Some(validate(
+                split_asset_from_value(value).ok_or_else(expected)?,
+            )?);
+            i += 1;
+            continue;
+        }
+        rest.push(tok.clone());
+        i += 1;
+    }
+    Ok((rest, found))
+}
+
 fn check_pos_count(
     parsed: &Parsed,
     min: usize,
@@ -1098,17 +1170,18 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("gate", "check") => {
+            let (rest, asset_from) = extract_asset_from(&sub_rest)?;
             let spec = Spec {
                 values: &["asset", "max-age-days"],
                 bools: &["json"],
                 multis: &[],
             };
             let parsed = parse_leaf(
-                &sub_rest,
+                &rest,
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "program [--json] [--asset ASSET] [--max-age-days N]",
+                    "program [--json] [--asset ASSET] [--asset-from finding|hunt <ref>] [--max-age-days N]",
                     "",
                 ),
             )?;
@@ -1130,6 +1203,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.pos[0].clone(),
                 parsed.flag("json"),
                 parsed.get("asset"),
+                asset_from,
                 max_age,
             ))
         }

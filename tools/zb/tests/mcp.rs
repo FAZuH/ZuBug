@@ -365,6 +365,62 @@ fn mcp_gate_ruled_out_is_not_tool_error() {
 }
 
 #[test]
+fn mcp_gate_asset_from_finding_passes() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "offers_bounties=true",
+        "scope=[{\"asset\": \"api.acme.com\", \"bounty\": true}]",
+    ]);
+    let directory = t.root.join("programs/hackerone/acme");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
+    t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "X",
+        "--asset",
+        "api.acme.com",
+    ]);
+    let lines = vec![
+        req_line(json!(1), "tools/list", json!({})),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_gate_check", "arguments": {"program": "acme", "assetFrom": "finding:hackerone/acme/x"}}),
+        ),
+    ];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let gate = tool_by_name(tools, "zb_gate_check");
+    assert_eq!(
+        gate["inputSchema"]["properties"]["assetFrom"]["type"],
+        json!("string")
+    );
+    assert!(
+        gate["description"].as_str().unwrap().contains("assetFrom"),
+        "gate description names assetFrom"
+    );
+    assert!(responses[1].get("error").is_none(), "{}", responses[1]);
+    assert_eq!(responses[1]["result"]["isError"], json!(false));
+    let text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("gate text");
+    let payload: Value = serde_json::from_str(text).expect("gate JSON");
+    assert_eq!(payload["result"], "PASS");
+    assert_eq!(payload["asset"], "api.acme.com");
+}
+
+#[test]
 fn mcp_write_tool_then_cli_read_roundtrip() {
     let t = T::new();
     t.init();

@@ -467,6 +467,325 @@ fn test_gate_asset_bounty_false_is_blocked() {
         .any(|r| r.as_str().unwrap().contains("does not have bounty true")));
 }
 
+fn gate_events(directory: &Path) -> Vec<u8> {
+    fs::read(directory.join("events.jsonl")).unwrap_or_default()
+}
+
+fn gate_ready_with_finding_asset(t: &T) -> PathBuf {
+    let directory = make_ready_scope(t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/x",
+        "--title",
+        "X",
+        "--asset",
+        "org-alpha/sub-repo",
+    ]);
+    directory
+}
+
+#[test]
+fn test_gate_asset_from_finding_passes() {
+    let t = T::new();
+    let directory = gate_ready_with_finding_asset(&t);
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "PASS");
+    assert_eq!(payload["asset"], "org-alpha/sub-repo");
+    assert_eq!(
+        t.read_json(&directory.join("program.json"))["gate"]["asset"],
+        "org-alpha/sub-repo"
+    );
+}
+
+#[test]
+fn test_gate_asset_from_hunt_passes() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.zb_ok(&[
+        "hunt",
+        "add",
+        "lane1",
+        "--program",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+    ]);
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "hunt",
+        "lane1",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "PASS");
+    assert_eq!(payload["asset"], "org-alpha/sub-repo");
+    assert_eq!(
+        t.read_json(&directory.join("program.json"))["gate"]["asset"],
+        "org-alpha/sub-repo"
+    );
+}
+
+#[test]
+fn test_gate_asset_from_missing_ref_fails_before_event() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/nope",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "missing bound ref must fail: {}", err);
+    assert!(err.contains("hackerone/org-alpha/nope"), "{}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_null_asset_fails_before_event() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "null bound asset must fail: {}", err);
+    assert!(err.contains("asset"), "{}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_omitted_asset_fails_before_event() {
+    let t = T::new();
+    let directory = gate_ready_with_finding_asset(&t);
+    let finding_path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let mut record = t.read_json(&finding_path);
+    record.as_object_mut().unwrap().remove("asset");
+    t.write_json(&finding_path, &record);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "omitted bound asset must fail: {}", err);
+    assert!(err.contains("asset"), "{}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_empty_asset_fails_before_event() {
+    let t = T::new();
+    let directory = gate_ready_with_finding_asset(&t);
+    let finding_path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let mut record = t.read_json(&finding_path);
+    record["asset"] = json!("");
+    t.write_json(&finding_path, &record);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "empty bound asset must fail: {}", err);
+    assert!(err.contains("asset"), "{}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_mismatch_with_explicit_asset_fails_naming_both() {
+    let t = T::new();
+    let directory = gate_ready_with_finding_asset(&t);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/other",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "explicit/bound mismatch must fail: {}", err);
+    assert!(err.contains("org-alpha/other"), "explicit value: {}", err);
+    assert!(err.contains("org-alpha/sub-repo"), "bound value: {}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_matching_explicit_asset_passes() {
+    let t = T::new();
+    gate_ready_with_finding_asset(&t);
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--asset-from",
+        "finding",
+        "hackerone/org-alpha/x",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["result"],
+        "PASS"
+    );
+}
+
+#[test]
+fn test_gate_unbound_without_asset_still_passes() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    let (code, out, err) = t.run(&["gate", "check", "org-alpha", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "PASS");
+    assert!(payload.get("asset").is_none(), "{:?}", payload);
+    assert!(t.read_json(&directory.join("program.json"))["gate"]
+        .get("asset")
+        .is_none());
+}
+
+#[test]
+fn test_gate_asset_from_finding_other_program_fails_before_event() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.program("hackerone/org-beta", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-beta",
+        "scope=[{\"asset\": \"org-alpha/sub-repo\", \"bounty\": true}]",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-beta/y",
+        "--title",
+        "Y",
+        "--asset",
+        "org-alpha/sub-repo",
+    ]);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "finding",
+        "hackerone/org-beta/y",
+        "--json",
+    ]);
+    assert_eq!(code, 1, "cross-program bound finding must fail: {}", err);
+    assert!(
+        err.contains("hackerone/org-beta"),
+        "record program: {}",
+        err
+    );
+    assert!(err.contains("org-alpha"), "gate program: {}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_hunt_other_program_fails_before_event() {
+    let t = T::new();
+    let directory = make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+    t.program("hackerone/org-beta", &[]);
+    t.zb_ok(&[
+        "hunt",
+        "add",
+        "lane2",
+        "--program",
+        "org-beta",
+        "--asset",
+        "org-alpha/sub-repo",
+    ]);
+    let before = gate_events(&directory);
+    let (code, _out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset-from",
+        "hunt",
+        "lane2",
+        "--json",
+    ]);
+    assert_eq!(code, 1, "cross-program bound hunt must fail: {}", err);
+    assert!(
+        err.contains("hackerone/org-beta"),
+        "record program: {}",
+        err
+    );
+    assert!(err.contains("org-alpha"), "gate program: {}", err);
+    assert_eq!(gate_events(&directory), before, "no gate event written");
+}
+
+#[test]
+fn test_gate_asset_from_malformed_is_parse_error() {
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["--asset-from", "finding:"],
+        vec!["--asset-from", ":hackerone/org-alpha/x"],
+        vec!["--asset-from", "bogus:hackerone/org-alpha/x"],
+        vec!["--asset-from", "bogus", "hackerone/org-alpha/x"],
+        vec!["--asset-from=finding:"],
+        vec!["--asset-from", "finding"],
+    ];
+    for extra in cases {
+        let t = T::new();
+        let directory =
+            make_ready_scope(&t, json!([{"asset": "org-alpha/sub-repo", "bounty": true}]));
+        let before = gate_events(&directory);
+        let mut args: Vec<&str> = vec!["gate", "check", "org-alpha"];
+        args.extend(extra.iter().copied());
+        args.push("--json");
+        let (code, _out, err) = t.run(&args);
+        assert_eq!(
+            code, 2,
+            "malformed {:?} must be a parse error: {}",
+            extra, err
+        );
+        assert!(err.contains("--asset-from"), "{:?}: {}", extra, err);
+        assert_eq!(gate_events(&directory), before, "no gate event written");
+    }
+}
+
 fn policy_with_sha(t: &T, sha: &str) {
     let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": sha});
     t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", policy)]);
