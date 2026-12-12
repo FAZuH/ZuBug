@@ -463,10 +463,8 @@ fn check_finding_b7_indented_step_fence_warns() {
     let (code, out, _err) = check(&t, "x");
     assert_ne!(code, 0, "{}", out);
     assert!(
-        lines_with(&out, "B7")
-            .iter()
-            .any(|l| l.contains("column 0")),
-        "{}",
+        !lines_with(&out, "B7").is_empty(),
+        "indented step fence no longer counts as a step block (column-0 fences only): {}",
         out
     );
 }

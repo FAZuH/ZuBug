@@ -347,7 +347,7 @@ static TOOLS: &[Tool] = &[
         str_opt("assetFrom", "--asset-from", false),
         int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
     ]),
-    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 plus stage-view drift B12/B13/B14/B18 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
+    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 plus stage-view drift B12/B13/B14/B18 and video B21 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
     tool("zb_compliance_set", "zb compliance set: write one compliance row and/or the verdict (statuses PASS, PASS_NOTE, FLAG, NA; stored PASS_NOTE is the checklist PASS (note)). First write scaffolds version 1 with all 27 rows; re-renders 10_HUNTER_COMPLIANCE.md and updates compliance.view_sha256 in the same operation.", &["compliance", "set"], &[
@@ -410,13 +410,22 @@ static TOOLS: &[Tool] = &[
         str_multi("deviations", "--deviation"),
         str_multi("flags", "--flag"),
     ], Ann::Write, false),
-    tool("zb_stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
+    tool("zb_stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/, plus .scratch/video/video-commands.txt for video) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
         str_pos("ref", true),
     ], Ann::WriteIdempotent, false),
     tool("zb_evidence_package", "zb evidence package: build the deterministic evidence zip for a finding from its .scratch/evidence directory (sorted entries, SHA256SUMS.txt, fixed 1980 mtimes, stored entries) plus a .sha256 sidecar.", &["evidence", "package"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
     tool("zb_evidence_check", "zb evidence check: recompute the evidence zip hash against its sidecar and SHA256SUMS against the evidence directory; stale or mismatched bundles are tool errors naming the artifact.", &["evidence", "check"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("zb_video_set", "zb video set: create or replace the structured video block from a JSON file (fromFile, or '-' for stdin; form_pin is captured at write time) and/or update receipt duration/frame count on an existing block. Run/send commands are validated against FORM.md steps (scripted_exceptions cover vendor entrypoints, interpreter and -c/-e/-m inline forms, and env/sudo-prefixed script runs). Re-renders 40_VIDEO_SCRIPT.md, .scratch/video/video-commands.txt and 40_VIDEO_RECEIPT.md and updates video.view_sha256.", &["video", "set"], &[
+        str_pos("ref", true),
+        str_opt("fromFile", "--from-file", false),
+        int_opt_nodefault("durationS", "--duration-s"),
+        int_opt_nodefault("frameCount", "--frame-count"),
+    ], Ann::Write, false),
+    tool("zb_finding_video_check", "zb finding video-check: assert the recorded take at .scratch/video/final.mp4 (1920x1080, 15 fps, h264, yuv420p, no audio, 20-60s, under 10000000 bytes, frames == round(duration*15) tolerance 1, full ffmpeg decode clean, POC.mp4 symlink exactly .scratch/video/final.mp4) and compare duration/frame count to the video block when set. Missing ffprobe/ffmpeg is a tool error, never a pass.", &["finding", "video-check"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
     tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
@@ -843,7 +852,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 50);
+        assert_eq!(cli_paths.len(), 52);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

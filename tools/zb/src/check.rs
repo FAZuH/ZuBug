@@ -128,11 +128,19 @@ fn fence_lang(line: &str) -> Option<String> {
     t.strip_prefix("```").map(|rest| rest.trim().to_string())
 }
 
+fn col0_fence(line: &str) -> Option<String> {
+    line.strip_prefix("```").map(|rest| rest.trim().to_string())
+}
+
+fn leading_backticks(line: &str) -> usize {
+    line.chars().take_while(|c| *c == '`').count()
+}
+
 fn parse_sections(body: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     let mut in_fence = false;
     for line in body.lines() {
-        if fence_lang(line).is_some() {
+        if col0_fence(line).is_some() {
             in_fence = !in_fence;
             if let Some(s) = sections.last_mut() {
                 s.lines.push(line.to_string());
@@ -160,6 +168,68 @@ fn parse_sections(body: &str) -> Vec<Section> {
         }
     }
     sections
+}
+
+pub(crate) fn form_step_commands(text: &str) -> Vec<String> {
+    let (_fm, _fm_raw, body, _state) = parse_front_matter(text);
+    let sections = parse_sections(&body);
+    let mut out: Vec<String> = Vec::new();
+    for section in &sections {
+        if norm_heading(&section.name) != "steps to reproduce" {
+            continue;
+        }
+        let mut in_fence = false;
+        let mut open_len = 0usize;
+        let mut block: Vec<String> = Vec::new();
+        for line in &section.lines {
+            if !in_fence {
+                if line.starts_with("```") {
+                    in_fence = true;
+                    open_len = leading_backticks(line);
+                }
+                continue;
+            }
+            if line.starts_with("```") && leading_backticks(line) >= open_len {
+                flush_form_block(&mut block, &mut out);
+                in_fence = false;
+                open_len = 0;
+                continue;
+            }
+            block.push(line.clone());
+        }
+        flush_form_block(&mut block, &mut out);
+    }
+    out
+}
+
+fn flush_form_block(block: &mut Vec<String>, mut out: &mut Vec<String>) {
+    let mut current: Option<String> = None;
+    let mut flush_current = |current: &mut Option<String>, out: &mut Vec<String>| {
+        if let Some(done) = current.take() {
+            let done = done.trim().to_string();
+            if !done.is_empty() {
+                out.push(done);
+            }
+        }
+    };
+    for raw in block.drain(..) {
+        let t = raw.trim();
+        if t.starts_with("# expected:") || t.starts_with("# actual:") {
+            flush_current(&mut current, &mut *out);
+            continue;
+        }
+        match &mut current {
+            None => current = Some(raw.trim_end().to_string()),
+            Some(cur) => {
+                cur.push('\n');
+                cur.push_str(raw.trim_end());
+            }
+        }
+        if !raw.trim_end().ends_with('\\') {
+            flush_current(&mut current, &mut *out);
+        }
+    }
+    flush_current(&mut current, &mut *out);
 }
 
 fn core_index(norm: &str) -> Option<usize> {
@@ -556,7 +626,16 @@ fn stage_drift_reasons(
     stored_check: Option<Option<String>>,
 ) -> Vec<String> {
     let mut reasons: Vec<String> = Vec::new();
-    for rel in [".scratch", ".scratch/stages"] {
+    let rel_path = if view_file.contains('/') {
+        view_file.to_string()
+    } else {
+        format!(".scratch/stages/{}", view_file)
+    };
+    let mut link_rels: Vec<&str> = vec![".scratch", ".scratch/stages"];
+    if rel_path.contains("video-commands") {
+        link_rels.push(".scratch/video");
+    }
+    for rel in link_rels {
         let parent = dir.join(rel);
         if std::fs::symlink_metadata(&parent)
             .map(|m| m.file_type().is_symlink())
@@ -569,20 +648,17 @@ fn stage_drift_reasons(
             return reasons;
         }
     }
-    let path = dir.join(".scratch/stages").join(view_file);
+    let path = dir.join(&rel_path);
     match std::fs::read(&path) {
         Ok(bytes) => {
             if bytes != regenerated.as_bytes() {
                 reasons.push(format!(
-                    "view file .scratch/stages/{} differs from the regenerated view",
-                    view_file
+                    "view file {} differs from the regenerated view",
+                    rel_path
                 ));
             }
         }
-        Err(_) => reasons.push(format!(
-            "view file .scratch/stages/{} is missing",
-            view_file
-        )),
+        Err(_) => reasons.push(format!("view file {} is missing", rel_path)),
     }
     if let Some(stored) = stored_check {
         match stored {
@@ -1051,7 +1127,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
         let mut blocks: Vec<Block> = Vec::new();
         let mut cur: Option<Block> = None;
         for line in &steps.lines {
-            if let Some(_lang) = fence_lang(line) {
+            if let Some(_lang) = col0_fence(line) {
                 match cur.take() {
                     Some(b) => blocks.push(b),
                     None => {
@@ -1352,6 +1428,102 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 "B18",
                 format!("cannot recompute the current FORM pin: {}", e),
             ),
+        }
+    }
+    if stage_present(&record, "video") {
+        let block = record.get("video").expect("present checked");
+        let (script, commands, receipt) = crate::stages::video_views(&record);
+        stage_warn_drift(
+            &mut warnings,
+            "B21",
+            "video script",
+            "40_VIDEO_SCRIPT.md",
+            &dir,
+            &script,
+            None,
+            &reference,
+        );
+        stage_warn_drift(
+            &mut warnings,
+            "B21",
+            "video commands",
+            ".scratch/video/video-commands.txt",
+            &dir,
+            &commands,
+            None,
+            &reference,
+        );
+        stage_warn_drift(
+            &mut warnings,
+            "B21",
+            "video receipt",
+            "40_VIDEO_RECEIPT.md",
+            &dir,
+            &receipt,
+            None,
+            &reference,
+        );
+        let expected_hash = crate::stages::video_view_hash(&record);
+        match stage_stored_hash(block) {
+            None => warn(
+                &mut warnings,
+                "B21",
+                format!(
+                    "generated video views drift: stored view_sha256 is missing; remedy: zb stages generate {}",
+                    reference
+                ),
+            ),
+            Some(h) if h != expected_hash => warn(
+                &mut warnings,
+                "B21",
+                format!(
+                    "generated video views drift: stored view_sha256 does not match the regenerated views (expected {}); remedy: zb stages generate {}",
+                    expected_hash, reference
+                ),
+            ),
+            _ => {}
+        }
+        let stored_pin = block.get("form_pin").cloned().unwrap_or(Value::Null);
+        match crate::stages::form_pin(&dir) {
+            Ok(current) => {
+                if current != stored_pin {
+                    let pin_text = |p: &Value| -> String {
+                        format!(
+                            "{} {}",
+                            p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
+                            p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
+                        )
+                    };
+                    warn(
+                        &mut warnings,
+                        "B21",
+                        format!(
+                            "stale video FORM pin: stored {} != current {}; remedy: re-run zb video set {} to recapture the pin (zb stages generate does not recapture it)",
+                            pin_text(&stored_pin),
+                            pin_text(&current),
+                            reference
+                        ),
+                    );
+                }
+            }
+            Err(e) => warn(
+                &mut warnings,
+                "B21",
+                format!(
+                    "cannot recompute the current FORM pin for the video record: {}",
+                    e
+                ),
+            ),
+        }
+        if let Err(e) = crate::stages::validate_video_form_commands(&dir, &record) {
+            warn(
+                &mut warnings,
+                "B21",
+                format!(
+                    "video commands do not match FORM.md steps: {}; remedy: fix the video block or FORM.md then zb stages generate {}",
+                    e, reference
+                ),
+            );
         }
     }
     let mut any_unjustified = false;
