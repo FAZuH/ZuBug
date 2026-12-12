@@ -354,6 +354,13 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                 if let Err(msg) = validate_record(kind, &data) {
                     errors.push(format!("{}: {}", rel(&root, &path), msg));
                 }
+                if kind == "finding" {
+                    let finding_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                    if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data)
+                    {
+                        errors.push(format!("{}: {}", rel(&root, &path), problem));
+                    }
+                }
                 for problem in dangling_refs(store, kind, &data) {
                     errors.push(format!("{}: {}", rel(&root, &path), problem));
                 }
