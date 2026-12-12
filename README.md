@@ -20,8 +20,8 @@ skills and rules that orchestrator routes to.
 
 ZuBug separates the process from the data:
 
-- **Repo** (`<repo>`): this git repository, wherever it is cloned (`zb` locates the repo as the parent of `tools/` or via `--repo`). Process only: rules, agents, skills, templates, and the `zb` CLI.
-- **`configs/`**: the only thing `zb install` ships. Agent rules, agent definitions, and skills.
+- **Repo** (`<repo>`): this git repository, wherever it is cloned (`zb workspace check --repo <repo>` accepts an explicit repo; otherwise `zb` walks the executable's ancestors for a directory containing both `configs/` and `tools/`). Process only: rules, agents, skills, templates, and the `zb` CLI.
+- **`configs/`**: the only thing `./install.sh` ships. Agent rules, agent definitions, and skills.
 - **Store** (`$ZUBUG_DATA`, default `~/.local/share/zubug`): platforms, vendors, programs, hunts, findings, and the ledger. Written only through `zb`.
 - **Workspace** (`<workspace>`): the OpenCode project where agents run, in any directory you choose (the first install creates it; pass it as the DIR argument). It links to the installed release in the store, never to this repo.
 
@@ -56,26 +56,44 @@ Never copy hunt data back into this repo.
 
 ## Install
 
-First time, from the repo (creates a release in the store and the workspace):
+Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
+needs only `git` and `curl` at runtime; `python3` is required by
+`install.sh` alone. "FAZuH/agent installed" means the agent setup deployed
+on this machine: `$FAZUH_AGENT_HOME` (default `~/.local/share/fazuh-agent`)
+contains `config/instructions/global-instruction.md`. `install.sh` checks
+only that marker file exists; deploying the agent itself follows
+[FAZuH/agent](https://github.com/FAZuH/agent)'s own instructions.
+
+First time, from the repo (creates a release in the store, then sets up the workspace):
 
 ```bash
-uv run tools/zb.py install <workspace>
+./install.sh <workspace>
 ```
 
-The first-install workspace directory must be absent or empty: a non-empty
-directory without a workspace marker is refused. The command links `zb` into
+`install.sh` requires [FAZuH/agent](https://github.com/FAZuH/agent) installed
+locally, downloads the prebuilt `zb` binary for your OS/arch from the latest
+GitHub release (override with `ZB_BINARY_PATH=<path>`), renders a read-only
+release in the store, then runs `zb init <workspace>` from that release. The
+first-install workspace directory must be absent or empty: a non-empty
+directory without a workspace marker is refused. `zb init` links `zb` into
 `~/.local/bin/zb`, so every later command uses `zb` from PATH (add that
 directory to PATH if needed, or call `zb` by its full path).
+
+Release binaries are not published yet: until the maintainer uploads
+`zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
+fresh clone. Interim path: build the binary yourself
+(`cargo build --release --manifest-path tools/zb/Cargo.toml`) and run
+`ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 
 Later, when the store already knows the workspace:
 
 ```bash
-zb install                  # render a new release and switch to it
-zb install --rollback       # repoint current at the previous release
+./install.sh                # render a new release and switch to it (from the repo checkout)
+zb init --rollback          # repoint current at the previous release
 zb workspace check          # dangling links, pointer mismatch, release vs HEAD
 ```
 
-The workspace never links to the repo, so a repo edit is live only after the next `zb install`. Agents get no write permission on the store's `configs/`.
+The workspace never links to the repo, so a repo edit is live only after the next `./install.sh`. Agents get no write permission on the store's `configs/`.
 
 ## Layout
 
@@ -86,7 +104,8 @@ The workspace never links to the repo, so a repo edit is live only after the nex
 | `configs/skills/` | zubug-workflow, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production, finding-sync. |
 | `configs/commands/` | Slash commands for the workspace: best-finding, check-scope, invalidate-finding, report-stats. |
 | `configs/plugins/` | discord-notify plugin (`discord-notify.ts`), hot-loaded from the workspace `.opencode/plugins/`. |
-| `tools/zb.py` | Store CLI, standard library only, run with `uv run` or `python3` (>=3.11). |
+| `tools/zb/` | Store CLI: a Rust crate (binary `zb`). Build and test with `cargo test --manifest-path tools/zb/Cargo.toml`. |
+| `install.sh` | Installer: downloads (or takes `ZB_BINARY_PATH`) the `zb` binary, renders a release into the store, then runs `zb init`. |
 | `tools/package_evidence.sh` | Deterministic evidence ZIP for one finding. |
 | `docs/` | Human docs. |
 | `AGENTS.md` | Dev rules for working on this repo (never installed). |

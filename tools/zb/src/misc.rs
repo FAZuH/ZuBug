@@ -1,0 +1,666 @@
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+
+use crate::net::*;
+use crate::secrets::redact;
+use crate::store::*;
+use crate::util::*;
+
+pub fn default_config() -> Value {
+    make_obj(vec![
+        ("workspace", Value::Null),
+        ("payout_gate", Value::Null),
+        ("installed", Value::Null),
+        ("releases", Value::Array(vec![])),
+    ])
+}
+
+pub fn config_path(store: &Store) -> PathBuf {
+    store.root.join("config.json")
+}
+
+pub fn load_config(store: &Store) -> Res<Value> {
+    let path = config_path(store);
+    let mut config = default_config();
+    if !path.is_file() {
+        return Ok(config);
+    }
+    let data = read_json(&path)?;
+    if !data.is_object() {
+        return zb_err(format!("{}: config must be a JSON object", path.display()));
+    }
+    if let Some(data_obj) = data.as_object() {
+        for (k, v) in data_obj.iter() {
+            config
+                .as_object_mut()
+                .map(|o| o.insert(k.clone(), v.clone()));
+        }
+    }
+    Ok(config)
+}
+
+pub fn save_config(store: &Store, config: &Value) -> Res<()> {
+    atomic_write(&config_path(store), &json_dumps(config))
+}
+
+pub fn config_problems(config: &Value) -> Vec<String> {
+    let Some(obj) = config.as_object() else {
+        return vec!["config.json: must be a JSON object".to_string()];
+    };
+    let mut problems = vec![];
+    if let Some(w) = obj.get("workspace") {
+        if !w.is_null() && !w.is_string() {
+            problems.push("config.json: workspace must be a string or null".to_string());
+        }
+    }
+    if let Some(p) = obj.get("payout_gate") {
+        if !p.is_null() && !p.is_string() {
+            problems.push("config.json: payout_gate must be a string or null".to_string());
+        }
+    }
+    if let Some(installed) = obj.get("installed") {
+        if !installed.is_null() {
+            match installed.as_object() {
+                None => {
+                    problems.push("config.json: installed must be an object or null".to_string())
+                }
+                Some(im) => {
+                    for key in ["release", "commit", "at"] {
+                        let ok = im
+                            .get(key)
+                            .and_then(|v| v.as_str())
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false);
+                        if !ok {
+                            problems.push(format!(
+                                "config.json: installed.{} must be a non-empty string",
+                                key
+                            ));
+                        }
+                    }
+                    if !im.get("dirty").map(|v| v.is_boolean()).unwrap_or(false) {
+                        problems.push("config.json: installed.dirty must be a boolean".to_string());
+                    }
+                }
+            }
+        }
+    }
+    match obj.get("releases") {
+        None => {}
+        Some(Value::Null) => problems.push("config.json: releases must be a list".to_string()),
+        Some(Value::Array(arr)) => {
+            for (index, entry) in arr.iter().enumerate() {
+                let ok = entry
+                    .as_object()
+                    .map(|o| o.get("release").map(|v| v.is_string()).unwrap_or(false))
+                    .unwrap_or(false);
+                if !ok {
+                    problems.push(format!(
+                        "config.json: releases[{}] must be an object with a release string",
+                        index
+                    ));
+                }
+            }
+        }
+        Some(_) => problems.push("config.json: releases must be a list".to_string()),
+    }
+    problems
+}
+
+const CONFIG_KEYS: &[&str] = &["payout_gate"];
+
+pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
+    let mut config = load_config(store)?;
+    if sub == "show" {
+        print_json(&config);
+        return Ok(0);
+    }
+    for pair in &kv {
+        let Some(eq) = pair.find('=') else {
+            return zb_err(format!("expected key=value: {}", mask_value_str(pair)));
+        };
+        let key = &pair[..eq];
+        if key.is_empty() {
+            return zb_err(format!("expected key=value: {}", mask_value_str(pair)));
+        }
+        if key == "workspace" {
+            return zb_err("workspace is managed by zb init and zb workspace move");
+        }
+        if !CONFIG_KEYS.contains(&key) {
+            return zb_err(format!(
+                "cannot set \'{}\'; editable keys: {}",
+                name_text_str(key),
+                CONFIG_KEYS.join(", ")
+            ));
+        }
+        let mut value = parse_value(&pair[eq + 1..]);
+        if key == "payout_gate" && !value.is_null() && !value.is_string() {
+            value = Value::String(python_str(&value));
+        }
+        obj_mut(&mut config)?.insert(key.to_string(), value);
+    }
+    save_config(store, &config)?;
+    Ok(0)
+}
+
+pub fn record_date(value: Option<&Value>) -> Option<chrono::NaiveDate> {
+    let v = value?;
+    if !value_is_truthy(Some(v)) {
+        return None;
+    }
+    let s = python_str(v);
+    let first10: String = s.chars().take(10).collect();
+    parse_date_strict(&first10).ok()
+}
+
+pub fn cmd_status(store: &Store, since: Option<String>, as_json: bool) -> Res<i32> {
+    let config = load_config(store)?;
+    let mut since_date: Option<chrono::NaiveDate> = None;
+    if let Some(s) = &since {
+        match parse_date_strict(s) {
+            Ok(d) => since_date = Some(d),
+            Err(_) => {
+                return zb_err(format!(
+                    "invalid --since date: {} (expected YYYY-MM-DD)",
+                    mask_value_str(s)
+                ))
+            }
+        }
+    }
+    let hunts: Vec<Value> = glob_rel(&store.root, "hunts/*/hunt.json")
+        .iter()
+        .filter(|p| p.is_file())
+        .map(|p| read_json(p))
+        .collect::<Res<Vec<_>>>()?;
+    let findings: Vec<Value> = glob_rel(&store.root, "findings/*/*/*/finding.json")
+        .iter()
+        .filter(|p| p.is_file())
+        .map(|p| read_json(p))
+        .collect::<Res<Vec<_>>>()?;
+    let programs: Vec<Value> = glob_rel(&store.root, "programs/*/*/program.json")
+        .iter()
+        .filter(|p| p.is_file())
+        .map(|p| read_json(p))
+        .collect::<Res<Vec<_>>>()?;
+    let open_hunts: Vec<Value> = hunts
+        .iter()
+        .filter(|h| get_str(h, "state").as_deref() == Some("open"))
+        .cloned()
+        .collect();
+    let blocked_hunts: Vec<Value> = hunts
+        .iter()
+        .filter(|h| get_str(h, "state").as_deref() == Some("blocked"))
+        .cloned()
+        .collect();
+    let ineligible: Vec<Value> = programs
+        .iter()
+        .filter(|p| get_str(p, "state").as_deref() == Some("ineligible"))
+        .cloned()
+        .collect();
+    let mut by_state: Vec<(String, Vec<Value>)> = vec![];
+    for finding in &findings {
+        let key = match obj_get(finding, "state") {
+            Some(Value::String(s)) => s.clone(),
+            _ => "unknown".to_string(),
+        };
+        if let Some((_, group)) = by_state.iter_mut().find(|(k, _)| *k == key) {
+            group.push(finding.clone());
+        } else {
+            by_state.push((key, vec![finding.clone()]));
+        }
+    }
+    let submitted: Vec<Value> = findings
+        .iter()
+        .filter(|f| match record_date(obj_get(f, "submitted")) {
+            Some(when) => since_date.map(|s| when >= s).unwrap_or(true),
+            None => false,
+        })
+        .cloned()
+        .collect();
+    let resolved: Vec<Value> = findings
+        .iter()
+        .filter(|f| match record_date(obj_get(f, "closed")) {
+            Some(when) => since_date.map(|s| when >= s).unwrap_or(true),
+            None => false,
+        })
+        .cloned()
+        .collect();
+    let mut attention: Vec<Value> = vec![];
+    for program in &programs {
+        if get_str(program, "state").as_deref() == Some("ineligible") {
+            continue;
+        }
+        let gate = obj_get(program, "gate").cloned().unwrap_or(Value::Null);
+        let checked = gate.get("checked_at").cloned().unwrap_or(Value::Null);
+        let reason: Option<String> =
+            if gate.get("state").and_then(|v| v.as_str()) == Some("blocked") {
+                Some("gate BLOCKED".to_string())
+            } else if !value_is_truthy(Some(&checked)) {
+                Some("no gate check".to_string())
+            } else {
+                let checked_str = checked.as_str().unwrap_or("");
+                match parse_ts(checked_str) {
+                    Err(_) => Some("invalid gate checked_at".to_string()),
+                    Ok(ts) => {
+                        let age = chrono::Utc::now() - ts;
+                        if age.num_seconds() > 30 * 86400 {
+                            Some("gate check older than 30 days".to_string())
+                        } else {
+                            None
+                        }
+                    }
+                }
+            };
+        if let Some(r) = reason {
+            attention.push(make_obj(vec![
+                (
+                    "program",
+                    Value::String(format!(
+                        "{}/{}",
+                        get_str_or_empty(program, "platform"),
+                        get_str_or_empty(program, "handle")
+                    )),
+                ),
+                ("reason", Value::String(r)),
+                ("checked_at", checked),
+            ]));
+        }
+    }
+    if as_json {
+        let mut by_state_map = Map::new();
+        for (k, group) in &by_state {
+            by_state_map.insert(k.clone(), Value::from(group.len() as u64));
+        }
+        let payload = make_obj(vec![
+            ("store", Value::String(store.root.display().to_string())),
+            (
+                "workspace",
+                obj_get(&config, "workspace")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "payout_gate",
+                obj_get(&config, "payout_gate")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "hunts",
+                make_obj(vec![
+                    ("open", Value::Array(open_hunts.clone())),
+                    ("blocked", Value::Array(blocked_hunts.clone())),
+                ]),
+            ),
+            (
+                "findings",
+                make_obj(vec![("by_state", Value::Object(by_state_map))]),
+            ),
+            ("submitted", Value::Array(submitted.clone())),
+            ("resolved", Value::Array(resolved.clone())),
+            (
+                "since",
+                match &since {
+                    Some(s) => Value::String(s.clone()),
+                    None => Value::Null,
+                },
+            ),
+            ("ineligible_programs", Value::from(ineligible.len() as u64)),
+            (
+                "programs_needing_attention",
+                Value::Array(attention.clone()),
+            ),
+        ]);
+        print_json(&payload);
+        return Ok(0);
+    }
+    println!("store: {}", store.root.display());
+    let ws_display = get_str(&config, "workspace").unwrap_or_else(|| "(none)".to_string());
+    println!(
+        "workspace: {}",
+        if ws_display.is_empty() {
+            "(none)"
+        } else {
+            ws_display.as_str()
+        }
+    );
+    let pg_display = get_str(&config, "payout_gate").unwrap_or_else(|| "(none)".to_string());
+    println!(
+        "payout gate: {}",
+        if pg_display.is_empty() {
+            "(none)"
+        } else {
+            pg_display.as_str()
+        }
+    );
+    println!(
+        "hunts: {} open, {} blocked",
+        open_hunts.len(),
+        blocked_hunts.len()
+    );
+    for hunt in open_hunts.iter().chain(blocked_hunts.iter()) {
+        println!(
+            "  {}-{}  {}  {}",
+            get_str_or_empty(hunt, "date"),
+            get_str_or_empty(hunt, "id"),
+            get_str_or_empty(hunt, "state"),
+            get_str(hunt, "program").unwrap_or_default()
+        );
+    }
+    println!("findings: {}", findings.len());
+    let mut sorted_states = by_state.clone();
+    sorted_states.sort_by(|a, b| a.0.cmp(&b.0));
+    for (state, records) in &sorted_states {
+        println!("  {}: {}", state, records.len());
+    }
+    let label = match &since {
+        Some(s) => format!("since {}", s),
+        None => "all time".to_string(),
+    };
+    println!(
+        "submitted/resolved ({}): {} submitted, {} resolved",
+        label,
+        submitted.len(),
+        resolved.len()
+    );
+    for f in &submitted {
+        println!(
+            "  {}/{}  submitted {}",
+            get_str_or_empty(f, "program"),
+            get_str_or_empty(f, "id"),
+            obj_get(f, "submitted").map(python_str).unwrap_or_default()
+        );
+    }
+    for f in &resolved {
+        println!(
+            "  {}/{}  resolved {}",
+            get_str_or_empty(f, "program"),
+            get_str_or_empty(f, "id"),
+            obj_get(f, "closed").map(python_str).unwrap_or_default()
+        );
+    }
+    println!("ineligible programs: {}", ineligible.len());
+    println!("programs needing attention: {}", attention.len());
+    for item in &attention {
+        let checked_s = match obj_get(item, "checked_at") {
+            Some(v) if value_is_truthy(Some(v)) => python_str(v),
+            _ => "never".to_string(),
+        };
+        println!(
+            "  {}: {} ({})",
+            get_str_or_empty(item, "program"),
+            get_str_or_empty(item, "reason"),
+            checked_s
+        );
+    }
+    Ok(0)
+}
+
+pub fn cmd_path(
+    store: &Store,
+    program: Option<String>,
+    vendor: Option<String>,
+    platform: Option<String>,
+    hunt: Option<String>,
+    finding: Option<String>,
+    ledger: bool,
+) -> Res<i32> {
+    let path: PathBuf;
+    if let Some(p) = &program {
+        path = store.resolve_program(p)?.parent().unwrap().to_path_buf();
+    } else if let Some(v) = &vendor {
+        path = store.vendor_file(v)?;
+    } else if let Some(p) = &platform {
+        path = store.platform_file(p)?;
+    } else if let Some(h) = &hunt {
+        path = store.load_hunt(h)?.0.parent().unwrap().to_path_buf();
+    } else if let Some(f) = &finding {
+        path = store.resolve_finding(f)?.parent().unwrap().to_path_buf();
+    } else if ledger {
+        path = store.ledger_file();
+    } else {
+        path = store.root.clone();
+    }
+    if !path.exists() {
+        return zb_err(format!("path does not exist: {}", path.display()));
+    }
+    println!("{}", resolve_path(&path).display());
+    Ok(0)
+}
+
+fn team_object(payload: &Value) -> Res<Value> {
+    let Some(obj) = payload.as_object() else {
+        return zb_err("expected a JSON object");
+    };
+    if let Some(data) = obj.get("data") {
+        if data.is_object()
+            && data
+                .as_object()
+                .map(|d| d.contains_key("team"))
+                .unwrap_or(false)
+        {
+            let team = data.get("team").cloned().unwrap_or(Value::Null);
+            if !team.is_object() || team.as_object().map(|m| m.is_empty()).unwrap_or(true) {
+                return zb_err("no team object in data");
+            }
+            return Ok(team);
+        }
+        return zb_err("no team object in data");
+    }
+    if obj.contains_key("team") {
+        let team = obj.get("team").cloned().unwrap_or(Value::Null);
+        if !team.is_object() || team.as_object().map(|m| m.is_empty()).unwrap_or(true) {
+            return zb_err("no team object in team");
+        }
+        return Ok(team);
+    }
+    if obj.is_empty() {
+        return zb_err("empty payload");
+    }
+    Ok(payload.clone())
+}
+
+fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("{}: {}", file.display(), os_error_text(&e)))?;
+    let payload: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return zb_err(format!("invalid JSON: {}", e)),
+    };
+    let team = team_object(&payload)?;
+    let handle_raw = team
+        .get("handle")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            file.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+    let handle = check_component("handle", &handle_raw)?;
+    let platform = check_component("platform", platform)?;
+    let path = store.program_file(&platform, &handle)?;
+    let created = !path.is_file();
+    let mut record = if created {
+        new_program(&platform, &handle, vec![])
+    } else {
+        let existing = read_json(&path)?;
+        ensure_object(&existing, &path, "program")?;
+        existing
+    };
+    let mut fields: Vec<(&str, Value)> = vec![];
+    if let Some(submission) = team.get("submission_state") {
+        if !submission.is_null() {
+            let lower = submission.as_str().unwrap_or("").to_lowercase();
+            let mapped = H1_STATES
+                .iter()
+                .find(|(k, _)| *k == lower)
+                .map(|(_, v)| *v)
+                .unwrap_or("unknown");
+            fields.push(("state", Value::String(mapped.to_string())));
+        }
+    }
+    if let Some(name_v) = team.get("name") {
+        if value_is_truthy(Some(name_v)) {
+            fields.push(("name", name_v.clone()));
+        }
+    }
+    for (tk, rk) in [
+        ("offers_bounties", "offers_bounties"),
+        ("i_must_verify_identity_to_submit", "idv_required"),
+        ("formatted_bounties_paid_last_90_days", "paid_90d"),
+    ] {
+        if let Some(v) = team.get(tk) {
+            if !v.is_null() {
+                fields.push((rk, v.clone()));
+            }
+        }
+    }
+    if team
+        .get("structured_scopes")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        fields.push((
+            "scope",
+            Value::Array(map_scopes(team.get("structured_scopes"), &[])),
+        ));
+    }
+    let mut policy_content: Option<String> = None;
+    let mut policy_sha: Option<String> = None;
+    if let Some(policy_text_v) = team.get("policy") {
+        if let Some(policy_text) = policy_text_v.as_str() {
+            if !policy_text.trim().is_empty() {
+                let mtime = std::fs::metadata(file)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                let dt: chrono::DateTime<chrono::Utc> = mtime.into();
+                let fetched_at = fmt_ts(&dt);
+                let sha = policy_text_sha256(policy_text);
+                policy_sha = Some(sha.clone());
+                fields.push((
+                    "policy",
+                    make_obj(vec![
+                        ("fetched_at", Value::String(fetched_at.clone())),
+                        (
+                            "source",
+                            Value::String(format!(
+                                "import:{}",
+                                file.file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_default()
+                            )),
+                        ),
+                        ("sha256", Value::String(sha.clone())),
+                    ]),
+                ));
+                policy_content = Some(format!(
+                    "---\nsource: import:{}\nfetched_at: {}\nsha256: {}\n---\n\n{}\n",
+                    file.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    fetched_at,
+                    sha,
+                    policy_text
+                ));
+            }
+        }
+    }
+    let mut changed: Vec<String> = vec![];
+    for (key, value) in fields {
+        if obj_get(&record, key) != Some(&value) {
+            obj_mut(&mut record)?.insert(key.to_string(), value);
+            changed.push(key.to_string());
+        }
+    }
+    let policy_path = path.parent().unwrap().join("policy.md");
+    let policy_changed = match &policy_content {
+        None => false,
+        Some(content) => {
+            !policy_path.is_file()
+                || std::fs::read_to_string(&policy_path).unwrap_or_default() != *content
+        }
+    };
+    if !created && changed.is_empty() && !policy_changed {
+        return Ok("unchanged".to_string());
+    }
+    validate_record("program", &record)?;
+    save_json(&path, &record)?;
+    if policy_changed {
+        atomic_write(&policy_path, policy_content.as_ref().unwrap())?;
+    }
+    let mut sorted_changed = changed.clone();
+    sorted_changed.sort();
+    let mut event_data = make_obj(vec![
+        (
+            "source",
+            Value::String(format!(
+                "import:{}",
+                file.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            )),
+        ),
+        (
+            "fields",
+            Value::Array(
+                sorted_changed
+                    .iter()
+                    .map(|s| Value::String(s.clone()))
+                    .collect(),
+            ),
+        ),
+    ]);
+    if policy_changed {
+        if let Some(sha) = policy_sha {
+            obj_mut(&mut event_data)?.insert("policy_sha256".to_string(), Value::String(sha));
+        }
+    }
+    append_event(
+        store,
+        Some(&format!("{}/{}", platform, handle)),
+        "import",
+        Some(event_data),
+        None,
+    )?;
+    Ok(if created {
+        "created".to_string()
+    } else {
+        "updated".to_string()
+    })
+}
+
+// H1_STATES table lives in net.rs
+use crate::net::H1_STATES;
+
+pub fn cmd_import_policies(store: &Store, dir: String, platform: String) -> Res<i32> {
+    let directory = expanduser_str(&dir);
+    if !directory.is_dir() {
+        return zb_err(format!("not a directory: {}", directory.display()));
+    }
+    let mut files: Vec<PathBuf> = glob_rel(&directory, "*.json")
+        .into_iter()
+        .filter(|p| p.parent() == Some(directory.as_path()))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return zb_err(format!("no *.json files in {}", directory.display()));
+    }
+    let mut failed = false;
+    for file in &files {
+        let fname = file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match import_policy_file(store, file, &platform) {
+            Ok(outcome) => println!("{}: {}", fname, outcome),
+            Err(msg) => {
+                println!("{}: error: {}", fname, redact(&msg));
+                failed = true;
+            }
+        }
+    }
+    Ok(if failed { 1 } else { 0 })
+}

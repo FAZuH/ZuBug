@@ -10,7 +10,8 @@ the `zb` CLI. It is not the data store and it is not installed.
   never a real name, handle, host, report ID or payout. Data lives in the store
   (`$ZUBUG_DATA`) and is written through `zb`.
 - `configs/` is exactly what ships. An edit reaches running agents only when
-  the user runs `zb install`. Never install, link or copy into the store or
+  the user runs `./install.sh` (which then runs `zb init`). Never install, link or
+  copy into the store or
   workspace yourself.
 - Diagrams are Mermaid source (`.mmd`) for agents. `configs/` is
   Mermaid-only, and no PNG, SVG or other images belong anywhere else.
@@ -27,5 +28,6 @@ the `zb` CLI. It is not the data store and it is not installed.
 ## Checks
 
 ```bash
-python3 -m unittest discover -s tools/tests
+CARGO_TARGET_DIR=$PWD/target cargo test --manifest-path tools/zb/Cargo.toml
+CARGO_TARGET_DIR=$PWD/target tear test tools/zb/tear-model/Cargo.toml
 ```
