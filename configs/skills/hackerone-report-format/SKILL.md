@@ -121,15 +121,20 @@ HackerOne-specific additions:
 ## Evidence bundle
 
 - Evidence ZIP at `.scratch/<slug>-evidence.zip` plus
-  `<slug>-evidence.zip.sha256`, built from `.scratch/evidence/`.
+  `<slug>-evidence.zip.sha256`, built from `.scratch/evidence/` by
+  `zb evidence package <finding>` (stored entries only, deterministic).
+  `zb evidence check <finding>` verifies the sidecar hash, `SHA256SUMS`
+  against the evidence directory, and rebuilt zip bytes — it does not read
+  `REPORT.md`. Legacy deflate bundles fail check; remedy: repackage.
 - One outer zip containing the PoC zip(s) plus an index that states what each
-  archive proves and the exact commands.
+  archive proves and the exact commands. (Manual step: `zb` builds and
+  verifies only the evidence zip, not the outer bundle.)
 - `sha256sum` every entry; record the outer zip's size and hash in
-  `REPORT.md`.
+  `REPORT.md`. (Manual record; `zb evidence check` verifies the sidecar,
+  not `REPORT.md` text — copy the sidecar hash/size into `REPORT.md`.)
 - Zip the PoC, never `node_modules` or the browser binary.
-- Build the archive deterministically: stage a sorted file list, hash every
-  payload before zipping, fix mtimes (1980-01-01), then `zip -X` and hash the
-  archive.
+- Build and verify the evidence zip with `zb evidence package <finding>`
+  and `zb evidence check <finding>`.
 - Verify the bundle after any edit. A stale hash in the report is worse than no
   hash.
 
