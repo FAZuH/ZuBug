@@ -86,9 +86,15 @@ rounds. Nine lanes once filled `/home` to 100% mid-run.
 ### Finding history
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
-`NOTES.md`, `.gitignore` and the `POC.mp4` symlink (git stores the link,
-not the video). `.scratch/`, `finding.json` and `attachments/` symlinks
-are never tracked. There is no remote; never push.
+`NOTES.md`, `finding.json`, `.gitignore` and the `POC.mp4` symlink
+(git stores the link, not the video). `.scratch/` and `attachments/`
+symlinks are never tracked. The hunting-host copy is canonical: sync by
+native git — `zb finding sync-setup <ref> --host <ssh-alias>` clones or
+adds the `host` remote and fetches; day-to-day sync is git
+fetch/pull/push (divergence shows as ahead/behind and normal merge
+conflicts). Untracked blobs (video target, `.scratch/evidence/`,
+evidence zips) move with `zb finding fetch-blobs <ref> --host <alias>`;
+tracked files are never rsynced.
 
 - `zb finding new` creates the repo. A finding without `.git/` gets it from
   `zb finding git-init <ref>` (safe to rerun).

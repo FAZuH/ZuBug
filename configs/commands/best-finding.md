@@ -11,6 +11,6 @@ Rank by, in order:
 2. lowest chance it is a duplicate or out of scope;
 3. highest estimated bounty.
 
-For each candidate read finding.json, the latest .scratch/video/review/*/REVIEW.md, .scratch/critic/*/CRITIQUE.md and the payout band in NOTES.md. Pull the winner with finding-sync (--remote-sudo when the store needs it; --remote-dir avoids zb on the host).
+For each candidate read finding.json, the latest .scratch/video/review/*/REVIEW.md, .scratch/critic/*/CRITIQUE.md and the payout band in NOTES.md. Pull the winner with `zb finding sync-setup <ref> --host <ssh-alias>` (+ `zb finding fetch-blobs <ref> --host <ssh-alias>` for untracked blobs).
 
 Reply with the winner and why, one line per rejected candidate, and the pull path.
