@@ -51,6 +51,9 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   e.g. findings/<platform>/<handle>/<finding>, not the evidence file inside it, never relative to
   the finding directory itself or absolute. Write the title and summary in plain language: general
   impact only, no internal details (endpoints, parameters, names, IDs) the reader will not know.
+  Before the call run `zb finding notify-check <ref>` (it names any blocker: state, PoC/video-review
+  verdicts, duplicate round) and after a successful send run `zb finding notify-record <ref>`
+  (exactly one dedup event per finding+round; a second record refuses).
 
 ## Agent map
 
