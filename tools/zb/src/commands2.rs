@@ -1311,6 +1311,309 @@ fn search_prior_work(
     Ok(())
 }
 
+fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<String>) {
+    let mut blockers: Vec<String> = Vec::new();
+    let review_root = dir.join(".scratch/video/review");
+    let rd = match std::fs::read_dir(&review_root) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, blockers),
+        Err(e) => {
+            blockers.push(format!(
+                "video-review: cannot read {}: {}",
+                review_root.display(),
+                os_error_text(&e)
+            ));
+            return (None, blockers);
+        }
+    };
+    let mut best: Option<(u64, String)> = None;
+    for entry in rd {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                blockers.push(format!(
+                    "video-review: cannot read an entry in {}: {}",
+                    review_root.display(),
+                    os_error_text(&e)
+                ));
+                continue;
+            }
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(f) => f,
+            Err(e) => {
+                blockers.push(format!(
+                    "invalid round dir '{}': cannot stat entry: {}",
+                    name,
+                    os_error_text(&e)
+                ));
+                continue;
+            }
+        };
+        if file_type.is_symlink() {
+            blockers.push(format!(
+                "invalid round dir '{}': symlinked round directories are refused",
+                name
+            ));
+            continue;
+        }
+        if !file_type.is_dir() {
+            continue;
+        }
+        match name.parse::<u64>() {
+            Ok(0) => blockers.push(format!(
+                "invalid round dir '{}': round numbers start at 1",
+                name
+            )),
+            Ok(n) => {
+                if best.as_ref().map(|(b, _)| n > *b).unwrap_or(true) {
+                    best = Some((n, name));
+                }
+            }
+            Err(_) => blockers.push(format!(
+                "invalid round dir '{}': numeric round name overflows u64",
+                name
+            )),
+        }
+    }
+    (best, blockers)
+}
+
+fn notify_review_verdict(text: &str) -> Option<String> {
+    let first = text.lines().find(|line| !line.trim().is_empty())?;
+    let rest = first.trim().strip_prefix("Verdict:")?;
+    let token = rest.split_whitespace().next().unwrap_or("");
+    Some(token.to_uppercase())
+}
+
+fn notify_eligibility(
+    store: &Store,
+    dir: &Path,
+    record: &Value,
+    round_arg: Option<i64>,
+) -> (Vec<String>, Option<u64>) {
+    let mut blockers: Vec<String> = Vec::new();
+    let state = get_str_or_empty(record, "state");
+    if state != "verified" {
+        blockers.push(format!(
+            "state: finding state is '{}', expected 'verified'",
+            state
+        ));
+    }
+    match record.get("poc") {
+        None | Some(Value::Null) => {
+            blockers.push("poc: no poc block (PoC verdict record missing)".to_string())
+        }
+        Some(poc) => {
+            let verdict = poc
+                .get("verdict")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if verdict != "PASS" {
+                blockers.push(format!("poc verdict is '{}', expected PASS", verdict));
+            }
+        }
+    }
+    let (latest, mut round_blockers) = notify_latest_review(dir);
+    blockers.append(&mut round_blockers);
+    let latest_round: Option<u64> = latest.as_ref().map(|(n, _)| *n);
+    match &latest {
+        None => blockers.push(
+            "video-review: no review round under .scratch/video/review/<round>/REVIEW.md"
+                .to_string(),
+        ),
+        Some((round_num, round_raw)) => {
+            if let Some(requested) = round_arg {
+                if requested < 0 || requested as u64 != *round_num {
+                    blockers.push(format!(
+                        "round: --round {} does not match latest video-review round {}",
+                        requested, round_num
+                    ));
+                }
+            }
+            let review_path = dir
+                .join(".scratch/video/review")
+                .join(round_raw)
+                .join("REVIEW.md");
+            match std::fs::read_to_string(&review_path) {
+                Ok(text) => match notify_review_verdict(&text) {
+                    Some(v) if v == "PASS" => {}
+                    Some(v) if v == "REWORK" => blockers.push(format!(
+                        "video-review round {} verdict is REWORK, expected PASS",
+                        round_num
+                    )),
+                    Some(other) => blockers.push(format!(
+                        "video-review round {} REVIEW.md verdict token '{}' is not PASS or REWORK (malformed)",
+                        round_num, other
+                    )),
+                    None => blockers.push(format!(
+                        "video-review round {} REVIEW.md first non-empty line is not a 'Verdict:' line (expected 'Verdict: PASS')",
+                        round_num
+                    )),
+                },
+                Err(_) => blockers.push(format!(
+                    "video-review round {} REVIEW.md is missing or unreadable at {}",
+                    round_num,
+                    review_path.display()
+                )),
+            }
+        }
+    }
+    // Duplicate scan over the program-scoped events.jsonl (the file
+    // append_event writes). Exact-round dedup: an event counts only when
+    // data.round equals the latest round; roundless legacy events never
+    // block (notify-record always writes a round). When data.finding is
+    // present it must equal the full ref; the top-level slug counts only
+    // when data.finding is absent.
+    let program_ref = get_str(record, "program").unwrap_or_default();
+    let finding_id = get_str_or_empty(record, "id");
+    let full_ref = format!("{}/{}", program_ref, finding_id);
+    match split_program_ref(&program_ref) {
+        Ok((platform, handle)) => match store.program_dir(&platform, &handle) {
+            Ok(program_dir) => {
+                let program_file = program_dir.join("program.json");
+                if !program_file.is_file() {
+                    blockers.push(format!("program: program record not found at {} (needed to read/persist notify events)", program_file.display()));
+                } else {
+                    let events_path = program_dir.join("events.jsonl");
+                    match read_jsonl(&events_path) {
+                        Ok(events) => {
+                            for event in &events {
+                                if event.get("event").and_then(|v| v.as_str()) != Some("notify") {
+                                    continue;
+                                }
+                                let data = event.get("data");
+                                let matches_finding = match data.and_then(|d| d.get("finding")) {
+                                    Some(v) => v.as_str() == Some(full_ref.as_str()),
+                                    None => {
+                                        event.get("finding").and_then(|v| v.as_str())
+                                            == Some(finding_id.as_str())
+                                    }
+                                };
+                                if !matches_finding {
+                                    continue;
+                                }
+                                enum EvRound {
+                                    Absent,
+                                    Exact(i64),
+                                    Unparseable,
+                                }
+                                let ev_round = match data.and_then(|d| d.get("round")) {
+                                    None => EvRound::Absent,
+                                    Some(Value::Number(n)) => match n.as_i64() {
+                                        Some(r) => EvRound::Exact(r),
+                                        None => EvRound::Unparseable,
+                                    },
+                                    Some(Value::String(s)) => {
+                                        if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+                                            match s.parse::<i64>() {
+                                                Ok(r) => EvRound::Exact(r),
+                                                Err(_) => EvRound::Unparseable,
+                                            }
+                                        } else {
+                                            EvRound::Unparseable
+                                        }
+                                    }
+                                    Some(_) => EvRound::Unparseable,
+                                };
+                                match ev_round {
+                                    EvRound::Exact(r) => {
+                                        if let Some(n) = latest_round {
+                                            if r >= 0 && r as u64 == n {
+                                                blockers.push(format!("duplicate: a prior notify event already exists for this finding+round (round {})", r));
+                                            }
+                                        }
+                                    }
+                                    EvRound::Unparseable => blockers.push(
+                                        "duplicate: a prior notify event for this finding has an unparseable round field (fail-closed)"
+                                            .to_string(),
+                                    ),
+                                    EvRound::Absent => {}
+                                }
+                            }
+                        }
+                        Err(e) => blockers.push(format!(
+                            "events: cannot read {}: {}",
+                            events_path.display(),
+                            e
+                        )),
+                    }
+                }
+            }
+            Err(e) => blockers.push(format!(
+                "events: cannot resolve program directory for '{}': {}",
+                program_ref, e
+            )),
+        },
+        Err(_) => blockers.push(format!(
+            "program: finding program ref '{}' is not a valid platform/handle",
+            program_ref
+        )),
+    }
+    (blockers, latest_round)
+}
+
+pub fn cmd_finding_notify_check(store: &Store, reference: String, round: Option<i64>) -> Res<i32> {
+    let (path, record) = store.load_finding(&reference)?;
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let (blockers, latest) = notify_eligibility(store, &dir, &record, round);
+    if blockers.is_empty() {
+        match latest {
+            Some(n) => println!("PASS round={}", n),
+            None => {
+                return zb_err(format!(
+                    "notify-check blocked for {}:\n- video-review: no latest round",
+                    reference
+                ))
+            }
+        }
+        Ok(0)
+    } else {
+        zb_err(format!(
+            "notify-check blocked for {}:\n- {}",
+            reference,
+            blockers.join("\n- ")
+        ))
+    }
+}
+
+pub fn cmd_finding_notify_record(store: &Store, reference: String, round: Option<i64>) -> Res<i32> {
+    let (path, record) = store.load_finding(&reference)?;
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let (blockers, latest) = notify_eligibility(store, &dir, &record, round);
+    if !blockers.is_empty() {
+        return zb_err(format!(
+            "notify-record refused for {}:\n- {}",
+            reference,
+            blockers.join("\n- ")
+        ));
+    }
+    let Some(round_num) = latest else {
+        return zb_err(format!(
+            "notify-record refused for {}:\n- video-review: no latest round",
+            reference
+        ));
+    };
+    let program_ref = get_str(&record, "program").unwrap_or_default();
+    let finding_id = get_str_or_empty(&record, "id");
+    let full_ref = format!("{}/{}", program_ref, finding_id);
+    append_event(
+        store,
+        Some(&program_ref),
+        "notify",
+        Some(make_obj(vec![
+            ("finding", Value::String(full_ref)),
+            ("round", Value::from(round_num as i64)),
+        ])),
+        Some(&finding_id),
+    )?;
+    println!("recorded notify round={}", round_num);
+    Ok(0)
+}
 pub fn cmd_ledger(
     store: &Store,
     sub: &str,
