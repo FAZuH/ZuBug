@@ -333,6 +333,7 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "report") => Some((is_dict_or_null, "an object or null")),
         ("finding", "poc") => Some((is_dict_or_null, "an object or null")),
         ("finding", "draft_receipt") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "video") => Some((is_dict_or_null, "an object or null")),
         _ => None,
     }
 }
@@ -383,6 +384,7 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "report",
             "poc",
             "draft_receipt",
+            "video",
         ],
     ),
 ];
@@ -705,6 +707,9 @@ fn validate_stage_blocks(record: &Value, obj: &Map<String, Value>) -> Res<()> {
     if let Some(block) = obj.get("draft_receipt").filter(|v| !v.is_null()) {
         validate_draft_receipt_block(record, block)?;
     }
+    if let Some(block) = obj.get("video").filter(|v| !v.is_null()) {
+        validate_video_block(record, block)?;
+    }
     Ok(())
 }
 
@@ -1016,6 +1021,359 @@ fn validate_poc_block(record: &Value, finding: &Map<String, Value>, block: &Valu
     stage_check_view_hash(record, block, "poc", crate::stages::render_poc(record))
 }
 
+fn video_resolve_geometry(position: &str) -> Option<(u64, u64, u64, u64)> {
+    match position {
+        "left" => return Some((960, 1080, 0, 0)),
+        "right" => return Some((960, 1080, 960, 0)),
+        "full" => return Some((1920, 1080, 0, 0)),
+        _ => {}
+    }
+    let (wh, xy) = position.split_once('+')?;
+    let (w, h) = wh.split_once('x')?;
+    let (x, y) = xy.split_once('+')?;
+    let parse = |s: &str| -> Option<u64> {
+        if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u64>().ok()
+    };
+    let (w, h, x, y) = (parse(w)?, parse(h)?, parse(x)?, parse(y)?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h, x, y))
+}
+
+fn video_valid_geometry(position: &str) -> bool {
+    match video_resolve_geometry(position) {
+        Some((w, h, x, y)) => {
+            x.checked_add(w).map(|s| s <= 1920).unwrap_or(false)
+                && y.checked_add(h).map(|s| s <= 1080).unwrap_or(false)
+        }
+        None => false,
+    }
+}
+
+fn video_valid_pane_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn video_event_has_raw_newline(text: &str) -> bool {
+    if text.contains('\r') {
+        return true;
+    }
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        if c == '\n' && prev != Some('\\') {
+            return true;
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+fn validate_video_block(record: &Value, block: &Value) -> Res<()> {
+    let Some(bobj) = block.as_object() else {
+        return zb_err("finding: video must be an object");
+    };
+    stage_strict_keys(
+        bobj,
+        &[
+            "form_pin",
+            "panes",
+            "cases",
+            "off_camera_setup",
+            "boundary_step",
+            "props",
+            "scripted_exceptions",
+            "disclosures",
+            "duration_s",
+            "frame_count",
+            "view_sha256",
+        ],
+        "video",
+    )?;
+    let Some(pobj) = bobj.get("form_pin").and_then(|v| v.as_object()) else {
+        return zb_err("finding: video.form_pin must be an object with kind and value");
+    };
+    stage_strict_keys(pobj, &["kind", "value"], "video.form_pin")?;
+    let pin_kind = stage_req_string(pobj, "kind", "video.form_pin")?;
+    let pin_value = stage_req_string(pobj, "value", "video.form_pin")?;
+    match pin_kind.as_str() {
+        "sha256" => {
+            if !is_sha256_hex(&pin_value) {
+                return zb_err(
+                    "finding: video.form_pin.value must be 64 lowercase hex characters for kind sha256"
+                        .to_string(),
+                );
+            }
+        }
+        "commit" => {
+            let ok = (7..=40).contains(&pin_value.len())
+                && pin_value
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+            if !ok {
+                return zb_err(
+                    "finding: video.form_pin.value must be a short/full lowercase hex commit for kind commit"
+                        .to_string(),
+                );
+            }
+        }
+        _ => {
+            return zb_err(format!(
+                "finding: video.form_pin.kind is a bad enum: {} (allowed: commit, sha256)",
+                mask_value_str(&pin_kind)
+            ))
+        }
+    }
+    let Some(panes) = bobj.get("panes").and_then(|v| v.as_array()) else {
+        return zb_err("finding: video.panes must be a list");
+    };
+    if panes.is_empty() {
+        return zb_err("finding: video.panes must be a non-empty list");
+    }
+    let mut pane_names: Vec<String> = Vec::new();
+    let mut pane_rects: Vec<(String, (u64, u64, u64, u64))> = Vec::new();
+    for (index, pane) in panes.iter().enumerate() {
+        let name = format!("video.panes[{}]", index);
+        let Some(pane_obj) = pane.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(
+            pane_obj,
+            &["name", "role", "account", "position", "shows", "command"],
+            &name,
+        )?;
+        let pane_name = stage_req_nonempty_string(pane_obj, "name", &name)?;
+        if !video_valid_pane_name(&pane_name) {
+            return zb_err(format!(
+                "finding: {}.name must match ^[a-z][a-z0-9-]*$ (record.sh pane names): {}",
+                name,
+                mask_value_str(&pane_name)
+            ));
+        }
+        if pane_names.iter().any(|n| n == &pane_name) {
+            return zb_err(format!(
+                "finding: {}.name is listed twice: {}",
+                name,
+                mask_value_str(&pane_name)
+            ));
+        }
+        pane_names.push(pane_name);
+        stage_req_nonempty_string(pane_obj, "role", &name)?;
+        stage_req_string(pane_obj, "account", &name)?;
+        let position = stage_req_nonempty_string(pane_obj, "position", &name)?;
+        if !video_valid_geometry(&position) {
+            return zb_err(format!(
+                "finding: {}.position must be left, right, full or WxH+X+Y: {}",
+                name,
+                mask_value_str(&position)
+            ));
+        }
+        stage_req_string(pane_obj, "shows", &name)?;
+        match pane_obj.get("command") {
+            None | Some(Value::String(_)) => {
+                if let Some(Value::String(cmd)) = pane_obj.get("command") {
+                    if cmd.contains('\n') || cmd.contains('\r') {
+                        return zb_err(format!(
+                            "finding: {}.command must be a single line (no newline)",
+                            name
+                        ));
+                    }
+                }
+            }
+            Some(other) => {
+                return zb_err(format!(
+                    "finding: {}.command must be a string: {}",
+                    name,
+                    mask_value(other)
+                ))
+            }
+        }
+        if let Some(rect) = video_resolve_geometry(&position) {
+            pane_rects.push((pane_names.last().cloned().unwrap_or_default(), rect));
+        }
+    }
+    for i in 0..pane_rects.len() {
+        for j in (i + 1)..pane_rects.len() {
+            let (aw, ah, ax, ay) = pane_rects[i].1;
+            let (bw, bh, bx, by) = pane_rects[j].1;
+            if ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah {
+                return zb_err(format!(
+                    "finding: video.panes geometry overlaps: {} and {} overlap inside the 1920x1080 frame",
+                    pane_rects[i].0, pane_rects[j].0
+                ));
+            }
+        }
+    }
+    let Some(cases) = bobj.get("cases").and_then(|v| v.as_array()) else {
+        return zb_err("finding: video.cases must be a list");
+    };
+    if cases.is_empty() {
+        return zb_err("finding: video.cases must be a non-empty list");
+    }
+    let mut first_event: Option<String> = None;
+    for (index, case) in cases.iter().enumerate() {
+        let name = format!("video.cases[{}]", index);
+        let Some(case_obj) = case.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(
+            case_obj,
+            &["name", "capability", "on_camera_events", "readback"],
+            &name,
+        )?;
+        stage_req_nonempty_string(case_obj, "name", &name)?;
+        stage_req_nonempty_string(case_obj, "capability", &name)?;
+        stage_req_nonempty_string(case_obj, "readback", &name)?;
+        let Some(events) = case_obj.get("on_camera_events").and_then(|v| v.as_array()) else {
+            return zb_err(format!("finding: {}.on_camera_events must be a list", name));
+        };
+        if events.is_empty() {
+            return zb_err(format!(
+                "finding: {}.on_camera_events must be a non-empty list",
+                name
+            ));
+        }
+        for (ev_index, event) in events.iter().enumerate() {
+            let ev_name = format!("{}.on_camera_events[{}]", name, ev_index);
+            let Some(event_s) = event.as_str().filter(|s| !s.trim().is_empty()) else {
+                return zb_err(format!("finding: {} must be a non-empty string", ev_name));
+            };
+            if video_event_has_raw_newline(event_s) {
+                return zb_err(format!(
+                    "finding: {} must be a single-line directive (no newline except backslash continuations)",
+                    ev_name
+                ));
+            }
+            let Some(parsed) = crate::stages::parse_video_event(event_s) else {
+                return zb_err(format!(
+                    "finding: {} must be a run/send/pause directive: {}",
+                    ev_name,
+                    mask_value_str(event_s)
+                ));
+            };
+            if parsed.verb == "run" || parsed.verb == "send" {
+                if !pane_names.iter().any(|n| n == &parsed.pane) {
+                    return zb_err(format!(
+                        "finding: {} references unknown pane {} (known panes: {})",
+                        ev_name,
+                        mask_value_str(&parsed.pane),
+                        pane_names.join(", ")
+                    ));
+                }
+            }
+            if index == 0 && ev_index == 0 {
+                first_event = Some(event_s.to_string());
+            }
+        }
+    }
+    let boundary = stage_req_nonempty_string(bobj, "boundary_step", "video")?;
+    if video_event_has_raw_newline(&boundary) {
+        return zb_err(
+            "finding: video.boundary_step must be a single-line directive (no newline except backslash continuations)"
+                .to_string(),
+        );
+    }
+    let first = first_event.unwrap_or_default();
+    let first_is_run_send = crate::stages::parse_video_event(&first)
+        .map(|p| p.verb == "run" || p.verb == "send")
+        .unwrap_or(false);
+    if !first_is_run_send {
+        return zb_err(format!(
+            "finding: video.boundary_step must be a run/send event; the first on-camera event is: {}",
+            mask_value_str(&first)
+        ));
+    }
+    if boundary != first {
+        return zb_err(format!(
+            "finding: video.boundary_step must equal cases[0].on_camera_events[0] (the first on-camera event): boundary_step is not the first on-camera event"
+        ));
+    }
+    let Some(setup) = bobj.get("off_camera_setup").and_then(|v| v.as_array()) else {
+        return zb_err("finding: video.off_camera_setup must be a list");
+    };
+    for (index, entry) in setup.iter().enumerate() {
+        let name = format!("video.off_camera_setup[{}]", index);
+        let Some(entry_obj) = entry.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(entry_obj, &["pane", "command"], &name)?;
+        let pane = stage_req_nonempty_string(entry_obj, "pane", &name)?;
+        if !pane_names.iter().any(|n| n == &pane) {
+            return zb_err(format!(
+                "finding: {}.pane references unknown pane {} (known panes: {})",
+                name,
+                mask_value_str(&pane),
+                pane_names.join(", ")
+            ));
+        }
+        let setup_cmd = stage_req_nonempty_string(entry_obj, "command", &name)?;
+        if setup_cmd.contains('\n') || setup_cmd.contains('\r') {
+            return zb_err(format!(
+                "finding: {}.command must be a single line (no newline)",
+                name
+            ));
+        }
+    }
+    for key in ["props", "disclosures"] {
+        let Some(items) = bobj.get(key).and_then(|v| v.as_array()) else {
+            return zb_err(format!("finding: video.{} must be a list", key));
+        };
+        for (index, item) in items.iter().enumerate() {
+            if !item.is_string() {
+                return zb_err(format!(
+                    "finding: video.{}[{}] must be a string",
+                    key, index
+                ));
+            }
+        }
+    }
+    let Some(exceptions) = bobj.get("scripted_exceptions").and_then(|v| v.as_array()) else {
+        return zb_err("finding: video.scripted_exceptions must be a list");
+    };
+    for (index, entry) in exceptions.iter().enumerate() {
+        let name = format!("video.scripted_exceptions[{}]", index);
+        let Some(entry_obj) = entry.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(entry_obj, &["command", "reason"], &name)?;
+        stage_req_nonempty_string(entry_obj, "command", &name)?;
+        match entry_obj.get("reason") {
+            Some(Value::String(s)) if !s.trim().is_empty() => {}
+            _ => {
+                return zb_err(format!(
+                    "finding: {}.reason must be a non-empty string",
+                    name
+                ))
+            }
+        }
+    }
+    for key in ["duration_s", "frame_count"] {
+        match bobj.get(key) {
+            Some(Value::Null) => {}
+            Some(v) if v.as_i64().map(|n| n >= 0).unwrap_or(false) => {}
+            _ => {
+                return zb_err(format!(
+                    "finding: video.{} must be a non-negative integer or null",
+                    key
+                ))
+            }
+        }
+    }
+    stage_check_view_hash(
+        record,
+        block,
+        "video",
+        crate::stages::video_views_combined(record),
+    )
+}
 fn validate_draft_receipt_block(record: &Value, block: &Value) -> Res<()> {
     let Some(bobj) = block.as_object() else {
         return zb_err("finding: draft_receipt must be an object");

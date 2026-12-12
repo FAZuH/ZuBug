@@ -251,7 +251,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 51 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 53 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -274,19 +274,21 @@ Three annotations deserve a second look:
   before any verdict, such as an unknown program, is a tool error).
 - `zb_check_finding` (`zb check finding <ref>`) is read-only: it lints
   `FORM.md` (warnings B1/B2/B5-B9 plus generated stage-view drift
-  B12/B13/B14/B18; absent stage blocks warn nothing). Each warning is justified by one
+  B12/B13/B14/B18 plus video B21 (view drift, FORM-command mismatch,
+  stale FORM pin); absent stage/video blocks warn nothing). Each warning is justified by one
   `- B<n>: <reason>` bullet under `## Lint justifications` in `NOTES.md`
   (bullets are consumed per code in warning order); justified warnings
   still print, and any unjustified warning fails the check (a tool error
   over MCP) with one line per warning.
 - Stage records live in `finding.json` (`compliance`, `report`, `poc`,
-  `draft_receipt`) and render to generated views under `.scratch/stages/`
+  `draft_receipt`, `video`) and render to generated views under `.scratch/stages/`
   (`10_HUNTER_COMPLIANCE.md`, `10_HUNTER_REPORT.md`, `30_POC.md`,
-  `30_POC_RECEIPT.md`, `60_DRAFTER_RECEIPT.md`). Write them only through
-  `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`
-  and `zb receipt set` (MCP twins `zb_compliance_set`, `zb_report_set`,
+  `30_POC_RECEIPT.md`, `40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`, and
+  `.scratch/video/video-commands.txt`). Write them only through
+  `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`,
+  `zb receipt set` and `zb video set` (MCP twins `zb_compliance_set`, `zb_report_set`,
   `zb_poc_set`, `zb_poc_section`, `zb_poc_checklist`, `zb_poc_verdict`,
-  `zb_receipt_set`); every write re-renders its view and updates the block's
+  `zb_receipt_set`, `zb_video_set`); every write re-renders its view and updates the block's
   `view_sha256`. `zb stages generate <ref>` (`zb_stages_generate`) re-renders
   all present views. Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
@@ -301,6 +303,27 @@ Three annotations deserve a second look:
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
   `finding set` rejects an explicit forged hash, `zb check finding` warns
   B14) instead of in the pure record validator.
+- The video block (`video` in `finding.json`, written via `zb video set` /
+  `zb_video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
+  (record.sh directives; pane commands may contain `{rc}`) and
+  `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
+  steps at write/generate time (scripted exceptions cover vendor
+  entrypoints and every scripted-input form: interpreter invocations
+  incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
+  forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
+  mismatch. `zb finding video-check` (`zb_finding_video_check`) is the B20
+  surface and is not duplicated in check finding: it asserts 1920x1080,
+  15 fps, h264, yuv420p, no audio, 20-60 s, size under 10000000 bytes, frame
+  count == round(duration*15) within tolerance 1, a clean full ffmpeg
+  decode, receipt duration/frame compares (tolerances 1 s / exact), and
+  `POC.mp4` linking exactly to `.scratch/video/final.mp4`. Missing
+  ffprobe/ffmpeg is a tool error, never a pass. The frame-count tolerance
+  (±1 against round(duration×15)) and the ±1 s receipt-duration compare
+  exist because ffprobe format duration is container duration — a
+  300-frame 15 fps CFR clip reports 20.04 s — while the 20-60 s range,
+  size bound, codec/pixel-format and decode checks stay exact.
+  video-check also requires `.scratch/video/capture.log` (with a matching
+  last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
 - `zb_config_show` is read-only and returns the stored `config.json`.
   `zb_workspace_check` is also read-only (verified: it writes nothing).
 - `zb_init` has `destructiveHint: true`: it replaces workspace symlinks,
@@ -342,7 +365,7 @@ agent (scout, video-review) should be denied every write tool:
 `zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
 `zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_attach`,
 `zb_finding_set`,
-`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`,
+`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`, `zb_video_set`,
 `zb_import_policies`,
 `zb_import_records`, `zb_config_set` and `zb_workspace_move`.
 Scout is the one exception for `zb_policy_fetch`, matching its allowed

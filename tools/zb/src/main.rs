@@ -370,6 +370,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "commit"],
     &["finding", "set"],
     &["finding", "attach"],
+    &["finding", "video-check"],
+    &["video", "set"],
     &["finding", "list"],
     &["ledger", "add"],
     &["ledger", "search"],
@@ -1545,6 +1547,37 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_stages_generate(store, parsed.pos[0].clone()))
+        }
+        ("finding", "video-check") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", "assert the recorded video spec (B20) with ffprobe/ffmpeg; POC.mp4 must link to .scratch/video/final.mp4\n"))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_video_check(store, parsed.pos[0].clone()))
+        }
+        ("video", "set") => {
+            let spec = Spec {
+                values: &["from-file", "duration-s", "frame-count"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--from-file FILE|-] [--duration-s N] [--frame-count N]",
+                    "creates/replaces the video block from a JSON file (form_pin is captured at write time), or updates receipt duration/frame count on an existing block; FORM commands are validated against FORM.md steps\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_video_set(
+                store,
+                VideoSetParams {
+                    reference: parsed.pos[0].clone(),
+                    from_file: parsed.get("from-file"),
+                    duration_s: parse_i64_opt(&parsed, "duration-s")?,
+                    frame_count: parse_i64_opt(&parsed, "frame-count")?,
+                },
+            ))
         }
         ("import", "policies") => {
             let spec = Spec {

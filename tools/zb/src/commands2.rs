@@ -105,7 +105,7 @@ pub struct FindingParams {
 
 fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for block in ["compliance", "report", "poc", "draft_receipt"] {
+    for block in ["compliance", "report", "poc", "draft_receipt", "video"] {
         let leaf = format!("{}.view_sha256", block);
         let wholesale = amap
             .get(block)
@@ -535,6 +535,27 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         }
                     }
                 }
+            }
+            if amap.keys().any(|k| k == "video" || k.starts_with("video.")) {
+                if let Some(Value::Object(video_block)) = record.get("video") {
+                    let current_pin = crate::stages::form_pin(&stage_dir)?;
+                    let given_pin = video_block.get("form_pin").cloned().unwrap_or(Value::Null);
+                    if given_pin != current_pin {
+                        let pin_text = |p: &Value| -> String {
+                            format!(
+                                "{} {}",
+                                p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
+                                p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
+                            )
+                        };
+                        return zb_err(format!(
+                            "finding: video.form_pin {} does not match the current FORM pin {}; the pin is captured at video write time (run zb video set)",
+                            pin_text(&given_pin),
+                            pin_text(&current_pin)
+                        ));
+                    }
+                }
+                crate::stages::validate_video_form_commands(&stage_dir, &record)?;
             }
             save_json(&path, &record)?;
             crate::stages::write_stage_views(&stage_views)?;
