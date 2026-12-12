@@ -597,7 +597,7 @@ fn test_finding_git_new_tracks_only_user_facing_files() {
     assert!(directory.join(".git").is_dir());
     assert_eq!(
         fs::read_to_string(directory.join(".gitignore")).unwrap(),
-        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n"
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n"
     );
     t.write_text(
         &directory.join("FORM.md"),
@@ -613,7 +613,8 @@ fn test_finding_git_new_tracks_only_user_facing_files() {
             ".gitignore".to_string(),
             "FORM.md".to_string(),
             "NOTES.md".to_string(),
-            "POC.mp4".to_string()
+            "POC.mp4".to_string(),
+            "finding.json".to_string()
         ]
     );
 }
@@ -635,16 +636,19 @@ fn test_finding_git_init_backfills_and_is_idempotent() {
 }
 
 #[test]
-fn test_finding_git_init_keeps_a_custom_gitignore() {
+fn test_finding_git_init_migrates_a_custom_gitignore() {
     let t = T::new();
     setup_finding(&t);
     t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
     let ignore = t.root.join("findings/hackerone/acme/x/.gitignore");
     t.write_text(&ignore, "*.mp4\n");
-    let (code, _o, err) = t.run(&["finding", "git-init", "x"]);
+    let (code, out, err) = t.run(&["finding", "git-init", "x"]);
     assert_eq!(code, 0, "{}", err);
-    assert!(err.contains("differs from the zb whitelist"), "{}", err);
-    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*.mp4\n");
+    assert!(out.contains("updated .gitignore"), "{}", out);
+    assert_eq!(
+        fs::read_to_string(&ignore).unwrap(),
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n"
+    );
 }
 
 #[test]

@@ -82,4 +82,4 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
-| finding-sync | Moving a finding between the hunting host and a review machine. |
+| finding sync (native git) | Moved to `zb finding sync-setup`/`fetch-blobs` (see zubug-workflow); the old finding-sync rsync skill is retired. |
