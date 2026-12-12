@@ -227,10 +227,10 @@ static TOOLS: &[Tool] = &[
     tool("zb_workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
         str_opt("repo", "--repo", false),
     ], Ann::Read, false),
-    tool("zb_init", "zb init: create or repair the store layout and workspace links. rollback=true repoints configs/current at the previous release; nothing is deleted.", &["init"], &[
+    tool("zb_init", "zb init: create or repair the store layout and workspace links. Replaces workspace symlinks and overwrites the workspace marker; rollback=true repoints configs/current at the previous release, removes stale workspace links and rewrites rendered files.", &["init"], &[
         str_pos("dir", false),
         bool_flag("rollback", "--rollback"),
-    ], Ann::Write, false),
+    ], Ann::DestructiveWrite, false),
     tool("zb_platform_add", "zb platform add: create a platform record.", &["platform", "add"], &[
         str_pos("id", true),
         str_opt("name", "--name", true),
@@ -257,7 +257,7 @@ static TOOLS: &[Tool] = &[
         str_pos("ref", true),
         kv_field("kv", true),
         str_opt("reason", "--reason", false),
-    ], Ann::WriteIdempotent, false),
+    ], Ann::Write, false),
     tool("zb_hunt_add", "zb hunt add: create a hunt for a program.", &["hunt", "add"], &[
         str_pos("slug", true),
         str_opt("program", "--program", true),
@@ -270,7 +270,7 @@ static TOOLS: &[Tool] = &[
     tool("zb_hunt_set", "zb hunt set: set key=value fields on a hunt record.", &["hunt", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
-    ], Ann::WriteIdempotent, false),
+    ], Ann::Write, false),
     tool("zb_hunt_link", "zb hunt link: link a finding into a hunt.", &["hunt", "link"], &[
         str_pos("hunt", true),
         str_pos("finding", true),
@@ -288,7 +288,7 @@ static TOOLS: &[Tool] = &[
     tool("zb_finding_set", "zb finding set: set key=value fields on a finding record.", &["finding", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
-    ], Ann::WriteIdempotent, false),
+    ], Ann::Write, false),
     tool("zb_ledger_add", "zb ledger add: append a ledger entry for a target and verdict. json is a JSON object merged into the ledger record.", &["ledger", "add"], &[
         str_opt("target", "--target", true),
         str_opt("verdict", "--verdict", true),
@@ -319,7 +319,7 @@ static TOOLS: &[Tool] = &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
     ], Ann::Write, false),
-    tool("zb_import_records", "zb import records: migrate records from a JSONL file. Destructive unless dryRun=true; conflicts abort the run unless update=true.", &["import", "records"], &[
+    tool("zb_import_records", "zb import records: migrate records from a JSONL file. Annotated destructive even for dryRun=true (annotations are static); conflicts abort the run unless update=true.", &["import", "records"], &[
         str_pos("file", true),
         str_opt("srcRoot", "--src-root", false),
         bool_flag("update", "--update"),
@@ -579,7 +579,7 @@ fn call_tool(
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| {
-            eprintln!("zb mcp: failed to run zb {:?}: {}", argv, e);
+            eprintln!("zb mcp: failed to run zb {}: {}", tool.name, e);
             (-32603_i64, "Internal error".to_string())
         })?;
     let code = output.status.code().unwrap_or(-1);
@@ -592,9 +592,15 @@ fn call_tool(
             code != 0
         };
     let text = if !is_error {
-        stdout_text
+        if stderr_text.is_empty() {
+            stdout_text
+        } else if stdout_text.is_empty() {
+            stderr_text
+        } else {
+            format!("{}[stderr]\n{}", stdout_text, stderr_text)
+        }
     } else if !stderr_text.is_empty() && !stdout_text.is_empty() {
-        format!("{}{}", stderr_text, stdout_text)
+        format!("{}[stdout]\n{}", stderr_text, stdout_text)
     } else if !stderr_text.is_empty() {
         stderr_text
     } else {
