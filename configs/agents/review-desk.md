@@ -141,6 +141,7 @@ $d/finding.json       record: state, severity, payout, report_id, submitted, clo
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
+$d/attachments/       relative symlinks only (zb finding attach), gitignored
 $d/.scratch/REPORT.md, COMPLIANCE.md
 $d/.scratch/POC.md, POC-RECEIPT.md
 $d/.scratch/DRAFT.md, DRAFT-RECEIPT.md
@@ -150,7 +151,8 @@ $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```
 
 The finding top level holds only `finding.json`, `FORM.md`, `NOTES.md`,
-`POC.mp4`, `.gitignore`, `.git/` and `.scratch/`. Anything else there is a
+`POC.mp4`, `attachments/` (relative symlinks only, gitignored), `.gitignore`,
+`.git/` and `.scratch/`. Anything else there is a
 review defect. `git -C "$d" log --oneline` lists the review rounds;
 `git -C "$d" log -p FORM.md` shows how the form changed.
 

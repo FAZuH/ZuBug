@@ -124,6 +124,10 @@ submission:
   the local package and propose a `FORM.md` update; never leave stale steps.
 - Check `FORM.md` and the packet still contain no identities, secrets, customer
   data, or private paths, and that the text matches the evidence package.
+- If the user supplies a screenshot of the platform form, run the screenshot
+  review in `reference/compliance-checklist.md` (fields against front
+  matter, attachments visibly present, banners classified) and answer
+  continue/stop with the blocking items only.
 - This pass does not submit and does not edit the form unless the user asked
   for an edit.
 

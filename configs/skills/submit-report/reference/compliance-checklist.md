@@ -44,6 +44,21 @@ rule table into the submission.**
 | 26 | Evidence stays on the report, never on a third-party hosting service | | |
 | 27 | No out-of-band contact with maintainers, vendors, or program teams | | |
 
+## Screenshot review (pre-submission)
+
+When the user supplies a screenshot of the platform form, review it before
+continuing:
+
+- Read every visible field against `FORM.md` front matter: the asset/target
+  selected is exactly the front-matter `target` (no wildcard or neighbouring
+  asset), and weakness, CWE and severity match.
+- Confirm each attachment named in the form is visibly present.
+- Classify every banner as informational or blocking.
+- Answer continue/stop with the blocking items only.
+
+The screenshot is the source of truth for what the form shows; garbled
+dictation of its contents is ignored.
+
 Status values: **PASS**, **PASS (note)**, **FLAG**, **N/A**.
 
 ## Verdict

@@ -87,6 +87,9 @@ permissions:
     resource: "zb finding set *"
     effect: deny
   - action: shell
+    resource: "zb finding attach *"
+    effect: deny
+  - action: shell
     resource: "zb hunt set *"
     effect: deny
   - action: shell
@@ -120,7 +123,8 @@ platform draft:
 
 ## Inputs
 
-- Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`; `.scratch/`
+- Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
+  `attachments/` (relative symlinks only, gitignored); `.scratch/`
   holds `REPORT.md`, `COMPLIANCE.md`, `evidence/`, and may hold `POC.md`,
   `POC-RECEIPT.md` and `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
