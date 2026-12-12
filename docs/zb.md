@@ -127,6 +127,12 @@ zb ledger add --target example/api --verdict rejected --reason "known duplicate"
 zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
 zb ledger search "cache poisoning"        # case-insensitive, all fields
 zb ledger search CWE-79 --field cwe --json
+zb ledger search "cache poisoning" --findings --json
+#   ^ also searches finding titles/fingerprints and hunt summaries (record JSON
+#   only; .scratch/.git and binaries are never read). Hits carry kind, ref, path,
+#   matched fields and the full record. Records over 2MiB or unparseable are
+#   skipped with one stderr note naming the count.
+#   Receipt example: zb ledger search "cache poisoning" --findings --json
 
 zb policy show example                     # policy.md path and metadata
 zb policy fetch example                    # H1 GraphQL when no --url

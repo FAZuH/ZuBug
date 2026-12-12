@@ -213,9 +213,10 @@ static TOOLS: &[Tool] = &[
         bool_flag("withReportId", "--with-report-id"),
         bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
-    tool("zb_ledger_search", "zb ledger search: case-insensitive search of the ledger; returns matches as a JSON array.", &["ledger", "search"], &[
+    tool("zb_ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
         str_pos("text", true),
         str_opt("field", "--field", false),
+        bool_flag("findings", "--findings"),
     ], Ann::Read, true),
     tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
         str_pos("program", true),

@@ -743,6 +743,220 @@ fn test_ledger_add_and_search() {
     assert_eq!(payload[0]["cwe"], "CWE-79");
 }
 
+fn prior_work_store(t: &T) {
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&[
+        "ledger",
+        "add",
+        "--target",
+        "acme/api",
+        "--verdict",
+        "rejected",
+        "--reason",
+        "needle in ledger reason",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/x",
+        "--title",
+        "needle title bug",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "hackerone/org-alpha/x",
+        "fingerprint=needle-fp-1",
+    ]);
+    t.zb_ok(&["hunt", "add", "lane1", "--program", "org-alpha"]);
+    t.zb_ok(&["hunt", "set", "lane1", "summary=needle hunt summary"]);
+}
+
+fn findings_hits(t: &T, args: &[&str]) -> Value {
+    let mut full: Vec<&str> = vec!["ledger", "search"];
+    full.extend(args.iter().copied());
+    let out = t.zb_ok(&full);
+    serde_json::from_str(&out).unwrap()
+}
+
+fn hit_by_kind<'a>(payload: &'a [Value], kind: &str) -> &'a Value {
+    payload
+        .iter()
+        .find(|h| h["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {} hit in {:?}", kind, payload))
+}
+
+#[test]
+fn test_ledger_search_findings_hits_all_kinds() {
+    let t = T::new();
+    prior_work_store(&t);
+    let payload = findings_hits(&t, &["needle", "--findings", "--json"]);
+    let hits = payload.as_array().unwrap();
+    assert_eq!(hits.len(), 3, "{:?}", payload);
+    let ledger = hit_by_kind(hits, "ledger");
+    assert_eq!(ledger["record"]["target"], "acme/api");
+    assert!(ledger["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "reason"));
+    let finding = hit_by_kind(hits, "finding");
+    assert_eq!(finding["ref"], "hackerone/org-alpha/x");
+    assert_eq!(finding["fields"], json!(["title", "fingerprint"]));
+    assert_eq!(finding["record"]["fingerprint"], "needle-fp-1");
+    let hunt = hit_by_kind(hits, "hunt");
+    assert!(
+        hunt["ref"].as_str().unwrap().ends_with("lane1"),
+        "{:?}",
+        hunt
+    );
+    assert_eq!(hunt["fields"], json!(["summary"]));
+    assert_eq!(hunt["record"]["summary"], "needle hunt summary");
+    // --field restricts findings-mode matching to that field.
+    let narrowed = findings_hits(
+        &t,
+        &["needle", "--findings", "--field", "fingerprint", "--json"],
+    );
+    let narrowed = narrowed.as_array().unwrap().clone();
+    assert_eq!(narrowed.len(), 1, "{:?}", narrowed);
+    assert_eq!(narrowed[0]["kind"], "finding");
+    assert_eq!(narrowed[0]["fields"], json!(["fingerprint"]));
+}
+
+#[test]
+fn test_ledger_search_findings_skips_scratch_and_binary() {
+    let t = T::new();
+    prior_work_store(&t);
+    let scratch = t.root.join(".scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    t.write_text(&scratch.join("noise.txt"), "needle in scratch noise\n");
+    let finding_dir = t.root.join("findings/hackerone/org-alpha/x");
+    let record = t.read_json(&finding_dir.join("finding.json"));
+    t.write_json(&finding_dir.join(".scratch/finding.json"), &record);
+    fs::write(finding_dir.join("blob.bin"), b"\xffneedle\xfe binary").unwrap();
+    let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    let hits = payload.as_array().unwrap();
+    assert_eq!(
+        hits.len(),
+        3,
+        "scratch/binary noise must not hit: {:?}",
+        payload
+    );
+    let text = serde_json::to_string(&payload).unwrap();
+    assert!(!text.contains(".scratch"), "{}", text);
+    assert!(!text.contains("blob.bin"), "{}", text);
+}
+
+#[test]
+fn test_ledger_search_findings_empty_store_is_clean() {
+    let t = T::new();
+    t.init();
+    let payload = findings_hits(&t, &["needle", "--findings", "--json"]);
+    assert_eq!(payload, json!([]));
+    let out = t.zb_ok(&["ledger", "search", "needle", "--findings"]);
+    assert_eq!(out.trim(), "");
+}
+
+#[test]
+fn test_ledger_search_findings_is_case_insensitive() {
+    let t = T::new();
+    prior_work_store(&t);
+    let payload = findings_hits(&t, &["NEEDLE", "--findings", "--json"]);
+    assert_eq!(payload.as_array().unwrap().len(), 3, "{:?}", payload);
+}
+
+#[test]
+fn test_ledger_search_findings_oversize_record_skipped_with_note() {
+    let t = T::new();
+    prior_work_store(&t);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/big",
+        "--title",
+        "needle oversize title",
+    ]);
+    let big_path = t.root.join("findings/hackerone/org-alpha/big/finding.json");
+    let mut record = t.read_json(&big_path);
+    record["pad"] = json!("a".repeat(2 * 1024 * 1024));
+    t.write_json(&big_path, &record);
+    assert!(fs::metadata(&big_path).unwrap().len() > 2 * 1024 * 1024);
+    let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    let hits = payload.as_array().unwrap();
+    assert_eq!(
+        hits.len(),
+        3,
+        "oversize finding must be skipped: {:?}",
+        payload
+    );
+    assert!(!out.contains("needle oversize title"), "{}", out);
+    assert!(err.contains("skipped 1 record(s)"), "stderr note: {}", err);
+    assert_eq!(err.matches("skipped").count(), 1, "one note line: {}", err);
+}
+
+#[test]
+fn test_ledger_search_findings_unparseable_record_counted_in_note() {
+    let t = T::new();
+    prior_work_store(&t);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/broken",
+        "--title",
+        "needle broken title",
+    ]);
+    let broken_path = t
+        .root
+        .join("findings/hackerone/org-alpha/broken/finding.json");
+    t.write_text(&broken_path, "{not json needle");
+    let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
+    assert_eq!(code, 0, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload.as_array().unwrap().len(), 3, "{:?}", payload);
+    assert!(err.contains("skipped 1 record(s)"), "stderr note: {}", err);
+}
+
+#[test]
+fn test_ledger_search_findings_matches_uppercase_values() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/up",
+        "--title",
+        "UPPERCASE NEEDLE TITLE",
+    ]);
+    t.zb_ok(&["hunt", "add", "lane1", "--program", "org-alpha"]);
+    t.zb_ok(&["hunt", "set", "lane1", "summary=NEEDLE HUNT SUMMARY"]);
+    let payload = findings_hits(&t, &["needle", "--findings", "--json"]);
+    let hits = payload.as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{:?}", payload);
+    assert_eq!(hit_by_kind(hits, "finding")["fields"], json!(["title"]));
+    assert_eq!(hit_by_kind(hits, "hunt")["fields"], json!(["summary"]));
+}
+
+#[test]
+fn test_ledger_search_default_unchanged_without_findings() {
+    let t = T::new();
+    prior_work_store(&t);
+    let payload = findings_hits(&t, &["needle", "--json"]);
+    let rows = payload.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{:?}", payload);
+    assert_eq!(rows[0]["target"], "acme/api");
+    assert!(rows[0].get("kind").is_none(), "{:?}", rows[0]);
+    let text = t.zb_ok(&["ledger", "search", "needle"]);
+    assert!(text.contains("acme/api"), "{}", text);
+    assert!(!text.contains("needle hunt summary"), "{}", text);
+    assert!(!text.contains("needle title bug"), "{}", text);
+}
+
 #[test]
 fn test_ledger_bad_verdict_is_rejected() {
     let t = T::new();

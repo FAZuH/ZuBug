@@ -474,6 +474,231 @@ pub const LEDGER_OPTIONAL_FIELDS: &[&str] = &[
     "source",
 ];
 
+const SEARCH_MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
+
+fn collect_record_files(dir: &Path, depth: usize, file: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".scratch" || name == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if depth == 0 {
+            let candidate = path.join(file);
+            if candidate.is_file() {
+                out.push(candidate);
+            }
+        } else {
+            collect_record_files(&path, depth - 1, file, out);
+        }
+    }
+}
+
+fn read_search_record(path: &Path, skipped: &mut usize) -> Option<Value> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => {
+            *skipped += 1;
+            return None;
+        }
+    };
+    if !meta.is_file() || meta.len() > SEARCH_MAX_RECORD_BYTES {
+        *skipped += 1;
+        return None;
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => {
+            *skipped += 1;
+            return None;
+        }
+    };
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            *skipped += 1;
+            return None;
+        }
+    };
+    if value.is_object() {
+        Some(value)
+    } else {
+        *skipped += 1;
+        None
+    }
+}
+
+fn matched_search_fields(
+    record: &Value,
+    searchable: &[&str],
+    field: &Option<String>,
+    needle: &str,
+) -> Vec<String> {
+    let mut matched = vec![];
+    for name in searchable {
+        if let Some(f) = field {
+            if f != name {
+                continue;
+            }
+        }
+        let Some(v) = obj_get(record, name) else {
+            continue;
+        };
+        let text = match v {
+            Value::String(s) => s.clone(),
+            other => compact_json(other),
+        };
+        if text.to_lowercase().contains(needle) {
+            matched.push(name.to_string());
+        }
+    }
+    matched
+}
+
+fn search_hit(
+    kind: &str,
+    reference: String,
+    path: String,
+    fields: Vec<String>,
+    record: Value,
+) -> Value {
+    make_obj(vec![
+        ("kind", Value::String(kind.to_string())),
+        ("ref", Value::String(reference)),
+        ("path", Value::String(path)),
+        (
+            "fields",
+            Value::Array(fields.into_iter().map(Value::String).collect()),
+        ),
+        ("record", record),
+    ])
+}
+
+fn rel_record_path(store: &Store, path: &Path) -> String {
+    path.strip_prefix(&store.root)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.display().to_string())
+}
+
+fn search_prior_work(
+    store: &Store,
+    needle: &str,
+    field: &Option<String>,
+    as_json: bool,
+) -> Res<()> {
+    let mut hits: Vec<Value> = vec![];
+    let mut skipped: usize = 0;
+    for (index, record) in read_jsonl(&store.ledger_file())?.iter().enumerate() {
+        let keys: Vec<String> = record
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let searchable: Vec<&str> = keys.iter().map(|s| s.as_str()).collect();
+        let fields = matched_search_fields(record, &searchable, field, needle);
+        if !fields.is_empty() {
+            hits.push(search_hit(
+                "ledger",
+                format!("ledger.jsonl:{}", index + 1),
+                "ledger.jsonl".to_string(),
+                fields,
+                record.clone(),
+            ));
+        }
+    }
+    let mut finding_paths = vec![];
+    collect_record_files(
+        &store.root.join("findings"),
+        2,
+        "finding.json",
+        &mut finding_paths,
+    );
+    for path in &finding_paths {
+        let Some(record) = read_search_record(path, &mut skipped) else {
+            continue;
+        };
+        let fields = matched_search_fields(&record, &["title", "fingerprint"], field, needle);
+        if fields.is_empty() {
+            continue;
+        }
+        let dir = path.parent().unwrap_or(path);
+        let parts: Vec<String> = dir
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        let reference = if parts.len() >= 3 {
+            parts[parts.len() - 3..].join("/")
+        } else {
+            dir.display().to_string()
+        };
+        hits.push(search_hit(
+            "finding",
+            reference,
+            rel_record_path(store, path),
+            fields,
+            record,
+        ));
+    }
+    let mut hunt_paths = vec![];
+    collect_record_files(&store.root.join("hunts"), 0, "hunt.json", &mut hunt_paths);
+    for path in &hunt_paths {
+        let Some(record) = read_search_record(path, &mut skipped) else {
+            continue;
+        };
+        let fields = matched_search_fields(&record, &["summary"], field, needle);
+        if fields.is_empty() {
+            continue;
+        }
+        let reference = path
+            .parent()
+            .and_then(|d| d.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        hits.push(search_hit(
+            "hunt",
+            reference,
+            rel_record_path(store, path),
+            fields,
+            record,
+        ));
+    }
+    if skipped > 0 {
+        eprintln!(
+            "zb: warning: skipped {} record(s) over 2MiB or unparseable in --findings search",
+            skipped
+        );
+    }
+    if as_json {
+        print_json(&Value::Array(hits));
+    } else {
+        for hit in &hits {
+            let fields: Vec<String> = hit
+                .get("fields")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            println!(
+                "{} {} fields={}",
+                get_str_or_empty(hit, "kind"),
+                get_str_or_empty(hit, "ref"),
+                fields.join(",")
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_ledger(
     store: &Store,
     sub: &str,
@@ -483,6 +708,7 @@ pub fn cmd_ledger(
     json_data: Option<String>,
     text: Option<String>,
     field: Option<String>,
+    findings: bool,
     as_json: bool,
 ) -> Res<i32> {
     match sub {
@@ -517,30 +743,18 @@ pub fn cmd_ledger(
         }
         "search" => {
             let needle = text.unwrap().to_lowercase();
+            if findings {
+                search_prior_work(store, &needle, &field, as_json)?;
+                return Ok(0);
+            }
             let mut matches: Vec<Value> = vec![];
             for record in read_jsonl(&store.ledger_file())? {
-                let values: Vec<String> = if let Some(f) = &field {
-                    match obj_get(&record, f) {
-                        None => continue,
-                        Some(v) => vec![match v {
-                            Value::String(s) => s.clone(),
-                            other => compact_json(other),
-                        }],
-                    }
-                } else {
-                    record
-                        .as_object()
-                        .map(|m| {
-                            m.values()
-                                .map(|v| match v {
-                                    Value::String(s) => s.clone(),
-                                    other => compact_json(other),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                if values.iter().any(|v| v.to_lowercase().contains(&needle)) {
+                let keys: Vec<String> = record
+                    .as_object()
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+                let searchable: Vec<&str> = keys.iter().map(|s| s.as_str()).collect();
+                if !matched_search_fields(&record, &searchable, &field, &needle).is_empty() {
                     matches.push(record);
                 }
             }
