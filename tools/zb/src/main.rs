@@ -10,6 +10,7 @@ mod mcp;
 mod misc;
 mod net;
 mod secrets;
+mod stages;
 mod store;
 mod util;
 
@@ -24,6 +25,7 @@ use import_records::*;
 use install_init::*;
 use misc::*;
 use secrets::redact;
+use stages::*;
 use store::*;
 use util::*;
 
@@ -291,6 +293,20 @@ fn check_pos_count(
     Ok(())
 }
 
+fn parse_i64_opt(parsed: &Parsed, name: &str) -> Result<Option<i64>, ParseErr> {
+    match parsed.get(name) {
+        None => Ok(None),
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) => Ok(Some(n)),
+            Err(_) => Err(ParseErr::Error(format!(
+                "argument --{}: invalid int value: {}",
+                name,
+                echo_mask(&v)
+            ))),
+        },
+    }
+}
+
 fn req_opt(parsed: &Parsed, name: &str) -> Result<String, ParseErr> {
     parsed
         .get(name)
@@ -358,6 +374,14 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["policy", "fetch"],
     &["gate", "check"],
     &["check", "finding"],
+    &["compliance", "set"],
+    &["report", "set"],
+    &["poc", "set"],
+    &["poc", "section"],
+    &["poc", "checklist"],
+    &["poc", "verdict"],
+    &["receipt", "set"],
+    &["stages", "generate"],
     &["import", "policies"],
     &["import", "records"],
     &["doctor"],
@@ -1217,11 +1241,265 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 leaf_help(
                     &cmd_path,
                     "ref",
-                    "lint FORM.md for a finding (warnings B1/B2/B5-B9; justified in NOTES.md)\n",
+                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_check_finding(store, parsed.pos[0].clone()))
+        }
+        ("compliance", "set") => {
+            let spec = Spec {
+                values: &[
+                    "n",
+                    "status",
+                    "evidence",
+                    "checked-at",
+                    "verdict",
+                    "version",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--n N --status STATUS --evidence EVIDENCE] [--checked-at DATE] [--verdict VERDICT] [--version N]",
+                    "stored compliance statuses: PASS, PASS_NOTE, FLAG, NA\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_compliance_set(
+                store,
+                ComplianceSetParams {
+                    reference: parsed.pos[0].clone(),
+                    version: parse_i64_opt(&parsed, "version")?,
+                    n: parse_i64_opt(&parsed, "n")?,
+                    status: parsed.get("status"),
+                    evidence: parsed.get("evidence"),
+                    checked_at: parsed.get("checked-at"),
+                    verdict: parsed.get("verdict"),
+                },
+            ))
+        }
+        ("report", "set") => {
+            let spec = Spec {
+                values: &[
+                    "target",
+                    "component",
+                    "entry-point",
+                    "sink",
+                    "root-cause",
+                    "cwe",
+                    "impact",
+                    "prerequisites",
+                    "affected-version",
+                    "classification",
+                    "duplicate-search",
+                    "remediation",
+                    "negative-controls",
+                    "limitations",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--target T --component C --entry-point E --sink S --root-cause R --cwe CWE --impact I --prerequisites P] [--affected-version V] [--classification C] [--duplicate-search D] [--remediation R] [--negative-controls N]",
+                    "first report set requires the complete 8-field fingerprint\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_report_set(
+                store,
+                ReportSetParams {
+                    reference: parsed.pos[0].clone(),
+                    target: parsed.get("target"),
+                    component: parsed.get("component"),
+                    entry_point: parsed.get("entry-point"),
+                    sink: parsed.get("sink"),
+                    root_cause: parsed.get("root-cause"),
+                    cwe: parsed.get("cwe"),
+                    impact: parsed.get("impact"),
+                    prerequisites: parsed.get("prerequisites"),
+                    affected_version: parsed.get("affected-version"),
+                    classification: parsed.get("classification"),
+                    duplicate_search: parsed.get("duplicate-search"),
+                    remediation: parsed.get("remediation"),
+                    negative_controls: parsed.get("negative-controls"),
+                    limitations: parsed.get("limitations"),
+                },
+            ))
+        }
+        ("poc", "set") => {
+            let spec = Spec {
+                values: &[
+                    "tier",
+                    "verdict",
+                    "version-digest",
+                    "sections-file",
+                    "checklist-file",
+                ],
+                bools: &[],
+                multis: &["evidence", "deviation"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --tier TIER --verdict VERDICT --version-digest V --sections-file F --checklist-file F [--evidence PATH] [--deviation TEXT]",
+                    "first poc set creates the complete block; sections file is a JSON object with the 9 section texts, checklist file a JSON array of 7 items\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_poc_set(
+                store,
+                PocSetParams {
+                    reference: parsed.pos[0].clone(),
+                    tier: parsed.get("tier"),
+                    verdict: parsed.get("verdict"),
+                    version_digest: parsed.get("version-digest"),
+                    sections_file: parsed.get("sections-file"),
+                    checklist_file: parsed.get("checklist-file"),
+                    evidence: parsed.all("evidence"),
+                    deviations: parsed.all("deviation"),
+                },
+            ))
+        }
+        ("poc", "section") => {
+            let spec = Spec {
+                values: &["section", "text", "file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --section NAME (--text TEXT | --file PATH)",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let section = req_opt(&parsed, "section")?;
+            zb(cmd_poc_section(
+                store,
+                PocSectionParams {
+                    reference: parsed.pos[0].clone(),
+                    section,
+                    text: parsed.get("text"),
+                    file: parsed.get("file"),
+                },
+            ))
+        }
+        ("poc", "checklist") => {
+            let spec = Spec {
+                values: &["n", "status", "evidence"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --n N --status STATUS [--evidence EVIDENCE]",
+                    "checklist statuses: pass, NA, fail\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let n_raw = req_opt(&parsed, "n")?;
+            let n: i64 = match n_raw.parse::<i64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    return Err(ParseErr::Error(format!(
+                        "argument --n: invalid int value: {}",
+                        echo_mask(&n_raw)
+                    )))
+                }
+            };
+            let status = req_opt(&parsed, "status")?;
+            zb(cmd_poc_checklist(
+                store,
+                PocChecklistParams {
+                    reference: parsed.pos[0].clone(),
+                    n,
+                    status,
+                    evidence: parsed.get("evidence"),
+                },
+            ))
+        }
+        ("poc", "verdict") => {
+            let spec = Spec {
+                values: &["verdict", "tier", "version-digest"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --verdict VERDICT [--tier TIER] [--version-digest V]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let verdict = req_opt(&parsed, "verdict")?;
+            zb(cmd_poc_verdict(
+                store,
+                PocVerdictParams {
+                    reference: parsed.pos[0].clone(),
+                    verdict,
+                    tier: parsed.get("tier"),
+                    version_digest: parsed.get("version-digest"),
+                },
+            ))
+        }
+        ("receipt", "set") => {
+            let spec = Spec {
+                values: &["guideline-score"],
+                bools: &[],
+                multis: &["deviation", "flag"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--guideline-score PASSED/TOTAL] [--deviation TEXT] [--flag TEXT]",
+                    "snapshots the FORM pin (commit when committed+clean, else sha256)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_receipt_set(
+                store,
+                ReceiptSetParams {
+                    reference: parsed.pos[0].clone(),
+                    guideline_score: parsed.get("guideline-score"),
+                    deviations: parsed.all("deviation"),
+                    flags: parsed.all("flag"),
+                },
+            ))
+        }
+        ("stages", "generate") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "re-render generated stage views and update view_sha256 fields\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_stages_generate(store, parsed.pos[0].clone()))
         }
         ("import", "policies") => {
             let spec = Spec {

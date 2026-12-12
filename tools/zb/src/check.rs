@@ -501,6 +501,128 @@ fn scan_private(
     }
 }
 
+pub(crate) fn form_scan_outcome(text: &str) -> String {
+    let (_fm, fm_raw, body, _state) = parse_front_matter(text);
+    let mut prose_lines: Vec<String> = Vec::new();
+    if !fm_raw.is_empty() {
+        prose_lines.push(fm_raw);
+    }
+    let mut in_fence = false;
+    for line in body.lines() {
+        if fence_lang(line).is_some() {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            prose_lines.push(line.to_string());
+        }
+    }
+    let env_username = std::env::var("USER")
+        .ok()
+        .filter(|v| v.chars().count() >= 3);
+    let env_hostname = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|v| v.chars().count() >= 4);
+    let mut warnings: Vec<Warning> = Vec::new();
+    scan_private(
+        &prose_lines.join("\n"),
+        "FORM.md",
+        &mut warnings,
+        env_username.as_deref(),
+        env_hostname.as_deref(),
+    );
+    if warnings.is_empty() {
+        "clean".to_string()
+    } else {
+        format!("hits:{}", warnings.len())
+    }
+}
+
+fn stage_present(record: &Value, name: &str) -> bool {
+    record.get(name).map(|v| v.is_object()).unwrap_or(false)
+}
+
+fn stage_stored_hash(block: &Value) -> Option<String> {
+    block
+        .get("view_sha256")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+fn stage_drift_reasons(
+    dir: &Path,
+    view_file: &str,
+    regenerated: &str,
+    stored_check: Option<Option<String>>,
+) -> Vec<String> {
+    let mut reasons: Vec<String> = Vec::new();
+    for rel in [".scratch", ".scratch/stages"] {
+        let parent = dir.join(rel);
+        if std::fs::symlink_metadata(&parent)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            reasons.push(format!(
+                "view directory {} is a symlink; refusing to read through it",
+                rel
+            ));
+            return reasons;
+        }
+    }
+    let path = dir.join(".scratch/stages").join(view_file);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            if bytes != regenerated.as_bytes() {
+                reasons.push(format!(
+                    "view file .scratch/stages/{} differs from the regenerated view",
+                    view_file
+                ));
+            }
+        }
+        Err(_) => reasons.push(format!(
+            "view file .scratch/stages/{} is missing",
+            view_file
+        )),
+    }
+    if let Some(stored) = stored_check {
+        match stored {
+            None => reasons.push("stored view_sha256 is missing".to_string()),
+            Some(h) => {
+                if h != sha256_hex(regenerated.as_bytes()) {
+                    reasons
+                        .push("stored view_sha256 does not match the regenerated view".to_string());
+                }
+            }
+        }
+    }
+    reasons
+}
+
+fn stage_warn_drift(
+    warnings: &mut Vec<Warning>,
+    code: &'static str,
+    label: &str,
+    view_file: &str,
+    dir: &Path,
+    regenerated: &str,
+    stored_check: Option<Option<String>>,
+    reference: &str,
+) {
+    let reasons = stage_drift_reasons(dir, view_file, regenerated, stored_check);
+    if !reasons.is_empty() {
+        warn(
+            warnings,
+            code,
+            format!(
+                "generated {} view drift ({}): {}; remedy: zb stages generate {}",
+                label,
+                view_file,
+                reasons.join("; "),
+                reference
+            ),
+        );
+    }
+}
 pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -1129,6 +1251,109 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
         }
     }
 
+    if stage_present(&record, "compliance") {
+        let block = record.get("compliance").expect("present checked");
+        let version = block.get("version").and_then(|v| v.as_i64()).unwrap_or(0);
+        if crate::stages::compliance_rules(version).is_none() {
+            warn(
+                &mut warnings,
+                "B13",
+                format!(
+                    "compliance.version {} is not in the registry (allowed: 1); remedy: fix the compliance block then zb stages generate {}",
+                    version, reference
+                ),
+            );
+        } else {
+            stage_warn_drift(
+                &mut warnings,
+                "B13",
+                "compliance",
+                "10_HUNTER_COMPLIANCE.md",
+                &dir,
+                &crate::stages::render_compliance(&record),
+                Some(stage_stored_hash(block)),
+                &reference,
+            );
+        }
+    }
+    if stage_present(&record, "report") {
+        let block = record.get("report").expect("present checked");
+        stage_warn_drift(
+            &mut warnings,
+            "B14",
+            "report",
+            "10_HUNTER_REPORT.md",
+            &dir,
+            &crate::stages::render_report(&dir, &record),
+            Some(stage_stored_hash(block)),
+            &reference,
+        );
+    }
+    if stage_present(&record, "poc") {
+        let block = record.get("poc").expect("present checked");
+        stage_warn_drift(
+            &mut warnings,
+            "B12",
+            "poc",
+            "30_POC.md",
+            &dir,
+            &crate::stages::render_poc(&record),
+            Some(stage_stored_hash(block)),
+            &reference,
+        );
+        stage_warn_drift(
+            &mut warnings,
+            "B12",
+            "poc receipt",
+            "30_POC_RECEIPT.md",
+            &dir,
+            &crate::stages::render_poc_receipt(&record),
+            None,
+            &reference,
+        );
+    }
+    if stage_present(&record, "draft_receipt") {
+        let block = record.get("draft_receipt").expect("present checked");
+        stage_warn_drift(
+            &mut warnings,
+            "B18",
+            "draft receipt",
+            "60_DRAFTER_RECEIPT.md",
+            &dir,
+            &crate::stages::render_draft_receipt(&record),
+            Some(stage_stored_hash(block)),
+            &reference,
+        );
+        let stored_pin = block.get("pin").cloned().unwrap_or(Value::Null);
+        match crate::stages::form_pin(&dir) {
+            Ok(current) => {
+                if current != stored_pin {
+                    let pin_text = |p: &Value| -> String {
+                        format!(
+                            "{} {}",
+                            p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
+                            p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
+                        )
+                    };
+                    warn(
+                        &mut warnings,
+                        "B18",
+                        format!(
+                            "stale draft receipt pin: stored {} != current {}; remedy: re-run zb receipt set {} to re-confirm the judgment fields",
+                            pin_text(&stored_pin),
+                            pin_text(&current),
+                            reference
+                        ),
+                    );
+                }
+            }
+            Err(e) => warn(
+                &mut warnings,
+                "B18",
+                format!("cannot recompute the current FORM pin: {}", e),
+            ),
+        }
+    }
     let mut any_unjustified = false;
     let mut remaining = justified;
     for w in &warnings {

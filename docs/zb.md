@@ -230,7 +230,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 40 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 48 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -252,11 +252,34 @@ Three annotations deserve a second look:
   successful tool results, never tool errors (a gate call that fails
   before any verdict, such as an unknown program, is a tool error).
 - `zb_check_finding` (`zb check finding <ref>`) is read-only: it lints
-  `FORM.md` (warnings B1/B2/B5-B9). Each warning is justified by one
+  `FORM.md` (warnings B1/B2/B5-B9 plus generated stage-view drift
+  B12/B13/B14/B18; absent stage blocks warn nothing). Each warning is justified by one
   `- B<n>: <reason>` bullet under `## Lint justifications` in `NOTES.md`
   (bullets are consumed per code in warning order); justified warnings
   still print, and any unjustified warning fails the check (a tool error
   over MCP) with one line per warning.
+- Stage records live in `finding.json` (`compliance`, `report`, `poc`,
+  `draft_receipt`) and render to generated views under `.scratch/stages/`
+  (`10_HUNTER_COMPLIANCE.md`, `10_HUNTER_REPORT.md`, `30_POC.md`,
+  `30_POC_RECEIPT.md`, `60_DRAFTER_RECEIPT.md`). Write them only through
+  `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`
+  and `zb receipt set` (MCP twins `zb_compliance_set`, `zb_report_set`,
+  `zb_poc_set`, `zb_poc_section`, `zb_poc_checklist`, `zb_poc_verdict`,
+  `zb_receipt_set`); every write re-renders its view and updates the block's
+  `view_sha256`. `zb stages generate <ref>` (`zb_stages_generate`) re-renders
+  all present views. Compliance stores version + rule numbers only (statuses
+  `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
+  registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
+  stores judgment fields plus a snapshot captured at receipt time (FORM pin
+  (`commit` when FORM is committed+clean, else `sha256`), title/body lengths,
+  attachment hashes, gate state, scan outcome), so its view renders purely
+  from the record and `view_sha256` is validator-checked like the other
+  blocks; `zb check finding` warns B18 only when the current pin differs
+  from the snapshot. The report view is the one D8 exception: it renders
+  live finding-dir facts (FORM steps, evidence hashes), so
+  `report.view_sha256` is enforced dir-aware (doctor errors, generic
+  `finding set` rejects an explicit forged hash, `zb check finding` warns
+  B14) instead of in the pure record validator.
 - `zb_config_show` is read-only and returns the stored `config.json`.
   `zb_workspace_check` is also read-only (verified: it writes nothing).
 - `zb_init` has `destructiveHint: true`: it replaces workspace symlinks,
