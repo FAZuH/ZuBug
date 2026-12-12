@@ -1,0 +1,48 @@
+# zb verification map
+
+This directory is the maintained source for verifying the user-facing behavior of `zb`. Read the index before driving `zb`, then use the matching feature file as the recipe. Every journey drives the real binary through `scripts/control-zb`, the harness in this skill (see `../SKILL.md` for launch, doctor, evidence and cleanup).
+
+## Baseline preconditions
+
+- Build once with `scripts/control-zb build` and create a fresh run with `RUN=$(scripts/control-zb new-run)`.
+- Run `scripts/control-zb doctor "$RUN"` and require every check to PASS before driving a journey.
+- Commands assume this skill's directory (`.opencode/skills/verify-zb/`) as the working directory, so the harness is `scripts/control-zb`; from the repo root, prefix it as `.opencode/skills/verify-zb/scripts/control-zb`. Treat every command as literal; keep quoted names, flags and JSON values unchanged.
+- Run CLI actions through `scripts/control-zb zb "$RUN" -- <args...>`. It pins `--root <run>/instance/store`, pins `HOME` to the run home, empties `ZUBUG_DATA` and `ZUBUG_CACHE`, and records stdout, stderr and exit code in `<run>/evidence/`.
+- Never drive a store that was not created by this verification run. Never point the harness at a real store.
+- Feature 05 (install and workspace) is the exception to the baseline run shape; its file states its own preconditions.
+
+## Driving conventions
+
+- Start every recipe from the baseline state unless its preconditions say otherwise.
+- A journey's `Preconditions:` line names state earlier journeys create (for example the `acme` seed from feature 02). If that state is missing, run the earlier journey in the same `RUN` first; if it still cannot be established, report the journey as failed with the goal and the reason in its `Gotchas` — never weaken the journey to make it pass.
+- `zb` exits 0 on help and successful commands, 1 on command failures (including `doctor` with errors), 2 on parse errors and gate `BLOCKED`, and 3 on gate `RULED_OUT`. Assert the exit code the journey names.
+- After a mutation, confirm the result from a second user-facing view (`program show`, `hunt show`, `finding show`, `doctor --json`, `workspace check`). A success message alone is not proof.
+- Restore nothing in the run store: each run is disposable. Cleanup removes `<run>/instance/` only and must never remove proof artifacts.
+
+## Proof and skip reporting
+
+- CLI proof includes the command, stdout, stderr and exit code. The harness `zb-NNN.log` files in `<run>/evidence/` are that proof.
+- MCP proof includes the full JSON-RPC transcript plus the assertion lines (`mcp-transcript.jsonl`, `mcp-assertions.txt`).
+- Record the feature file and entry point used with every artifact set.
+- Report an unreachable path with the attempted command and the unmet precondition.
+- Do not report a skipped entry point as verified through a different path.
+- After `scripts/control-zb cleanup "$RUN"`, confirm `<run>/evidence/` still exists and lists the transcripts and exit codes.
+
+## Feature entry contract
+
+Each feature file starts with an H1 title and one paragraph describing the user-visible behavior. It then uses exactly four H2 sections in this order.
+
+1. `Sub-features` lists short IDs with one line for each behavior.
+2. `How to get to it (user POV)` lists every user entry point.
+3. `Driving it with scripts/control-zb` starts with `Preconditions:` and uses labeled bullets that pair each user action with an exact command and observable result.
+4. `Gotchas` lists traps that can waste or invalidate a verification run.
+
+Keep implementation details out of the map. Name only user paths, stable handles, required state, commands, and observable proof.
+
+## Features
+
+- [Store init and doctor](./01-store-init-doctor.md) covers bare store initialization, `zb path`, and a clean `doctor` on a fresh store.
+- [Program, hunt and finding](./02-program-hunt-finding.md) covers the offline seed: program add and set, hunt add, finding new, and reading every record back.
+- [Gate check](./03-gate-check.md) covers the honest pure-CLI `BLOCKED` outcome (exit 2) and the seeded-snapshot `PASS`.
+- [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (37 tools), ping, and a `zb_path` call.
+- [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links.

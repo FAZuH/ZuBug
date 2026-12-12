@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+set -u
+
+ORIG_PWD=$PWD
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../../.." && pwd)
+RUNS_PARENT="$REPO_ROOT/target/verify-runs"
+BIN=""
+PROBE_SERVER_RC=0
+DOCTOR_LOG=""
+
+usage() {
+  cat <<'USAGE'
+usage: control-zb <subcommand> ...
+
+Repo-local control surface for verifying zb (see SKILL.md).
+
+  build                  cargo build zb into <repo-root>/target; print binary path
+  new-run                create target/verify-runs/<id>/{instance/{store,home},evidence}; print run dir
+  doctor <run>           PASS/FAIL checks: binary, --help, init, doctor, MCP probe; nonzero exit on any FAIL
+  zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
+  mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 37 tools
+  cleanup <run>          remove <run>/instance only; keep evidence/ (no server exists to kill)
+USAGE
+}
+
+resolve_binary() {
+  local cand found
+  if [ -n "${ZB_BINARY_PATH:-}" ]; then
+    case "$ZB_BINARY_PATH" in
+      /*) printf '%s\n' "$ZB_BINARY_PATH" ;;
+      *) printf '%s/%s\n' "$ORIG_PWD" "$ZB_BINARY_PATH" ;;
+    esac
+    return 0
+  fi
+  for cand in "$REPO_ROOT/target/debug/zb" "$REPO_ROOT/tools/zb/target/debug/zb"; do
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  found=$(command -v zb 2>/dev/null || true)
+  if [ -n "$found" ]; then
+    case "$found" in
+      /*) printf '%s\n' "$found" ;;
+      *) printf '%s/%s\n' "$ORIG_PWD" "$found" ;;
+    esac
+    return 0
+  fi
+  return 1
+}
+
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$ORIG_PWD" "$1" ;;
+  esac
+}
+
+require_run() {
+  local run
+  run=$(abs_path "$1")
+  if [ -d "$run/instance/store" ] && [ -d "$run/instance/home" ] && [ -d "$run/evidence" ]; then
+    printf '%s\n' "$run"
+    return 0
+  fi
+  printf 'error: not a verify-zb run dir (need instance/store, instance/home, evidence): %s\n' "$run" >&2
+  return 1
+}
+
+run_pinned() {
+  local run=$1
+  shift
+  local store="$run/instance/store"
+  local home="$run/instance/home"
+  (
+    CDPATH= cd -- "$run" || exit 127
+    env -u ZUBUG_INSTALL_REEXEC HOME="$home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --root "$store" "$@"
+  )
+}
+
+probe_run() {
+  local run=$1
+  local store="$run/instance/store"
+  local input="$run/evidence/.mcp-input.$$"
+  local transcript="$run/evidence/mcp-transcript.jsonl"
+  local stderr_file="$run/evidence/mcp-stderr.log"
+  local assertions="$run/evidence/mcp-assertions.txt"
+  cat >"$input" <<'BATCH'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"verify-zb","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zb_path","arguments":{}}}
+BATCH
+  (
+    CDPATH= cd -- "$run" || exit 127
+    env -u ZUBUG_INSTALL_REEXEC HOME="$run/instance/home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --root "$store" mcp <"$input"
+  ) >"$transcript" 2>"$stderr_file"
+  PROBE_SERVER_RC=$?
+  rm -f "$input"
+  {
+    printf 'server_exit=%s\n' "$PROBE_SERVER_RC"
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$transcript" "$store" <<'PYEOF'
+import json
+import sys
+
+transcript_path, store = sys.argv[1], sys.argv[2]
+protocol = "missing"
+tools = "missing"
+tools_names = "missing"
+ping = "fail"
+path = "fail"
+responses = 0
+with open(transcript_path, encoding="utf-8") as handle:
+    for line in handle:
+        line = line.strip()
+        if not line:
+            continue
+        responses += 1
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        result = message.get("result")
+        if not isinstance(result, dict):
+            result = {}
+        mid = message.get("id")
+        if mid == 1:
+            protocol = str(result.get("protocolVersion", "missing"))
+        elif mid == "list-2":
+            listed = result.get("tools")
+            if isinstance(listed, list):
+                tools = str(len(listed))
+                names = [t.get("name", "") for t in listed if isinstance(t, dict)]
+                tools_names = "ok" if len(names) == len(listed) and all(n.startswith("zb_") for n in names) else "fail"
+        elif mid == 3:
+            ping = "ok" if result == {} else "fail"
+        elif mid == 4:
+            try:
+                text = result["content"][0]["text"]
+            except (KeyError, IndexError, TypeError):
+                text = ""
+            path = "ok" if result.get("isError") is False and store in text else "fail"
+print(f"protocol={protocol}")
+print(f"tools={tools}")
+print(f"tools_names={tools_names}")
+print(f"ping={ping}")
+print(f"path={path}")
+print(f"responses={responses}")
+PYEOF
+    else
+      printf 'parse=python3-missing\n'
+    fi
+  } >"$assertions"
+}
+
+assertions_ok() {
+  local file=$1
+  [ "$PROBE_SERVER_RC" -eq 0 ] &&
+    grep -qx 'protocol=2025-11-25' "$file" &&
+    grep -qx 'tools=37' "$file" &&
+    grep -qx 'tools_names=ok' "$file" &&
+    grep -qx 'ping=ok' "$file" &&
+    grep -qx 'path=ok' "$file"
+}
+
+dpass() {
+  printf 'PASS %s\n' "$*" | tee -a "$DOCTOR_LOG"
+}
+
+dfail() {
+  printf 'FAIL %s\n' "$*" | tee -a "$DOCTOR_LOG"
+}
+
+cmd_build() {
+  local rc
+  if [ $# -ne 0 ]; then
+    usage >&2
+    return 2
+  fi
+  CARGO_TARGET_DIR="$REPO_ROOT/target" cargo build --manifest-path "$REPO_ROOT/tools/zb/Cargo.toml"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  printf '%s\n' "$REPO_ROOT/target/debug/zb"
+}
+
+cmd_new_run() {
+  local stamp id run n
+  if [ $# -ne 0 ]; then
+    usage >&2
+    return 2
+  fi
+  mkdir -p "$RUNS_PARENT" || return 1
+  stamp=$(date -u +%Y%m%dT%H%M%S)
+  id="$stamp-$$"
+  n=0
+  while [ -e "$RUNS_PARENT/$id" ]; do
+    n=$((n + 1))
+    id="$stamp-$$-$n"
+  done
+  run="$RUNS_PARENT/$id"
+  mkdir -p "$run/instance/store" "$run/instance/home" "$run/evidence" || return 1
+  printf '%s\n' "$run"
+}
+
+cmd_doctor() {
+  local run store out err fails rc summary
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  store="$run/instance/store"
+  out="$run/evidence/.doctor-out.$$"
+  err="$run/evidence/.doctor-err.$$"
+  DOCTOR_LOG="$run/evidence/doctor.log"
+  fails=0
+  : >"$DOCTOR_LOG"
+
+  BIN=$(resolve_binary || true)
+  if [ -n "$BIN" ] && [ -x "$BIN" ]; then
+    dpass "binary: $BIN"
+  else
+    dfail "binary: no zb binary found (run build or set ZB_BINARY_PATH)"
+    return 1
+  fi
+
+  (
+    CDPATH= cd -- "$run" || exit 127
+    env -u ZUBUG_INSTALL_REEXEC HOME="$run/instance/home" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --help
+  ) >"$out" 2>"$err"
+  rc=$?
+  {
+    printf '%s\n' '--- zb --help (stdout) ---'
+    cat "$out"
+    printf '%s\n' '--- zb --help (stderr) ---'
+    cat "$err"
+    printf 'exit_code=%s\n' "$rc"
+  } >>"$DOCTOR_LOG"
+  if [ "$rc" -eq 0 ] && grep -q 'mcp' "$out"; then
+    dpass "help: exit 0 and output contains mcp"
+  else
+    dfail "help: exit $rc or missing mcp in --help output"
+    fails=$((fails + 1))
+  fi
+
+  if [ -f "$store/.zubug" ]; then
+    dpass "init: store already initialised"
+  else
+    run_pinned "$run" init >"$out" 2>"$err"
+    rc=$?
+    {
+      printf '%s\n' '--- zb init (stdout) ---'
+      cat "$out"
+      printf '%s\n' '--- zb init (stderr) ---'
+      cat "$err"
+      printf 'exit_code=%s\n' "$rc"
+    } >>"$DOCTOR_LOG"
+    if [ "$rc" -eq 0 ]; then
+      dpass "init: zb init exit 0"
+    else
+      dfail "init: zb init exit $rc"
+      fails=$((fails + 1))
+    fi
+  fi
+
+  run_pinned "$run" doctor >"$out" 2>"$err"
+  rc=$?
+  summary=$(grep '^doctor:' "$out" || true)
+  if [ -z "$summary" ]; then
+    summary="(no doctor summary line)"
+  fi
+  {
+    printf '%s\n' '--- zb doctor (stdout) ---'
+    cat "$out"
+    printf '%s\n' '--- zb doctor (stderr) ---'
+    cat "$err"
+    printf 'exit_code=%s\n' "$rc"
+  } >>"$DOCTOR_LOG"
+  if [ "$rc" -eq 0 ]; then
+    dpass "doctor: exit 0; $summary"
+  else
+    dfail "doctor: exit $rc; $summary"
+    fails=$((fails + 1))
+  fi
+
+  probe_run "$run"
+  {
+    printf '%s\n' '--- mcp assertions ---'
+    cat "$run/evidence/mcp-assertions.txt"
+  } >>"$DOCTOR_LOG"
+  if assertions_ok "$run/evidence/mcp-assertions.txt"; then
+    dpass "mcp: protocolVersion 2025-11-25, 37 tools, ping ok, zb_path ok"
+  else
+    dfail "mcp: probe assertions failed (see evidence/mcp-assertions.txt)"
+    fails=$((fails + 1))
+  fi
+
+  rm -f "$out" "$err"
+  if [ "$fails" -ne 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+cmd_zb() {
+  local run ctr n logfile tmpout tmperr rc a
+  if [ $# -lt 3 ] || [ "$2" != "--" ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  shift 2
+  BIN=$(resolve_binary || true)
+  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    printf 'error: no zb binary found (run build or set ZB_BINARY_PATH)\n' >&2
+    return 127
+  fi
+  ctr="$run/evidence/zb-counter.txt"
+  n=0
+  if [ -f "$ctr" ]; then
+    n=$(cat "$ctr")
+  fi
+  case "$n" in
+    ''|*[!0-9]*) n=0 ;;
+  esac
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$ctr"
+  logfile=$(printf '%s/zb-%03d.log' "$run/evidence" "$n")
+  tmpout="$run/evidence/.call-out.$$"
+  tmperr="$run/evidence/.call-err.$$"
+  run_pinned "$run" "$@" >"$tmpout" 2>"$tmperr"
+  rc=$?
+  cat "$tmpout"
+  cat "$tmperr" >&2
+  {
+    printf '$ zb'
+    for a in "$@"; do
+      printf ' %q' "$a"
+    done
+    printf '\n'
+    printf 'binary=%s\n' "$BIN"
+    printf '%s\n' '--- stdout ---'
+    cat "$tmpout"
+    printf '%s\n' '--- stderr ---'
+    cat "$tmperr"
+    printf 'exit_code=%s\n' "$rc"
+  } >>"$logfile"
+  rm -f "$tmpout" "$tmperr"
+  return "$rc"
+}
+
+cmd_mcp_probe() {
+  local run
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  BIN=$(resolve_binary || true)
+  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    printf 'FAIL mcp: no zb binary found (run build or set ZB_BINARY_PATH)\n' >&2
+    return 1
+  fi
+  probe_run "$run"
+  cat "$run/evidence/mcp-assertions.txt"
+  if assertions_ok "$run/evidence/mcp-assertions.txt"; then
+    printf 'PASS mcp: protocolVersion 2025-11-25, 37 tools, ping ok, zb_path ok\n'
+    printf 'evidence: %s/evidence/mcp-transcript.jsonl\n' "$run"
+    return 0
+  fi
+  printf 'FAIL mcp: probe assertions failed (see evidence/mcp-assertions.txt)\n' >&2
+  return 1
+}
+
+cmd_cleanup() {
+  local run
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(abs_path "$1")
+  while [ "${#run}" -gt 1 ]; do
+    case "$run" in
+      */) run=${run%/} ;;
+      *) break ;;
+    esac
+  done
+  case "$run" in
+    */../*|*/..)
+      printf 'error: refusing run dir with .. components: %s\n' "$run" >&2
+      return 1
+      ;;
+    "$RUNS_PARENT"/*) ;;
+    *)
+      printf 'error: refusing cleanup outside %s: %s\n' "$RUNS_PARENT" "$run" >&2
+      return 1
+      ;;
+  esac
+  if [ ! -d "$run/evidence" ]; then
+    printf 'error: not a verify-zb run dir (no evidence/): %s\n' "$run" >&2
+    return 1
+  fi
+  rm -rf -- "$run/instance" || return 1
+  if [ -d "$run/evidence" ]; then
+    printf 'cleanup: removed %s/instance; evidence kept at %s/evidence\n' "$run" "$run"
+    return 0
+  fi
+  printf 'error: evidence missing after cleanup: %s/evidence\n' "$run" >&2
+  return 1
+}
+
+main() {
+  local cmd=${1:-}
+  case "$cmd" in
+    '') usage >&2; return 2 ;;
+    -h|--help|help) usage; return 0 ;;
+    build) shift; cmd_build "$@" ;;
+    new-run) shift; cmd_new_run "$@" ;;
+    doctor) shift; cmd_doctor "$@" ;;
+    zb) shift; cmd_zb "$@" ;;
+    mcp-probe) shift; cmd_mcp_probe "$@" ;;
+    cleanup) shift; cmd_cleanup "$@" ;;
+    *)
+      printf 'error: unknown subcommand: %s\n' "$cmd" >&2
+      usage >&2
+      return 2
+      ;;
+  esac
+}
+
+main "$@"
+exit $?
