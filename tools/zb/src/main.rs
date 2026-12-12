@@ -1122,18 +1122,19 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 None,
                 None,
                 false,
+                false,
             ))
         }
         ("ledger", "search") => {
             let spec = Spec {
                 values: &["field"],
-                bools: &["json"],
+                bools: &["json", "findings"],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "text [--field FIELD] [--json]", ""),
+                leaf_help(&cmd_path, "text [--field FIELD] [--findings] [--json]", ""),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["text"])?;
             zb(cmd_ledger(
@@ -1145,6 +1146,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 None,
                 Some(parsed.pos[0].clone()),
                 parsed.get("field"),
+                parsed.flag("findings"),
                 parsed.flag("json"),
             ))
         }
