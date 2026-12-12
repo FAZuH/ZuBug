@@ -687,16 +687,11 @@ mod tear_tests {
     }
 
     fn json_gen() -> Gen<Value> {
-        gens::one_of([
-            leaf_gen(),
-            array_of(level2()),
-            object_of(level2()),
-        ])
+        gens::one_of([leaf_gen(), array_of(level2()), object_of(level2())])
     }
 
     fn roundtrip_dir() -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/zb-tests/tear-pbt");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/zb-tests/tear-pbt");
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
