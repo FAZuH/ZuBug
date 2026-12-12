@@ -47,6 +47,7 @@ fn zb_binary() -> Option<PathBuf> {
 
 fn model_base() -> PathBuf {
     if let Ok(path) = std::env::var("ZB_TEAR_MODEL_DIR") {
+        // Overrides the fixture root; default is target/zb-tests/tear-model.
         if !path.is_empty() {
             return PathBuf::from(path);
         }
@@ -588,9 +589,11 @@ impl Host for ZbConcurrentHost {
 }
 
 /// Concurrent ledger appends: every issued `LedgerAdd` must land exactly once.
-/// Proven plant: seek-to-end-then-write (no O_APPEND, no flock) loses a line and
-/// fails `ledger-search-finds-added`; flock-skip alone does not, because one
-/// `write_all` under O_APPEND is atomic at these line sizes.
+/// Plant proof: seek-to-end-then-write (no O_APPEND/flock) fails a campaign
+/// (first trial at --runs 30; token replay reproduced 6/11 tries: native
+/// unscheduled race, winner alternates), so this proves able-to-fail, not
+/// per-replay determinism. Flock-skip alone passes: one `write_all` under
+/// O_APPEND is atomic on Linux at these line sizes.
 pub struct ZbConcurrentTest;
 
 impl Test for ZbConcurrentTest {
