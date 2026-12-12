@@ -628,3 +628,99 @@ pub fn rglob_suffix(root: &Path, suffix: &str) -> Vec<PathBuf> {
     out.sort();
     out
 }
+
+#[cfg(test)]
+mod tear_tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    fn number_value(lexeme: String) -> Value {
+        serde_json::from_str(&lexeme).unwrap()
+    }
+
+    fn number_gen() -> Gen<Value> {
+        gens::one_of([
+            gens::constant_from([
+                "0",
+                "-0",
+                "1",
+                "1e-05",
+                "1E+3",
+                "0.1",
+                "-0.5e2",
+                "123456789012345678901234567890",
+            ])
+            .map(|s| number_value(s.to_string())),
+            gens::i64_range(-100..=100).map(|n| number_value(n.to_string())),
+            gens::u128_range(0..=u128::MAX).map(|n| number_value(n.to_string())),
+            gens::tuple((gens::i64_range(-99..=99), gens::u8_range(0..=9)))
+                .map(|(a, b)| number_value(format!("{}.{}", a, b))),
+        ])
+    }
+
+    fn leaf_gen() -> Gen<Value> {
+        gens::one_of([
+            gens::constant(Value::Null),
+            gens::bool().map(Value::Bool),
+            gens::string().max_len(6).map(Value::String),
+            gens::constant_from(["", "hello-unicode", "\"q\"", "a\\b", "x\ny"])
+                .map(|s| Value::String(s.to_string())),
+            number_gen(),
+        ])
+    }
+
+    fn array_of(inner: Gen<Value>) -> Gen<Value> {
+        gens::vec(inner, 0..=3).map(Value::Array)
+    }
+
+    fn object_of(inner: Gen<Value>) -> Gen<Value> {
+        gens::btree_map(gens::alphanumeric().max_len(3), inner, 0..=3)
+            .map(|m| Value::Object(m.into_iter().collect()))
+    }
+
+    fn level1() -> Gen<Value> {
+        gens::one_of([leaf_gen(), array_of(leaf_gen()), object_of(leaf_gen())])
+    }
+
+    fn level2() -> Gen<Value> {
+        gens::one_of([leaf_gen(), array_of(level1()), object_of(level1())])
+    }
+
+    fn json_gen() -> Gen<Value> {
+        gens::one_of([leaf_gen(), array_of(level2()), object_of(level2())])
+    }
+
+    fn roundtrip_dir() -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/zb-tests/tear-pbt");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tear_pbt::test]
+    fn json_round_trip() {
+        property(json_gen(), |cx, v| {
+            cx.collect(match &v {
+                Value::Null => "null",
+                Value::Bool(_) => "bool",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            });
+            let compact = compact_json(&v);
+            let parsed: Value = serde_json::from_str(&compact).unwrap();
+            prop_assert_eq!(parsed, v);
+            prop_assert_eq!(compact_json(&parsed), compact);
+            let pretty = json_dumps(&v);
+            let path = roundtrip_dir().join("roundtrip.json");
+            std::fs::write(&path, &pretty).unwrap();
+            let back = read_json(&path).unwrap();
+            prop_assert_eq!(back, v);
+            prop_assert_eq!(json_dumps(&back), pretty);
+            let canon = canonical_json(&v);
+            let canon_parsed: Value = serde_json::from_str(&canon).unwrap();
+            prop_assert_eq!(canonical_json(&canon_parsed), canon);
+        })
+        .check();
+    }
+}
