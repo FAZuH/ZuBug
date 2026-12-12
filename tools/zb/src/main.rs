@@ -1,3 +1,4 @@
+mod check;
 mod commands;
 mod commands2;
 mod cvss;
@@ -14,6 +15,7 @@ mod util;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use check::*;
 use commands::*;
 use commands2::*;
 use cvss::*;
@@ -228,7 +230,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,check,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -283,6 +285,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["policy", "show"],
     &["policy", "fetch"],
     &["gate", "check"],
+    &["check", "finding"],
     &["import", "policies"],
     &["import", "records"],
     &["doctor"],
@@ -1132,6 +1135,19 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("asset"),
                 max_age,
             ))
+        }
+        ("check", "finding") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "lint FORM.md for a finding (warnings B1/B2/B5-B9; justified in NOTES.md)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_check_finding(store, parsed.pos[0].clone()))
         }
         ("import", "policies") => {
             let spec = Spec {
