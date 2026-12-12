@@ -10,7 +10,7 @@ A user creates a fresh `zb` store with a bare `zb init`, asks `zb` where the sto
 
 ## How to get to it (user POV)
 
-- Run `zb --root <store> init` in a terminal where `<store>` does not exist yet.
+- Run `zb --root <run>/instance/store init` in a terminal where that store does not exist yet (`<run>` is the `new-run` directory; placeholders are defined in SKILL.md).
 - Run `zb path` to print the resolved store root.
 - Run `zb doctor` (or `zb doctor --json`) to check store health.
 
@@ -30,7 +30,7 @@ Preconditions:
 
 ## Gotchas
 
-- Bare `zb init` is store-only. It creates no workspace, no `config.json` workspace pointer and no `configs/current` release symlink; a workspace needs an installed release first (feature 05). Doctor on a store-only install therefore warns `no workspace configured` instead of erroring — warnings are not failures, but do not "fix" them by pointing the run at a real workspace.
+- Bare `zb init` (no DIR argument) on a store with no workspace pointer creates no workspace, no `config.json` workspace pointer and no `configs/current` release symlink; it only writes the store layout. (With a pointer recorded, bare `init` instead re-runs workspace setup from the installed release.) Doctor on such a store-only install therefore warns `no workspace configured` instead of erroring; warnings are not failures, but do not "fix" them by pointing the run at a real workspace.
 - `--root` alone does not isolate a run. Without the pinned `HOME` and emptied `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution can walk up to a `.zubug` ancestor or fall back to the real `~/.local/share/zubug`. Drive only through `scripts/control-zb zb`, which sets all of it.
 - `doctor` (the harness check) initialises the run store when it is uninitialised, so the first `doctor` run is also the feature's init proof. The explicit `init` bullet reruns idempotently; assert its exit 0 and printed store path, not a "created" message.
-- A hand-made store directory with files in it, or a store whose `.zubug` marker says `role: workspace`, is rejected — `init` refuses a workspace as a store. Start from the empty dir `new-run` made.
+- A hand-made store directory with files in it, or a store whose `.zubug` marker says `role: workspace`, is rejected; `init` refuses a workspace as a store. Start from the empty dir `new-run` made.

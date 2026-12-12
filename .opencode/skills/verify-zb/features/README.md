@@ -14,7 +14,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Driving conventions
 
 - Start every recipe from the baseline state unless its preconditions say otherwise.
-- A journey's `Preconditions:` line names state earlier journeys create (for example the `acme` seed from feature 02). If that state is missing, run the earlier journey in the same `RUN` first; if it still cannot be established, report the journey as failed with the goal and the reason in its `Gotchas` — never weaken the journey to make it pass.
+- A journey's `Preconditions:` line names state earlier journeys create (for example the `acme` seed from feature 02). If that state is missing, run the earlier journey in the same `RUN` first; if it still cannot be established, report the journey as failed with the goal and the reason in its `Gotchas`; never weaken the journey to make it pass.
 - `zb` exits 0 on help and successful commands, 1 on command failures (including `doctor` with errors), 2 on parse errors and gate `BLOCKED`, and 3 on gate `RULED_OUT`. Assert the exit code the journey names.
 - After a mutation, confirm the result from a second user-facing view (`program show`, `hunt show`, `finding show`, `doctor --json`, `workspace check`). A success message alone is not proof.
 - Restore nothing in the run store: each run is disposable. Cleanup removes `<run>/instance/` only and must never remove proof artifacts.
@@ -45,4 +45,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Program, hunt and finding](./02-program-hunt-finding.md) covers the offline seed: program add and set, hunt add, finding new, and reading every record back.
 - [Gate check](./03-gate-check.md) covers the honest pure-CLI `BLOCKED` outcome (exit 2) and the seeded-snapshot `PASS`.
 - [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (37 tools), ping, and a `zb_path` call.
-- [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links.
+- [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (UNVERIFIED: code-read only, not yet executed; see the banner in that file.)
