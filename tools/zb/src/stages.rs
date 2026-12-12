@@ -40,6 +40,24 @@ pub const STAGE_VIEWS: &[StageView] = &[
         file: "30_POC_RECEIPT.md",
     },
     StageView {
+        order: 40,
+        owner: "poc-video",
+        block: "video",
+        file: "40_VIDEO_SCRIPT.md",
+    },
+    StageView {
+        order: 40,
+        owner: "poc-video",
+        block: "video",
+        file: "video-commands.txt",
+    },
+    StageView {
+        order: 40,
+        owner: "poc-video",
+        block: "video",
+        file: "40_VIDEO_RECEIPT.md",
+    },
+    StageView {
         order: 60,
         owner: "drafter",
         block: "draft_receipt",
@@ -705,6 +723,503 @@ pub fn render_draft_receipt(record: &Value) -> String {
     out.push_str("- **Submit was not clicked; the user performs the final submit.**\n");
     out
 }
+pub struct VideoEvent {
+    pub verb: String,
+    pub pane: String,
+    pub command: String,
+}
+
+pub fn parse_video_event(text: &str) -> Option<VideoEvent> {
+    let trimmed = text.trim();
+    let mut parts = trimmed.splitn(3, |c: char| c.is_whitespace());
+    let verb = parts.next()?.to_string();
+    match verb.as_str() {
+        "run" | "send" => {
+            let pane = parts.next()?.to_string();
+            let command = parts.next()?.trim().to_string();
+            if pane.is_empty() || command.is_empty() {
+                return None;
+            }
+            Some(VideoEvent {
+                verb,
+                pane,
+                command,
+            })
+        }
+        "pause" => {
+            let seconds = parts.next()?.trim().to_string();
+            if seconds.is_empty() || parts.next().is_some() {
+                return None;
+            }
+            let pause_ok = {
+                let parts: Vec<&str> = seconds.split('.').collect();
+                (parts.len() == 1 || parts.len() == 2)
+                    && parts
+                        .iter()
+                        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            };
+            if pause_ok {
+                Some(VideoEvent {
+                    verb,
+                    pane: String::new(),
+                    command: seconds,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn video_block_str_list(block: Option<&Value>, key: &str) -> Vec<String> {
+    block
+        .and_then(|b| b.get(key))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn render_video_script(record: &Value) -> String {
+    let block = block_of(record, "video");
+    let mut out = header(record, "Video script");
+    out.push_str(&meta_lines(record));
+    let pin = block.and_then(|b| b.get("form_pin"));
+    out.push_str(&format!(
+        "- FORM pin: {} {}\n",
+        pin.and_then(|p| p.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        pin.and_then(|p| p.get("value"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    ));
+    out.push_str("- Plan file: .scratch/video/video-commands.txt\n\n");
+    out.push_str("## Panes\n\n");
+    out.push_str("| Pane | Role | Account | Position | Shows |\n|---|---|---|---|---|\n");
+    let empty: Vec<Value> = Vec::new();
+    let panes = block
+        .and_then(|b| b.get("panes"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    for pane in panes {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            cell(pane.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+            cell(pane.get("role").and_then(|v| v.as_str()).unwrap_or("")),
+            cell(pane.get("account").and_then(|v| v.as_str()).unwrap_or("")),
+            cell(pane.get("position").and_then(|v| v.as_str()).unwrap_or("")),
+            cell(pane.get("shows").and_then(|v| v.as_str()).unwrap_or("")),
+        ));
+    }
+    out.push_str("\n## Cases\n\n");
+    let cases = block
+        .and_then(|b| b.get("cases"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    for case in cases {
+        out.push_str(&format!(
+            "### {}\n\n- Capability shown: {}\n- Readback: {}\n- On-screen events:\n",
+            case.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            case.get("capability")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            case.get("readback").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+        let events = case
+            .get("on_camera_events")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for event in &events {
+            if let Some(s) = event.as_str() {
+                out.push_str(&format!("  - `{}`\n", s));
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("## Off-camera setup\n\n");
+    let setup = block
+        .and_then(|b| b.get("off_camera_setup"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if setup.is_empty() {
+        out.push_str("- none\n");
+    }
+    for entry in &setup {
+        out.push_str(&format!(
+            "- {}: {}\n",
+            entry.get("pane").and_then(|v| v.as_str()).unwrap_or(""),
+            entry.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+    }
+    out.push_str("\n## On-camera role boundary\n\n");
+    out.push_str(&bstr(block, "boundary_step"));
+    out.push_str("\n\n## Props\n\n");
+    let props = video_block_str_list(block, "props");
+    if props.is_empty() {
+        out.push_str("- none\n");
+    }
+    for prop in &props {
+        out.push_str(&format!("- {}\n", prop));
+    }
+    out.push_str("\n## Disclosures\n\n");
+    let disclosures = video_block_str_list(block, "disclosures");
+    if disclosures.is_empty() {
+        out.push_str("- none\n");
+    }
+    for item in &disclosures {
+        out.push_str(&format!("- {}\n", item));
+    }
+    out.push_str("\n## Scripted exceptions\n\n");
+    let exceptions = block
+        .and_then(|b| b.get("scripted_exceptions"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if exceptions.is_empty() {
+        out.push_str("- none\n");
+    }
+    for entry in &exceptions {
+        out.push_str(&format!(
+            "- `{}` — {}\n",
+            entry.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+            entry.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+    }
+    out.push_str("\n## Acceptance\n\n");
+    out.push_str("- Every case's readback visible for 3 s or more.\n");
+    out.push_str("- Checklist (`references/checklist.md`) passes.\n");
+    out
+}
+
+pub fn render_video_commands(record: &Value) -> String {
+    let block = block_of(record, "video");
+    let mut out = format!(
+        "# generated by zb: do not edit; regenerate with: zb stages generate {}\nsize 1920x1080\n",
+        finding_ref(record)
+    );
+    let empty: Vec<Value> = Vec::new();
+    let panes = block
+        .and_then(|b| b.get("panes"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    for pane in panes {
+        let command = pane
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        out.push_str(&format!(
+            "pane {} {}",
+            pane.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            pane.get("position").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+        if !command.is_empty() {
+            out.push_str(&format!(" {}", command));
+        }
+        out.push('\n');
+    }
+    let setup = block
+        .and_then(|b| b.get("off_camera_setup"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for entry in &setup {
+        out.push_str(&format!(
+            "setup {} {}\n",
+            entry.get("pane").and_then(|v| v.as_str()).unwrap_or(""),
+            entry.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+    }
+    let cases = block
+        .and_then(|b| b.get("cases"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for case in &cases {
+        let events = case
+            .get("on_camera_events")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for event in &events {
+            if let Some(s) = event.as_str() {
+                out.push_str(s.trim());
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+pub fn render_video_receipt(record: &Value) -> String {
+    let block = block_of(record, "video");
+    let mut out = header(
+        record,
+        &format!("Video receipt: {}", get_str_or_empty(record, "id")),
+    );
+    let pin = block.and_then(|b| b.get("form_pin"));
+    out.push_str(&format!(
+        "- Program / engagement: {}\n",
+        get_str_or_empty(record, "program")
+    ));
+    out.push_str(&format!(
+        "- FORM pin: {} {}\n",
+        pin.and_then(|p| p.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        pin.and_then(|p| p.get("value"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    ));
+    let num_or_not_recorded = |key: &str| -> String {
+        block
+            .and_then(|b| b.get(key))
+            .and_then(|v| v.as_i64())
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "not recorded".to_string())
+    };
+    out.push_str(&format!(
+        "- Duration (seconds): {}\n",
+        num_or_not_recorded("duration_s")
+    ));
+    out.push_str(&format!(
+        "- Frame count: {}\n",
+        num_or_not_recorded("frame_count")
+    ));
+    let empty: Vec<Value> = Vec::new();
+    let panes = block
+        .and_then(|b| b.get("panes"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    let pane_names: Vec<&str> = panes
+        .iter()
+        .filter_map(|p| p.get("name").and_then(|v| v.as_str()))
+        .collect();
+    out.push_str(&format!("- Panes: {}\n", pane_names.join(", ")));
+    let cases = block
+        .and_then(|b| b.get("cases"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    let case_names: Vec<&str> = cases
+        .iter()
+        .filter_map(|p| p.get("name").and_then(|v| v.as_str()))
+        .collect();
+    out.push_str(&format!("- Cases: {}\n", case_names.join(", ")));
+    out.push_str("- Scripted exceptions:\n");
+    let exceptions = block
+        .and_then(|b| b.get("scripted_exceptions"))
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    if exceptions.is_empty() {
+        out.push_str("  - none\n");
+    }
+    for entry in exceptions {
+        out.push_str(&format!(
+            "  - `{}` — {}\n",
+            entry.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+            entry.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+    }
+    out.push_str("- Disclosures:\n");
+    let disclosures = video_block_str_list(block, "disclosures");
+    if disclosures.is_empty() {
+        out.push_str("  - none\n");
+    }
+    for item in &disclosures {
+        out.push_str(&format!("  - {}\n", item));
+    }
+    out.push_str("- **Submit was not clicked; the user performs the final submit.**\n");
+    out
+}
+
+pub fn video_views(record: &Value) -> (String, String, String) {
+    (
+        render_video_script(record),
+        render_video_commands(record),
+        render_video_receipt(record),
+    )
+}
+
+pub fn video_views_combined(record: &Value) -> String {
+    let (script, commands, receipt) = video_views(record);
+    format!("{}\0{}\0{}", script, commands, receipt)
+}
+
+pub fn video_view_hash(record: &Value) -> String {
+    sha256_hex(video_views_combined(record).as_bytes())
+}
+
+fn is_assignment_token(tok: &str) -> bool {
+    let Some((name, _)) = tok.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_script_invocation(command: &str) -> bool {
+    let mut toks: Vec<&str> = command.split_whitespace().collect();
+    let strip_assignments = |toks: &mut Vec<&str>| {
+        while toks
+            .first()
+            .map(|t| is_assignment_token(t))
+            .unwrap_or(false)
+        {
+            toks.remove(0);
+        }
+    };
+    strip_assignments(&mut toks);
+    if toks.first() == Some(&"env") {
+        toks.remove(0);
+        loop {
+            match toks.first() {
+                Some(t) if is_assignment_token(t) => {
+                    toks.remove(0);
+                }
+                Some(t) if *t == "-u" || *t == "--unset" => {
+                    toks.remove(0);
+                    if !toks.is_empty() {
+                        toks.remove(0);
+                    }
+                }
+                Some(t) if t.starts_with('-') => {
+                    toks.remove(0);
+                }
+                _ => break,
+            }
+        }
+        strip_assignments(&mut toks);
+    }
+    if toks.first() == Some(&"sudo") {
+        toks.remove(0);
+        while toks.first().map(|t| t.starts_with('-')).unwrap_or(false) {
+            let flag = toks.remove(0);
+            if flag == "-u" || flag == "--user" {
+                if !toks.is_empty() {
+                    toks.remove(0);
+                }
+            }
+        }
+        strip_assignments(&mut toks);
+    }
+    strip_assignments(&mut toks);
+    if toks.is_empty() {
+        return false;
+    }
+    fn clean(t: &str) -> &str {
+        t.trim_matches(|c| c == '"' || c == '\'')
+    }
+    let first_raw = clean(toks[0]);
+    let first = first_raw.rsplit('/').next().unwrap_or(first_raw);
+    let interpreters = [
+        "bash", "sh", "python3", "python", "node", "ruby", "perl", "php",
+    ];
+    if interpreters.contains(&first) {
+        let mut i = 1;
+        while i < toks.len() {
+            let tok = clean(toks[i]);
+            if tok.starts_with('-') {
+                i += 1;
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+    if first_raw.starts_with("./") || first_raw.starts_with("../") {
+        return true;
+    }
+    [".sh", ".py", ".rb", ".pl", ".php", ".js", ".mjs"]
+        .iter()
+        .any(|ext| first_raw.ends_with(ext))
+}
+
+fn video_cmd_display(cmd: &str) -> String {
+    let total = cmd.chars().count();
+    if total <= 160 {
+        cmd.to_string()
+    } else {
+        let prefix: String = cmd.chars().take(160).collect();
+        format!("{}... ({} chars)", prefix, total)
+    }
+}
+
+pub fn validate_video_form_commands(dir: &Path, record: &Value) -> Res<()> {
+    let Some(block) = block_of(record, "video") else {
+        return Ok(());
+    };
+    let form_path = dir.join("FORM.md");
+    let text = std::fs::read_to_string(&form_path).map_err(|e| {
+        format!(
+            "FORM.md not found for video command validation: {}: {}",
+            form_path.display(),
+            os_error_text(&e)
+        )
+    })?;
+    let form_commands = crate::check::form_step_commands(&text);
+    let exceptions: Vec<String> = block
+        .get("scripted_exceptions")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    x.get("command")
+                        .and_then(|c| c.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let empty: Vec<Value> = Vec::new();
+    let cases = block
+        .get("cases")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    for case in cases {
+        let events = case
+            .get("on_camera_events")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for event in &events {
+            let Some(event_s) = event.as_str() else {
+                continue;
+            };
+            let Some(parsed) = parse_video_event(event_s) else {
+                continue;
+            };
+            if parsed.verb != "run" && parsed.verb != "send" {
+                continue;
+            }
+            let cmd = parsed.command.trim();
+            if is_script_invocation(cmd) && !exceptions.iter().any(|e| e == cmd) {
+                return zb_err(format!(
+                    "video run command {} is a script invocation without a scripted_exceptions entry; add an exception (command + reason) or run the script's steps on camera",
+                    video_cmd_display(cmd)
+                ));
+            }
+            if form_commands.iter().any(|c| c == cmd) || exceptions.iter().any(|e| e == cmd) {
+                continue;
+            }
+            return zb_err(format!(
+                "video run command {} is not in FORM.md steps and has no scripted_exceptions entry",
+                video_cmd_display(cmd)
+            ));
+        }
+    }
+    Ok(())
+}
 pub fn form_pin(dir: &Path) -> Res<Value> {
     let form = dir.join("FORM.md");
     let bytes = std::fs::read(&form).map_err(|e| {
@@ -730,6 +1245,21 @@ pub fn form_pin(dir: &Path) -> Res<Value> {
         ("kind", Value::String("sha256".to_string())),
         ("value", Value::String(sha256_hex(&bytes))),
     ]))
+}
+
+pub fn ensure_video_dir_safe(dir: &Path) -> Res<()> {
+    let path = dir.join(".scratch/video");
+    match std::fs::symlink_metadata(&path) {
+        Ok(md) if md.file_type().is_symlink() => zb_err(format!(
+            "refusing to write generated video views: {} is a symlink; replace it with a real directory",
+            path.display()
+        )),
+        Ok(md) if !md.is_dir() => zb_err(format!(
+            "refusing to write generated video views: {} is not a directory",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub fn ensure_stage_dirs_safe(dir: &Path) -> Res<()> {
@@ -773,12 +1303,19 @@ pub fn refresh_stage_views_except(
     skip_blocks: &[&str],
 ) -> Res<Vec<(PathBuf, String)>> {
     ensure_stage_dirs_safe(dir)?;
+    if block_of(record, "video").is_some() {
+        ensure_video_dir_safe(dir)?;
+    }
     let mut views: Vec<(PathBuf, String)> = Vec::new();
     for view in STAGE_VIEWS {
         if skip_blocks.contains(&view.block) || block_of(record, view.block).is_none() {
             continue;
         }
-        let path = stage_path(dir, view.file);
+        let path = if view.file == "video-commands.txt" {
+            dir.join(".scratch/video").join(view.file)
+        } else {
+            stage_path(dir, view.file)
+        };
         match (view.block, view.file) {
             ("compliance", _) => {
                 let content = render_compliance(record);
@@ -797,6 +1334,19 @@ pub fn refresh_stage_views_except(
             }
             ("poc", _) => {
                 views.push((path, render_poc_receipt(record)));
+            }
+            ("video", "40_VIDEO_SCRIPT.md")
+            | ("video", "video-commands.txt")
+            | ("video", "40_VIDEO_RECEIPT.md") => {
+                let (script, commands, receipt) = video_views(record);
+                let combined = video_views_combined(record);
+                set_block_hash(record, "video", &combined)?;
+                let content = match view.file {
+                    "40_VIDEO_SCRIPT.md" => script,
+                    "video-commands.txt" => commands,
+                    _ => receipt,
+                };
+                views.push((path, content));
             }
             ("draft_receipt", _) => {
                 let content = render_draft_receipt(record);
@@ -1462,8 +2012,469 @@ pub fn cmd_receipt_set(store: &Store, params: ReceiptSetParams) -> Res<i32> {
     println!("{}", stage_path(&dir, "60_DRAFTER_RECEIPT.md").display());
     Ok(0)
 }
+#[derive(Default)]
+pub struct VideoSetParams {
+    pub reference: String,
+    pub from_file: Option<String>,
+    pub duration_s: Option<i64>,
+    pub frame_count: Option<i64>,
+}
+
+pub fn cmd_video_set(store: &Store, params: VideoSetParams) -> Res<i32> {
+    if params.from_file.is_none() && params.duration_s.is_none() && params.frame_count.is_none() {
+        return zb_err("video set needs --from-file or --duration-s/--frame-count");
+    }
+    if let Some(n) = params.duration_s {
+        if n < 0 {
+            return zb_err("--duration-s must be >= 0");
+        }
+    }
+    if let Some(n) = params.frame_count {
+        if n < 0 {
+            return zb_err("--frame-count must be >= 0");
+        }
+    }
+    let (path, dir, mut record) = load_for_stage(store, &params.reference)?;
+    let mut supplied_hash: Option<String> = None;
+    if let Some(file) = &params.from_file {
+        let text = if file == "-" {
+            let mut buf = String::new();
+            use std::io::Read;
+            std::io::stdin().read_to_string(&mut buf).map_err(|e| {
+                format!("cannot read video block from stdin: {}", os_error_text(&e))
+            })?;
+            buf
+        } else {
+            std::fs::read_to_string(file).map_err(|e| {
+                format!(
+                    "cannot read video block file {}: {}",
+                    path_text_str(file),
+                    os_error_text(&e)
+                )
+            })?
+        };
+        let parsed: Value = serde_json::from_str(&text).map_err(|e| {
+            format!(
+                "invalid JSON in video block file {}: {}",
+                path_text_str(file),
+                e
+            )
+        })?;
+        if !parsed.is_object() {
+            return zb_err("video block JSON must be an object");
+        }
+        match parsed.get("view_sha256") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => supplied_hash = Some(s.clone()),
+            Some(other) => {
+                return zb_err(format!(
+                    "finding: video.view_sha256 must be a string (got {})",
+                    mask_value(other)
+                ))
+            }
+        }
+        if let Some(pin) = parsed.get("form_pin") {
+            let pin_ok = pin
+                .as_object()
+                .map(|o| {
+                    o.get("kind").map(|v| v.is_string()).unwrap_or(false)
+                        && o.get("value").map(|v| v.is_string()).unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !pin_ok {
+                return zb_err(
+                    "finding: video.form_pin must be an object with string kind and value (supplied form_pin is rejected, not silently overwritten)"
+                        .to_string(),
+                );
+            }
+        }
+        obj_mut(&mut record)?.insert("video".to_string(), parsed);
+    }
+    if params.duration_s.is_some() || params.frame_count.is_some() {
+        if block_of(&record, "video").is_none() {
+            return zb_err("video block does not exist yet; run zb video set --from-file first");
+        }
+        let block = ensure_block(&mut record, "video")?;
+        if let Some(n) = params.duration_s {
+            block.insert("duration_s".to_string(), Value::from(n));
+        }
+        if let Some(n) = params.frame_count {
+            block.insert("frame_count".to_string(), Value::from(n));
+        }
+    }
+    if block_of(&record, "video").is_some() {
+        let pin = form_pin(&dir)?;
+        ensure_block(&mut record, "video")?.insert("form_pin".to_string(), pin);
+    }
+    if let Some(given) = &supplied_hash {
+        let expected = video_view_hash(&record);
+        if *given != expected {
+            return zb_err(format!(
+                "finding: video.view_sha256 is a derived read-only field (expected: sha256 of the generated views, {})",
+                expected
+            ));
+        }
+    }
+    validate_video_form_commands(&dir, &record)?;
+    save_finding_stages(&path, &dir, &mut record)?;
+    log_stage(store, &record, "video");
+    println!("{}", stage_path(&dir, "40_VIDEO_SCRIPT.md").display());
+    Ok(0)
+}
+
+pub const VIDEO_MAX_BYTES: u64 = 10_000_000;
+
+#[derive(Debug, Clone)]
+pub struct VideoMeta {
+    pub width: u64,
+    pub height: u64,
+    pub fps: f64,
+    pub codec: String,
+    pub pix_fmt: String,
+    pub audio_streams: usize,
+    pub duration_s: f64,
+    pub frame_count: u64,
+    pub size_bytes: u64,
+}
+
+pub fn video_meta_problems(
+    meta: &VideoMeta,
+    expected_duration_s: Option<i64>,
+    expected_frame_count: Option<i64>,
+) -> Vec<String> {
+    let mut problems: Vec<String> = Vec::new();
+    if meta.width != 1920 || meta.height != 1080 {
+        problems.push(format!(
+            "video size is {}x{}, expected 1920x1080",
+            meta.width, meta.height
+        ));
+    }
+    if (meta.fps - 15.0).abs() > 0.01 {
+        problems.push(format!(
+            "video frame rate is {} fps, expected 15 fps",
+            meta.fps
+        ));
+    }
+    if meta.codec != "h264" {
+        problems.push(format!("video codec is {}, expected h264", meta.codec));
+    }
+    if meta.pix_fmt != "yuv420p" {
+        problems.push(format!(
+            "video pix_fmt is {}, expected yuv420p",
+            meta.pix_fmt
+        ));
+    }
+    if meta.audio_streams != 0 {
+        problems.push(format!(
+            "video has {} audio streams, expected none",
+            meta.audio_streams
+        ));
+    }
+    if meta.duration_s < 20.0 || meta.duration_s > 60.0 {
+        problems.push(format!(
+            "video duration {:.2}s is outside the 20-60s range",
+            meta.duration_s
+        ));
+    }
+    if meta.size_bytes >= VIDEO_MAX_BYTES {
+        problems.push(format!(
+            "video size {} bytes exceeds the {} byte bound",
+            meta.size_bytes, VIDEO_MAX_BYTES
+        ));
+    }
+    // Tolerances: ffprobe format duration is container duration, which
+    // reads slightly over the CFR stream length (a 300-frame 15 fps clip
+    // reports 20.04 s), so frame count allows 1 frame and the receipt
+    // duration compare below allows 1 s; both still catch real tampering.
+    let expected_frames = (meta.duration_s * 15.0).round() as i64;
+    if (meta.frame_count as i64 - expected_frames).abs() > 1 {
+        problems.push(format!(
+            "video frame count {} does not equal duration x 15 ({} within tolerance 1)",
+            meta.frame_count, expected_frames
+        ));
+    }
+    if let Some(expected) = expected_duration_s {
+        if (meta.duration_s - expected as f64).abs() > 1.0 {
+            problems.push(format!(
+                "video duration {:.2}s does not match receipt duration_s {} (tolerance 1s)",
+                meta.duration_s, expected
+            ));
+        }
+    }
+    if let Some(expected) = expected_frame_count {
+        if meta.frame_count as i64 != expected {
+            problems.push(format!(
+                "video frame count {} does not match receipt frame_count {}",
+                meta.frame_count, expected
+            ));
+        }
+    }
+    problems
+}
+
+fn parse_rate(text: &str) -> f64 {
+    let Some((num, den)) = text.split_once('/') else {
+        return text.trim().parse::<f64>().unwrap_or(0.0);
+    };
+    let n: f64 = num.trim().parse().unwrap_or(0.0);
+    let d: f64 = den.trim().parse().unwrap_or(0.0);
+    if d == 0.0 {
+        0.0
+    } else {
+        n / d
+    }
+}
+
+fn tool_missing(tool: &str) -> String {
+    format!(
+        "tool-missing: {} is not installed (needed for zb finding video-check)",
+        tool
+    )
+}
+
+pub fn cmd_finding_video_check(store: &Store, reference: String) -> Res<i32> {
+    let (_path, record) = store.load_finding(&reference)?;
+    let dir = _path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let final_path = dir.join(".scratch/video/final.mp4");
+    match std::fs::read_link(dir.join("POC.mp4")) {
+        Ok(target) if target == Path::new(".scratch/video/final.mp4") => {
+            if !final_path.is_file() {
+                return zb_err(format!(
+                    "video-check failed for {}: POC.mp4 symlink target .scratch/video/final.mp4 does not exist",
+                    reference
+                ));
+            }
+        }
+        Ok(target) => {
+            return zb_err(format!(
+                "video-check failed for {}: POC.mp4 symlink target is '{}', expected '.scratch/video/final.mp4'",
+                reference,
+                target.display()
+            ))
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "video-check failed for {}: POC.mp4 symlink target cannot be read: {}",
+                reference,
+                os_error_text(&e)
+            ))
+        }
+    }
+    let probe_out = match std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-count_frames",
+            "-of",
+            "json",
+        ])
+        .arg(&final_path)
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zb_err(tool_missing("ffprobe"))
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "video-check failed for {}: cannot run ffprobe on {}: {}",
+                reference,
+                final_path.display(),
+                os_error_text(&e)
+            ))
+        }
+    };
+    if !probe_out.status.success() {
+        let detail = String::from_utf8_lossy(&probe_out.stderr)
+            .trim()
+            .to_string();
+        return zb_err(format!(
+            "video-check failed for {}: ffprobe failed on {}: {}",
+            reference,
+            final_path.display(),
+            detail.lines().next().unwrap_or("unknown error")
+        ));
+    }
+    let probe_text = String::from_utf8_lossy(&probe_out.stdout).to_string();
+    let probe: Value = serde_json::from_str(&probe_text).map_err(|e| {
+        format!(
+            "video-check failed for {}: cannot parse ffprobe JSON: {}",
+            reference, e
+        )
+    })?;
+    let streams = probe
+        .get("streams")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let audio_streams = streams
+        .iter()
+        .filter(|s| s.get("codec_type").and_then(|v| v.as_str()) == Some("audio"))
+        .count();
+    let video_stream = streams
+        .iter()
+        .find(|s| s.get("codec_type").and_then(|v| v.as_str()) == Some("video"));
+    let mut problems: Vec<String> = Vec::new();
+    let Some(vs) = video_stream else {
+        return zb_err(format!(
+            "video-check failed for {}: ffprobe reported no video stream in {}",
+            reference,
+            final_path.display()
+        ));
+    };
+    let get_u64 = |key: &str| -> u64 {
+        vs.get(key)
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            })
+            .unwrap_or(0)
+    };
+    let fps_text = vs
+        .get("avg_frame_rate")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let mut fps = parse_rate(fps_text);
+    if fps == 0.0 {
+        if let Some(r) = vs.get("r_frame_rate").and_then(|v| v.as_str()) {
+            fps = parse_rate(r);
+        }
+    }
+    let format_obj = probe.get("format").cloned().unwrap_or(Value::Null);
+    let duration_s: f64 = format_obj
+        .get("duration")
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| v.as_f64())
+        })
+        .unwrap_or(0.0);
+    let size_bytes: u64 = format_obj
+        .get("size")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+    let frame_count = get_u64("nb_read_frames");
+    if frame_count == 0 {
+        problems.push(
+            "ffprobe reported no counted frames (nb_read_frames is missing or zero)".to_string(),
+        );
+    }
+    let meta = VideoMeta {
+        width: get_u64("width"),
+        height: get_u64("height"),
+        fps,
+        codec: vs
+            .get("codec_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        pix_fmt: vs
+            .get("pix_fmt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        audio_streams,
+        duration_s,
+        frame_count,
+        size_bytes,
+    };
+    let block = block_of(&record, "video");
+    let expected_duration = block
+        .and_then(|b| b.get("duration_s"))
+        .and_then(|v| v.as_i64());
+    let expected_frames = block
+        .and_then(|b| b.get("frame_count"))
+        .and_then(|v| v.as_i64());
+    problems.extend(video_meta_problems(
+        &meta,
+        expected_duration,
+        expected_frames,
+    ));
+    let capture_path = dir.join(".scratch/video/capture.log");
+    match std::fs::read_to_string(&capture_path) {
+        Ok(text) => {
+            let last_trim_line = text.lines().rev().find(|line| {
+                let toks: Vec<&str> = line.split_whitespace().collect();
+                toks.windows(2).any(|w| w[0] == "trim" && w[1] == "0")
+            });
+            match last_trim_line {
+                Some(line) => {
+                    let toks: Vec<&str> = line.split_whitespace().collect();
+                    let pos = toks.windows(2).position(|w| w[0] == "trim" && w[1] == "0").unwrap_or(usize::MAX);
+                    let tok = toks.get(pos + 2).copied().unwrap_or("");
+                    match tok.parse::<f64>() {
+                        Ok(dur) if dur.is_finite() && dur >= 0.0 => {
+                            let rounded = dur.round();
+                            if (meta.duration_s - rounded).abs() > 1.0 {
+                                problems.push(format!("capture.log trim duration {}s (rounded {}) does not match measured duration {:.2}s", dur, rounded, meta.duration_s));
+                            }
+                            if let Some(expected) = expected_duration {
+                                if (expected as f64 - rounded).abs() > 1.0 {
+                                    problems.push(format!("capture.log trim duration {}s (rounded {}) does not match receipt duration_s {}", dur, rounded, expected));
+                                }
+                            }
+                        }
+                        _ => problems.push(format!("capture.log last trim duration '{}' is not a finite non-negative number", tok)),
+                    }
+                }
+                None => problems.push("capture.log has no 'trim 0 <dur> take N' line (the last trim line is required)".to_string()),
+            }
+        }
+        Err(_) => problems.push("capture.log is missing next to final.mp4 (expected .scratch/video/capture.log with a 'trim 0 <dur> take N' line)".to_string()),
+    }
+    let decode_out = match std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&final_path)
+        .args(["-f", "null", "-"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zb_err(tool_missing("ffmpeg"))
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "video-check failed for {}: cannot run ffmpeg decode: {}",
+                reference,
+                os_error_text(&e)
+            ))
+        }
+    };
+    let decode_stderr = String::from_utf8_lossy(&decode_out.stderr)
+        .trim()
+        .to_string();
+    if !decode_out.status.success() || !decode_stderr.is_empty() {
+        problems.push(format!(
+            "ffmpeg full decode failed (exit {}): {}",
+            decode_out.status.code().unwrap_or(-1),
+            decode_stderr
+                .lines()
+                .next()
+                .unwrap_or("stderr was not empty")
+        ));
+    }
+    if problems.is_empty() {
+        println!(
+            "video-check ok for {}: {:.2}s, {} frames, {} bytes",
+            reference, meta.duration_s, meta.frame_count, meta.size_bytes
+        );
+        Ok(0)
+    } else {
+        zb_err(format!(
+            "video-check failed for {}:\n- {}",
+            reference,
+            problems.join("\n- ")
+        ))
+    }
+}
 pub fn cmd_stages_generate(store: &Store, reference: String) -> Res<i32> {
     let (path, dir, mut record) = load_for_stage(store, &reference)?;
+    validate_video_form_commands(&dir, &record)?;
     let views = refresh_stage_views_except(&dir, &mut record, &[])?;
     validate_record("finding", &record)?;
     save_json(&path, &record)?;
@@ -1486,4 +2497,150 @@ pub fn cmd_stages_generate(store: &Store, reference: String) -> Res<i32> {
         }
     }
     Ok(0)
+}
+#[cfg(test)]
+mod video_meta_tests {
+    use super::*;
+
+    fn base_meta() -> VideoMeta {
+        VideoMeta {
+            width: 1920,
+            height: 1080,
+            fps: 15.0,
+            codec: "h264".to_string(),
+            pix_fmt: "yuv420p".to_string(),
+            audio_streams: 0,
+            duration_s: 20.0,
+            frame_count: 300,
+            size_bytes: 5_000_000,
+        }
+    }
+
+    #[test]
+    fn video_meta_valid_clip_passes() {
+        let meta = base_meta();
+        assert!(video_meta_problems(&meta, Some(20), Some(300)).is_empty());
+        assert!(video_meta_problems(&meta, None, None).is_empty());
+    }
+
+    #[test]
+    fn video_meta_each_violation_flagged() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut VideoMeta)>, &str)> = vec![
+            (
+                "wrong size",
+                Box::new(|m: &mut VideoMeta| m.width = 1280),
+                "1920x1080",
+            ),
+            (
+                "wrong fps",
+                Box::new(|m: &mut VideoMeta| m.fps = 30.0),
+                "15 fps",
+            ),
+            (
+                "wrong codec",
+                Box::new(|m: &mut VideoMeta| m.codec = "vp9".to_string()),
+                "codec",
+            ),
+            (
+                "wrong pix_fmt",
+                Box::new(|m: &mut VideoMeta| m.pix_fmt = "yuv444p".to_string()),
+                "pix_fmt",
+            ),
+            (
+                "audio stream",
+                Box::new(|m: &mut VideoMeta| m.audio_streams = 1),
+                "audio",
+            ),
+            (
+                "too short",
+                Box::new(|m: &mut VideoMeta| {
+                    m.duration_s = 10.0;
+                    m.frame_count = 150;
+                }),
+                "duration",
+            ),
+            (
+                "too long",
+                Box::new(|m: &mut VideoMeta| {
+                    m.duration_s = 61.0;
+                    m.frame_count = 915;
+                }),
+                "duration",
+            ),
+            (
+                "too large",
+                Box::new(|m: &mut VideoMeta| m.size_bytes = VIDEO_MAX_BYTES),
+                "size",
+            ),
+            (
+                "frame mismatch",
+                Box::new(|m: &mut VideoMeta| m.frame_count = 200),
+                "frame count",
+            ),
+        ];
+        for (name, mutate, needle) in cases {
+            let mut meta = base_meta();
+            mutate(&mut meta);
+            let problems = video_meta_problems(&meta, None, None);
+            assert!(
+                problems.iter().any(|p| p.contains(needle)),
+                "case {} must flag '{}': {:?}",
+                name,
+                needle,
+                problems
+            );
+        }
+        let meta = base_meta();
+        let problems = video_meta_problems(&meta, Some(25), None);
+        assert!(
+            problems.iter().any(|p| p.contains("duration_s")),
+            "expected duration compare: {:?}",
+            problems
+        );
+        let problems = video_meta_problems(&meta, None, Some(301));
+        assert!(
+            problems.iter().any(|p| p.contains("frame_count")),
+            "expected frames compare: {:?}",
+            problems
+        );
+    }
+}
+#[cfg(test)]
+mod video_meta_tolerance_tests {
+    use super::*;
+
+    fn meta_at(duration_s: f64, frame_count: u64) -> VideoMeta {
+        VideoMeta {
+            width: 1920,
+            height: 1080,
+            fps: 15.0,
+            codec: "h264".to_string(),
+            pix_fmt: "yuv420p".to_string(),
+            audio_streams: 0,
+            duration_s,
+            frame_count,
+            size_bytes: 5_000_000,
+        }
+    }
+
+    #[test]
+    fn video_meta_tolerance_boundaries() {
+        let meta = meta_at(20.04, 300);
+        assert!(
+            video_meta_problems(&meta, Some(20), Some(300)).is_empty(),
+            "20.04s measured vs receipt 20 must pass within tolerance: {:?}",
+            video_meta_problems(&meta, Some(20), Some(300))
+        );
+        let meta = meta_at(21.5, 323);
+        let problems = video_meta_problems(&meta, Some(20), None);
+        assert!(
+            problems.iter().any(|p| p.contains("duration_s")),
+            "21.5s measured vs receipt 20 must fail: {:?}",
+            problems
+        );
+        let meta = meta_at(20.0, 301);
+        assert!(video_meta_problems(&meta, None, None).is_empty());
+        let meta = meta_at(20.0, 302);
+        assert!(!video_meta_problems(&meta, None, None).is_empty());
+    }
 }
