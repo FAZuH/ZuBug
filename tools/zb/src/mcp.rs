@@ -435,6 +435,14 @@ static TOOLS: &[Tool] = &[
     tool("zb_finding_video_check", "zb finding video-check: assert the recorded take at .scratch/video/final.mp4 (1920x1080, 15 fps, h264, yuv420p, no audio, 20-60s, under 10000000 bytes, frames == round(duration*15) tolerance 1, full ffmpeg decode clean, POC.mp4 symlink exactly .scratch/video/final.mp4) and compare duration/frame count to the video block when set. Missing ffprobe/ffmpeg is a tool error, never a pass.", &["finding", "video-check"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
+    tool("zb_finding_notify_check", "zb finding notify-check: read-only notify eligibility gate. Passes only when the finding state is verified, the poc block verdict is PASS, the latest video-review round (highest numeric dir under .scratch/video/review/, REVIEW.md first non-empty line 'Verdict: ...') is PASS, and the program events.jsonl has no prior notify event for this finding+round (exact-round matching only; roundless legacy events never block). Prints PASS with the round; blockers are named. Optional round must equal the latest round.", &["finding", "notify-check"], &[
+        str_pos("ref", true),
+        int_opt_nodefault("round", "--round"),
+    ], Ann::Read, false),
+    tool("zb_finding_notify_record", "zb finding notify-record: re-runs the same eligibility gate as zb_finding_notify_check and, on pass, appends exactly one dedup notify event (data carries finding ref + round) to the program events.jsonl. Sequence: notify-check, send via the notify plugin (outside zb), then notify-record; a prior notify for the same round refuses and appends nothing.", &["finding", "notify-record"], &[
+        str_pos("ref", true),
+        int_opt_nodefault("round", "--round"),
+    ], Ann::Write, false),
     tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
@@ -859,7 +867,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 53);
+        assert_eq!(cli_paths.len(), 55);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
