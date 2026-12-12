@@ -329,6 +329,10 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "cvss_vector") => Some((is_opt_string, "a string or null")),
         ("finding", "flags") => Some((is_list, "a list")),
         ("finding", "legacy") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "compliance") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "report") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "poc") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "draft_receipt") => Some((is_dict_or_null, "an object or null")),
         _ => None,
     }
 }
@@ -375,6 +379,10 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "cvss_vector",
             "flags",
             "legacy",
+            "compliance",
+            "report",
+            "poc",
+            "draft_receipt",
         ],
     ),
 ];
@@ -557,6 +565,7 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
             validate_finding_flags(flags)?;
         }
         validate_finding_severity(obj)?;
+        validate_stage_blocks(data, obj)?;
     }
     if kind == "program" {
         if let Some(Value::Array(rows)) = obj.get("scope") {
@@ -615,6 +624,553 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
     Ok(())
 }
 
+fn stage_strict_keys(obj: &Map<String, Value>, allowed: &[&str], name: &str) -> Res<()> {
+    let mut unknown: Vec<String> = obj
+        .keys()
+        .filter(|k| !allowed.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    if !unknown.is_empty() {
+        let names: Vec<String> = unknown.iter().map(|k| name_text_str(k)).collect();
+        return zb_err(format!(
+            "finding: {} has unknown key(s): {}",
+            name,
+            names.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn stage_req_string(obj: &Map<String, Value>, key: &str, name: &str) -> Res<String> {
+    match obj.get(key) {
+        Some(Value::String(s)) => Ok(s.clone()),
+        _ => zb_err(format!("finding: {}.{} must be a string", name, key)),
+    }
+}
+
+fn stage_req_nonempty_string(obj: &Map<String, Value>, key: &str, name: &str) -> Res<String> {
+    let s = stage_req_string(obj, key, name)?;
+    if s.trim().is_empty() {
+        return zb_err(format!(
+            "finding: {}.{} must be a non-empty string",
+            name, key
+        ));
+    }
+    Ok(s)
+}
+
+fn stage_valid_date(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty() && (is_valid_date(t) || parse_ts(t).is_ok())
+}
+
+fn stage_check_view_hash(_record: &Value, block: &Value, name: &str, rendered: String) -> Res<()> {
+    match block.get("view_sha256") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(s)) => {
+            if !is_sha256_hex(s) {
+                return zb_err(format!(
+                    "finding: {}.view_sha256 must be 64 lowercase hex characters",
+                    name
+                ));
+            }
+            let expected = sha256_hex(rendered.as_bytes());
+            if *s != expected {
+                return zb_err(format!(
+                    "finding: {}.view_sha256 is a derived read-only field (expected: sha256 of the generated view, {})",
+                    name, expected
+                ));
+            }
+            Ok(())
+        }
+        Some(other) => zb_err(format!(
+            "finding: {}.view_sha256 must be a string: {}",
+            name,
+            mask_value(other)
+        )),
+    }
+}
+
+fn validate_stage_blocks(record: &Value, obj: &Map<String, Value>) -> Res<()> {
+    if let Some(block) = obj.get("compliance").filter(|v| !v.is_null()) {
+        validate_compliance_block(record, block)?;
+    }
+    if let Some(block) = obj.get("report").filter(|v| !v.is_null()) {
+        validate_report_block(record, block)?;
+    }
+    if let Some(block) = obj.get("poc").filter(|v| !v.is_null()) {
+        validate_poc_block(record, obj, block)?;
+    }
+    if let Some(block) = obj.get("draft_receipt").filter(|v| !v.is_null()) {
+        validate_draft_receipt_block(record, block)?;
+    }
+    Ok(())
+}
+
+fn validate_compliance_block(record: &Value, block: &Value) -> Res<()> {
+    let Some(bobj) = block.as_object() else {
+        return zb_err("finding: compliance must be an object");
+    };
+    stage_strict_keys(
+        bobj,
+        &["version", "rows", "verdict", "view_sha256"],
+        "compliance",
+    )?;
+    let version = match bobj.get("version") {
+        Some(v) if v.is_number() => v
+            .as_i64()
+            .ok_or_else(|| "finding: compliance.version must be an integer".to_string())?,
+        _ => return zb_err("finding: compliance.version must be an integer"),
+    };
+    let Some(rules) = crate::stages::compliance_rules(version) else {
+        return zb_err(format!(
+            "finding: compliance.version {} does not exist in the registry (allowed: 1)",
+            version
+        ));
+    };
+    let _verdict = stage_req_string(bobj, "verdict", "compliance")?;
+    let Some(rows) = bobj.get("rows").and_then(|v| v.as_array()) else {
+        return zb_err("finding: compliance.rows must be a list");
+    };
+    if rows.len() != rules.len() {
+        return zb_err(format!(
+            "finding: compliance.rows must contain exactly {} rows for version {} (got {})",
+            rules.len(),
+            version,
+            rows.len()
+        ));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("compliance.rows[{}]", index);
+        let Some(robj) = row.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(robj, &["n", "status", "evidence", "checked_at"], &name)?;
+        let n = robj.get("n").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if n != (index + 1) as i64 {
+            return zb_err(format!(
+                "finding: {}.n must be {} (rows are exactly the registry rules in order)",
+                name,
+                index + 1
+            ));
+        }
+        let status = stage_req_string(robj, "status", &name)?;
+        if !crate::stages::COMPLIANCE_STATUSES.contains(&status.as_str()) {
+            return zb_err(format!(
+                "finding: {}.status is a bad enum: {} (allowed: FLAG, NA, PASS, PASS_NOTE; stored tokens)",
+                name,
+                mask_value_str(&status)
+            ));
+        }
+        let evidence = stage_req_string(robj, "evidence", &name)?;
+        if status != "NA" && evidence.trim().is_empty() {
+            return zb_err(format!(
+                "finding: {}.evidence is required for status {}",
+                name, status
+            ));
+        }
+        let checked = stage_req_string(robj, "checked_at", &name)?;
+        if !stage_valid_date(&checked) {
+            return zb_err(format!(
+                "finding: {}.checked_at must be a valid YYYY-MM-DD date: {}",
+                name,
+                mask_value_str(&checked)
+            ));
+        }
+    }
+    stage_check_view_hash(
+        record,
+        block,
+        "compliance",
+        crate::stages::render_compliance(record),
+    )
+}
+
+fn validate_report_block(record: &Value, block: &Value) -> Res<()> {
+    let Some(bobj) = block.as_object() else {
+        return zb_err("finding: report must be an object");
+    };
+    stage_strict_keys(
+        bobj,
+        &[
+            "fingerprint",
+            "affected_version",
+            "classification",
+            "duplicate_search",
+            "remediation",
+            "negative_controls",
+            "limitations",
+            "view_sha256",
+        ],
+        "report",
+    )?;
+    let Some(fobj) = bobj.get("fingerprint").and_then(|v| v.as_object()) else {
+        return zb_err("finding: report.fingerprint must be an object with a complete fingerprint");
+    };
+    stage_strict_keys(
+        fobj,
+        crate::stages::FINGERPRINT_FIELDS,
+        "report.fingerprint",
+    )?;
+    for field in crate::stages::FINGERPRINT_FIELDS {
+        let value = match fobj.get(*field) {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+            _ => {
+                return zb_err(format!(
+                    "finding: report.fingerprint.{} must be a non-empty string (complete fingerprint required when the report block is present)",
+                    field
+                ))
+            }
+        };
+        let _ = value;
+    }
+    for key in [
+        "affected_version",
+        "classification",
+        "duplicate_search",
+        "remediation",
+        "negative_controls",
+    ] {
+        stage_req_string(bobj, key, "report")?;
+    }
+    if let Some(limitations) = bobj.get("limitations") {
+        if !limitations.is_string() {
+            return zb_err("finding: report.limitations must be a string");
+        }
+    }
+    // D8 exception: the report view renders live finding-dir facts (FORM
+    // steps, evidence hashes), so report.view_sha256 cannot be recomputed
+    // from the record alone here. It is enforced dir-aware instead: doctor
+    // errors on mismatch, generic finding set rejects an explicit forged
+    // hash once the directory is known, and zb check finding warns B14.
+    let _ = record;
+    Ok(())
+}
+
+fn validate_poc_block(record: &Value, finding: &Map<String, Value>, block: &Value) -> Res<()> {
+    let Some(bobj) = block.as_object() else {
+        return zb_err("finding: poc must be an object");
+    };
+    stage_strict_keys(
+        bobj,
+        &[
+            "tier",
+            "verdict",
+            "asset",
+            "version_digest",
+            "checklist",
+            "sections",
+            "evidence",
+            "deviations",
+            "view_sha256",
+        ],
+        "poc",
+    )?;
+    let tier = stage_req_string(bobj, "tier", "poc")?;
+    if !crate::stages::POC_TIERS.contains(&tier.as_str()) {
+        return zb_err(format!(
+            "finding: poc.tier is a bad enum: {} (allowed: A, B, needs_validation)",
+            mask_value_str(&tier)
+        ));
+    }
+    let verdict = stage_req_string(bobj, "verdict", "poc")?;
+    if !crate::stages::POC_VERDICTS.contains(&verdict.as_str()) {
+        return zb_err(format!(
+            "finding: poc.verdict is a bad enum: {} (allowed: BLOCKED, NEEDS_APPROVAL, NEGATIVE, PASS)",
+            mask_value_str(&verdict)
+        ));
+    }
+    let asset = stage_req_nonempty_string(bobj, "asset", "poc")?;
+    let finding_asset = finding
+        .get("asset")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    match finding_asset {
+        Some(expected) if expected == asset => {}
+        Some(expected) => {
+            return zb_err(format!(
+                "finding: poc.asset {} must equal finding.asset {}",
+                mask_value_str(&asset),
+                mask_value_str(expected)
+            ))
+        }
+        None => {
+            return zb_err(
+                "finding: poc.asset must equal finding.asset (finding asset is missing)"
+                    .to_string(),
+            )
+        }
+    }
+    stage_req_string(bobj, "version_digest", "poc")?;
+    let Some(checklist) = bobj.get("checklist").and_then(|v| v.as_array()) else {
+        return zb_err("finding: poc.checklist must be a list");
+    };
+    if checklist.len() != 7 {
+        return zb_err(format!(
+            "finding: poc.checklist must contain exactly 7 items (got {})",
+            checklist.len()
+        ));
+    }
+    let mut any_fail = false;
+    for (index, item) in checklist.iter().enumerate() {
+        let name = format!("poc.checklist[{}]", index);
+        let Some(iobj) = item.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(iobj, &["n", "status", "evidence"], &name)?;
+        let n = iobj.get("n").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if n != (index + 1) as i64 {
+            return zb_err(format!("finding: {}.n must be {}", name, index + 1));
+        }
+        let status = stage_req_string(iobj, "status", &name)?;
+        if !crate::stages::POC_CHECKLIST_STATUSES.contains(&status.as_str()) {
+            return zb_err(format!(
+                "finding: {}.status is a bad enum: {} (allowed: NA, fail, pass)",
+                name,
+                mask_value_str(&status)
+            ));
+        }
+        if status == "fail" {
+            any_fail = true;
+        }
+        let evidence = stage_req_string(iobj, "evidence", &name)?;
+        if status != "NA" && evidence.trim().is_empty() {
+            return zb_err(format!(
+                "finding: {}.evidence is required for status {}",
+                name, status
+            ));
+        }
+    }
+    let Some(sections) = bobj.get("sections").and_then(|v| v.as_object()) else {
+        return zb_err("finding: poc.sections must be an object with the 9 section texts");
+    };
+    let section_names: Vec<&str> = crate::stages::POC_SECTIONS
+        .iter()
+        .map(|(n, _)| *n)
+        .collect();
+    stage_strict_keys(sections, &section_names, "poc.sections")?;
+    for name in &section_names {
+        match sections.get(*name) {
+            Some(Value::String(s)) if !s.trim().is_empty() => {}
+            _ => {
+                return zb_err(format!(
+                    "finding: poc.sections.{} must be a non-empty string (all 9 section texts are required when the poc block is present)",
+                    name
+                ))
+            }
+        }
+    }
+    let Some(evidence) = bobj.get("evidence").and_then(|v| v.as_array()) else {
+        return zb_err("finding: poc.evidence must be a list");
+    };
+    let mut seen_paths: Vec<String> = Vec::new();
+    for (index, item) in evidence.iter().enumerate() {
+        let name = format!("poc.evidence[{}]", index);
+        let Some(eobj) = item.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(eobj, &["path", "sha256"], &name)?;
+        let path = stage_req_nonempty_string(eobj, "path", &name)?;
+        let bad_path = path.starts_with('/') || path.split('/').any(|p| p == ".." || p.is_empty());
+        if bad_path {
+            return zb_err(format!(
+                "finding: {}.path must be a relative path without '..': {}",
+                name,
+                mask_value_str(&path)
+            ));
+        }
+        if seen_paths.iter().any(|p| p == &path) {
+            return zb_err(format!("finding: {}.path is listed twice", name));
+        }
+        seen_paths.push(path);
+        let sha = stage_req_string(eobj, "sha256", &name)?;
+        if !is_sha256_hex(&sha) {
+            return zb_err(format!(
+                "finding: {}.sha256 must be 64 lowercase hex characters",
+                name
+            ));
+        }
+    }
+    let Some(deviations) = bobj.get("deviations").and_then(|v| v.as_array()) else {
+        return zb_err("finding: poc.deviations must be a list");
+    };
+    for (index, item) in deviations.iter().enumerate() {
+        if !item.is_string() {
+            return zb_err(format!(
+                "finding: poc.deviations[{}] must be a string",
+                index
+            ));
+        }
+    }
+    if verdict == "PASS" && any_fail {
+        return zb_err(
+            "finding: poc.verdict PASS is forbidden when a checklist item is fail".to_string(),
+        );
+    }
+    if verdict == "PASS" && tier == "needs_validation" {
+        return zb_err(
+            "finding: poc.verdict PASS is forbidden when poc.tier is needs_validation".to_string(),
+        );
+    }
+    stage_check_view_hash(record, block, "poc", crate::stages::render_poc(record))
+}
+
+fn validate_draft_receipt_block(record: &Value, block: &Value) -> Res<()> {
+    let Some(bobj) = block.as_object() else {
+        return zb_err("finding: draft_receipt must be an object");
+    };
+    stage_strict_keys(
+        bobj,
+        &[
+            "pin",
+            "guideline_score",
+            "deviations",
+            "flags",
+            "form_title_chars",
+            "form_body_chars",
+            "attachment_count",
+            "attachments",
+            "gate_state",
+            "scan_outcome",
+            "view_sha256",
+        ],
+        "draft_receipt",
+    )?;
+    let Some(pobj) = bobj.get("pin").and_then(|v| v.as_object()) else {
+        return zb_err("finding: draft_receipt.pin must be an object with kind and value");
+    };
+    stage_strict_keys(pobj, &["kind", "value"], "draft_receipt.pin")?;
+    let kind = stage_req_string(pobj, "kind", "draft_receipt.pin")?;
+    let value = stage_req_string(pobj, "value", "draft_receipt.pin")?;
+    match kind.as_str() {
+        "sha256" => {
+            if !is_sha256_hex(&value) {
+                return zb_err(
+                    "finding: draft_receipt.pin.value must be 64 lowercase hex characters for kind sha256"
+                        .to_string(),
+                );
+            }
+        }
+        "commit" => {
+            let ok = (7..=40).contains(&value.len())
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+            if !ok {
+                return zb_err(
+                    "finding: draft_receipt.pin.value must be a short/full lowercase hex commit for kind commit"
+                        .to_string(),
+                );
+            }
+        }
+        _ => {
+            return zb_err(format!(
+                "finding: draft_receipt.pin.kind is a bad enum: {} (allowed: commit, sha256)",
+                mask_value_str(&kind)
+            ))
+        }
+    }
+    let score = stage_req_string(bobj, "guideline_score", "draft_receipt")?;
+    let score_ok = {
+        let parts: Vec<&str> = score.split('/').collect();
+        parts.len() == 2
+            && parts[0].trim().parse::<u64>().is_ok()
+            && parts[1]
+                .trim()
+                .parse::<u64>()
+                .map(|d| d > 0)
+                .unwrap_or(false)
+    };
+    if !score_ok {
+        return zb_err(format!(
+            "finding: draft_receipt.guideline_score must look like '<passed>/<total>': {}",
+            mask_value_str(&score)
+        ));
+    }
+    for key in ["form_title_chars", "form_body_chars", "attachment_count"] {
+        let ok = bobj
+            .get(key)
+            .and_then(|v| v.as_i64())
+            .map(|n| n >= 0)
+            .unwrap_or(false);
+        if !ok {
+            return zb_err(format!(
+                "finding: draft_receipt.{} must be a non-negative integer",
+                key
+            ));
+        }
+    }
+    let Some(attachments) = bobj.get("attachments").and_then(|v| v.as_array()) else {
+        return zb_err("finding: draft_receipt.attachments must be a list");
+    };
+    for (index, item) in attachments.iter().enumerate() {
+        let name = format!("draft_receipt.attachments[{}]", index);
+        let Some(aobj) = item.as_object() else {
+            return zb_err(format!("finding: {} must be an object", name));
+        };
+        stage_strict_keys(aobj, &["name", "sha256"], &name)?;
+        let aname = stage_req_nonempty_string(aobj, "name", &name)?;
+        if aname.contains('/') || aname.contains('\\') || aname == "." || aname == ".." {
+            return zb_err(format!(
+                "finding: {}.name must be a single file name: {}",
+                name,
+                mask_value_str(&aname)
+            ));
+        }
+        let sha = stage_req_string(aobj, "sha256", &name)?;
+        if !is_sha256_hex(&sha) {
+            return zb_err(format!(
+                "finding: {}.sha256 must be 64 lowercase hex characters",
+                name
+            ));
+        }
+    }
+    let declared_count = bobj
+        .get("attachment_count")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    if declared_count != attachments.len() as i64 {
+        return zb_err(format!(
+            "finding: draft_receipt.attachment_count {} must equal attachments length {}",
+            declared_count,
+            attachments.len()
+        ));
+    }
+    stage_req_nonempty_string(bobj, "gate_state", "draft_receipt")?;
+    let scan = stage_req_string(bobj, "scan_outcome", "draft_receipt")?;
+    let scan_ok = scan == "clean"
+        || scan
+            .strip_prefix("hits:")
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .map(|n| n > 0)
+            .unwrap_or(false);
+    if !scan_ok {
+        return zb_err(format!(
+            "finding: draft_receipt.scan_outcome must be 'clean' or 'hits:<n>': {}",
+            mask_value_str(&scan)
+        ));
+    }
+    for key in ["deviations", "flags"] {
+        let Some(items) = bobj.get(key).and_then(|v| v.as_array()) else {
+            return zb_err(format!("finding: draft_receipt.{} must be a list", key));
+        };
+        for (index, item) in items.iter().enumerate() {
+            if !item.is_string() {
+                return zb_err(format!(
+                    "finding: draft_receipt.{}[{}] must be a string",
+                    key, index
+                ));
+            }
+        }
+    }
+    stage_check_view_hash(
+        record,
+        block,
+        "draft_receipt",
+        crate::stages::render_draft_receipt(record),
+    )
+}
 fn validate_finding_severity(obj: &Map<String, Value>) -> Res<()> {
     for derived_key in ["severity_score", "severity_band"] {
         if obj.contains_key(derived_key) {

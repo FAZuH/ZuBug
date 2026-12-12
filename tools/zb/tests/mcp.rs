@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 40, "full parity tool count");
+    assert_eq!(tools.len(), 48, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -686,7 +686,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 40);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 48);
     writeln!(
         stdin,
         "{}",
@@ -893,4 +893,90 @@ fn mcp_finding_cvss_set_and_show_derived() {
     assert_eq!(shown["severity_type"], json!("cvss-3.1"));
     assert_eq!(shown["severity_score"], json!(8.8));
     assert_eq!(shown["severity_band"], json!("high"));
+}
+#[test]
+fn mcp_stage_tools_drive_writes_and_check_clean() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true,\"max_severity\":\"critical\"}]",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Acme API leaks session tokens",
+        "--asset",
+        "api.acme.com",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "x",
+        "severity_type=cvss-3.1",
+        "cvss_vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
+    ]);
+    let dir = t.root.join("findings/hackerone/acme/x");
+    let form = "---\nplatform: hackerone\ntarget: api.acme.com\nasset: api.acme.com\nweakness: Information Disclosure\ncwe: CWE-200 (Exposure of Sensitive Information)\nseverity: High; 8.8 (CVSS 3.1 CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H)\ntitle: Acme API leaks session tokens to unauthenticated callers\n---\n\n## Summary\n\nAn unauthenticated attacker can read session tokens from the public Acme token endpoint.\n\n## Description\n\nThe token handler builds the response from the session record without checking that the caller owns that session.\n\n## Steps to reproduce\n\n1. Request the token endpoint without credentials.\n\n```bash\ncurl -s https://api.acme.com/token\n# expected: 401 with no token in the body\n# actual: 200 with a session token in the body\n```\n\n2. Negative control: the same request for a public identifier that has no session.\n\n```bash\ncurl -s https://api.acme.com/public\n# expected: 401 with no token in the body\n# actual: 401 with no token in the body\n```\n\n## Suggested fix\n\nReject unauthenticated requests in the token handler before serializing the session.\n\n## Impact\n\n- Session tokens are exposed to unauthenticated callers.\n";
+    t.write_text(&dir.join("FORM.md"), form);
+    t.write_text(&dir.join("NOTES.md"), "# Notes\n");
+    let sections = json!({
+        "scope": "Scope text.", "rules_sources_hashes": "Rules text.", "steps": "Steps text.",
+        "observed_output": "Observed text.", "negative_control": "Negative text.",
+        "fresh_rerun": "Rerun text.", "hashes": "Hashes text.", "residual_risk": "Risk text.",
+        "compliance_statement": "Statement text."
+    });
+    let checklist: Vec<Value> = (1..=7)
+        .map(|n| json!({"n": n, "status": "pass", "evidence": "evidence text"}))
+        .collect();
+    t.write_text(&t.tmp.join("sections.json"), &sections.to_string());
+    t.write_text(
+        &t.tmp.join("checklist.json"),
+        &Value::Array(checklist).to_string(),
+    );
+    let call = |id: i64, name: &str, arguments: Value| {
+        req_line(
+            json!(id),
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+        )
+    };
+    let lines = vec![
+        call(
+            1,
+            "zb_compliance_set",
+            json!({"ref": "x", "n": 1, "status": "PASS", "evidence": "scope row", "checkedAt": "2026-01-01", "verdict": "No rule violation found"}),
+        ),
+        call(
+            2,
+            "zb_poc_set",
+            json!({"ref": "x", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
+        ),
+        call(3, "zb_stages_generate", json!({"ref": "x"})),
+        call(4, "zb_check_finding", json!({"ref": "x"})),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(responses.len(), 4);
+    for (i, response) in responses.iter().enumerate() {
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "call {} must succeed: {}",
+            i + 1,
+            serde_json::to_string(response).unwrap()
+        );
+    }
+    for view in ["10_HUNTER_COMPLIANCE.md", "30_POC.md", "30_POC_RECEIPT.md"] {
+        assert!(
+            dir.join(".scratch/stages").join(view).is_file(),
+            "generated view {} exists",
+            view
+        );
+    }
 }
