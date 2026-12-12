@@ -28,7 +28,7 @@ Preconditions:
 
 ## Gotchas
 
-- A pure-CLI seed can never `PASS`: the gate requires both `policy.md` under the program dir and `policy` metadata (`fetched_at`, `source`, `sha256`) on the record. `policy fetch` is the network path that creates real snapshots and is excluded offline; seeding the two files by hand, as above, is the offline stand-in, and the snapshot shape matches what `tests/part1.rs` seeds.
+- A pure-CLI seed can never `PASS`: the gate requires both `policy.md` under the program dir and `policy` metadata (`fetched_at` and `sha256`; `source` recorded only, see the next bullet) on the record. `policy fetch` is the network path that creates real snapshots and is excluded offline; seeding the two files by hand, as above, is the offline stand-in, and the snapshot shape matches what `tests/part1.rs` seeds.
 - The recorded `sha256` must match the snapshot body after normalization (frontmatter `sha256:` lines, when present, must match too). A hash over the file bytes including the trailing newline mismatches and blocks with a hash reason, not a pass. `policy.source` is never read by the gate (recorded metadata only); `fetched_at` and `sha256` are the load-bearing fields.
 - A snapshot older than the max age (30 days by default) blocks. Use a fresh `FETCHED` timestamp in the seeded journey.
 - Despite the name, `gate check` mutates the program record and appends a `gate_check` event on every call, including `BLOCKED` calls. Assert the recorded state; do not expect the store to be unchanged.
