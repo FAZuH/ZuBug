@@ -182,8 +182,30 @@ fn mcp_tools_list_schemas_and_annotations() {
     let config_show = tool_by_name(&tools, "zb_config_show");
     assert_eq!(config_show["annotations"]["readOnlyHint"], json!(true));
     let program_set = tool_by_name(&tools, "zb_program_set");
-    assert_eq!(program_set["annotations"]["idempotentHint"], json!(true));
     assert_eq!(program_set["annotations"]["readOnlyHint"], json!(false));
+    for name in ["zb_program_set", "zb_hunt_set", "zb_finding_set"] {
+        assert!(
+            tool_by_name(&tools, name)["annotations"]
+                .get("idempotentHint")
+                .is_none(),
+            "{} appends timestamped events, so it is not idempotent",
+            name
+        );
+    }
+    for name in ["zb_vendor_set", "zb_config_set"] {
+        assert_eq!(
+            tool_by_name(&tools, name)["annotations"]["idempotentHint"],
+            json!(true),
+            "{}",
+            name
+        );
+    }
+    let init_tool = tool_by_name(&tools, "zb_init");
+    assert_eq!(
+        init_tool["annotations"]["destructiveHint"],
+        json!(true),
+        "zb_init replaces links and can remove stale ones"
+    );
     let list = tool_by_name(&tools, "zb_program_list");
     assert_eq!(list["annotations"]["readOnlyHint"], json!(true));
     assert_eq!(list["annotations"]["destructiveHint"], json!(false));
@@ -513,5 +535,35 @@ fn mcp_leading_dash_positional_rejected_option_value_allowed() {
         shown.contains("\"-h\""),
         "option value kept verbatim: {}",
         shown
+    );
+}
+
+#[test]
+fn mcp_success_stderr_warning_surfaces_in_result_text() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/warnx", "--title", "Warn"]);
+    let ignore = t.root.join("findings/hackerone/acme/warnx/.gitignore");
+    std::fs::write(&ignore, "tampered\n").expect("tamper gitignore");
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_finding_git_init", "arguments": {"ref": "warnx"}}),
+    )];
+    let (_code, responses, _stderr) = run_mcp(&t, &lines);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "warning path exits 0: {}",
+        responses[0]
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("result text");
+    assert!(
+        text.contains("warning:") && text.contains(".gitignore differs"),
+        "stderr warning must reach the result text: {}",
+        text
     );
 }
