@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,14 +89,41 @@ fn model_base() -> PathBuf {
 pub enum ZbAction {
     PlatformAdd,
     ProgramAdd,
-    ProgramSetName { name: String },
-    LedgerAdd { target: String },
+    ProgramSetName {
+        name: String,
+    },
+    LedgerAdd {
+        target: String,
+    },
+    ProgramAddBravo,
+    ProgramReady,
+    FindingCreate {
+        program: String,
+        asset: Option<String>,
+    },
+    FindingSetAsset {
+        asset: String,
+    },
+    HuntCreate {
+        program: String,
+        asset: Option<String>,
+    },
+    GateBoundFinding,
+    GateBoundHunt,
+    GateBoundCrossProgram,
+    GateUnbound,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZbReply {
     pub target: Option<String>,
     pub search_found: Option<bool>,
+    pub gate_exit: Option<i64>,
+    pub gate_expected_asset: Option<String>,
+    pub gate_recorded_asset: Option<String>,
+    pub bound_asset_present: Option<bool>,
+    pub events_unchanged: Option<bool>,
+    pub bravo_events_unchanged: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -269,7 +296,21 @@ impl Host for ZbHost {
                 return Ok(ZbReply {
                     target: Some(target.clone()),
                     search_found: Some(found),
+                    ..Default::default()
                 });
+            }
+            ZbAction::ProgramAddBravo
+            | ZbAction::ProgramReady
+            | ZbAction::FindingCreate { .. }
+            | ZbAction::FindingSetAsset { .. }
+            | ZbAction::HuntCreate { .. }
+            | ZbAction::GateBoundFinding
+            | ZbAction::GateBoundHunt
+            | ZbAction::GateBoundCrossProgram
+            | ZbAction::GateUnbound => {
+                let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
+                app.refresh()?;
+                return Ok(reply);
             }
         }
         app.refresh()?;
@@ -345,6 +386,7 @@ impl Test for ZbTest {
                 w.state.last_name = Some(name.clone());
             }
             ZbAction::LedgerAdd { .. } => w.state.ledger_count += 1,
+            _ => {}
         }
         w.send("zb", action);
         Ok(())
@@ -513,8 +555,10 @@ impl ZbConcurrentApp {
                 Ok(ZbReply {
                     target: Some(target.clone()),
                     search_found: Some(found),
+                    ..Default::default()
                 })
             }
+            other => apply_action(&self.zb, &self.root, &self.home, &self.trial, other),
         }
     }
 }
@@ -658,6 +702,17 @@ impl Test for ZbConcurrentTest {
                 let target = format!("acme/api{}", w.state.ledger_count);
                 w.send("zb", ZbAction::LedgerAdd { target });
             }
+            ZbAction::ProgramAddBravo
+            | ZbAction::ProgramReady
+            | ZbAction::FindingCreate { .. }
+            | ZbAction::FindingSetAsset { .. }
+            | ZbAction::HuntCreate { .. }
+            | ZbAction::GateBoundFinding
+            | ZbAction::GateBoundHunt
+            | ZbAction::GateBoundCrossProgram
+            | ZbAction::GateUnbound => {
+                w.send("zb", action);
+            }
         }
         Ok(())
     }
@@ -703,9 +758,793 @@ impl Test for ZbConcurrentTest {
     }
 }
 
+const API_ACME: &str = "api.acme.com";
+const WWW_ACME: &str = "www.acme.com";
+
+fn run_zb(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, Failure> {
+    Command::new(zb)
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env("HOME", home)
+        .env("ZUBUG_DATA", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(trial)
+        .output()
+        .map_err(|e| Failure::assert("zb-run", format!("failed to run zb {args:?}: {e}")))
+}
+
+fn run_ok_zb(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    name: &str,
+    args: &[&str],
+) -> Result<String, Failure> {
+    let out = run_zb(zb, root, home, trial, args)?;
+    if !out.status.success() {
+        return Err(Failure::assert(
+            name.to_owned(),
+            format!(
+                "zb {args:?} exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn stdout_of(program: &str, args: &[&str], input: &str) -> Result<String, Failure> {
+    use std::io::Write;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| Failure::assert("fixture-tool", format!("run {program}: {e}")))?;
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .map_err(|e| Failure::assert("fixture-tool", format!("feed {program}: {e}")))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| Failure::assert("fixture-tool", format!("wait {program}: {e}")))?;
+    if !out.status.success() {
+        return Err(Failure::assert(
+            "fixture-tool",
+            format!("{program} exited {}", out.status),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn read_record(path: &Path) -> Option<Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+}
+
+fn record_asset(path: &Path) -> (bool, Option<String>) {
+    let Some(value) = read_record(path) else {
+        return (false, None);
+    };
+    match value.get("asset") {
+        Some(Value::String(s)) if !s.trim().is_empty() => (true, Some(s.clone())),
+        _ => (false, None),
+    }
+}
+
+fn gate_check_lines(events_path: &Path) -> usize {
+    std::fs::read_to_string(events_path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|v| v.get("event").and_then(|e| e.as_str()).map(str::to_owned))
+                .as_deref()
+                == Some("gate_check")
+        })
+        .count()
+}
+
+fn hunt_lane1_path(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root.join("hunts")).ok()?;
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().ends_with("-lane1"))
+                .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort();
+    dirs.first().map(|d| d.join("hunt.json"))
+}
+
+fn apply_gate(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    gate_args: &[&str],
+    record_path: Option<PathBuf>,
+) -> Result<ZbReply, Failure> {
+    let acme_events = root.join("programs/hackerone/acme/events.jsonl");
+    let bravo_events = root.join("programs/hackerone/bravo/events.jsonl");
+    let before = gate_check_lines(&acme_events);
+    let bravo_before = gate_check_lines(&bravo_events);
+    let (present, expected) = match &record_path {
+        Some(path) => record_asset(path),
+        None => (false, None),
+    };
+    let out = run_zb(zb, root, home, trial, gate_args)?;
+    let recorded = read_record(&root.join("programs/hackerone/acme/program.json")).and_then(|v| {
+        v.get("gate")
+            .and_then(|g| g.get("asset"))
+            .and_then(|a| a.as_str())
+            .map(str::to_owned)
+    });
+    Ok(ZbReply {
+        gate_exit: Some(out.status.code().unwrap_or(-1) as i64),
+        gate_expected_asset: expected,
+        gate_recorded_asset: recorded,
+        bound_asset_present: record_path.as_ref().map(|_| present),
+        events_unchanged: Some(gate_check_lines(&acme_events) == before),
+        bravo_events_unchanged: Some(gate_check_lines(&bravo_events) == bravo_before),
+        ..Default::default()
+    })
+}
+
+fn apply_action(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    action: &ZbAction,
+) -> Result<ZbReply, Failure> {
+    match action {
+        ZbAction::PlatformAdd => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "platform-add",
+                &["platform", "add", "hackerone", "--name", "HackerOne"],
+            )?;
+        }
+        ZbAction::ProgramAdd => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "program-add",
+                &["program", "add", "hackerone/acme", "--name", "Acme"],
+            )?;
+        }
+        ZbAction::ProgramAddBravo => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "program-add-bravo",
+                &["program", "add", "hackerone/bravo", "--name", "Bravo"],
+            )?;
+        }
+        ZbAction::ProgramSetName { name } => {
+            let kv = format!("name={name}");
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "program-set",
+                &["program", "set", "acme", &kv, "gate.state=pass"],
+            )?;
+        }
+        ZbAction::LedgerAdd { target } => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "ledger-add",
+                &[
+                    "ledger",
+                    "add",
+                    "--target",
+                    target,
+                    "--verdict",
+                    "provisional",
+                ],
+            )?;
+            let text = run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "ledger-search",
+                &["ledger", "search", target, "--json"],
+            )?;
+            let parsed: Value = serde_json::from_str(&text).map_err(|e| {
+                Failure::assert(
+                    "ledger-search-json",
+                    format!("ledger search --json is not JSON: {e}"),
+                )
+            })?;
+            let found = parsed
+                .as_array()
+                .map(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.get("target").and_then(|t| t.as_str()) == Some(target.as_str())
+                    })
+                })
+                .unwrap_or(false);
+            return Ok(ZbReply {
+                target: Some(target.clone()),
+                search_found: Some(found),
+                ..Default::default()
+            });
+        }
+        ZbAction::ProgramReady => {
+            let fetched_at = stdout_of("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"], "")?;
+            let sha_out = stdout_of("sha256sum", &[], "# Policy")?;
+            let sha = sha_out.split_whitespace().next().unwrap_or("").to_string();
+            for handle in ["acme", "bravo"] {
+                run_ok_zb(zb, root, home, trial, "program-ready", &[
+                    "program", "set", handle, "state=open", "offers_bounties=true",
+                    "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true},{\"asset\":\"www.acme.com\",\"bounty\":false}]",
+                ])?;
+                let dir = root.join("programs/hackerone").join(handle);
+                std::fs::create_dir_all(&dir).map_err(|e| {
+                    Failure::assert("program-ready", format!("create {}: {e}", dir.display()))
+                })?;
+                std::fs::write(dir.join("policy.md"), "# Policy\n")
+                    .map_err(|e| Failure::assert("program-ready", format!("write policy: {e}")))?;
+                let meta = format!(
+                    "policy={{\"fetched_at\":\"{}\",\"source\":\"tear\",\"sha256\":\"{}\"}}",
+                    fetched_at.trim(),
+                    sha
+                );
+                run_ok_zb(
+                    zb,
+                    root,
+                    home,
+                    trial,
+                    "program-ready",
+                    &["program", "set", handle, &meta],
+                )?;
+            }
+        }
+        ZbAction::FindingCreate { program, asset } => {
+            let path = if program == "bravo" {
+                "hackerone/bravo/y"
+            } else {
+                "hackerone/acme/x"
+            };
+            let mut args: Vec<&str> = vec!["finding", "new", path, "--title", "T"];
+            if let Some(a) = asset {
+                args.push("--asset");
+                args.push(a);
+            }
+            run_ok_zb(zb, root, home, trial, "finding-create", &args)?;
+        }
+        ZbAction::FindingSetAsset { asset } => {
+            let kv = format!("asset={asset}");
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "finding-set-asset",
+                &["finding", "set", "hackerone/acme/x", &kv],
+            )?;
+        }
+        ZbAction::HuntCreate { program, asset } => {
+            let mut args: Vec<&str> = vec!["hunt", "add", "lane1", "--program", program];
+            if let Some(a) = asset {
+                args.push("--asset");
+                args.push(a);
+            }
+            run_ok_zb(zb, root, home, trial, "hunt-create", &args)?;
+        }
+        ZbAction::GateBoundFinding => {
+            let record = root.join("findings/hackerone/acme/x/finding.json");
+            return apply_gate(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "gate",
+                    "check",
+                    "acme",
+                    "--asset-from",
+                    "finding",
+                    "hackerone/acme/x",
+                    "--json",
+                ],
+                Some(record),
+            );
+        }
+        ZbAction::GateBoundHunt => {
+            return apply_gate(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "gate",
+                    "check",
+                    "acme",
+                    "--asset-from",
+                    "hunt",
+                    "lane1",
+                    "--json",
+                ],
+                hunt_lane1_path(root),
+            );
+        }
+        ZbAction::GateBoundCrossProgram => {
+            let record = root.join("findings/hackerone/bravo/y/finding.json");
+            return apply_gate(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "gate",
+                    "check",
+                    "acme",
+                    "--asset-from",
+                    "finding",
+                    "hackerone/bravo/y",
+                    "--json",
+                ],
+                Some(record),
+            );
+        }
+        ZbAction::GateUnbound => {
+            return apply_gate(
+                zb,
+                root,
+                home,
+                trial,
+                &["gate", "check", "acme", "--json"],
+                None,
+            );
+        }
+    }
+    Ok(ZbReply::default())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZbGateSnap {
+    pub doctor_errors: usize,
+    pub gate_events: usize,
+    pub bravo_gate_events: usize,
+    pub finding_exists: bool,
+    pub finding_asset: Option<String>,
+    pub hunt_exists: bool,
+    pub hunt_asset: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbGateState {
+    pub platform_added: bool,
+    pub acme_added: bool,
+    pub bravo_added: bool,
+    pub ready: bool,
+    pub finding_acme: Option<Option<String>>,
+    pub finding_bravo_created: bool,
+    pub hunt: Option<(String, Option<String>)>,
+    pub gate_events: u32,
+}
+
+pub struct ZbGateApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    doctor_errors: usize,
+    gate_events: usize,
+    bravo_gate_events: usize,
+    finding_exists: bool,
+    finding_asset: Option<String>,
+    hunt_exists: bool,
+    hunt_asset: Option<String>,
+}
+
+impl ZbGateApp {
+    fn refresh(&mut self) -> Result<(), Failure> {
+        let text = run_ok_zb(
+            &self.zb,
+            &self.root,
+            &self.home,
+            &self.trial,
+            "doctor",
+            &["doctor", "--json"],
+        )?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            Failure::assert("doctor-json", format!("doctor --json is not JSON: {e}"))
+        })?;
+        self.doctor_errors = value
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .map(|e| e.len())
+            .unwrap_or(usize::MAX);
+        self.gate_events =
+            gate_check_lines(&self.root.join("programs/hackerone/acme/events.jsonl"));
+        self.bravo_gate_events =
+            gate_check_lines(&self.root.join("programs/hackerone/bravo/events.jsonl"));
+        let finding_path = self.root.join("findings/hackerone/acme/x/finding.json");
+        self.finding_exists = finding_path.is_file();
+        self.finding_asset = read_record(&finding_path)
+            .and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
+        match hunt_lane1_path(&self.root) {
+            Some(path) => {
+                self.hunt_exists = path.is_file();
+                self.hunt_asset = read_record(&path)
+                    .and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
+            }
+            None => {
+                self.hunt_exists = false;
+                self.hunt_asset = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct ZbGateHost;
+
+impl Host for ZbGateHost {
+    type App = ZbGateApp;
+    type Action = ZbAction;
+    type Reply = ZbReply;
+    type Snap = ZbGateSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbGateApp, Failure> {
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        let mut app = ZbGateApp {
+            zb,
+            root,
+            trial,
+            home,
+            doctor_errors: 0,
+            gate_events: 0,
+            bravo_gate_events: 0,
+            finding_exists: false,
+            finding_asset: None,
+            hunt_exists: false,
+            hunt_asset: None,
+        };
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "zb-init",
+            &["init"],
+        )?;
+        app.refresh()?;
+        Ok(app)
+    }
+
+    fn act(
+        &self,
+        app: &mut ZbGateApp,
+        action: ZbAction,
+        _ctx: &HostCtx,
+    ) -> Result<ZbReply, Failure> {
+        let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
+        app.refresh()?;
+        Ok(reply)
+    }
+
+    fn observe(&self, app: &ZbGateApp, _ctx: &HostCtx) -> Option<ZbGateSnap> {
+        Some(ZbGateSnap {
+            doctor_errors: app.doctor_errors,
+            gate_events: app.gate_events,
+            bravo_gate_events: app.bravo_gate_events,
+            finding_exists: app.finding_exists,
+            finding_asset: app.finding_asset.clone(),
+            hunt_exists: app.hunt_exists,
+            hunt_asset: app.hunt_asset.clone(),
+        })
+    }
+
+    fn close(&self, app: ZbGateApp, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+/// Bound gate checks: a failed bound gate (missing/null asset, cross-program)
+/// writes no gate event; a verdict gate records the bound record's asset.
+/// Plant proof in the lane report: fixed-asset resolution and
+/// event-before-validation each fail this campaign and replay by token.
+pub struct ZbGateTest;
+
+impl Test for ZbGateTest {
+    type State = ZbGateState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-gate-bound".to_owned(),
+            description: Some(
+                "Bound and unbound gate checks against the real zb binary".to_owned(),
+            ),
+            max_steps: Some(14),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbGateHost)
+    }
+
+    fn state(&self) -> ZbGateState {
+        ZbGateState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbGateState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.platform_added {
+            return vec![Choice::exact(ZbAction::PlatformAdd)];
+        }
+        if !w.state.acme_added {
+            return vec![Choice::exact(ZbAction::ProgramAdd)];
+        }
+        if !w.state.bravo_added {
+            return vec![Choice::exact(ZbAction::ProgramAddBravo)];
+        }
+        if !w.state.ready {
+            return vec![Choice::exact(ZbAction::ProgramReady)];
+        }
+        let mut choices = vec![Choice::exact(ZbAction::GateUnbound).weight(2)];
+        match &w.state.finding_acme {
+            None => {
+                choices.push(Choice::exact(ZbAction::FindingCreate {
+                    program: "acme".to_owned(),
+                    asset: Some(API_ACME.to_owned()),
+                }));
+                choices.push(Choice::exact(ZbAction::FindingCreate {
+                    program: "acme".to_owned(),
+                    asset: None,
+                }));
+            }
+            Some(_) => {
+                choices.push(Choice::exact(ZbAction::FindingSetAsset {
+                    asset: API_ACME.to_owned(),
+                }));
+                choices.push(Choice::exact(ZbAction::FindingSetAsset {
+                    asset: WWW_ACME.to_owned(),
+                }));
+            }
+        }
+        if !w.state.finding_bravo_created {
+            choices.push(Choice::exact(ZbAction::FindingCreate {
+                program: "bravo".to_owned(),
+                asset: Some(API_ACME.to_owned()),
+            }));
+        }
+        if w.state.hunt.is_none() {
+            choices.push(Choice::exact(ZbAction::HuntCreate {
+                program: "acme".to_owned(),
+                asset: Some(API_ACME.to_owned()),
+            }));
+            choices.push(Choice::exact(ZbAction::HuntCreate {
+                program: "acme".to_owned(),
+                asset: None,
+            }));
+            choices.push(Choice::exact(ZbAction::HuntCreate {
+                program: "bravo".to_owned(),
+                asset: Some(API_ACME.to_owned()),
+            }));
+        }
+        if w.state.finding_acme.is_some() {
+            choices.push(Choice::exact(ZbAction::GateBoundFinding).weight(2));
+        }
+        if w.state.hunt.is_some() {
+            choices.push(Choice::exact(ZbAction::GateBoundHunt).weight(2));
+        }
+        if w.state.finding_bravo_created {
+            choices.push(Choice::exact(ZbAction::GateBoundCrossProgram).weight(2));
+        }
+        choices
+    }
+
+    fn act(&self, w: &mut World<'_, ZbGateState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::PlatformAdd => w.state.platform_added = true,
+            ZbAction::ProgramAdd => w.state.acme_added = true,
+            ZbAction::ProgramAddBravo => w.state.bravo_added = true,
+            ZbAction::ProgramReady => w.state.ready = true,
+            ZbAction::FindingCreate { program, asset } => {
+                if program == "bravo" {
+                    w.state.finding_bravo_created = true;
+                } else {
+                    w.state.finding_acme = Some(asset.clone());
+                }
+            }
+            ZbAction::FindingSetAsset { asset } => {
+                w.state.finding_acme = Some(Some(asset.clone()));
+            }
+            ZbAction::HuntCreate { program, asset } => {
+                w.state.hunt = Some((program.clone(), asset.clone()));
+            }
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, ZbGateState>,
+        sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let action: ZbAction = serde_json::from_value(sent.action.clone()).map_err(|e| {
+            Failure::assert(
+                "reply-decode",
+                format!("sent action is not a ZbAction: {e}"),
+            )
+        })?;
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert(
+                "gate-reply-decode",
+                format!("gate reply is not a ZbReply: {e}"),
+            )
+        })?;
+        let verdict = matches!(parsed.gate_exit, Some(0) | Some(2) | Some(3));
+        match action {
+            ZbAction::GateBoundHunt
+                if w.state
+                    .hunt
+                    .as_ref()
+                    .map(|(program, _)| program != "acme")
+                    .unwrap_or(false) =>
+            {
+                expect_eq!("bound-failure-leaves-events", parsed.gate_exit, Some(1));
+                expect_eq!(
+                    "bound-failure-leaves-events",
+                    parsed.events_unchanged,
+                    Some(true)
+                );
+                expect_eq!(
+                    "bound-failure-leaves-events",
+                    parsed.bravo_events_unchanged,
+                    Some(true)
+                );
+            }
+            ZbAction::GateBoundFinding | ZbAction::GateBoundHunt => {
+                if parsed.bound_asset_present == Some(false) {
+                    expect_eq!("bound-failure-leaves-events", parsed.gate_exit, Some(1));
+                    expect_eq!(
+                        "bound-failure-leaves-events",
+                        parsed.events_unchanged,
+                        Some(true)
+                    );
+                } else {
+                    expect_eq!(
+                        "bound-gate-with-asset-verdicts",
+                        matches!(parsed.gate_exit, Some(0) | Some(2)),
+                        true
+                    );
+                    expect_eq!(
+                        "bound-gate-records-record-asset",
+                        parsed.gate_recorded_asset.clone(),
+                        parsed.gate_expected_asset.clone()
+                    );
+                }
+            }
+            ZbAction::GateBoundCrossProgram => {
+                expect_eq!("bound-failure-leaves-events", parsed.gate_exit, Some(1));
+                expect_eq!(
+                    "bound-failure-leaves-events",
+                    parsed.events_unchanged,
+                    Some(true)
+                );
+                expect_eq!(
+                    "bound-failure-leaves-events",
+                    parsed.bravo_events_unchanged,
+                    Some(true)
+                );
+            }
+            ZbAction::GateUnbound => {
+                expect_eq!("unbound-gate-passes", parsed.gate_exit, Some(0));
+                expect_eq!(
+                    "unbound-gate-records-no-asset",
+                    parsed.gate_recorded_asset.clone(),
+                    None::<String>
+                );
+            }
+            _ => {}
+        }
+        if verdict {
+            w.state.gate_events += 1;
+        }
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbGateState>) -> Result<(), Failure> {
+        let app = w.app::<ZbGateApp>("zb");
+        expect_eq!("doctor-clean", app.doctor_errors, 0);
+        expect_eq!(
+            "gate-events-count",
+            app.gate_events,
+            w.state.gate_events as usize
+        );
+        expect_eq!(
+            "cross-program-no-bravo-gate-event",
+            app.bravo_gate_events,
+            0
+        );
+        expect_eq!(
+            "bound-record-assets-visible",
+            app.finding_exists,
+            w.state.finding_acme.is_some()
+        );
+        expect_eq!(
+            "bound-record-assets-visible",
+            app.finding_asset.clone(),
+            w.state.finding_acme.clone().flatten()
+        );
+        expect_eq!(
+            "bound-record-assets-visible",
+            app.hunt_exists,
+            w.state.hunt.is_some()
+        );
+        expect_eq!(
+            "bound-record-assets-visible",
+            app.hunt_asset.clone(),
+            w.state.hunt.clone().and_then(|(_, a)| a)
+        );
+        Ok(())
+    }
+}
+
 fn main() {
-    let tests: Vec<Box<dyn tear_host::ErasedTest>> =
-        vec![Box::new(ZbTest), Box::new(ZbConcurrentTest)];
+    let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
+        Box::new(ZbTest),
+        Box::new(ZbConcurrentTest),
+        Box::new(ZbGateTest),
+    ];
     if let Err(err) = serve_tests(tests) {
         eprintln!("zb tear host error: {err}");
         std::process::exit(1);

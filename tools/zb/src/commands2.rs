@@ -752,13 +752,85 @@ pub fn policy_snapshot_hashes(
     (front_sha, Some(policy_text_sha256(&body_text)), None)
 }
 
+fn bound_program_matches(record_program: Option<&Value>, wanted: &str) -> bool {
+    let Some(s) = record_program.and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if s.is_empty() {
+        return false;
+    }
+    if s == wanted {
+        return true;
+    }
+    let s_handle = s.rsplit('/').next().unwrap_or(s);
+    let wanted_handle = wanted.rsplit('/').next().unwrap_or(wanted);
+    (!s.contains('/') && s == wanted_handle) || (!wanted.contains('/') && s_handle == wanted)
+}
+
+fn resolve_bound_asset(
+    store: &Store,
+    program_ref: &str,
+    explicit: &Option<String>,
+    asset_from: &Option<(String, String)>,
+) -> Res<Option<String>> {
+    let Some((kind, reference)) = asset_from else {
+        return Ok(explicit.clone());
+    };
+    if kind != "finding" && kind != "hunt" {
+        return zb_err(format!(
+            "gate check: --asset-from kind must be finding or hunt, got '{}'",
+            kind
+        ));
+    }
+    if reference.trim().is_empty() {
+        return zb_err(format!("gate check: --asset-from {} needs a ref", kind));
+    }
+    let (_, record) = if kind == "finding" {
+        store.load_finding(reference)?
+    } else {
+        store.load_hunt(reference)?
+    };
+    let record_program = obj_get(&record, "program");
+    if !bound_program_matches(record_program, program_ref) {
+        let shown = record_program
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("(none)");
+        return zb_err(format!(
+            "gate check: --asset-from {} {} belongs to program {}, not {}",
+            kind, reference, shown, program_ref
+        ));
+    }
+    let bound = match obj_get(&record, "asset") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        _ => None,
+    };
+    let Some(bound_asset) = bound else {
+        return zb_err(format!(
+            "gate check: --asset-from {} {} has no asset (empty, null, or omitted); refusing to run",
+            kind, reference
+        ));
+    };
+    if let Some(given) = explicit {
+        if given != &bound_asset {
+            return zb_err(format!(
+                "gate check: --asset '{}' disagrees with asset '{}' resolved from --asset-from {} {}",
+                given, bound_asset, kind, reference
+            ));
+        }
+    }
+    Ok(Some(bound_asset))
+}
+
 pub fn cmd_gate(
     store: &Store,
     program_ref: String,
     as_json: bool,
     asset: Option<String>,
+    asset_from: Option<(String, String)>,
     max_age_days: i64,
 ) -> Res<i32> {
+    let asset = resolve_bound_asset(store, &program_ref, &asset, &asset_from)?;
     let (path, mut record) = store.load_program(&program_ref)?;
     let reference = format!(
         "{}/{}",
