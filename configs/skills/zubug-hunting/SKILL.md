@@ -58,9 +58,8 @@ target down and pivot: do not re-search the same repo, product or class.
   the tested asset (and the exact vulnerability class) in the package.
 - Read the rules before testing: `zb path --program <ref>` (`policy.md`,
   `program.json`, `notes.md`), then the bound gate check:
-  `asset=$(jq -r '.asset // empty' "$(zb path --finding <finding>)/finding.json")`;
-  stop BLOCKED if `$asset` is empty (never pass `null`), else
-  `zb gate check <program> --asset "$asset"`. `RULED_OUT` (exit 3) means
+  `zb gate check <program> --asset-from finding <finding>` (zb blocks
+  first on an empty asset; never pass `null` yourself). `RULED_OUT` (exit 3) means
   the team was already ruled out: stop, do not re-check.
 - Prefer local source, released packages, official containers, test tenants or
   other explicitly authorized targets.
@@ -113,8 +112,8 @@ Vary targets and classes.
 
 When a finding is genuinely verified:
 
-- `.scratch/REPORT.md` from
-  `.agents/skills/zubug-workflow/templates/report.md`;
+- The report record via `zb report set <ref> ...`; generated view at
+  `.scratch/stages/10_HUNTER_REPORT.md`;
 - top-level `FORM.md`: front matter with the form field values, then the
   paste-ready body, from @submit-report `templates/FORM.min.md` and
   following `DRAFT_GUIDELINES.md` and @hackerone-report-format where

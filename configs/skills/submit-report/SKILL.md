@@ -46,16 +46,16 @@ Record the evidence, not a memory of it:
   authorized to access. A local mock and synthetic inputs are acceptable only
   when the report discloses them and does not claim real-world impact. Do not
   work around a gate or substitute a lower-scope target.
-- **Read the separate compliance file.** `.scratch/COMPLIANCE.md` is written
-  by the hunter from `reference/compliance-checklist.md`: one row per vendor
-  and platform rule with PASS / PASS (note) / FLAG / N/A, evidence, and the
-  date checked. If it is missing or incomplete, return it to the hunter; never
-  copy over it. Keep it out of the report: the report states limits, not the
-  rule table.
+- **Read the separate compliance file.** Compliance rows are recorded by
+  the hunter with `zb compliance set` (generated view at
+  `.scratch/stages/10_HUNTER_COMPLIANCE.md`; rule texts live in the Rust
+  registry, mirrored in `reference/compliance-checklist.md`). If it is
+  missing or incomplete, return it to the hunter; never copy over it. Keep
+  it out of the report: the report states limits, not the rule table.
 
 ## 2. Compose from evidence
 
-- Open the package: report, evidence, hashes, `COMPLIANCE.md`. On a rework
+- Open the package: report, evidence, hashes, the generated compliance view. On a rework
   round, read the latest `.scratch/critic/<round>/CRITIQUE.md` and address its
   blocking defects; only a first-round drafter has no critic verdict.
 - Apply `DRAFT_GUIDELINES.md` sentence by sentence: it owns the form-text
@@ -95,16 +95,14 @@ Record the evidence, not a memory of it:
   lengths, target and VRT (from the `FORM.md` front matter), attachment
   hashes, scan result, and checklist.
 - Submission-day live recheck is @zubug-scope (drafter owns it): bind from
-  the finding, `asset=$(jq -r '.asset // empty' "<finding>/finding.json")`
-  (stop BLOCKED if empty; never pass `null`), then
-  `zb gate check <program> --asset "$asset"` records the saved-record
+  the finding with `zb gate check <program> --asset-from finding <ref>`
+  (zb blocks first on an empty asset; never pass `null`), which records the saved-record
   check and the dated evidence goes in `DRAFT.md`.
 - No browser session, no draft, no form fill. The user pastes `FORM.md` and
   submits.
-- The drafter writes the filled
-  `.agents/skills/zubug-workflow/templates/draft-receipt.md` to
-  `.scratch/DRAFT-RECEIPT.md` and returns it; the packet path and form hash go
-  back to the orchestrator.
+- The drafter records the receipt with `zb receipt set` (generated view
+  at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and returns it; the packet
+  path and form hash go back to the orchestrator.
 
 ## 4. Compliance re-check (separate pass)
 
@@ -114,8 +112,8 @@ submission:
 - Re-fetch the live program page and rules on that date. Record the state,
   the one-vuln/attachment/AI clauses, and the required fields; scope itself
   is the @zubug-scope live recheck. Compare with
-  `<finding>/.scratch/COMPLIANCE.md`. Any drift stops the submission.
-- Verify every row in `COMPLIANCE.md` against live rules, with a status and
+  `<finding>/.scratch/stages/10_HUNTER_COMPLIANCE.md`. Any drift stops the submission.
+- Verify every row in the generated compliance view against live rules, with a status and
   evidence. A rule without a status or a source is a gap, not a pass. Report
   gaps to the hunter; never edit the file. Keep the checklist separate from the
   report; the report states limits, not the rule table.
@@ -136,7 +134,7 @@ submission:
 - Packet state: path, `FORM.md` hash, title and body lengths, target,
   VRT, attachment hashes, scan result, checklist result, and an explicit
   **"Submit was not clicked; the user performs the final submit."**
-- Compliance checklist path (`<finding>/.scratch/COMPLIANCE.md`) and verdict
+- Compliance checklist path (`<finding>/.scratch/stages/10_HUNTER_COMPLIANCE.md`) and verdict
   (no violation / flags), with the flags listed.
 
 ## Checklist
@@ -144,7 +142,7 @@ submission:
 - [ ] Program open and paid, quoted with date
 - [ ] Tested asset passes @zubug-scope, row quoted
 - [ ] Vendor rules and platform guidelines read and applied
-- [ ] Separate `COMPLIANCE.md` read; every rule has a status and evidence
+- [ ] Separate compliance view read; every rule has a status and evidence
 - [ ] `FORM.md` follows `templates/FORM.min.md`; extra sections explained in `NOTES.md`
 - [ ] Platform format skill used where applicable (HackerOne: @hackerone-report-format)
 - [ ] Every claim traced to evidence; limits stated

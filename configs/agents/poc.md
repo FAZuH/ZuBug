@@ -157,17 +157,17 @@ Skills: @zubug-data, @zubug-workflow (templates), @zubug-scope, @hackerone-repor
 
 ## Inputs
 
-- Finding package path (`REPORT.md`, repro notes, evidence).
+- Finding package path (generated report view, repro notes, evidence).
 - Program ref, for example `hackerone/example`.
 - Rules sources: `zb path --program <ref>` (`policy.md`, `program.json`
   scope, `notes.md`), the platform format skill where relevant
   (`hackerone-report-format`), and the bound gate check below. Read
   @zubug-workflow and `AGENTS.md` too.
 
-Bind the gate to this finding: `asset=$(jq -r '.asset // empty'
-"<finding package path>/finding.json")`; if `$asset` is empty, return
-`BLOCKED` before any PoC action (never pass `null` or an empty asset).
-Then `zb gate check <program> --asset "$asset"`.
+Bind the gate to this finding: `zb gate check <program> --asset-from
+finding <ref>` (the finding's platform/handle/slug, from its package
+path); zb blocks there on an empty/null asset — return `BLOCKED` before
+any PoC action (never pass `null` yourself).
 
 ## Mandatory step 1: record the rules
 
@@ -241,25 +241,11 @@ allowed set, stop before running it.
 
 ## Writes
 
-Write only `POC.md`, `POC-RECEIPT.md` and, on a gate, `approval-packet.md`
-into the finding's `.scratch/`. Never edit `REPORT.md`, `FORM.md`,
-`COMPLIANCE.md`, `DRAFT.md`, or evidence.
-
-`POC.md` sections, in order:
-
-1. Scope: finding path, asset string, version or digest, program.
-2. Rules sources and hashes: the mandatory step 1 table.
-3. Rules checklist with `pass`/`NA` per item.
-4. Steps: exact commands or request sequence, pinned inputs.
-5. Observed output: literal output, expected versus actual.
-6. Negative control: steps and output showing no fault.
-7. Fresh-environment rerun: environment description and output.
-8. Hashes: version, digest, PoC files, and evidence artifacts.
-9. Residual risk: what the run did not show.
-10. Compliance statement: every action followed the recorded rules, or the
-    exact BLOCKED or NEEDS_APPROVAL condition.
-
-Fill `.agents/skills/zubug-workflow/templates/poc-receipt.md` and return it with the receipt below.
+`POC.md` and `POC-RECEIPT.md` are generated views of the structured poc
+block: write it with `zb poc set|section|checklist|verdict` (the 10-section
+order and receipt shape live in the Rust renderers). On a gate, write
+`approval-packet.md` by hand into the finding's `.scratch/`. Never edit
+`FORM.md`, `DRAFT.md`, or evidence directly.
 
 ## Return
 

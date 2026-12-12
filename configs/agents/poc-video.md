@@ -1,5 +1,5 @@
 ---
-description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and receipt from .agents/skills/zubug-workflow/templates/video-receipt.md, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
+description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and the `zb video set`-generated video receipt, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
 mode: subagent
 permissions:
   - action: "*"
@@ -150,11 +150,14 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
 
 ## Preconditions
 
-- `POC-RECEIPT.md` with `Verdict: PASS`. Anything else is not a video task:
+- The generated poc receipt view (`.scratch/stages/30_POC_RECEIPT.md`,
+  written by the `zb poc` commands) with `Verdict: PASS`. Anything else
+  is not a video task:
   stop and return `blocked` with the receipt's actual state.
-- Read `FORM.md` so the recorded commands and payloads match it exactly, and
-  record its FORM pin (@zubug-workflow "Finding history") in the contract.
-- Read `POC.md` for the exact steps and the version or digest.
+- Read `FORM.md` so the recorded commands and payloads match it exactly;
+  `zb video set` captures its FORM pin into the record (script header).
+- Read the generated poc view (`.scratch/stages/30_POC.md`) for the exact
+  steps and the version or digest.
 - On a rework, read the latest `.scratch/video/review/<round>/REVIEW.md`,
   or the user's brief `.scratch/video/feedback/<round>.md`. Apply every item
   in one take.
@@ -186,14 +189,17 @@ place from `.agents/skills/poc-video-production/scripts/`.
 
 ## Outputs
 
-In `.scratch/video/`: `CONTRACT.md`, `plan.txt`, `final.mp4`, the raw
-capture, `capture.log`, `takes.log`, `CAPTURE-NOTES.md` and `RECEIPT.md`.
+In `.scratch/video/`: `video-commands.txt` (generated plan `record.sh`
+executes), `final.mp4`, the raw capture, `capture.log`, `takes.log` and
+`CAPTURE-NOTES.md`; the script and receipt are generated views under
+`.scratch/stages/` (`40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`).
 
 At the finding top level: `POC.mp4 -> .scratch/video/final.mp4`, a relative
 symlink.
 
-Fill `.agents/skills/zubug-workflow/templates/video-receipt.md` as `RECEIPT.md`;
-the template owns the fields. The rework count is the number of `REWORK`
+Record the take with `zb video set <ref> --duration-s <n> --frame-count <n>`
+after recording; it renders the receipt (`40_VIDEO_RECEIPT.md`). Capture-time
+facts (take count, cleanup) stay in `CAPTURE-NOTES.md`, written by hand. The rework count is the number of `REWORK`
 verdicts under `.scratch/video/review/`, and the take count is the number of
 lines in `takes.log`, never a hand-kept number: each attempt overwrites the
 receipt.
