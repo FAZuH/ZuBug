@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 37, "full parity tool count");
+    assert_eq!(tools.len(), 39, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -630,7 +630,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 37);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 39);
     writeln!(
         stdin,
         "{}",
@@ -654,4 +654,187 @@ fn mcp_live_session_flushes_before_eof() {
     let status = child.wait().expect("wait live zb mcp");
     assert!(status.success(), "live server exit {:?}", status.code());
     assert!(t.root.join("platforms/liveone.json").exists());
+}
+
+fn call_text(response: &Value) -> String {
+    response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("call text")
+        .to_string()
+}
+
+#[test]
+fn mcp_cvss_score_call() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_cvss_score", "arguments": {"vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let payload: Value = serde_json::from_str(&call_text(&responses[0])).expect("cvss JSON");
+    assert_eq!(payload["score"], json!(8.8));
+    assert_eq!(payload["severity"], json!("high"));
+    assert_eq!(payload["version"], json!("3.1"));
+}
+
+#[test]
+fn mcp_finding_attach_call_idempotent() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    let directory = t.root.join("findings/hackerone/acme/x");
+    let source = directory.join(".scratch/evidence/run.txt");
+    t.write_text(&source, "run output\n");
+    let source_arg = source.display().to_string();
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_finding_attach", "arguments": {"ref": "x", "files": [source_arg.clone()]}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_finding_attach", "arguments": {"ref": "x", "files": [source_arg]}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[1]
+    );
+    let link = directory.join("attachments/run.txt");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        std::path::PathBuf::from("../.scratch/evidence/run.txt")
+    );
+}
+
+#[test]
+fn mcp_finding_list_report_id_flags() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/with-id",
+        "--title",
+        "With",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/no-id",
+        "--title",
+        "Without",
+    ]);
+    t.zb_ok(&["finding", "set", "with-id", "report_id=example-report-1"]);
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_finding_list", "arguments": {"withReportId": true}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_finding_list", "arguments": {"withoutReportId": true}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_finding_list", "arguments": {"withReportId": true, "withoutReportId": true}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let with_ids: Value = serde_json::from_str(&call_text(&responses[0])).expect("with list JSON");
+    assert_eq!(with_ids.as_array().unwrap().len(), 1);
+    assert_eq!(with_ids[0]["id"], json!("with-id"));
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[1]
+    );
+    let without_ids: Value =
+        serde_json::from_str(&call_text(&responses[1])).expect("without list JSON");
+    assert_eq!(without_ids.as_array().unwrap().len(), 1);
+    assert_eq!(without_ids[0]["id"], json!("no-id"));
+    assert_eq!(
+        responses[2]["result"]["isError"],
+        json!(true),
+        "{}",
+        responses[2]
+    );
+    assert!(
+        call_text(&responses[2]).contains("--with-report-id"),
+        "{}",
+        responses[2]
+    );
+}
+
+#[test]
+fn mcp_finding_cvss_set_and_show_derived() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "zb_finding_set", "arguments": {"ref": "x", "kv": ["severity_type=cvss-3.1", "cvss_vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"]}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "zb_finding_show", "arguments": {"ref": "x"}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[1]
+    );
+    let shown: Value = serde_json::from_str(&call_text(&responses[1])).expect("show JSON");
+    assert_eq!(shown["severity_type"], json!("cvss-3.1"));
+    assert_eq!(shown["severity_score"], json!(8.8));
+    assert_eq!(shown["severity_band"], json!("high"));
 }

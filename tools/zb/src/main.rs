@@ -1,5 +1,6 @@
 mod commands;
 mod commands2;
+mod cvss;
 mod doctor;
 mod git;
 mod import_records;
@@ -15,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use commands::*;
 use commands2::*;
+use cvss::*;
 use doctor::*;
 use import_records::*;
 use install_init::*;
@@ -226,7 +228,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -274,6 +276,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "show"],
     &["finding", "git-init"],
     &["finding", "set"],
+    &["finding", "attach"],
     &["finding", "list"],
     &["ledger", "add"],
     &["ledger", "search"],
@@ -289,6 +292,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["workspace", "show"],
     &["workspace", "check"],
     &["workspace", "move"],
+    &["cvss", "score"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -857,16 +861,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             zb(cmd_finding(
                 store,
                 "new",
-                Some(parsed.pos[0].clone()),
-                None,
-                parsed.get("title"),
-                parsed.get("hunt"),
-                parsed.get("state"),
-                parsed.get("asset"),
-                vec![],
-                None,
-                None,
-                false,
+                FindingParams {
+                    path_arg: Some(parsed.pos[0].clone()),
+                    title: parsed.get("title"),
+                    hunt: parsed.get("hunt"),
+                    state: parsed.get("state"),
+                    asset: parsed.get("asset"),
+                    ..Default::default()
+                },
             ))
         }
         ("finding", "show") => {
@@ -875,16 +877,10 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             zb(cmd_finding(
                 store,
                 "show",
-                None,
-                Some(parsed.pos[0].clone()),
-                None,
-                None,
-                None,
-                None,
-                vec![],
-                None,
-                None,
-                false,
+                FindingParams {
+                    reference: Some(parsed.pos[0].clone()),
+                    ..Default::default()
+                },
             ))
         }
         ("finding", "git-init") => {
@@ -905,16 +901,10 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             zb(cmd_finding(
                 store,
                 "git-init",
-                None,
-                Some(parsed.pos[0].clone()),
-                None,
-                None,
-                None,
-                None,
-                vec![],
-                None,
-                None,
-                false,
+                FindingParams {
+                    reference: Some(parsed.pos[0].clone()),
+                    ..Default::default()
+                },
             ))
         }
         ("finding", "set") => {
@@ -929,22 +919,40 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             zb(cmd_finding(
                 store,
                 "set",
-                None,
-                Some(reference),
-                None,
-                None,
-                None,
-                None,
-                kv,
-                None,
-                None,
-                false,
+                FindingParams {
+                    reference: Some(reference),
+                    kv,
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "attach") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref file [file ...]",
+                    "link files into attachments/ as relative symlinks\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "file"])?;
+            let reference = parsed.pos[0].clone();
+            let files = parsed.pos[1..].to_vec();
+            zb(cmd_finding(
+                store,
+                "attach",
+                FindingParams {
+                    reference: Some(reference),
+                    files,
+                    ..Default::default()
+                },
             ))
         }
         ("finding", "list") => {
             let spec = Spec {
                 values: &["program", "state"],
-                bools: &["json"],
+                bools: &["json", "with-report-id", "without-report-id"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -952,24 +960,28 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program PROGRAM] [--state STATE] [--json]",
+                    "[--program PROGRAM] [--state STATE] [--with-report-id] [--without-report-id] [--json]",
                     "",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
+            if parsed.flag("with-report-id") && parsed.flag("without-report-id") {
+                return Err(ParseErr::Error(
+                    "argument --without-report-id: not allowed with argument --with-report-id"
+                        .to_string(),
+                ));
+            }
             zb(cmd_finding(
                 store,
                 "list",
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                vec![],
-                parsed.get("program"),
-                parsed.get("state"),
-                parsed.flag("json"),
+                FindingParams {
+                    program_filter: parsed.get("program"),
+                    state_filter: parsed.get("state"),
+                    as_json: parsed.flag("json"),
+                    with_report_id: parsed.flag("with-report-id"),
+                    without_report_id: parsed.flag("without-report-id"),
+                    ..Default::default()
+                },
             ))
         }
         ("ledger", "add") => {
@@ -1165,6 +1177,21 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("src-root"),
                 parsed.flag("json"),
             ))
+        }
+        ("cvss", "score") => {
+            let spec = Spec {
+                values: &["vector", "version"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "--vector VECTOR [--version VERSION]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let vector = req_opt(&parsed, "vector")?;
+            zb(cmd_cvss(vector, parsed.get("version")))
         }
         ("config", "show") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;

@@ -325,6 +325,8 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "title") => Some((is_string, "a string")),
         ("finding", "hunt") => Some((is_opt_string, "a string or null")),
         ("finding", "asset") => Some((is_opt_string, "a string or null")),
+        ("finding", "severity_type") => Some((is_opt_string, "a string or null")),
+        ("finding", "cvss_vector") => Some((is_opt_string, "a string or null")),
         ("finding", "flags") => Some((is_list, "a list")),
         ("finding", "legacy") => Some((is_dict_or_null, "an object or null")),
         _ => None,
@@ -363,7 +365,17 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
     ),
     (
         "finding",
-        &["id", "program", "title", "hunt", "asset", "flags", "legacy"],
+        &[
+            "id",
+            "program",
+            "title",
+            "hunt",
+            "asset",
+            "severity_type",
+            "cvss_vector",
+            "flags",
+            "legacy",
+        ],
     ),
 ];
 
@@ -544,6 +556,7 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
         if let Some(flags) = obj.get("flags") {
             validate_finding_flags(flags)?;
         }
+        validate_finding_severity(obj)?;
     }
     if kind == "program" {
         if let Some(Value::Array(rows)) = obj.get("scope") {
@@ -597,6 +610,69 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_finding_severity(obj: &Map<String, Value>) -> Res<()> {
+    for derived_key in ["severity_score", "severity_band"] {
+        if obj.contains_key(derived_key) {
+            return zb_err(format!(
+                "finding: {} is a derived read-only field (expected: absent; score and band are derived from cvss_vector)",
+                derived_key
+            ));
+        }
+    }
+    let severity_type = match obj.get("severity_type") {
+        None | Some(Value::Null) => "text",
+        Some(Value::String(s)) => s.as_str(),
+        Some(other) => {
+            return zb_err(format!(
+                "finding: severity_type must be a string or null (expected one of: text, cvss-2.0, cvss-3.0, cvss-3.1, cvss-4.0), got {}",
+                mask_value(other)
+            ));
+        }
+    };
+    const SEVERITY_TYPES: &[&str] = &["text", "cvss-2.0", "cvss-3.0", "cvss-3.1", "cvss-4.0"];
+    if !SEVERITY_TYPES.contains(&severity_type) {
+        let mut sorted: Vec<&str> = SEVERITY_TYPES.to_vec();
+        sorted.sort();
+        return zb_err(format!(
+            "finding: bad enum for severity_type: {} (allowed: {})",
+            mask_value_str(severity_type),
+            sorted.join(", ")
+        ));
+    }
+    let vector = obj.get("cvss_vector");
+    if severity_type == "text" {
+        if let Some(v) = vector {
+            if !v.is_null() {
+                return zb_err(
+                    "finding: cvss_vector is set but severity_type is text (expected cvss_vector null, or severity_type cvss-<version>)",
+                );
+            }
+        }
+        return Ok(());
+    }
+    if let Some(severity) = obj.get("severity") {
+        if !severity.is_null() {
+            return zb_err(format!(
+                "finding: severity is set but severity_type is {} (expected severity null; score is derived from cvss_vector)",
+                severity_type
+            ));
+        }
+    }
+    let version = &severity_type["cvss-".len()..];
+    match vector {
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            crate::cvss::canonical_for_version(s, version)?;
+        }
+        _ => {
+            return zb_err(format!(
+                "finding: cvss_vector is required for severity_type {} (expected a CVSS {} vector string)",
+                severity_type, version
+            ));
         }
     }
     Ok(())

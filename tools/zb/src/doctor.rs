@@ -598,11 +598,53 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         if poc_is_link && !poc.exists() {
             errors.push(format!("{}: broken symlink", rel(&root, &poc)));
         }
-        let allowed: [&str; 7] = [
+        let attachments_dir = directory.join("attachments");
+        match std::fs::symlink_metadata(&attachments_dir) {
+            Ok(md) if md.file_type().is_symlink() => {
+                errors.push(format!(
+                    "{}: attachments is a symlink (expected a directory of relative symlinks)",
+                    rel(&root, &attachments_dir)
+                ));
+            }
+            Ok(md) if !md.is_dir() => {
+                errors.push(format!(
+                    "{}: attachments is not a directory (expected a directory of relative symlinks)",
+                    rel(&root, &attachments_dir)
+                ));
+            }
+            Ok(_) => {
+                if let Ok(entries) = std::fs::read_dir(&attachments_dir) {
+                    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                    paths.sort();
+                    for entry in paths {
+                        let shown = rel(&root, &entry);
+                        match std::fs::symlink_metadata(&entry) {
+                            Ok(md) if md.file_type().is_symlink() => match std::fs::read_link(&entry) {
+                                Ok(target) if target.is_absolute() => errors.push(format!(
+                                    "{}: attachments entry is an absolute symlink (expected a relative symlink)",
+                                    shown
+                                )),
+                                Ok(_) if !entry.exists() => {
+                                    errors.push(format!("{}: broken symlink", shown))
+                                }
+                                _ => {}
+                            },
+                            _ => errors.push(format!(
+                                "{}: attachments entry is not a symlink (expected a relative symlink)",
+                                shown
+                            )),
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        let allowed: [&str; 8] = [
             "finding.json",
             "FORM.md",
             "NOTES.md",
             "POC.mp4",
+            "attachments",
             ".scratch",
             ".git",
             ".gitignore",

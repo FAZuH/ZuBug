@@ -204,12 +204,14 @@ static TOOLS: &[Tool] = &[
         str_opt("program", "--program", false),
         str_opt("batch", "--batch", false),
     ], Ann::Read, true),
-    tool("zb_finding_show", "zb finding show: print one finding record as JSON.", &["finding", "show"], &[
+    tool("zb_finding_show", "zb finding show: print one finding record as JSON, with derived severity_score/severity_band for CVSS findings (severity_type cvss-<version> with a stored cvss_vector).", &["finding", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program or state.", &["finding", "list"], &[
+    tool("zb_finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state or report_id presence (withReportId and withoutReportId are mutually exclusive).", &["finding", "list"], &[
         str_opt("program", "--program", false),
         str_opt("state", "--state", false),
+        bool_flag("withReportId", "--with-report-id"),
+        bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
     tool("zb_ledger_search", "zb ledger search: case-insensitive search of the ledger; returns matches as a JSON array.", &["ledger", "search"], &[
         str_pos("text", true),
@@ -222,6 +224,10 @@ static TOOLS: &[Tool] = &[
     tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),
+    tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
+        str_opt("vector", "--vector", true),
+        str_opt("version", "--version", false),
+    ], Ann::Read, false),
     tool("zb_config_show", "zb config show: print the stored config.json as JSON.", &["config", "show"], &[], Ann::Read, false),
     tool("zb_workspace_show", "zb workspace show: print the workspace pointer, store root and installed release.", &["workspace", "show"], &[], Ann::Read, false),
     tool("zb_workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
@@ -285,7 +291,11 @@ static TOOLS: &[Tool] = &[
     tool("zb_finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
-    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record.", &["finding", "set"], &[
+    tool("zb_finding_attach", "zb finding attach: link files into the finding attachments/ directory as relative symlinks (gitignored); idempotent, never repoints an existing link.", &["finding", "attach"], &[
+        str_pos("ref", true),
+        kv_field("files", true),
+    ], Ann::WriteIdempotent, false),
+    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record. For CVSS findings set severity_type=cvss-<version> together with cvss_vector=<vector> (validated and canonicalized; severity is derived, never hand-set).", &["finding", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
@@ -739,7 +749,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 37);
+        assert_eq!(cli_paths.len(), 39);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
