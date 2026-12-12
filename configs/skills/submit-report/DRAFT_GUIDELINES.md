@@ -109,7 +109,7 @@ Use placeholders: `<artifact>`, `<host>`, `<account>`, `<path>`.
 Scan before saving:
 
 ```
-rg -n "/home/|~/|hunt/|findings/|hunts/|\.scratch/|ZUBUG_DATA|{{ZUBUG_WORKSPACE}}|ses_|10\.|100\.64\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|$USER" FORM.md
+rg -n "/home/|~/|hunt/|findings/|hunts/|\.scratch/|ZUBUG_DATA|{{ZUBUG_WORKSPACE}}|ses_|10\.[0-9]+\.[0-9]+\.[0-9]+|100\.(6[4-9]|7[0-9]|8[0-9]|9[0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|$USER" FORM.md
 ```
 
 ## 5. Test account
@@ -155,7 +155,7 @@ Start from `templates/FORM.min.md`. It is a floor, not a schema:
   not have; quote a value that contains `: `. The front matter is a
   reference for filling the fields and is never pasted.
 - The body below the front matter is the pasted text, in this order:
-  Summary, Description, Impact, Steps to reproduce, Suggested fix.
+  Summary, Description, Steps to reproduce, Suggested fix, Impact.
   Suggested fix is optional.
 - Fit the content into those sections; do not rename them. A section is
   never called `How it works`: that content is the Description.

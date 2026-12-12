@@ -326,6 +326,9 @@ static TOOLS: &[Tool] = &[
         str_opt("assetFrom", "--asset-from", false),
         int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
     ]),
+    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
+        str_pos("ref", true),
+    ], Ann::Read, false),
     tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
@@ -750,7 +753,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 39);
+        assert_eq!(cli_paths.len(), 40);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

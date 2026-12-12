@@ -230,7 +230,7 @@ the server process's environment and working directory, as the CLI does.
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 39 tools in all, always listed.
+`zb_platform_add`, `zb_program_set`, ...), 40 tools in all, always listed.
 The only command without a tool is `zb mcp` itself. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
@@ -251,6 +251,12 @@ Three annotations deserve a second look:
   its `PASS` / `BLOCKED` / `RULED_OUT` verdicts (CLI exits 0/2/3) are
   successful tool results, never tool errors (a gate call that fails
   before any verdict, such as an unknown program, is a tool error).
+- `zb_check_finding` (`zb check finding <ref>`) is read-only: it lints
+  `FORM.md` (warnings B1/B2/B5-B9). Each warning is justified by one
+  `- B<n>: <reason>` bullet under `## Lint justifications` in `NOTES.md`
+  (bullets are consumed per code in warning order); justified warnings
+  still print, and any unjustified warning fails the check (a tool error
+  over MCP) with one line per warning.
 - `zb_config_show` is read-only and returns the stored `config.json`.
   `zb_workspace_check` is also read-only (verified: it writes nothing).
 - `zb_init` has `destructiveHint: true`: it replaces workspace symlinks,
