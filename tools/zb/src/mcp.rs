@@ -685,12 +685,23 @@ pub fn run_server(root: Option<&str>) -> i32 {
     let mut input = stdin.lock();
     let mut output = stdout.lock();
     loop {
-        let mut line = String::new();
-        match input.read_line(&mut line) {
+        let mut buf: Vec<u8> = vec![];
+        match input.read_until(b'\n', &mut buf) {
             Ok(0) => break,
             Ok(_) => {}
             Err(_) => break,
         }
+        let line = match String::from_utf8(buf) {
+            Ok(s) => s,
+            Err(_) => {
+                let response = error_response(Value::Null, -32700, "Parse error");
+                let text = serde_json::to_string(&response).unwrap_or_default();
+                if writeln!(output, "{}", text).is_err() || output.flush().is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }

@@ -567,3 +567,89 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
         text
     );
 }
+
+#[test]
+fn mcp_live_session_flushes_before_eof() {
+    use std::io::BufRead;
+    let t = T::new();
+    t.init();
+    let mut child = Command::new(zb_bin())
+        .args(["--root", &t.root.display().to_string(), "mcp"])
+        .env("HOME", &t.home)
+        .env("ZUBUG_DATA", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn live zb mcp");
+    let stdout = child.stdout.take().expect("child stdout");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let read_response = |label: &str| -> Value {
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("timed out waiting for live response: {}", label));
+        serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("live line is not JSON: {} ({})", line, e))
+    };
+    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({}))).expect("write initialize");
+    stdin.flush().expect("flush initialize");
+    let init = read_response("initialize");
+    assert_eq!(init["id"], json!(1));
+    assert_eq!(init["result"]["protocolVersion"], json!("2025-11-25"));
+    stdin
+        .write_all(&[0xff, 0xfe, b'\n'])
+        .expect("write bad utf8");
+    stdin.flush().expect("flush bad utf8");
+    let bad = read_response("invalid utf8");
+    assert_eq!(bad["id"], Value::Null);
+    assert_eq!(bad["error"]["code"], json!(-32700), "{}", bad);
+    writeln!(stdin, "{}", req_line(json!(2), "tools/list", json!({}))).expect("write tools/list");
+    stdin.flush().expect("flush tools/list");
+    let list = read_response("tools/list");
+    assert_eq!(list["id"], json!(2));
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 37);
+    writeln!(
+        stdin,
+        "{}",
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "zb_platform_add", "arguments": {"id": "liveone", "name": "LiveOne"}})
+        )
+    )
+    .expect("write platform_add");
+    stdin.flush().expect("flush platform_add");
+    let added = read_response("platform_add");
+    assert_eq!(added["id"], json!(3));
+    assert_eq!(added["result"]["isError"], json!(false), "{}", added);
+    writeln!(stdin, "{}", req_line(json!(4), "ping", json!({}))).expect("write ping");
+    stdin.flush().expect("flush ping");
+    let ping = read_response("ping");
+    assert_eq!(ping["id"], json!(4));
+    assert_eq!(ping["result"], json!({}));
+    drop(stdin);
+    let status = child.wait().expect("wait live zb mcp");
+    assert!(status.success(), "live server exit {:?}", status.code());
+    assert!(t.root.join("platforms/liveone.json").exists());
+}
