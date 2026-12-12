@@ -595,7 +595,7 @@ fn call_tool(
         if stderr_text.is_empty() {
             stdout_text
         } else if stdout_text.is_empty() {
-            stderr_text
+            format!("[stderr]\n{}", stderr_text)
         } else {
             format!("{}[stderr]\n{}", stdout_text, stderr_text)
         }
