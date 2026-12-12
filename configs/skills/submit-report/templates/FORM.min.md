@@ -31,10 +31,6 @@ not run, a prerequisite not shown, or a privilege not claimed. Omit it when
 nothing constrains a claim; do not state that the reproduction is local or
 synthetic when the steps already show the setup.>
 
-## Impact
-
-- <concrete outcome the PoC showed>
-
 ## Steps to reproduce
 
 1. <action>
@@ -56,3 +52,7 @@ synthetic when the steps already show the setup.>
 ## Suggested fix
 
 <Optional: the minimal correct fix, naming the function and the check.>
+
+## Impact
+
+- <concrete outcome the PoC showed>

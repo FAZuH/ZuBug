@@ -62,8 +62,8 @@ Record the evidence, not a memory of it:
   rules, including introducing every test before referring to it, keeping
   impact demonstrated, and stripping lab identifiers.
 - **Start from the minimal form.** `templates/FORM.min.md` is the floor:
-  front matter for the platform fields, then Summary, Description, Impact,
-  Steps to reproduce, Suggested fix. `DRAFT_GUIDELINES.md` §7 owns the
+  front matter for the platform fields, then Summary, Description, Steps
+  to reproduce, Suggested fix, Impact. `DRAFT_GUIDELINES.md` §7 owns the
   shape, the Summary roles and what never goes in the form.
 - **Use the platform's own format.** HackerOne: load @hackerone-report-format
   for the field mapping and the Description/Impact package. This skill owns
