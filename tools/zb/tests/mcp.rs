@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 50, "full parity tool count");
+    assert_eq!(tools.len(), 51, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -774,7 +774,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 50);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 51);
     writeln!(
         stdin,
         "{}",
@@ -1035,22 +1035,23 @@ fn mcp_stage_tools_drive_writes_and_check_clean() {
         )
     };
     let lines = vec![
+        call(1, "zb_finding_commit", json!({"ref": "x", "kind": "form"})),
         call(
-            1,
+            2,
             "zb_compliance_set",
             json!({"ref": "x", "n": 1, "status": "PASS", "evidence": "scope row", "checkedAt": "2026-01-01", "verdict": "No rule violation found"}),
         ),
         call(
-            2,
+            3,
             "zb_poc_set",
             json!({"ref": "x", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
         ),
-        call(3, "zb_stages_generate", json!({"ref": "x"})),
-        call(4, "zb_check_finding", json!({"ref": "x"})),
+        call(4, "zb_stages_generate", json!({"ref": "x"})),
+        call(5, "zb_check_finding", json!({"ref": "x"})),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
-    assert_eq!(responses.len(), 4);
+    assert_eq!(responses.len(), 5);
     for (i, response) in responses.iter().enumerate() {
         assert_eq!(
             response["result"]["isError"],

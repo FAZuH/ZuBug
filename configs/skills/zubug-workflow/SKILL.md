@@ -91,19 +91,14 @@ not the video). `.scratch/`, `finding.json` and `attachments/` symlinks
 are never tracked. There is no remote; never push.
 
 - `zb finding new` creates the repo. A finding without `.git/` gets it from
-  `zb finding git-init <ref>` (safe to rerun). zb never commits.
+  `zb finding git-init <ref>` (safe to rerun).
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),
-  commit it then. Not mid-edit, and not batched to the end of a round.
-- Message: `form: <change>`, `notes: <change>` or `video: vN <change>`.
-  Several kinds in one change: name the main one and list the rest.
-- Commit recipe (fixed local identity, nothing personal):
-
-  ```bash
-  d=$(zb path --finding <ref>) && [ -n "$d" ] && zb finding git-init <ref> && [ -d "$d/.git" ] &&
-  git -C "$d" add -A && { git -C "$d" diff --cached --quiet || git -C "$d" -c user.name=zubug -c user.email=zubug@localhost -c commit.gpgsign=false commit -q -m "form: <change>"; }
-  ```
+  commit it then with `zb finding commit <ref> --kind form|notes|video`
+  (title/body provenance is code-generated; `--title` owns intent after
+  the enforced prefix, `--note` adds one `note:` line). Not mid-edit,
+  and not batched to the end of a round.
 
 - Never `FORM.vN.md` or other backup copies: `git -C "$d" log -p FORM.md`
   is the history.
