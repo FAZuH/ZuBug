@@ -6,20 +6,36 @@ use crate::util::*;
 
 pub const USER_AGENT: &str = "zb/1";
 pub const H1_GRAPHQL: &str = "https://hackerone.com/graphql";
+pub const BUGCROWD_BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+pub const BUGCROWD_API_BASE_DEFAULT: &str = "https://hacker-api.bugcrowd.com";
 
-pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) -> Res<String> {
+fn http_request_full(
+    url: &str,
+    data: Option<&[u8]>,
+    content_type: Option<&str>,
+    headers: &[(&str, &str)],
+    user_agent: &str,
+) -> Res<String> {
     let mut cmd = Command::new("curl");
     cmd.arg("-sS")
         .arg("-L")
         .arg("--max-time")
         .arg("30")
         .arg("-A")
-        .arg(USER_AGENT)
+        .arg(user_agent)
         .arg("-w")
         .arg("\n__ZB_HTTP_CODE__:%{http_code}")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let use_config_stdin = data.is_none() && !headers.is_empty();
+    if use_config_stdin {
+        cmd.arg("-K").arg("-");
+    } else {
+        for (k, v) in headers {
+            cmd.arg("-H").arg(format!("{}: {}", k, v));
+        }
+    }
     if let Some(ct) = content_type {
         cmd.arg("-H").arg(format!("Content-Type: {}", ct));
     }
@@ -46,6 +62,14 @@ pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) 
     if let Some(bytes) = data {
         if let Some(stdin) = child.stdin.as_mut() {
             let _ = stdin.write_all(bytes);
+        }
+    } else if use_config_stdin {
+        if let Some(stdin) = child.stdin.as_mut() {
+            for (k, v) in headers {
+                let esc_k = k.replace('\\', "\\\\").replace('"', "\\\"");
+                let esc_v = v.replace('\\', "\\\\").replace('"', "\\\"");
+                let _ = writeln!(stdin, "header = \"{}: {}\"", esc_k, esc_v);
+            }
         }
     }
     let output = match child.wait_with_output() {
@@ -83,8 +107,20 @@ pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) 
     Ok(body)
 }
 
+pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) -> Res<String> {
+    http_request_full(url, data, content_type, &[], USER_AGENT)
+}
+
 pub fn http_get(url: &str) -> Res<String> {
     http_request(url, None, None)
+}
+
+pub fn http_get_with_headers(
+    url: &str,
+    headers: &[(&str, &str)],
+    user_agent: Option<&str>,
+) -> Res<String> {
+    http_request_full(url, None, None, headers, user_agent.unwrap_or(USER_AGENT))
 }
 
 const BLOCK_TAGS: &[&str] = &[
@@ -522,6 +558,591 @@ pub fn fetch_h1_team(handle: &str) -> Res<Value> {
     Ok(team)
 }
 
+pub fn brief_version_path(html: &str) -> Option<String> {
+    let attr = "data-api-endpoints";
+    let start = html.find(attr)?;
+    let rest = &html[start + attr.len()..];
+    let eq = rest.find('=')?;
+    let after = rest[eq + 1..].trim_start();
+    let quote = after.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &after[quote.len_utf8()..];
+    let end = inner.find(quote)?;
+    let decoded = decode_entities(&inner[..end]);
+    let parsed: Value = serde_json::from_str(&decoded).ok()?;
+    let found = parsed
+        .get("engagementBriefApi")?
+        .get("getBriefVersionDocument")?
+        .as_str()?;
+    if found.is_empty() {
+        None
+    } else {
+        Some(found.to_string())
+    }
+}
+
+fn bugcrowd_num(v: Option<&Value>) -> Option<Value> {
+    match v {
+        Some(Value::Number(n)) => Some(Value::Number(n.clone())),
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number),
+        _ => None,
+    }
+}
+
+fn bugcrowd_cents(v: Option<&Value>) -> Option<Value> {
+    let cents = match v {
+        Some(Value::Number(n)) => n.as_f64()?,
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !cents.is_finite() {
+        return None;
+    }
+    let dollars = cents / 100.0;
+    if dollars.fract() == 0.0 && dollars.abs() < 9.0e15 {
+        Some(Value::Number((dollars as i64).into()))
+    } else {
+        serde_json::Number::from_f64(dollars).map(Value::Number)
+    }
+}
+
+type BugcrowdBand = (Option<Value>, Option<Value>);
+
+fn bugcrowd_band_value(band: &BugcrowdBand, use_range: bool) -> Value {
+    match (&band.0, &band.1) {
+        (None, None) => Value::Null,
+        _ if use_range => Value::Array(vec![
+            band.0.clone().unwrap_or(Value::Null),
+            band.1.clone().unwrap_or(Value::Null),
+        ]),
+        _ => band
+            .1
+            .clone()
+            .or_else(|| band.0.clone())
+            .unwrap_or(Value::Null),
+    }
+}
+
+fn bugcrowd_row(name: Value, bands: [BugcrowdBand; 4]) -> Option<Value> {
+    if bands.iter().all(|b| b.0.is_none() && b.1.is_none()) {
+        return None;
+    }
+    let use_range = bands.iter().any(|b| b.0.is_some() && b.1.is_some());
+    Some(make_obj(vec![
+        ("name", name),
+        ("use_range", Value::Bool(use_range)),
+        ("low", bugcrowd_band_value(&bands[3], use_range)),
+        ("medium", bugcrowd_band_value(&bands[2], use_range)),
+        ("high", bugcrowd_band_value(&bands[1], use_range)),
+        ("critical", bugcrowd_band_value(&bands[0], use_range)),
+    ]))
+}
+
+fn bugcrowd_name_value(name: &str) -> Value {
+    if name.is_empty() {
+        Value::Null
+    } else {
+        Value::String(name.to_string())
+    }
+}
+
+fn bugcrowd_brief_bands(group: &Value) -> ([BugcrowdBand; 5], bool) {
+    let mut bands: [BugcrowdBand; 5] = Default::default();
+    let mut any_end = false;
+    for i in 1..=5usize {
+        let entry = group
+            .get("rewardRangeData")
+            .and_then(|r| r.get(i.to_string()));
+        let mut min = entry
+            .and_then(|e| e.get("min"))
+            .and_then(|v| bugcrowd_num(Some(v)));
+        let mut max = entry
+            .and_then(|e| e.get("max"))
+            .and_then(|v| bugcrowd_num(Some(v)));
+        if min.is_none() {
+            min = group
+                .get("rewardRange")
+                .and_then(|r| r.get(format!("p{}MinCents", i)))
+                .and_then(|v| bugcrowd_cents(Some(v)));
+        }
+        if max.is_none() {
+            max = group
+                .get("rewardRange")
+                .and_then(|r| r.get(format!("p{}MaxCents", i)))
+                .and_then(|v| bugcrowd_cents(Some(v)));
+        }
+        if min.is_some() || max.is_some() {
+            any_end = true;
+        }
+        bands[i - 1] = (min, max);
+    }
+    (bands, any_end)
+}
+
+pub fn map_bugcrowd_brief(brief: &Value) -> (Vec<Value>, Vec<Value>, bool) {
+    let data = brief.get("data").filter(|v| v.is_object()).unwrap_or(brief);
+    let groups = data
+        .get("scope")
+        .and_then(|s| s.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut rows: Vec<Value> = vec![];
+    let mut offers = false;
+    let mut infos: Vec<(String, bool, bool, Value)> = vec![];
+    for group in groups.iter() {
+        let name = group
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let in_scope = value_is_truthy(group.get("inScope"));
+        let (bands, any_end) = bugcrowd_brief_bands(group);
+        if any_end {
+            offers = true;
+        }
+        let row = bugcrowd_row(
+            bugcrowd_name_value(&name),
+            [
+                bands[0].clone(),
+                bands[1].clone(),
+                bands[2].clone(),
+                bands[3].clone(),
+            ],
+        );
+        let produced = row.is_some();
+        if let Some(r) = row {
+            rows.push(r);
+        }
+        let targets = group.get("targets").cloned().unwrap_or(Value::Null);
+        infos.push((name, in_scope, produced, targets));
+    }
+    let mut scopes: Vec<Value> = vec![];
+    for (name, in_scope, produced, targets) in infos.iter() {
+        let Some(target_list) = targets.as_array() else {
+            continue;
+        };
+        for target in target_list.iter() {
+            let uri = target.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            let tname = target.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let asset = if !uri.is_empty() {
+                uri
+            } else if !tname.is_empty() {
+                tname
+            } else {
+                continue;
+            };
+            scopes.push(make_obj(vec![
+                ("asset", Value::String(asset.to_string())),
+                ("bounty", Value::Bool(*in_scope && offers)),
+                ("submission", Value::Bool(*in_scope)),
+                (
+                    "payout_row",
+                    if *produced {
+                        bugcrowd_name_value(name)
+                    } else {
+                        Value::Null
+                    },
+                ),
+            ]));
+        }
+    }
+    (rows, scopes, offers)
+}
+
+fn official_lookup<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Some(v) = root.get(key) {
+        return Some(v);
+    }
+    if let Some(data) = root.get("data") {
+        if let Some(v) = data.get(key) {
+            return Some(v);
+        }
+        if let Some(attrs) = data.get("attributes") {
+            if let Some(v) = attrs.get(key) {
+                return Some(v);
+            }
+        }
+    }
+    if let Some(attrs) = root.get("attributes") {
+        if let Some(v) = attrs.get(key) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn official_list(root: &Value, key: &str) -> Vec<Value> {
+    official_lookup(root, key)
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn official_bands(rr: Option<&Value>) -> ([BugcrowdBand; 5], bool) {
+    let mut bands: [BugcrowdBand; 5] = Default::default();
+    let mut any_end = false;
+    let Some(rr) = rr else {
+        return (bands, false);
+    };
+    for i in 1..=5usize {
+        let nested = rr.get(format!("p{}", i));
+        let mut min = nested
+            .and_then(|n| n.get("min_cents"))
+            .and_then(|v| bugcrowd_cents(Some(v)));
+        let mut max = nested
+            .and_then(|n| n.get("max_cents"))
+            .and_then(|v| bugcrowd_cents(Some(v)));
+        if min.is_none() {
+            min = rr
+                .get(format!("p{}_min_cents", i))
+                .and_then(|v| bugcrowd_cents(Some(v)));
+        }
+        if max.is_none() {
+            max = rr
+                .get(format!("p{}_max_cents", i))
+                .and_then(|v| bugcrowd_cents(Some(v)));
+        }
+        if min.is_some() || max.is_some() {
+            any_end = true;
+        }
+        bands[i - 1] = (min, max);
+    }
+    (bands, any_end)
+}
+
+pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<Value>, bool) {
+    let in_items = official_list(scope_json, "in_scope");
+    let out_items = official_list(scope_json, "out_of_scope");
+    let mut offers = false;
+    let mut group_order: Vec<String> = vec![];
+    let mut group_bands: Vec<[BugcrowdBand; 5]> = vec![];
+    for item in in_items.iter() {
+        let gname = item
+            .get("target_group_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (bands, any_end) = official_bands(item.get("reward_range"));
+        if any_end {
+            offers = true;
+        }
+        let idx = match group_order.iter().position(|g| *g == gname) {
+            Some(i) => i,
+            None => {
+                group_order.push(gname);
+                group_bands.push(Default::default());
+                group_order.len() - 1
+            }
+        };
+        for p in 0..5 {
+            if group_bands[idx][p].0.is_none() && bands[p].0.is_some() {
+                group_bands[idx][p].0 = bands[p].0.clone();
+            }
+            if group_bands[idx][p].1.is_none() && bands[p].1.is_some() {
+                group_bands[idx][p].1 = bands[p].1.clone();
+            }
+        }
+    }
+    let mut rows: Vec<Value> = vec![];
+    let mut produced: Vec<bool> = vec![];
+    for (idx, gname) in group_order.iter().enumerate() {
+        let bands = &group_bands[idx];
+        match bugcrowd_row(
+            bugcrowd_name_value(gname),
+            [
+                bands[0].clone(),
+                bands[1].clone(),
+                bands[2].clone(),
+                bands[3].clone(),
+            ],
+        ) {
+            Some(r) => {
+                rows.push(r);
+                produced.push(true);
+            }
+            None => produced.push(false),
+        }
+    }
+    let (brief_bands, brief_any_end) = official_bands(official_lookup(brief_json, "reward_range"));
+    if brief_any_end {
+        offers = true;
+    }
+    let program_max =
+        official_lookup(brief_json, "program_max_cents").and_then(|v| bugcrowd_cents(Some(v)));
+    if program_max.is_some() {
+        offers = true;
+    }
+    if rows.is_empty() {
+        if let Some(r) = bugcrowd_row(
+            Value::String("Bugcrowd rewards".to_string()),
+            [
+                brief_bands[0].clone(),
+                brief_bands[1].clone(),
+                brief_bands[2].clone(),
+                brief_bands[3].clone(),
+            ],
+        ) {
+            rows.push(r);
+        } else if let Some(max) = program_max {
+            rows.push(make_obj(vec![
+                ("name", Value::String("Bugcrowd rewards".to_string())),
+                ("use_range", Value::Bool(false)),
+                ("low", Value::Null),
+                ("medium", Value::Null),
+                ("high", Value::Null),
+                ("critical", max),
+            ]));
+        }
+    }
+    let mut scopes: Vec<Value> = vec![];
+    for item in in_items.iter() {
+        let asset = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        if asset.is_empty() {
+            continue;
+        }
+        let gname = item
+            .get("target_group_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let idx = group_order.iter().position(|g| g == gname);
+        let payout_row = match idx {
+            Some(i) if produced.get(i).copied().unwrap_or(false) => bugcrowd_name_value(gname),
+            _ => Value::Null,
+        };
+        scopes.push(make_obj(vec![
+            ("asset", Value::String(asset.to_string())),
+            ("bounty", Value::Bool(offers)),
+            ("submission", Value::Bool(true)),
+            ("payout_row", payout_row),
+        ]));
+    }
+    for item in out_items.iter() {
+        let asset = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        if asset.is_empty() {
+            continue;
+        }
+        scopes.push(make_obj(vec![
+            ("asset", Value::String(asset.to_string())),
+            ("bounty", Value::Bool(false)),
+            ("submission", Value::Bool(false)),
+            ("payout_row", Value::Null),
+        ]));
+    }
+    (rows, scopes, offers)
+}
+
+pub struct BugcrowdFetch {
+    pub rows: Vec<Value>,
+    pub scope_rows: Vec<Value>,
+    pub offers_bounties: bool,
+    pub source: String,
+    pub policy_text: String,
+}
+
+pub fn apply_bugcrowd_result(
+    record: &mut Value,
+    rows: Vec<Value>,
+    scope_rows: Vec<Value>,
+    offers: bool,
+    source: &str,
+    fetched_at: &str,
+) {
+    let Some(obj) = record.as_object_mut() else {
+        return;
+    };
+    obj.insert("offers_bounties".to_string(), Value::Bool(offers));
+    obj.insert(
+        "payout".to_string(),
+        payout_value(source, clean_payout_rows(&rows), fetched_at),
+    );
+    obj.insert("scope".to_string(), Value::Array(scope_rows));
+}
+
+fn bugcrowd_brief_text(brief: &Value) -> String {
+    let data = brief.get("data").filter(|v| v.is_object()).unwrap_or(brief);
+    let brief_obj = data.get("brief");
+    for key in ["descriptionHtml", "description"] {
+        if let Some(s) = brief_obj.and_then(|b| b.get(key)).and_then(|v| v.as_str()) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn official_text(brief: &Value, engagement: &Value) -> String {
+    for source in [brief, engagement] {
+        for key in ["description_html", "description", "tagline", "name"] {
+            if let Some(s) = official_lookup(source, key).and_then(|v| v.as_str()) {
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn bugcrowd_brief_url(found: &str) -> String {
+    if found.starts_with("http://") || found.starts_with("https://") {
+        if found.ends_with(".json") {
+            found.to_string()
+        } else {
+            format!("{}.json", found)
+        }
+    } else {
+        let with_slash = if found.starts_with('/') {
+            found.to_string()
+        } else {
+            format!("/{}", found)
+        };
+        if with_slash.ends_with(".json") {
+            format!("https://bugcrowd.com{}", with_slash)
+        } else {
+            format!("https://bugcrowd.com{}.json", with_slash)
+        }
+    }
+}
+
+fn bugcrowd_brief_shape_ok(v: &Value) -> bool {
+    v.get("data")
+        .and_then(|d| d.get("scope"))
+        .map(|s| s.is_array())
+        .unwrap_or(false)
+}
+
+fn official_scope_shape_ok(v: &Value) -> bool {
+    official_lookup(v, "in_scope")
+        .map(|s| s.is_array())
+        .unwrap_or(false)
+}
+
+pub fn fetch_bugcrowd_brief(handle: &str) -> Res<BugcrowdFetch> {
+    let page_url = format!("https://bugcrowd.com/engagements/{}", handle);
+    let html = http_get_with_headers(&page_url, &[], Some(BUGCROWD_BROWSER_UA))?;
+    let found = brief_version_path(&html)
+        .ok_or_else(|| format!("bugcrowd brief endpoint not found for {}", handle))?;
+    let brief_url = bugcrowd_brief_url(&found);
+    let raw = http_get_with_headers(&brief_url, &[], Some(BUGCROWD_BROWSER_UA))?;
+    let parsed: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("bugcrowd brief returned invalid JSON"),
+    };
+    if !bugcrowd_brief_shape_ok(&parsed) {
+        return zb_err("bugcrowd brief missing data.scope array");
+    }
+    let (rows, scope_rows, offers) = map_bugcrowd_brief(&parsed);
+    Ok(BugcrowdFetch {
+        rows,
+        scope_rows,
+        offers_bounties: offers,
+        source: brief_url,
+        policy_text: bugcrowd_brief_text(&parsed),
+    })
+}
+
+fn bugcrowd_resolve_url(base: &str, link: Option<&str>, fallback: &str) -> String {
+    match link {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => u.to_string(),
+        Some(u) if u.starts_with('/') => format!("{}{}", base, u),
+        Some(u) if !u.is_empty() => format!("{}/{}", base, u.trim_start_matches('/')),
+        _ => format!("{}/{}", base, fallback),
+    }
+}
+
+pub fn fetch_bugcrowd_official(handle: &str, token: &str, base: &str) -> Res<BugcrowdFetch> {
+    let base = base.trim_end_matches('/');
+    let headers: [(&str, &str); 2] = [("Authorization", token), ("Accept", "application/json")];
+    let list_url = format!("{}/v1/engagements", base);
+    let raw = http_get_with_headers(&list_url, &headers, None)?;
+    let listed: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("bugcrowd engagements list returned invalid JSON"),
+    };
+    let items = listed
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut found_item: Option<Value> = None;
+    for item in items.iter() {
+        let code = item
+            .get("attributes")
+            .and_then(|a| a.get("code"))
+            .or_else(|| item.get("code"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if code == handle {
+            found_item = Some(item.clone());
+            break;
+        }
+    }
+    let Some(item) = found_item else {
+        return zb_err(format!("bugcrowd engagement not found: {}", handle));
+    };
+    let id = match item.get("id") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let link_scope = item
+        .get("links")
+        .and_then(|l| l.get("scope"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let link_brief = item
+        .get("links")
+        .and_then(|l| l.get("brief"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    if (link_scope.is_none() || link_brief.is_none()) && id.is_empty() {
+        return zb_err(format!("bugcrowd engagement id missing for {}", handle));
+    }
+    let scope_url = bugcrowd_resolve_url(
+        base,
+        link_scope.as_deref(),
+        &format!("v1/engagements/{}/scope", id),
+    );
+    let brief_url = bugcrowd_resolve_url(
+        base,
+        link_brief.as_deref(),
+        &format!("v1/engagements/{}/brief", id),
+    );
+    let scope_raw = http_get_with_headers(&scope_url, &headers, None)?;
+    let scope_json: Value = match serde_json::from_str(&scope_raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("bugcrowd scope returned invalid JSON"),
+    };
+    if !official_scope_shape_ok(&scope_json) {
+        return zb_err("bugcrowd scope missing in_scope array");
+    }
+    let brief_raw = http_get_with_headers(&brief_url, &headers, None)?;
+    let brief_json: Value = match serde_json::from_str(&brief_raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("bugcrowd brief returned invalid JSON"),
+    };
+    let (rows, scope_rows, offers) = map_official(&scope_json, &brief_json);
+    let policy_text = official_text(&brief_json, &item);
+    Ok(BugcrowdFetch {
+        rows,
+        scope_rows,
+        offers_bounties: offers,
+        source: scope_url,
+        policy_text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,5 +1317,360 @@ mod tests {
         apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
         assert!(record["scope"][0]["bounty"].is_null());
         assert_eq!(record["offers_bounties"], true);
+    }
+
+    fn bugcrowd_brief_fixture() -> Value {
+        json!({
+            "data": {
+                "brief": {"description": "Acme policy", "descriptionHtml": "<p>Acme <b>policy</b></p>"},
+                "scope": [
+                    {
+                        "name": "Core",
+                        "inScope": true,
+                        "rewardRangeData": {
+                            "1": {"min": 500, "max": 2000},
+                            "2": {"min": 250, "max": 1000},
+                            "3": {"min": 100, "max": 500},
+                            "4": {"min": 50, "max": 250},
+                            "5": {"min": 10, "max": 50}
+                        },
+                        "rewardRange": {"p1MinCents": 50000, "p1MaxCents": 200000},
+                        "targets": [
+                            {"name": "core.example.com", "uri": "https://core.example.com", "category": "domain"},
+                            {"name": "api.example.com", "uri": "", "category": "api"}
+                        ]
+                    },
+                    {
+                        "name": "Docs",
+                        "inScope": false,
+                        "rewardRangeData": {
+                            "1": {"min": 100, "max": 300},
+                            "2": null, "3": null, "4": null, "5": null
+                        },
+                        "targets": [
+                            {"name": "docs.example.com", "uri": "", "category": "domain"}
+                        ]
+                    },
+                    {
+                        "name": "Free",
+                        "inScope": true,
+                        "rewardRangeData": {"1": null, "2": null, "3": null, "4": null, "5": null},
+                        "targets": [
+                            {"name": "free.example.com", "uri": "", "category": "other"}
+                        ]
+                    }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn brief_version_path_reads_escaped_data_api_endpoints() {
+        let html = r#"<div data-api-endpoints="{&quot;engagementBriefApi&quot;:{&quot;getBriefVersionDocument&quot;:&quot;/engagements/acme-bounty/changelog/abc123&quot;}}">x</div>"#;
+        assert_eq!(
+            brief_version_path(html).as_deref(),
+            Some("/engagements/acme-bounty/changelog/abc123")
+        );
+        let html2 = "<div data-api-endpoints='{&quot;engagementBriefApi&quot;:{&quot;getBriefVersionDocument&quot;:&quot;/engagements/x/changelog/it&#x27;s&quot;}}'></div>";
+        assert_eq!(
+            brief_version_path(html2).as_deref(),
+            Some("/engagements/x/changelog/it's")
+        );
+        assert_eq!(brief_version_path("<html>no endpoints</html>"), None);
+        assert_eq!(
+            brief_version_path(r#"<div data-api-endpoints="{&quot;other&quot;:{}}"></div>"#),
+            None
+        );
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_maps_groups_scope_and_offers() {
+        let (rows, scopes, offers) = map_bugcrowd_brief(&bugcrowd_brief_fixture());
+        assert!(offers);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Core");
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(rows[0]["critical"], json!([500, 2000]));
+        assert_eq!(rows[0]["high"], json!([250, 1000]));
+        assert_eq!(rows[0]["medium"], json!([100, 500]));
+        assert_eq!(rows[0]["low"], json!([50, 250]));
+        assert_eq!(rows[1]["name"], "Docs");
+        assert_eq!(rows[1]["critical"], json!([100, 300]));
+        assert!(rows[1]["high"].is_null());
+        assert_eq!(scopes.len(), 4);
+        assert_eq!(scopes[0]["asset"], "https://core.example.com");
+        assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["submission"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+        assert_eq!(scopes[1]["asset"], "api.example.com");
+        assert_eq!(scopes[1]["bounty"], true);
+        assert_eq!(scopes[1]["payout_row"], "Core");
+        assert_eq!(scopes[2]["asset"], "docs.example.com");
+        assert_eq!(scopes[2]["bounty"], false);
+        assert_eq!(scopes[2]["submission"], false);
+        assert_eq!(scopes[2]["payout_row"], "Docs");
+        assert_eq!(scopes[3]["asset"], "free.example.com");
+        assert_eq!(scopes[3]["bounty"], true);
+        assert!(scopes[3]["payout_row"].is_null());
+        assert!(scopes.iter().all(|s| s.get("max_severity").is_none()));
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_falls_back_to_reward_range_cents() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "OnlyCents",
+                "inScope": true,
+                "rewardRangeData": null,
+                "rewardRange": {"p2MinCents": 25000, "p2MaxCents": 100000, "p4MinCents": 5000, "p4MaxCents": null},
+                "targets": [{"name": "cents.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["high"], json!([250, 1000]));
+        assert_eq!(rows[0]["low"], json!([50, null]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert!(rows[0]["critical"].is_null());
+        assert_eq!(scopes[0]["payout_row"], "OnlyCents");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_single_end_band_stays_scalar_without_ranges() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "MinOnly",
+                "inScope": true,
+                "rewardRangeData": {"1": {"min": 500, "max": null}},
+                "targets": [{"name": "min.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, _scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(rows[0]["critical"], 500);
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_vdp_all_null_ranges_gives_no_rows_and_offers_false() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "Disclosure",
+                "inScope": true,
+                "rewardRangeData": {"1": null, "2": null, "3": null, "4": null, "5": null},
+                "rewardRange": {"p1MinCents": null, "p1MaxCents": null},
+                "targets": [{"name": "vdp.example.com", "uri": ""}, {"name": "", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(!offers);
+        assert!(rows.is_empty());
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0]["asset"], "vdp.example.com");
+        assert_eq!(scopes[0]["bounty"], false);
+        assert_eq!(scopes[0]["submission"], true);
+        assert!(scopes[0]["payout_row"].is_null());
+    }
+
+    #[test]
+    fn map_official_groups_rows_and_marks_out_of_scope_not_bounty() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "core.example.com", "type": "Domain", "target_group_name": "Core",
+                 "reward_range": {"p1": {"min_cents": 50000, "max_cents": 200000}, "p2": {"min_cents": 25000, "max_cents": 100000}, "p3": null, "p4": null, "p5": null}},
+                {"value": "api.example.com", "type": "URL", "target_group_name": "Core",
+                 "reward_range": {"p1": {"min_cents": 50000, "max_cents": 200000}}},
+                {"value": "beta.example.com", "type": "Domain", "target_group_name": "Beta",
+                 "reward_range": {"p4": {"min_cents": 5000, "max_cents": 20000}}}
+            ],
+            "out_of_scope": [
+                {"value": "old.example.com", "type": "Domain", "target_group_name": "Core", "reward_range": null}
+            ]
+        });
+        let brief = json!({
+            "reward_range": {"p1": {"min_cents": 50000, "max_cents": 200000}},
+            "program_max_cents": 200000
+        });
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Core");
+        assert_eq!(rows[0]["critical"], json!([500, 2000]));
+        assert_eq!(rows[0]["high"], json!([250, 1000]));
+        assert_eq!(rows[1]["name"], "Beta");
+        assert_eq!(rows[1]["low"], json!([50, 200]));
+        assert_eq!(scopes.len(), 4);
+        assert_eq!(scopes[0]["asset"], "core.example.com");
+        assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["submission"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+        assert_eq!(scopes[1]["payout_row"], "Core");
+        assert_eq!(scopes[2]["payout_row"], "Beta");
+        assert_eq!(scopes[3]["asset"], "old.example.com");
+        assert_eq!(scopes[3]["bounty"], false);
+        assert!(scopes[3]["payout_row"].is_null());
+    }
+
+    #[test]
+    fn map_official_uses_brief_aggregate_when_no_group_rows() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "only.example.com", "type": "Domain", "target_group_name": "Core", "reward_range": null}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({
+            "reward_range": {"p1": {"min_cents": 10000, "max_cents": 50000}, "p2": {"min_cents": null, "max_cents": null}},
+            "program_max_cents": 50000
+        });
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Bugcrowd rewards");
+        assert_eq!(rows[0]["critical"], json!([100, 500]));
+        assert_eq!(scopes[0]["bounty"], true);
+        assert!(scopes[0]["payout_row"].is_null());
+    }
+
+    #[test]
+    fn map_official_all_null_ranges_gives_offers_false() {
+        let scope = json!({"in_scope": [{"value": "x.example.com", "target_group_name": "G", "reward_range": null}], "out_of_scope": []});
+        let brief = json!({"reward_range": null, "program_max_cents": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(!offers);
+        assert!(rows.is_empty());
+        assert_eq!(scopes[0]["bounty"], false);
+    }
+
+    #[test]
+    fn apply_bugcrowd_result_writes_payout_scope_and_offers() {
+        let mut record = new_program("bugcrowd", "acme-bounty", vec![]);
+        let (rows, scopes, offers) = map_bugcrowd_brief(&bugcrowd_brief_fixture());
+        apply_bugcrowd_result(
+            &mut record,
+            rows,
+            scopes,
+            offers,
+            "https://bugcrowd.com/engagements/acme-bounty/changelog/abc123.json",
+            "2026-12-13T00:00:00Z",
+        );
+        validate_record("program", &record).unwrap();
+        assert_eq!(record["offers_bounties"], true);
+        assert_eq!(record["payout"]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(record["payout"]["rows"][0]["critical"], json!([500, 2000]));
+        assert_eq!(
+            record["payout"]["source"],
+            "https://bugcrowd.com/engagements/acme-bounty/changelog/abc123.json"
+        );
+        assert_eq!(record["payout"]["fetched_at"], "2026-12-13T00:00:00Z");
+        assert_eq!(record["scope"].as_array().unwrap().len(), 4);
+        assert_eq!(record["scope"][0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn apply_bugcrowd_result_vdp_records_fetched_empty_payout_and_offers_false() {
+        let mut record = new_program("bugcrowd", "acme-vdp", vec![]);
+        apply_bugcrowd_result(
+            &mut record,
+            vec![],
+            vec![
+                json!({"asset": "vdp.example.com", "bounty": false, "submission": true, "payout_row": null}),
+            ],
+            false,
+            "https://bugcrowd.com/engagements/acme-vdp/changelog/x.json",
+            "2026-12-13T00:00:00Z",
+        );
+        validate_record("program", &record).unwrap();
+        assert_eq!(record["offers_bounties"], false);
+        assert_eq!(record["payout"]["rows"], json!([]));
+        assert_eq!(record["payout"]["fetched_at"], "2026-12-13T00:00:00Z");
+    }
+
+    #[test]
+    fn bugcrowd_shape_guards_require_scope_arrays() {
+        assert!(!bugcrowd_brief_shape_ok(&json!({})));
+        assert!(!bugcrowd_brief_shape_ok(&json!({"data": {}})));
+        assert!(!bugcrowd_brief_shape_ok(&json!({"data": {"scope": {}}})));
+        assert!(bugcrowd_brief_shape_ok(&json!({"data": {"scope": []}})));
+        assert!(!official_scope_shape_ok(&json!({})));
+        assert!(!official_scope_shape_ok(&json!({"in_scope": {}})));
+        assert!(official_scope_shape_ok(&json!({"in_scope": []})));
+        assert!(official_scope_shape_ok(&json!({"data": {"in_scope": []}})));
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_max_only_band_offers_true() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "MaxOnly",
+                "inScope": true,
+                "rewardRangeData": {"1": {"min": null, "max": 2000}},
+                "rewardRange": {"p1MinCents": null, "p1MaxCents": null},
+                "targets": [{"name": "max.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["critical"], 2000);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "MaxOnly");
+    }
+
+    #[test]
+    fn map_official_max_only_band_offers_true() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "max.example.com", "type": "Domain", "target_group_name": "Core",
+                 "reward_range": {"p2": {"min_cents": null, "max_cents": 100000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null, "program_max_cents": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["high"], 1000);
+        assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn map_official_program_max_only_offers_true_with_row() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "pm.example.com", "type": "Domain", "target_group_name": "Core", "reward_range": null}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null, "program_max_cents": 50000});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Bugcrowd rewards");
+        assert_eq!(rows[0]["critical"], 500);
+        assert_eq!(scopes[0]["bounty"], true);
+    }
+
+    #[test]
+    fn map_official_ignores_undocumented_bare_min_max_bands() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "bare.example.com", "type": "Domain", "target_group_name": "Core",
+                 "reward_range": {"p1": {"min": 50000, "max": 200000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({
+            "reward_range": {"p1": {"min": 50000, "max": 200000}},
+            "program_max_cents": null
+        });
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(!offers);
+        assert!(rows.is_empty());
+        assert_eq!(scopes[0]["bounty"], false);
     }
 }
