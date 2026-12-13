@@ -1049,10 +1049,13 @@ mod tests {
         // - auth login/logout: credential lifecycle reads a secret from a tty or
         //   stdin and rewrites the invoking user's credential file; auth status
         //   is twinned as auth_status so agents can see what is saved.
+        // - finding remote: prints the git URL for the serve endpoint; git
+        //   clients consume it outside MCP, and the endpoint is not a tool.
         let cli_only: Vec<Vec<String>> = vec![
             vec!["gc".to_string(), "dedup".to_string()],
             vec!["gc".to_string(), "sweep".to_string()],
             vec!["finding".to_string(), "migrate".to_string()],
+            vec!["finding".to_string(), "remote".to_string()],
             vec!["serve".to_string()],
             vec!["mcp".to_string(), "proxy".to_string()],
             vec!["auth".to_string(), "login".to_string()],
@@ -1065,9 +1068,9 @@ mod tests {
             .collect();
         assert_eq!(
             mcp_paths, expected_mcp,
-            "MCP tool prefixes must match CLI_LEAVES except the seven CLI-only leaves (gc dedup, gc sweep, finding migrate, serve, mcp proxy, auth login, auth logout)"
+            "MCP tool prefixes must match CLI_LEAVES except the eight CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 94);
+        assert_eq!(cli_paths.len(), 95);
         assert_eq!(mcp_paths.len(), 87);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
