@@ -33,7 +33,6 @@ fn zb_command(t: &T, args: &[&str], env: &[(&str, &str)]) -> Command {
         .env("USER", "tester")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("ZB_PROFILE")
         .env_remove("ZUBUG_INSTALL_REEXEC")
         .current_dir(&t.tmp);
     for (key, value) in env {

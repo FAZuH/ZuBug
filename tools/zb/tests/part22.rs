@@ -10,8 +10,8 @@ fn is_symlink(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn make_profile_repo(t: &T) -> PathBuf {
-    let repo = t.tmp.join("profile-repo");
+fn make_repo(t: &T) -> PathBuf {
+    let repo = t.tmp.join("repo");
     for agent in [
         "critic.md",
         "video-review.md",
@@ -57,18 +57,6 @@ fn make_profile_repo(t: &T) -> PathBuf {
         "env\n",
     );
     t.write_text(&repo.join("configs/skills/hunter-wiki/SKILL.md"), "wiki\n");
-    t.write_text(
-        &repo.join("configs/profiles/reviewer.json"),
-        &serde_json::to_string(&json!({
-            "name": "reviewer",
-            "files": ["AGENTS.md"],
-            "agents": ["critic.md", "video-review.md", "poc-video.md", "review-desk.md"],
-            "commands": ["best-finding.md", "check-scope.md", "invalidate-finding.md"],
-            "plugins": ["discord-notify.ts"],
-            "skills": ["zubug-data", "poc-video-production"],
-        }))
-        .unwrap(),
-    );
     fs::create_dir_all(repo.join("tools")).unwrap();
     fs::copy(repo_root().join("install.sh"), repo.join("install.sh")).unwrap();
     run_git(&repo, &["init", "-q"]);
@@ -93,71 +81,48 @@ fn marker(t: &T, ws: &Path) -> Value {
 }
 
 #[test]
-fn test_install_sh_reviewer_profile_links_only_reviewer_entries() {
+fn test_full_install_links_every_entry_and_show_is_three_lines() {
     let mut t = T::new();
-    let repo = make_profile_repo(&t);
+    let repo = make_repo(&t);
     let ws = t.tmp.join("ws");
     let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
+    t.install_ok(&repo, &[&ws_s]);
 
-    let agents = ws.join(".opencode/agents");
-    assert!(
-        agents.is_dir() && !is_symlink(&agents),
-        "agents is a real dir"
-    );
-    for present in [
-        "critic.md",
-        "video-review.md",
-        "poc-video.md",
-        "review-desk.md",
+    for relative in [
+        "AGENTS.md",
+        ".opencode/agents",
+        ".opencode/commands",
+        ".opencode/plugins",
+        ".agents/skills",
     ] {
-        let link = agents.join(present);
-        assert!(is_symlink(&link), "{} must be a managed symlink", present);
-        assert!(link.exists(), "{} resolves into the release", present);
-    }
-    // The falsifiable core: a reviewer workspace must not carry hunter agents.
-    for absent in ["hunter.md", "poc.md", "drafter.md"] {
         assert!(
-            fs::symlink_metadata(agents.join(absent)).is_err(),
-            "{} must be absent from a reviewer workspace",
-            absent
+            is_symlink(&ws.join(relative)),
+            "{} is a managed symlink",
+            relative
         );
     }
-    let current = t.root.join("configs/current");
-    assert_eq!(
-        t.resolve(&agents.join("critic.md")),
-        t.resolve(&current.join("agents/critic.md"))
-    );
-
-    let skills = ws.join(".agents/skills");
-    assert!(skills.is_dir() && !is_symlink(&skills));
-    assert!(is_symlink(&skills.join("zubug-data/SKILL.md")));
-    assert!(is_symlink(
-        &skills.join("poc-video-production/scripts/check.sh")
-    ));
-    assert!(is_symlink(
-        &skills.join("poc-video-production/references/checklist.md")
-    ));
-    assert!(fs::symlink_metadata(skills.join("zubug-environment")).is_err());
-    assert!(fs::symlink_metadata(skills.join("hunter-wiki")).is_err());
-
-    let commands = ws.join(".opencode/commands");
-    assert!(is_symlink(&commands.join("check-scope.md")));
-    assert!(is_symlink(&commands.join("best-finding.md")));
-    assert!(fs::symlink_metadata(commands.join("report-stats.md")).is_err());
-    let plugins = ws.join(".opencode/plugins");
-    assert!(plugins.is_dir() && !is_symlink(&plugins));
-    assert!(is_symlink(&plugins.join("discord-notify.ts")));
-    assert!(is_symlink(&ws.join("AGENTS.md")));
+    assert!(ws.join(".opencode/agents/hunter.md").exists());
+    assert!(ws.join(".opencode/agents/critic.md").exists());
+    assert!(ws.join(".agents/skills/zubug-data/SKILL.md").exists());
 
     let m = marker(&t, &ws);
     assert_eq!(m["role"], "workspace");
-    assert_eq!(m["profile"], "reviewer");
+    assert!(m["store"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+    assert_eq!(
+        m.as_object().unwrap().len(),
+        2,
+        "the marker keeps only role and store: {}",
+        m
+    );
+    assert!(m.get("profile").is_none());
 
     let show = t.zb_ok(&["workspace", "show"]);
-    assert!(show.contains("profile:   reviewer"), "{}", show);
-    assert!(show.contains("workspace: "), "{}", show);
-    assert!(show.contains("release:   "), "{}", show);
+    assert_eq!(show.lines().count(), 3, "{}", show);
+    assert!(
+        !show.lines().any(|line| line.starts_with("profile:")),
+        "{}",
+        show
+    );
 
     let repo_s = repo.display().to_string();
     let check = t.zb_ok(&["workspace", "check", "--repo", &repo_s]);
@@ -169,114 +134,154 @@ fn test_install_sh_reviewer_profile_links_only_reviewer_entries() {
 }
 
 #[test]
-fn test_install_sh_reviewer_profile_via_env() {
+fn test_install_sh_profile_option_is_unknown() {
     let mut t = T::new();
-    let repo = make_profile_repo(&t);
+    let repo = make_repo(&t);
     let ws = t.tmp.join("ws");
     let ws_s = ws.to_str().unwrap().to_string();
-    let (code, _out, err) = t.install_sh_env(&repo, &[&ws_s], &[("ZB_PROFILE", "reviewer")]);
-    assert_eq!(code, 0, "{}", err);
-    assert!(fs::symlink_metadata(ws.join(".opencode/agents/hunter.md")).is_err());
-    assert_eq!(marker(&t, &ws)["profile"], "reviewer");
-}
-
-#[test]
-fn test_install_sh_unknown_profile_fails_before_rendering() {
-    let mut t = T::new();
-    let repo = make_profile_repo(&t);
-    let ws = t.tmp.join("ws");
-    let ws_s = ws.to_str().unwrap().to_string();
-    let (code, _out, err) = t.install_sh(&repo, &["--profile", "nope", &ws_s]);
+    let (code, _out, err) = t.install_sh(&repo, &["--profile", "reviewer", &ws_s]);
     assert_ne!(code, 0);
-    assert!(err.contains("unknown profile"), "{}", err);
-    assert!(err.contains("nope"), "{}", err);
+    assert!(err.contains("unknown option: --profile"), "{}", err);
     assert!(
         fs::symlink_metadata(t.root.join("configs/current")).is_err(),
-        "unknown profile must fail before any release is rendered"
+        "an unknown option must fail before any release is rendered"
     );
 
-    let ws2 = t.tmp.join("ws2");
-    let ws2_s = ws2.to_str().unwrap().to_string();
-    let (code, _out, err) = t.install_sh_env(&repo, &[&ws2_s], &[("ZB_PROFILE", "nope")]);
+    let (code, _out, err) = t.install_sh(&repo, &["--profile=reviewer", &ws_s]);
     assert_ne!(code, 0);
-    assert!(err.contains("unknown profile"), "{}", err);
-    assert!(fs::symlink_metadata(t.root.join("configs/current")).is_err());
+    assert!(
+        err.contains("unknown option: --profile=reviewer"),
+        "{}",
+        err
+    );
 }
 
 #[test]
-fn test_profile_switch_reviewer_to_full_and_back_cleans_stale_links() {
+fn test_init_rejects_profile_flag() {
+    let t = T::new();
+    t.init();
+    let (code, _out, err) = t.run(&["init", "--profile", "reviewer"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("unrecognized arguments: --profile"), "{}", err);
+}
+
+#[test]
+fn test_marker_with_leftover_profile_field_is_ignored() {
     let mut t = T::new();
-    let repo = make_profile_repo(&t);
+    let repo = make_repo(&t);
     let ws = t.tmp.join("ws");
     let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
-    t.write_text(&ws.join("notes.txt"), "mine\n");
-    t.write_text(&ws.join(".opencode/keep.txt"), "mine\n");
+    t.install_ok(&repo, &[&ws_s]);
 
-    // Idempotent re-link under the same profile.
-    t.zb_ok(&["init", "--profile", "reviewer"]);
-    assert!(is_symlink(&ws.join(".opencode/agents/critic.md")));
-    assert!(fs::symlink_metadata(ws.join(".opencode/agents/hunter.md")).is_err());
+    let mut m = marker(&t, &ws);
+    m["profile"] = json!("reviewer");
+    t.write_text(&ws.join(".zubug"), &serde_json::to_string(&m).unwrap());
 
-    t.zb_ok(&["init", "--profile", "full"]);
-    let agents = ws.join(".opencode/agents");
-    assert!(is_symlink(&agents), "full restores the dir symlink");
-    assert!(agents.join("hunter.md").exists());
-    assert_eq!(fs::read_to_string(ws.join("notes.txt")).unwrap(), "mine\n");
-    assert_eq!(
-        fs::read_to_string(ws.join(".opencode/keep.txt")).unwrap(),
-        "mine\n"
-    );
-    assert!(marker(&t, &ws).get("profile").is_none());
     let show = t.zb_ok(&["workspace", "show"]);
+    assert_eq!(show.lines().count(), 3, "{}", show);
     assert!(
-        !show.contains("profile:"),
-        "full show stays 3 lines: {}",
+        !show.lines().any(|line| line.starts_with("profile:")),
+        "{}",
         show
     );
-
-    t.zb_ok(&["init", "--profile", "reviewer"]);
-    assert!(ws.join(".opencode/agents").is_dir() && !is_symlink(&ws.join(".opencode/agents")));
-    assert!(fs::symlink_metadata(ws.join(".opencode/agents/hunter.md")).is_err());
-    assert_eq!(marker(&t, &ws)["profile"], "reviewer");
-    assert_eq!(fs::read_to_string(ws.join("notes.txt")).unwrap(), "mine\n");
 
     let repo_s = repo.display().to_string();
     let check = t.zb_ok(&["workspace", "check", "--repo", &repo_s]);
     assert!(check.contains("0 errors"), "{}", check);
-}
 
-#[test]
-fn test_profile_switch_refuses_to_clobber_unmanaged_file_in_managed_dir() {
-    let mut t = T::new();
-    let repo = make_profile_repo(&t);
-    let ws = t.tmp.join("ws");
-    let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
-    t.write_text(&ws.join(".opencode/agents/custom.md"), "user agent\n");
-
-    let (code, _out, err) = t.run(&["init", "--profile", "full"]);
-    assert_eq!(code, 1, "{}", err);
-    assert_eq!(
-        fs::read_to_string(ws.join(".opencode/agents/custom.md")).unwrap(),
-        "user agent\n"
+    t.zb_ok(&["init"]);
+    assert!(
+        marker(&t, &ws).get("profile").is_none(),
+        "init rewrites the marker without the removed field"
     );
-    assert!(is_symlink(&ws.join(".opencode/agents/critic.md")));
-    assert_eq!(marker(&t, &ws)["profile"], "reviewer");
 }
 
 #[test]
-fn test_full_install_marker_has_no_profile_and_show_is_three_lines() {
+fn test_reinstall_is_idempotent() {
     let mut t = T::new();
-    let repo = make_profile_repo(&t);
+    let repo = make_repo(&t);
     let ws = t.tmp.join("ws");
     let ws_s = ws.to_str().unwrap().to_string();
     t.install_ok(&repo, &[&ws_s]);
-    assert!(marker(&t, &ws).get("profile").is_none());
+    t.write_text(&ws.join("notes.txt"), "mine\n");
+
+    // A new commit gives the next release a distinct id (ids have second granularity).
+    t.commit_config_change_text(&repo, "reinstall\n");
+    t.install_ok(&repo, &[]);
     assert!(is_symlink(&ws.join(".opencode/agents")));
     assert!(ws.join(".opencode/agents/hunter.md").exists());
-    let show = t.zb_ok(&["workspace", "show"]);
-    assert_eq!(show.lines().count(), 3, "{}", show);
+    assert_eq!(fs::read_to_string(ws.join("notes.txt")).unwrap(), "mine\n");
+    let repo_s = repo.display().to_string();
+    let check = t.zb_ok(&["workspace", "check", "--repo", &repo_s]);
+    assert!(check.contains("0 errors"), "{}", check);
+
+    t.zb_ok(&["init"]);
+    t.zb_ok(&["init"]);
+    assert!(is_symlink(&ws.join(".opencode/agents")));
+    assert_eq!(fs::read_to_string(ws.join("notes.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn test_init_refuses_to_clobber_unmanaged_file_in_managed_dir() {
+    let mut t = T::new();
+    let repo = make_repo(&t);
+    let ws = t.tmp.join("ws");
+    let ws_s = ws.to_str().unwrap().to_string();
+    t.install_ok(&repo, &[&ws_s]);
+    let agents = ws.join(".opencode/agents");
+    fs::remove_file(&agents).unwrap();
+    fs::create_dir_all(&agents).unwrap();
+    t.write_text(&agents.join("custom.md"), "user agent\n");
+
+    let (code, _out, err) = t.run(&["init"]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("unmanaged file"), "{}", err);
+    assert_eq!(
+        fs::read_to_string(agents.join("custom.md")).unwrap(),
+        "user agent\n"
+    );
+}
+
+#[test]
+fn test_init_refuses_empty_unmanaged_dir_in_managed_dir() {
+    let mut t = T::new();
+    let repo = make_repo(&t);
+    let ws = t.tmp.join("ws");
+    let ws_s = ws.to_str().unwrap().to_string();
+    t.install_ok(&repo, &[&ws_s]);
+    let agents = ws.join(".opencode/agents");
+    fs::remove_file(&agents).unwrap();
+    let empty = agents.join("empty-user-dir");
+    fs::create_dir_all(&empty).unwrap();
+
+    let (code, _out, err) = t.run(&["init"]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("empty-user-dir"), "{}", err);
+    assert!(empty.is_dir(), "the refused init must not delete it");
+}
+
+#[test]
+fn test_symlinked_workspace_root_cannot_redirect_links_outside() {
+    let mut t = T::new();
+    let repo = make_repo(&t);
+    let ws = t.tmp.join("ws");
+    let ws_s = ws.to_str().unwrap().to_string();
+    t.install_ok(&repo, &[&ws_s]);
+
+    let outside = t.tmp.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let opencode = ws.join(".opencode");
+    fs::remove_dir_all(&opencode).unwrap();
+    std::os::unix::fs::symlink(&outside, &opencode).unwrap();
+
+    let (code, _out, err) = t.run(&["init"]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("resolves outside the workspace"), "{}", err);
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        0,
+        "no managed link may be written through a symlinked root"
+    );
 }
 
 fn isolated_config_dir(t: &T) -> PathBuf {
@@ -419,75 +424,4 @@ fn test_mcp_connect_remote_requires_remote_store() {
     let (code, _out, err) = t.run(&["mcp", "connect", "--remote-store", "/srv/zubug"]);
     assert_ne!(code, 0);
     assert!(err.contains("--remote"), "{}", err);
-}
-
-#[test]
-fn test_plain_reinstall_and_full_switch_from_reviewer_workspace() {
-    let mut t = T::new();
-    let repo = make_profile_repo(&t);
-    let ws = t.tmp.join("ws");
-    let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
-
-    // Plain install.sh (no flag) must update a reviewer workspace and keep its profile.
-    // A new commit gives the next release a distinct id (ids have second granularity).
-    t.commit_config_change_text(&repo, "reviewer reinstall\n");
-    t.install_ok(&repo, &[]);
-    let agents = ws.join(".opencode/agents");
-    assert!(agents.is_dir() && !is_symlink(&agents));
-    assert!(fs::symlink_metadata(agents.join("hunter.md")).is_err());
-    assert_eq!(marker(&t, &ws)["profile"], "reviewer");
-
-    // --profile full must switch it back to the full workspace.
-    t.commit_config_change_text(&repo, "full switch\n");
-    t.install_ok(&repo, &["--profile", "full"]);
-    assert!(is_symlink(&ws.join(".opencode/agents")));
-    assert!(ws.join(".opencode/agents/hunter.md").exists());
-    assert!(marker(&t, &ws).get("profile").is_none());
-    let repo_s = repo.display().to_string();
-    let check = t.zb_ok(&["workspace", "check", "--repo", &repo_s]);
-    assert!(check.contains("0 errors"), "{}", check);
-}
-
-#[test]
-fn test_empty_unmanaged_dir_survives_relink_and_blocks_full_switch() {
-    let mut t = T::new();
-    let repo = make_profile_repo(&t);
-    let ws = t.tmp.join("ws");
-    let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
-    let empty = ws.join(".opencode/agents/empty-user-dir");
-    fs::create_dir_all(&empty).unwrap();
-
-    t.zb_ok(&["init"]);
-    assert!(empty.is_dir(), "an empty user dir must survive a re-link");
-
-    let (code, _out, err) = t.run(&["init", "--profile", "full"]);
-    assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("empty-user-dir"), "{}", err);
-    assert!(empty.is_dir(), "the refused switch must not delete it");
-}
-
-#[test]
-fn test_symlinked_workspace_root_cannot_redirect_links_outside() {
-    let mut t = T::new();
-    let repo = make_profile_repo(&t);
-    let ws = t.tmp.join("ws");
-    let ws_s = ws.to_str().unwrap().to_string();
-    t.install_ok(&repo, &["--profile", "reviewer", &ws_s]);
-
-    let outside = t.tmp.join("outside");
-    fs::create_dir_all(&outside).unwrap();
-    let agents = ws.join(".opencode/agents");
-    fs::remove_dir_all(&agents).unwrap();
-    std::os::unix::fs::symlink(&outside, &agents).unwrap();
-
-    let (code, _out, err) = t.run(&["init"]);
-    assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("resolves outside the workspace"), "{}", err);
-    assert_eq!(
-        fs::read_dir(&outside).unwrap().count(),
-        0,
-        "no managed link may be written through a symlinked root"
-    );
 }

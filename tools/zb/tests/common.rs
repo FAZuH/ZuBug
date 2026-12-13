@@ -218,7 +218,6 @@ impl T {
             .env("USER", "tester")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env_remove("ZB_PROFILE")
             .env_remove("ZUBUG_INSTALL_REEXEC")
             .current_dir(cwd.unwrap_or(&self.tmp));
         for (k, v) in extra_env {
@@ -368,7 +367,6 @@ impl T {
             .env("ZB_BINARY_PATH", zb_bin())
             .env("ZB_SKIP_WIKI_INIT", "1")
             .env("FAZUH_AGENT_HOME", &agent)
-            .env_remove("ZB_PROFILE")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .current_dir(&self.tmp);

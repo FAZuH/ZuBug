@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands2::policy_snapshot_hashes;
 use crate::gc::{gc_registry_problems, resolve_cache_root};
-use crate::install_init::{expected_workspace_links, stored_selection, WORKSPACE_LINKS};
+use crate::install_init::{workspace_links, WORKSPACE_LINKS};
 use crate::misc::{config_problems, load_config};
 use crate::secrets::{redact, scan_secrets_keys, unparsed_detail, value_looks_secret};
 use crate::store::*;
@@ -880,36 +880,20 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             if !ws.is_dir() {
                 errors.push(format!("workspace: {} does not exist", ws.display()));
             } else {
-                let empty_config = Value::Object(serde_json::Map::new());
-                let config_ref = config_data.as_ref().unwrap_or(&empty_config);
-                match stored_selection(store, config_ref, Some(&ws)) {
-                    Ok(selection) => match expected_workspace_links(store, &ws, &selection) {
-                        Ok(expected) => {
-                            for (link, target) in expected {
-                                let is_link = std::fs::symlink_metadata(&link)
-                                    .map(|m| m.file_type().is_symlink())
-                                    .unwrap_or(false);
-                                if !is_link {
-                                    errors.push(format!(
-                                        "workspace: {}: missing or not a symlink",
-                                        link.display()
-                                    ));
-                                } else if !link.exists() {
-                                    errors.push(format!(
-                                        "workspace: {}: broken symlink",
-                                        link.display()
-                                    ));
-                                } else if resolve_path(&link) != resolve_path(&target) {
-                                    errors.push(format!(
-                                        "workspace: {}: points elsewhere",
-                                        link.display()
-                                    ));
-                                }
-                            }
-                        }
-                        Err(e) => errors.push(format!("workspace: {}", e)),
-                    },
-                    Err(e) => errors.push(format!("workspace: {}", e)),
+                for (link, target) in workspace_links(store, &ws) {
+                    let is_link = std::fs::symlink_metadata(&link)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false);
+                    if !is_link {
+                        errors.push(format!(
+                            "workspace: {}: missing or not a symlink",
+                            link.display()
+                        ));
+                    } else if !link.exists() {
+                        errors.push(format!("workspace: {}: broken symlink", link.display()));
+                    } else if resolve_path(&link) != resolve_path(&target) {
+                        errors.push(format!("workspace: {}: points elsewhere", link.display()));
+                    }
                 }
                 let marker = ws.join(".zubug");
                 if !marker.is_file() {

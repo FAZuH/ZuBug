@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::git::git_line;
 use crate::misc::{load_config, save_config};
@@ -15,287 +15,6 @@ pub const WORKSPACE_LINKS: &[(&str, &str)] = &[
     (".opencode/plugins", "plugins"),
     (".agents/skills", "skills"),
 ];
-
-pub const FULL_PROFILE: &str = "full";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileDef {
-    pub name: String,
-    pub files: Vec<String>,
-    pub agents: Vec<String>,
-    pub commands: Vec<String>,
-    pub plugins: Vec<String>,
-    pub skills: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProfileSelection {
-    Full,
-    Named(ProfileDef),
-}
-
-impl ProfileSelection {
-    pub fn name(&self) -> &str {
-        match self {
-            ProfileSelection::Full => FULL_PROFILE,
-            ProfileSelection::Named(def) => &def.name,
-        }
-    }
-
-    pub fn is_full(&self) -> bool {
-        matches!(self, ProfileSelection::Full)
-    }
-}
-
-pub fn valid_profile_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
-pub fn resolve_profile_name(
-    explicit: Option<&str>,
-    env: Option<&str>,
-    marker: Option<&str>,
-    config: Option<&str>,
-) -> String {
-    for candidate in [explicit, env, marker, config] {
-        if let Some(value) = candidate {
-            if !value.is_empty() {
-                return value.to_string();
-            }
-        }
-    }
-    FULL_PROFILE.to_string()
-}
-
-pub fn requested_profile_env() -> Option<String> {
-    std::env::var("ZB_PROFILE")
-        .ok()
-        .filter(|value| !value.is_empty())
-}
-
-fn stored_marker_profile(workspace: &Path) -> Option<String> {
-    let marker = workspace.join(".zubug");
-    if !marker.is_file() {
-        return None;
-    }
-    get_str(&marker_data(&marker), "profile").filter(|value| !value.is_empty())
-}
-
-pub fn stored_selection(
-    store: &Store,
-    config: &Value,
-    workspace: Option<&Path>,
-) -> Res<ProfileSelection> {
-    let marker = workspace.and_then(stored_marker_profile);
-    let config_profile = get_str(config, "profile").filter(|value| !value.is_empty());
-    let name = resolve_profile_name(None, None, marker.as_deref(), config_profile.as_deref());
-    selection_from_name(store, &name)
-}
-
-fn validate_rel_entry(profile: &str, field: &str, entry: &str) -> Res<()> {
-    let path = Path::new(entry);
-    let bad_component = path.components().any(|component| {
-        matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    });
-    if entry.is_empty() || path.is_absolute() || entry.contains('\\') || bad_component {
-        return zb_err(format!(
-            "profile {}: {} entry '{}' must be a relative path without '..'",
-            profile, field, entry
-        ));
-    }
-    Ok(())
-}
-
-pub fn parse_profile_def(text: &str, name: &str) -> Res<ProfileDef> {
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| format!("profile {}: invalid JSON: {}", name, e))?;
-    let Some(obj) = value.as_object() else {
-        return zb_err(format!("profile {}: must be a JSON object", name));
-    };
-    for key in obj.keys() {
-        if !matches!(
-            key.as_str(),
-            "name" | "files" | "agents" | "commands" | "plugins" | "skills"
-        ) {
-            return zb_err(format!("profile {}: unknown key '{}'", name, key));
-        }
-    }
-    if let Some(given) = obj.get("name") {
-        match given.as_str() {
-            Some(given_name) if given_name == name => {}
-            _ => {
-                return zb_err(format!(
-                    "profile {}: \"name\" does not match the profile file name",
-                    name
-                ))
-            }
-        }
-    }
-    fn string_list(
-        obj: &serde_json::Map<String, Value>,
-        profile: &str,
-        field: &str,
-    ) -> Res<Vec<String>> {
-        let Some(raw) = obj.get(field) else {
-            return Ok(vec![]);
-        };
-        let Some(items) = raw.as_array() else {
-            return zb_err(format!(
-                "profile {}: {} must be an array of strings",
-                profile, field
-            ));
-        };
-        let mut out: Vec<String> = vec![];
-        for item in items {
-            let Some(entry) = item.as_str() else {
-                return zb_err(format!(
-                    "profile {}: {} entries must be strings",
-                    profile, field
-                ));
-            };
-            validate_rel_entry(profile, field, entry)?;
-            if out.iter().any(|existing| existing == entry) {
-                return zb_err(format!(
-                    "profile {}: {} entry '{}' is listed twice",
-                    profile, field, entry
-                ));
-            }
-            out.push(entry.to_string());
-        }
-        Ok(out)
-    }
-    Ok(ProfileDef {
-        name: name.to_string(),
-        files: string_list(obj, name, "files")?,
-        agents: string_list(obj, name, "agents")?,
-        commands: string_list(obj, name, "commands")?,
-        plugins: string_list(obj, name, "plugins")?,
-        skills: string_list(obj, name, "skills")?,
-    })
-}
-
-pub fn load_profile(store: &Store, name: &str) -> Res<ProfileDef> {
-    if !valid_profile_name(name) {
-        return zb_err(format!(
-            "invalid profile name '{}': use letters, digits, '-', '_' or '.', not starting with '.'",
-            name
-        ));
-    }
-    let path = store
-        .root
-        .join("configs")
-        .join("current")
-        .join("profiles")
-        .join(format!("{}.json", name));
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!(
-                "unknown profile '{}': {} not found (profiles live under configs/profiles/)",
-                name,
-                path.display()
-            )
-        } else {
-            format!("{}: {}", path.display(), os_error_text(&e))
-        }
-    })?;
-    parse_profile_def(&text, name)
-}
-
-pub fn selection_from_name(store: &Store, name: &str) -> Res<ProfileSelection> {
-    if name.is_empty() || name == FULL_PROFILE {
-        return Ok(ProfileSelection::Full);
-    }
-    Ok(ProfileSelection::Named(load_profile(store, name)?))
-}
-
-fn collect_files_under(dir: &Path) -> Vec<PathBuf> {
-    let mut out = vec![];
-    for path in walk_all(dir) {
-        let is_file = std::fs::symlink_metadata(&path)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if is_file {
-            if let Ok(rel) = path.strip_prefix(dir) {
-                out.push(rel.to_path_buf());
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-pub fn expand_profile_links(
-    store: &Store,
-    workspace: &Path,
-    def: &ProfileDef,
-) -> Res<Vec<(PathBuf, PathBuf)>> {
-    let current = store.root.join("configs").join("current");
-    let mut out: Vec<(PathBuf, PathBuf)> = vec![];
-    let mut push_file = |link: PathBuf, target: PathBuf| -> Res<()> {
-        if !target.is_file() {
-            return zb_err(format!(
-                "profile {}: listed file is missing from the installed release: {}",
-                def.name,
-                target.display()
-            ));
-        }
-        out.push((link, target));
-        Ok(())
-    };
-    for entry in &def.files {
-        push_file(workspace.join(entry), current.join(entry))?;
-    }
-    for (entries, dest_dir, src_dir) in [
-        (&def.agents, ".opencode/agents", "agents"),
-        (&def.commands, ".opencode/commands", "commands"),
-        (&def.plugins, ".opencode/plugins", "plugins"),
-    ] {
-        for entry in entries.iter() {
-            push_file(
-                workspace.join(dest_dir).join(entry),
-                current.join(src_dir).join(entry),
-            )?;
-        }
-    }
-    for skill in &def.skills {
-        let src_dir = current.join("skills").join(skill);
-        if !src_dir.is_dir() {
-            return zb_err(format!(
-                "profile {}: listed skill is missing from the installed release: {}",
-                def.name,
-                src_dir.display()
-            ));
-        }
-        for rel in collect_files_under(&src_dir) {
-            out.push((
-                workspace.join(".agents/skills").join(skill).join(&rel),
-                src_dir.join(&rel),
-            ));
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-pub fn expected_workspace_links(
-    store: &Store,
-    workspace: &Path,
-    selection: &ProfileSelection,
-) -> Res<Vec<(PathBuf, PathBuf)>> {
-    match selection {
-        ProfileSelection::Full => Ok(workspace_links(store, workspace)),
-        ProfileSelection::Named(def) => expand_profile_links(store, workspace, def),
-    }
-}
 
 pub fn stale_managed_links(
     existing_managed: &BTreeSet<PathBuf>,
@@ -369,7 +88,7 @@ pub fn workspace_links(store: &Store, workspace: &Path) -> Vec<(PathBuf, PathBuf
 
 fn resolved_within(store: &Store, base: &Path, path: &Path, desired: &BTreeSet<PathBuf>) -> bool {
     let base = resolve_path(base);
-    // A managed symlink that this selection drops is removed before linking, so
+    // A managed symlink that is stale is removed before linking, so
     // anything created under it lands inside the workspace afterwards.
     let mut ancestor = path.to_path_buf();
     loop {
@@ -419,11 +138,7 @@ pub fn check_links_within_workspace(store: &Store, workspace: &Path, links: &[Pa
     Ok(())
 }
 
-pub fn check_workspace_targets(
-    workspace: &Path,
-    store_root: &Path,
-    selection: &ProfileSelection,
-) -> Res<()> {
+pub fn check_workspace_targets(workspace: &Path, store_root: &Path) -> Res<()> {
     if paths_overlap(workspace, store_root) {
         return zb_err(format!(
             "workspace {} overlaps the store {}",
@@ -432,7 +147,7 @@ pub fn check_workspace_targets(
         ));
     }
     let store = Store::new(store_root.to_path_buf());
-    let desired: Vec<PathBuf> = expected_workspace_links(&store, workspace, selection)?
+    let desired: Vec<PathBuf> = workspace_links(&store, workspace)
         .into_iter()
         .map(|(link, _)| link)
         .collect();
@@ -447,28 +162,15 @@ pub fn check_workspace_targets(
             continue;
         }
         if path.is_dir() {
-            if desired.iter().any(|link| link == &path) {
-                let unmanaged = unmanaged_entries_under(&store, &path);
-                if let Some(first) = unmanaged.first() {
-                    return zb_err(format!(
-                        "refusing to replace {} with a symlink: it contains unmanaged file {}; remove it or keep the current profile",
-                        path.display(),
-                        first.display()
-                    ));
-                }
-                continue;
+            let unmanaged = unmanaged_entries_under(&store, &path);
+            if let Some(first) = unmanaged.first() {
+                return zb_err(format!(
+                    "refusing to replace {} with a symlink: it contains unmanaged file {}; remove it",
+                    path.display(),
+                    first.display()
+                ));
             }
-            let conflict = desired
-                .iter()
-                .filter(|link| link.starts_with(&path))
-                .find(|link| {
-                    std::fs::symlink_metadata(link)
-                        .map(|m| !m.file_type().is_symlink() && link.exists())
-                        .unwrap_or(false)
-                });
-            if conflict.is_none() {
-                continue;
-            }
+            continue;
         }
         return zb_err(format!(
             "refusing to replace {}: exists and is not a symlink",
@@ -514,30 +216,11 @@ fn dir_is_empty(path: &Path) -> bool {
     }
 }
 
-fn selection_for_init(
-    store: &Store,
-    config: &Value,
-    profile_arg: Option<&str>,
-    candidate: &Path,
-) -> Res<ProfileSelection> {
-    let marker = stored_marker_profile(candidate);
-    let config_profile = get_str(config, "profile").filter(|value| !value.is_empty());
-    let env = requested_profile_env();
-    let name = resolve_profile_name(
-        profile_arg,
-        env.as_deref(),
-        marker.as_deref(),
-        config_profile.as_deref(),
-    );
-    selection_from_name(store, &name)
-}
-
 pub fn resolve_init_workspace(
     store: &Store,
     config: &Value,
     dir_arg: Option<&str>,
-    profile_arg: Option<&str>,
-) -> Res<(PathBuf, ProfileSelection)> {
+) -> Res<PathBuf> {
     let pointer = get_str(config, "workspace");
     if dir_arg.is_none() {
         let Some(ptr) = pointer else {
@@ -552,8 +235,7 @@ pub fn resolve_init_workspace(
                 workspace.display()
             ));
         }
-        let selection = selection_for_init(store, config, profile_arg, &workspace)?;
-        check_workspace_targets(&workspace, &store.root, &selection)?;
+        check_workspace_targets(&workspace, &store.root)?;
         if workspace.is_dir() && !dir_is_empty(&workspace) {
             let marker = workspace.join(".zubug");
             let data = if marker.is_file() {
@@ -565,7 +247,7 @@ pub fn resolve_init_workspace(
                 return zb_err(format!("{} is not empty and has no workspace marker; pass it as DIR to adopt it or run zb workspace move", workspace.display()));
             }
         }
-        return Ok((resolve_path(&workspace), selection));
+        return Ok(resolve_path(&workspace));
     }
     let dir_arg = dir_arg.unwrap();
     let given = resolve_path(&expanduser_str(dir_arg));
@@ -592,9 +274,8 @@ pub fn resolve_init_workspace(
             ));
         }
     }
-    let selection = selection_for_init(store, config, profile_arg, &given)?;
-    check_workspace_targets(&given, &store.root, &selection)?;
-    Ok((given, selection))
+    check_workspace_targets(&given, &store.root)?;
+    Ok(given)
 }
 
 fn collect_managed_symlinks(store: &Store, path: &Path, out: &mut BTreeSet<PathBuf>) {
@@ -682,9 +363,9 @@ fn prune_emptied_parents(roots: &[PathBuf], removed: &[PathBuf]) {
     }
 }
 
-pub fn ensure_workspace(store: &Store, workspace: &Path, selection: &ProfileSelection) -> Res<()> {
+pub fn ensure_workspace(store: &Store, workspace: &Path) -> Res<()> {
     std::fs::create_dir_all(workspace).map_err(|e| os_error_text(&e))?;
-    let desired_links = expected_workspace_links(store, workspace, selection)?;
+    let desired_links = workspace_links(store, workspace);
     let desired: BTreeSet<PathBuf> = desired_links.iter().map(|(link, _)| link.clone()).collect();
     check_links_within_workspace(
         store,
@@ -706,33 +387,13 @@ pub fn ensure_workspace(store: &Store, workspace: &Path, selection: &ProfileSele
         if !meta.is_dir() {
             continue;
         }
-        let desired_at_root = desired.contains(root);
-        let desired_under_root = desired.iter().any(|link| link.starts_with(root));
-        if desired_at_root {
-            let unmanaged = unmanaged_entries_under(store, root);
-            if let Some(first) = unmanaged.first() {
-                return zb_err(format!(
-                    "refusing to replace {} with a symlink: it contains unmanaged file {}; remove it or keep the current profile",
-                    root.display(),
-                    first.display()
-                ));
-            }
-        }
-        if desired_under_root {
-            for link in desired
-                .iter()
-                .filter(|link| link.starts_with(root) && link.as_path() != root.as_path())
-            {
-                let Ok(link_meta) = std::fs::symlink_metadata(link) else {
-                    continue;
-                };
-                if !link_meta.file_type().is_symlink() && link.exists() {
-                    return zb_err(format!(
-                        "refusing to replace {}: exists and is not a symlink",
-                        link.display()
-                    ));
-                }
-            }
+        let unmanaged = unmanaged_entries_under(store, root);
+        if let Some(first) = unmanaged.first() {
+            return zb_err(format!(
+                "refusing to replace {} with a symlink: it contains unmanaged file {}; remove it",
+                root.display(),
+                first.display()
+            ));
         }
     }
 
@@ -769,14 +430,10 @@ pub fn ensure_workspace(store: &Store, workspace: &Path, selection: &ProfileSele
             std::os::unix::fs::symlink(target, link).map_err(|e| os_error_text(&e))?;
         }
     }
-    let mut pairs = vec![
+    let marker = make_obj(vec![
         ("role", Value::String(WORKSPACE_ROLE.to_string())),
         ("store", Value::String(store.root.display().to_string())),
-    ];
-    if !selection.is_full() {
-        pairs.push(("profile", Value::String(selection.name().to_string())));
-    }
-    let marker = make_obj(pairs);
+    ]);
     atomic_write(&workspace.join(".zubug"), &json_dumps(&marker))
 }
 
@@ -1037,16 +694,8 @@ pub fn maybe_reexec_install(store: &Store) {
     }
 }
 
-pub fn cmd_init(
-    store: &Store,
-    dir: Option<String>,
-    rollback: bool,
-    profile_arg: Option<String>,
-) -> Res<i32> {
+pub fn cmd_init(store: &Store, dir: Option<String>, rollback: bool) -> Res<i32> {
     if rollback {
-        if profile_arg.is_some() {
-            return zb_err("--profile cannot be used with --rollback".to_string());
-        }
         let mut config = load_config(store)?;
         return rollback_release(store, &mut config);
     }
@@ -1056,32 +705,6 @@ pub fn cmd_init(
         .map(|s| !s.is_empty())
         .unwrap_or(false);
     if dir.is_none() && !has_pointer {
-        let env = requested_profile_env();
-        let config_name = get_str(&config, "profile").filter(|value| !value.is_empty());
-        let name = resolve_profile_name(
-            profile_arg.as_deref(),
-            env.as_deref(),
-            None,
-            config_name.as_deref(),
-        );
-        let stored = get_str(&config, "profile").filter(|value| !value.is_empty());
-        if name == FULL_PROFILE {
-            if stored.is_some() {
-                obj_mut(&mut config)?.remove("profile");
-                save_config(store, &config)?;
-            }
-        } else {
-            if !store.root.join("configs").join("current").exists() {
-                return zb_err(format!(
-                    "no installed release in {}; run install.sh first, then zb init --profile {}",
-                    store.root.display(),
-                    name
-                ));
-            }
-            let def = load_profile(store, &name)?;
-            obj_mut(&mut config)?.insert("profile".to_string(), Value::String(def.name));
-            save_config(store, &config)?;
-        }
         println!("{}", store.root.display());
         return Ok(0);
     }
@@ -1092,25 +715,15 @@ pub fn cmd_init(
             store.root.display()
         ));
     }
-    let (workspace, selection) =
-        resolve_init_workspace(store, &config, dir.as_deref(), profile_arg.as_deref())?;
-    ensure_workspace(store, &workspace, &selection)?;
+    let workspace = resolve_init_workspace(store, &config, dir.as_deref())?;
+    ensure_workspace(store, &workspace)?;
     if let Some(warning) = link_zb_binary(store) {
         eprintln!("zb: warning: {}", warning);
     }
-    let config_obj = obj_mut(&mut config)?;
-    config_obj.insert(
+    obj_mut(&mut config)?.insert(
         "workspace".to_string(),
         Value::String(workspace.display().to_string()),
     );
-    if selection.is_full() {
-        config_obj.remove("profile");
-    } else {
-        config_obj.insert(
-            "profile".to_string(),
-            Value::String(selection.name().to_string()),
-        );
-    }
     save_config(store, &config)?;
     println!("workspace: {}", workspace.display());
     maybe_reexec_install(store);
@@ -1178,36 +791,28 @@ pub fn workspace_problems(
         errors.push(format!("workspace does not exist: {}", workspace.display()));
         return Ok((errors, warnings));
     }
-    match stored_selection(store, config, Some(&workspace)) {
-        Ok(selection) => match expected_workspace_links(store, &workspace, &selection) {
-            Ok(expected) => {
-                for (link, target) in expected {
-                    if !target.exists() {
-                        continue;
-                    }
-                    let is_link = std::fs::symlink_metadata(&link)
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false);
-                    if !is_link {
-                        errors.push(format!("{}: missing or not a symlink", link.display()));
-                    } else if !link.exists() {
-                        errors.push(format!("{}: broken symlink", link.display()));
-                    } else if resolve_path(&link) != resolve_path(&target) {
-                        let rl = std::fs::read_link(&link)
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default();
-                        errors.push(format!(
-                            "{}: points to {}, expected {}",
-                            link.display(),
-                            rl,
-                            target.display()
-                        ));
-                    }
-                }
-            }
-            Err(e) => errors.push(e),
-        },
-        Err(e) => errors.push(e),
+    for (link, target) in workspace_links(store, &workspace) {
+        if !target.exists() {
+            continue;
+        }
+        let is_link = std::fs::symlink_metadata(&link)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_link {
+            errors.push(format!("{}: missing or not a symlink", link.display()));
+        } else if !link.exists() {
+            errors.push(format!("{}: broken symlink", link.display()));
+        } else if resolve_path(&link) != resolve_path(&target) {
+            let rl = std::fs::read_link(&link)
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            errors.push(format!(
+                "{}: points to {}, expected {}",
+                link.display(),
+                rl,
+                target.display()
+            ));
+        }
     }
     let marker = workspace.join(".zubug");
     if !marker.is_file() {
@@ -1292,15 +897,6 @@ pub fn cmd_workspace(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("(none)");
             println!("release:   {}", rel);
-            let marker_profile = get_str(&config, "workspace")
-                .filter(|s| !s.is_empty())
-                .and_then(|pointer| stored_marker_profile(&expanduser_str(&pointer)));
-            let profile = marker_profile
-                .or_else(|| get_str(&config, "profile"))
-                .filter(|s| !s.is_empty() && s != FULL_PROFILE);
-            if let Some(profile_name) = profile {
-                println!("profile:   {}", profile_name);
-            }
             Ok(0)
         }
         "check" => {
@@ -1335,10 +931,8 @@ pub fn cmd_workspace(
                     ));
                 }
             }
-            let old_workspace = old.as_ref().map(|pointer| expanduser_str(pointer));
-            let selection = stored_selection(store, &config, old_workspace.as_deref())?;
-            check_workspace_targets(&target, &store.root, &selection)?;
-            ensure_workspace(store, &target, &selection)?;
+            check_workspace_targets(&target, &store.root)?;
+            ensure_workspace(store, &target)?;
             rerender_release(store, old.as_deref(), &target.display().to_string())?;
             let installed_id = config
                 .get("installed")
@@ -1380,227 +974,6 @@ pub fn cmd_workspace(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_store(tag: &str) -> Store {
-        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/zb-tests/profile")
-            .join(format!("{}-{}-{}", tag, std::process::id(), n));
-        let _ = std::fs::remove_dir_all(&root);
-        for rel in [
-            "configs/current/agents",
-            "configs/current/commands",
-            "configs/current/plugins",
-            "configs/current/skills/zubug-data",
-            "configs/current/skills/poc-video-production/scripts",
-            "configs/current/profiles",
-        ] {
-            std::fs::create_dir_all(root.join(rel)).expect("create fixture dir");
-        }
-        for rel in [
-            "configs/current/AGENTS.md",
-            "configs/current/agents/critic.md",
-            "configs/current/agents/hunter.md",
-            "configs/current/commands/check-scope.md",
-            "configs/current/plugins/discord-notify.ts",
-            "configs/current/skills/zubug-data/SKILL.md",
-            "configs/current/skills/poc-video-production/SKILL.md",
-            "configs/current/skills/poc-video-production/scripts/check.sh",
-        ] {
-            std::fs::write(root.join(rel), "fixture\n").expect("write fixture");
-        }
-        Store::new(root)
-    }
-
-    const REVIEWER_JSON: &str = r#"{
-        "name": "reviewer",
-        "files": ["AGENTS.md"],
-        "agents": ["critic.md"],
-        "commands": ["check-scope.md"],
-        "plugins": [],
-        "skills": ["zubug-data", "poc-video-production"]
-    }"#;
-
-    #[test]
-    fn parse_profile_def_accepts_reviewer_shape() {
-        let def = parse_profile_def(REVIEWER_JSON, "reviewer").expect("valid profile");
-        assert_eq!(def.agents, vec!["critic.md".to_string()]);
-        assert_eq!(def.plugins, Vec::<String>::new());
-        assert_eq!(def.skills.len(), 2);
-    }
-
-    #[test]
-    fn parse_profile_def_rejects_bad_shapes() {
-        for bad in [
-            r#"{"agents": "critic.md"}"#,
-            r#"{"agents": [42]}"#,
-            r#"{"agents": ["../critic.md"]}"#,
-            r#"{"agents": ["/abs/critic.md"]}"#,
-            r#"{"agents": ["critic.md", "critic.md"]}"#,
-            r#"{"bogus": []}"#,
-            r#"{"name": "other", "agents": []}"#,
-            r#"not json"#,
-            r#"[]"#,
-        ] {
-            assert!(
-                parse_profile_def(bad, "reviewer").is_err(),
-                "must reject: {}",
-                bad
-            );
-        }
-    }
-
-    #[test]
-    fn load_profile_reports_unknown_and_invalid_names() {
-        let store = temp_store("load");
-        let err = load_profile(&store, "nope").expect_err("unknown profile must fail");
-        assert!(err.contains("unknown profile 'nope'"), "{}", err);
-        for invalid in ["", "../escape", "a/b", ".hidden", "with space"] {
-            assert!(
-                load_profile(&store, invalid).is_err(),
-                "must reject name: {:?}",
-                invalid
-            );
-        }
-        assert!(valid_profile_name("reviewer"));
-        assert!(valid_profile_name("full"));
-        let _ = std::fs::remove_dir_all(&store.root);
-    }
-
-    #[test]
-    fn expand_profile_links_selects_only_listed_entries() {
-        let store = temp_store("expand");
-        std::fs::write(
-            store.root.join("configs/current/profiles/reviewer.json"),
-            REVIEWER_JSON,
-        )
-        .expect("write profile");
-        let def = load_profile(&store, "reviewer").expect("load profile");
-        let workspace = Path::new("/ws");
-        let links = expand_profile_links(&store, workspace, &def).expect("expand");
-        let current = store.root.join("configs/current");
-        let expected = vec![
-            (PathBuf::from("/ws/AGENTS.md"), current.join("AGENTS.md")),
-            (
-                PathBuf::from("/ws/.opencode/agents/critic.md"),
-                current.join("agents/critic.md"),
-            ),
-            (
-                PathBuf::from("/ws/.opencode/commands/check-scope.md"),
-                current.join("commands/check-scope.md"),
-            ),
-            (
-                PathBuf::from("/ws/.agents/skills/zubug-data/SKILL.md"),
-                current.join("skills/zubug-data/SKILL.md"),
-            ),
-            (
-                PathBuf::from("/ws/.agents/skills/poc-video-production/SKILL.md"),
-                current.join("skills/poc-video-production/SKILL.md"),
-            ),
-            (
-                PathBuf::from("/ws/.agents/skills/poc-video-production/scripts/check.sh"),
-                current.join("skills/poc-video-production/scripts/check.sh"),
-            ),
-        ];
-        let mut sorted_expected = expected.clone();
-        sorted_expected.sort();
-        assert_eq!(links, sorted_expected);
-        assert!(
-            !links.iter().any(|(link, _)| link.ends_with("hunter.md")),
-            "hunter.md exists in the release but is not selected"
-        );
-        let _ = std::fs::remove_dir_all(&store.root);
-    }
-
-    #[test]
-    fn expand_profile_links_errors_on_listed_but_missing_file() {
-        let store = temp_store("missing");
-        let def = ProfileDef {
-            name: "reviewer".to_string(),
-            files: vec![],
-            agents: vec!["ghost.md".to_string()],
-            commands: vec![],
-            plugins: vec![],
-            skills: vec![],
-        };
-        let err = expand_profile_links(&store, Path::new("/ws"), &def)
-            .expect_err("missing listed file must fail");
-        assert!(err.contains("ghost.md"), "{}", err);
-        let _ = std::fs::remove_dir_all(&store.root);
-    }
-
-    #[test]
-    fn init_without_workspace_validates_and_clears_stored_profile() {
-        let store = temp_store("nodir");
-        std::fs::write(
-            store.root.join("configs/current/profiles/reviewer.json"),
-            REVIEWER_JSON,
-        )
-        .expect("write profile");
-        let stored_profile = |store: &Store| -> Option<String> {
-            let text = std::fs::read_to_string(store.root.join("config.json")).ok()?;
-            let config: Value = serde_json::from_str(&text).ok()?;
-            config
-                .get("profile")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        };
-
-        let err =
-            cmd_init(&store, None, false, Some("ghost".to_string())).expect_err("unknown profile");
-        assert!(err.contains("unknown profile 'ghost'"), "{}", err);
-        assert_eq!(stored_profile(&store), None, "nothing stored on failure");
-
-        cmd_init(&store, None, false, Some("reviewer".to_string())).expect("named profile");
-        assert_eq!(stored_profile(&store), Some("reviewer".to_string()));
-
-        cmd_init(&store, None, false, Some("full".to_string())).expect("full profile");
-        assert_eq!(
-            stored_profile(&store),
-            None,
-            "full clears the stored profile"
-        );
-
-        let _ = std::fs::remove_dir_all(&store.root);
-    }
-
-    #[test]
-    fn resolve_profile_name_precedence_flag_env_marker_config() {
-        assert_eq!(
-            resolve_profile_name(
-                Some("full"),
-                Some("reviewer"),
-                Some("reviewer"),
-                Some("reviewer")
-            ),
-            "full"
-        );
-        assert_eq!(
-            resolve_profile_name(None, Some("reviewer"), Some("full"), None),
-            "reviewer"
-        );
-        assert_eq!(
-            resolve_profile_name(None, None, Some("reviewer"), Some("full")),
-            "reviewer"
-        );
-        assert_eq!(
-            resolve_profile_name(None, None, None, Some("reviewer")),
-            "reviewer"
-        );
-        assert_eq!(resolve_profile_name(None, None, None, None), "full");
-        assert_eq!(
-            resolve_profile_name(Some(""), Some(""), Some(""), Some("")),
-            "full"
-        );
-    }
-}
-
-#[cfg(test)]
 mod tear_tests {
     use super::*;
     use tear_pbt::prelude::*;
@@ -1638,46 +1011,6 @@ mod tear_tests {
             prop_assert_eq!(stale_managed_links(&remaining, &desired).is_empty(), true);
             cx.collect(format!("selected {}", desired.len()));
         })
-        .check();
-    }
-
-    fn decode_choice(code: &str) -> Option<&'static str> {
-        match code {
-            "unset" => None,
-            "empty" => Some(""),
-            "full" => Some("full"),
-            "reviewer" => Some("reviewer"),
-            other => panic!("unknown choice {}", other),
-        }
-    }
-
-    #[tear_pbt::test]
-    fn resolve_profile_name_matches_precedence_oracle() {
-        property(
-            gens::tuple((
-                gens::constant_from(["unset", "empty", "full", "reviewer"]),
-                gens::constant_from(["unset", "empty", "full", "reviewer"]),
-                gens::constant_from(["unset", "empty", "full", "reviewer"]),
-                gens::constant_from(["unset", "empty", "full", "reviewer"]),
-            )),
-            |cx, (flag, env, marker, config)| {
-                let oracle = [flag, env, marker, config]
-                    .iter()
-                    .filter_map(|code| decode_choice(code))
-                    .find(|value| !value.is_empty())
-                    .unwrap_or("full");
-                cx.collect(oracle.to_string());
-                prop_assert_eq!(
-                    resolve_profile_name(
-                        decode_choice(flag),
-                        decode_choice(env),
-                        decode_choice(marker),
-                        decode_choice(config),
-                    ),
-                    oracle.to_string()
-                );
-            },
-        )
         .check();
     }
 }
