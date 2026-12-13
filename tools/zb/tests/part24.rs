@@ -769,3 +769,290 @@ fn config_server_keys_set_and_validate() {
     assert!(errors.contains("server.port"), "{}", errors);
     assert!(errors.contains("server.token_file"), "{}", errors);
 }
+
+fn git_at(t: &T, cwd: &Path, args: &[&str], token: Option<&str>) -> std::process::Output {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("HOME", &t.home)
+        .current_dir(cwd);
+    if let Some(token) = token {
+        cmd.arg("-c")
+            .arg(format!("http.extraHeader=Authorization: Bearer {}", token));
+    }
+    cmd.args(args);
+    cmd.output().expect("run git")
+}
+
+fn assert_git_ok(output: std::process::Output, what: &str) {
+    assert!(
+        output.status.success(),
+        "{} failed: {}",
+        what,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn finding_repo(t: &T) -> PathBuf {
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Git endpoint",
+    ]);
+    let dir = t.root.join("findings/hackerone/acme/x");
+    t.write_text(&dir.join("FORM.md"), "form v1\n");
+    t.write_text(&dir.join("NOTES.md"), "# Notes\n");
+    t.zb_ok(&["finding", "commit", "hackerone/acme/x", "--kind", "form"]);
+    dir
+}
+
+#[test]
+fn serve_git_endpoint_clones_fetches_and_pushes_with_the_serve_token() {
+    let t = T::new();
+    let server_dir = finding_repo(&t);
+    let server = Serve::start(&t);
+    let url = format!("http://127.0.0.1:{}/git/hackerone/acme/x", server.port);
+
+    // Unauthenticated smart HTTP is refused with a Basic challenge.
+    let response = http_request(
+        server.port,
+        "GET",
+        "/git/hackerone/acme/x/info/refs?service=git-upload-pack",
+        &[],
+        None,
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(
+        response.header("www-authenticate"),
+        Some("Basic realm=\"zb\"")
+    );
+    let response = http_request(
+        server.port,
+        "GET",
+        "/git/hackerone/acme/x/info/refs?service=git-upload-pack",
+        &[("Authorization", &format!("Bearer {}", TOKEN))],
+        None,
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/x-git-upload-pack-advertisement")
+    );
+    assert!(response.text().contains("# service=git-upload-pack"));
+    let response = http_request(
+        server.port,
+        "GET",
+        "/git/hackerone/acme/x/info/refs?service=git-upload-pack",
+        &[("Authorization", &format!("Basic {}", "dTp0b2tlbg=="))],
+        None,
+    );
+    assert_eq!(response.status, 401, "wrong Basic password");
+    let response = http_request(
+        server.port,
+        "GET",
+        "/git/hackerone/acme/nope/info/refs?service=git-upload-pack",
+        &[("Authorization", &format!("Bearer {}", TOKEN))],
+        None,
+    );
+    assert_eq!(response.status, 404);
+
+    // Clone, edit, push: receive-pack keeps updateInstead, so the working
+    // tree of the finding updates.
+    let clone = t.tmp.join("review-clone");
+    assert_git_ok(
+        git_at(
+            &t,
+            &t.tmp,
+            &["clone", &url, &clone.display().to_string()],
+            Some(TOKEN),
+        ),
+        "clone",
+    );
+    assert_eq!(
+        fs::read_to_string(clone.join("FORM.md")).unwrap(),
+        "form v1\n"
+    );
+    t.write_text(&clone.join("FORM.md"), "form v2 from review\n");
+    assert_git_ok(git_at(&t, &clone, &["add", "FORM.md"], None), "add");
+    assert_git_ok(
+        git_at(
+            &t,
+            &clone,
+            &[
+                "-c",
+                "user.name=Review",
+                "-c",
+                "user.email=review@example.invalid",
+                "commit",
+                "-qm",
+                "review edit",
+            ],
+            None,
+        ),
+        "commit",
+    );
+    assert_git_ok(
+        git_at(&t, &clone, &["push", "origin", "HEAD:main"], Some(TOKEN)),
+        "push",
+    );
+    assert_eq!(
+        fs::read_to_string(server_dir.join("FORM.md")).unwrap(),
+        "form v2 from review\n",
+        "push updates the finding working tree"
+    );
+
+    // A later server commit is fetched by the same clone.
+    t.write_text(&server_dir.join("FORM.md"), "form v3 on server\n");
+    t.zb_ok(&["finding", "commit", "hackerone/acme/x", "--kind", "form"]);
+    assert_git_ok(
+        git_at(&t, &clone, &["fetch", "origin"], Some(TOKEN)),
+        "fetch",
+    );
+    let shown = git_at(&t, &clone, &["show", "origin/main:FORM.md"], None);
+    assert!(shown.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout),
+        "form v3 on server\n"
+    );
+}
+
+#[test]
+fn serve_git_endpoint_accepts_basic_auth_from_git() {
+    let t = T::new();
+    finding_repo(&t);
+    let server = Serve::start(&t);
+    let url = format!(
+        "http://x:{}@127.0.0.1:{}/git/hackerone/acme/x",
+        TOKEN, server.port
+    );
+    let clone = t.tmp.join("basic-clone");
+    assert_git_ok(
+        git_at(
+            &t,
+            &t.tmp,
+            &["clone", &url, &clone.display().to_string()],
+            None,
+        ),
+        "clone with Basic credentials",
+    );
+    assert_eq!(
+        fs::read_to_string(clone.join("FORM.md")).unwrap(),
+        "form v1\n"
+    );
+}
+
+#[test]
+fn finding_remote_prints_the_stable_url() {
+    let t = T::new();
+    finding_repo(&t);
+    let (code, _out, err) = t.run(&["finding", "remote", "hackerone/acme/x"]);
+    assert_eq!(code, 1, "no fixed port yet: {}", err);
+    assert!(err.contains("server.port"), "{}", err);
+    t.zb_ok(&["config", "set", "server.bind=0.0.0.0", "server.port=8765"]);
+    assert_eq!(
+        t.zb_ok(&["finding", "remote", "hackerone/acme/x"]).trim(),
+        "http://127.0.0.1:8765/git/hackerone/acme/x"
+    );
+    assert_eq!(
+        t.zb_ok(&[
+            "finding",
+            "remote",
+            "x",
+            "--url",
+            "https://zb.example.com/prefix/"
+        ])
+        .trim(),
+        "https://zb.example.com/prefix/git/hackerone/acme/x"
+    );
+    let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", "ftp://nope"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("http"), "{}", err);
+    fs::remove_dir_all(t.root.join("findings/hackerone/acme/x/.git")).unwrap();
+    let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", "http://h:1"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("git-init"), "{}", err);
+}
+
+#[test]
+fn sync_setup_prefers_the_git_endpoint_url_over_the_ssh_store_path() {
+    let t = T::new();
+    finding_repo(&t);
+    let server = Serve::start(&t);
+    let shimdir = t.tmp.join("shimbin");
+    fs::create_dir_all(&shimdir).unwrap();
+    let log = t.tmp.join("ssh.log");
+    let script = format!(
+        r#"#!/usr/bin/env bash
+printf '%s
+' "$*" >> "{log}"
+case "$*" in
+  *"zb finding remote"*) echo "http://127.0.0.1:{port}/git/hackerone/acme/x" ;;
+  *) echo "shim: unsupported: $*" >&2; exit 255 ;;
+esac
+"#,
+        log = log.display(),
+        port = server.port
+    );
+    let shim = shimdir.join("ssh");
+    t.write_text(&shim, &script);
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let gitconfig = t.tmp.join("gitconfig");
+    t.write_text(
+        &gitconfig,
+        &format!(
+            "[http]
+	extraHeader = Authorization: Bearer {}
+",
+            TOKEN
+        ),
+    );
+    let path_env = format!(
+        "{}:{}",
+        shimdir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (code, out, err) = t.run_env(
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--host",
+            "localhost",
+        ],
+        &[
+            ("PATH", &path_env),
+            ("GIT_CONFIG_GLOBAL", &gitconfig.display().to_string()),
+        ],
+    );
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    let dir = t.root.join("findings/hackerone/acme/x");
+    let config = git_at(&t, &dir, &["remote", "get-url", "host"], None);
+    assert!(config.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&config.stdout).trim(),
+        format!("http://localhost:{}/git/hackerone/acme/x", server.port),
+        "the client remote is the endpoint URL (the reported loopback host is rewritten to the host that was reached), not a store path"
+    );
+    let log_text = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        log_text.contains("zb finding remote hackerone/acme/x"),
+        "discovery call in log: {:?}",
+        log_text
+    );
+    assert!(
+        !log_text.contains("zb path --finding"),
+        "the store path is not discovered when the endpoint answers: {:?}",
+        log_text
+    );
+    assert!(
+        !log_text.contains("receive.denyCurrentBranch"),
+        "the endpoint owns updateInstead, no ssh config call: {:?}",
+        log_text
+    );
+}
