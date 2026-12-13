@@ -142,6 +142,8 @@ zb finding stats --group-by program,severity
 zb finding stats --group-by severity --json
 zb finding search "cache poison"       # metadata; --in reports also scans NOTES.md and 10_HUNTER_REPORT.md
 zb finding search idor --in reports --max-hits 20 --json
+zb finding migrate                    # hidden: dry run of the legacy-severity migration (the default)
+zb finding migrate --apply            # back up the store root, then rewrite each record
 
 zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # version from the prefix; --version must match
 
@@ -335,6 +337,25 @@ for records without a typed severity, until `finding migrate` moves them;
 `finding set severity.*` clears the pair (a legacy string `severity` is kept
 as `severity_raw`), and a record carrying both is refused. `zb doctor` reports a `severity_raw`
 value whose embedded CVSS vector does not parse.
+
+`zb finding migrate` merges pre-migration severities into the typed union
+(hidden from `-h`; dry run is the default, `--apply` writes). Per record it
+keeps the original string in `severity_raw` and parses it in order: a pure
+CVSS vector becomes `cvss`; a label with an embedded vector becomes
+`vendor` with the label, the canonical vector in `note`, and the finding
+program's vendor slug (or `unknown` when the program names none); a bare
+number becomes `text`, or `vendor` labelled by its score band when a
+program payout row has an amount for that band; anything else becomes
+`text` with the value kept verbatim. A legacy `severity_type`/`cvss_vector`
+pair becomes `cvss` (the original vector is kept in `severity_raw`) and the
+pair is cleared to `text`/`null`. `uncertain` is never invented. Records
+that already carry a typed severity are left untouched, so a second run
+reports zero changes. The first write copies the store root next to itself
+as `<store>.migrate-backup-<UTC stamp>` and prints the path, and `--apply`
+refuses while another agent holds a live lane claim. `zb doctor` stays
+quiet after a successful run, except for a preserved `severity_raw` whose
+embedded CVSS vector does not parse: the raw value is kept verbatim, so the
+existing doctor error for it still applies.
 
 Submission risk: `risk` is an optional object `{level, reasons, note}`.
 `level` is `low | medium | high`; `reasons` maps a code slug to that

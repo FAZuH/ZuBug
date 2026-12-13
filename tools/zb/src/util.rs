@@ -250,6 +250,47 @@ pub struct FileLock {
     modified: Option<SystemTime>,
 }
 
+impl FileLock {
+    /// Extend a long-held lock: rewrite the mtime so a peer does not judge it
+    /// stale, and adopt the new snapshot so Drop still removes this lock.
+    /// Errors when the lock disappeared or was replaced: the caller must stop
+    /// writing, it no longer owns the store.
+    pub fn refresh(&mut self) -> Res<()> {
+        let file = match OpenOptions::new().write(true).open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return zb_err(format!(
+                    "lock {} disappeared while it was held",
+                    self.path.display()
+                ))
+            }
+            Err(e) => return zb_err(os_error_text(&e)),
+        };
+        // Judge the opened file, not the path: a replacement between the
+        // open and this check must never be adopted (Drop would remove it).
+        let opened = file.metadata().map_err(|e| os_error_text(&e))?;
+        if opened.ino() != self.ino {
+            return zb_err(format!(
+                "lock {} was replaced while it was held",
+                self.path.display()
+            ));
+        }
+        file.set_modified(SystemTime::now())
+            .map_err(|e| os_error_text(&e))?;
+        drop(file);
+        match lock_snapshot(&self.path) {
+            Some(snapshot) if snapshot.ino == self.ino => {
+                self.modified = snapshot.modified;
+                Ok(())
+            }
+            _ => zb_err(format!(
+                "lock {} was replaced while it was held",
+                self.path.display()
+            )),
+        }
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
         let own = lock_snapshot(&self.path)
@@ -850,6 +891,42 @@ mod tear_tests {
         assert!(!path.exists(), "drop removes our lock file");
         let third = acquire_file_lock(&path, "test lock", 60).unwrap();
         drop(third);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_refresh_keeps_a_long_held_lock_and_still_releases_it() {
+        let dir = lock_dir("refresh");
+        let path = dir.join("x.lock");
+        let mut held = acquire_file_lock(&path, "test lock", 60).unwrap();
+        // Backdate the mtime the way a long backup would: a peer would now
+        // judge the lock stale and break it.
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        held.refresh().unwrap();
+        let peer = acquire_file_lock(&path, "test lock", 60);
+        assert!(peer.is_err(), "a refreshed lock must still exclude");
+        drop(held);
+        assert!(
+            !path.exists(),
+            "drop must still remove the lock after a refresh"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_refresh_refuses_a_replaced_lock() {
+        let dir = lock_dir("refresh-replaced");
+        let path = dir.join("x.lock");
+        let mut held = acquire_file_lock(&path, "test lock", 60).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "2\n").unwrap();
+        let err = held.refresh().unwrap_err();
+        assert!(err.contains("replaced"), "{}", err);
+        drop(held);
+        assert!(path.is_file(), "the replacement lock survives our drop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

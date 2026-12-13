@@ -8,8 +8,8 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose 86 tools mirror the CLI leaves except the CLI-only `zb gc dedup`,
-`zb gc sweep`, `zb serve`, `zb mcp proxy`, `zb auth login` and `zb auth
-logout` leaves. There is no TUI and no daemon; the one long-lived process is
+`zb gc sweep`, `zb finding migrate`, `zb serve`, `zb mcp proxy`,
+`zb auth login` and `zb auth logout` leaves. There is no TUI and no daemon; the one long-lived process is
 `zb serve`, an HTTP MCP server that `serve-probe` starts and stops inside a
 run. Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control

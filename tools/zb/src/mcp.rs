@@ -1042,6 +1042,8 @@ mod tests {
         cli_paths.sort();
         // CLI-only leaves, each with a reason:
         // - gc dedup/sweep: operator commands that reclaim space.
+        // - finding migrate: hidden operator migration that rewrites the whole
+        //   shared store; it is dry-run by default and backs up the store root.
         // - serve: a long-running server; a tool call would never return.
         // - mcp proxy: a long-running stdio bridge; a tool call would never return.
         // - auth login/logout: credential lifecycle reads a secret from a tty or
@@ -1050,6 +1052,7 @@ mod tests {
         let cli_only: Vec<Vec<String>> = vec![
             vec!["gc".to_string(), "dedup".to_string()],
             vec!["gc".to_string(), "sweep".to_string()],
+            vec!["finding".to_string(), "migrate".to_string()],
             vec!["serve".to_string()],
             vec!["mcp".to_string(), "proxy".to_string()],
             vec!["auth".to_string(), "login".to_string()],
@@ -1062,9 +1065,9 @@ mod tests {
             .collect();
         assert_eq!(
             mcp_paths, expected_mcp,
-            "MCP tool prefixes must match CLI_LEAVES except the six CLI-only leaves (gc dedup, gc sweep, serve, mcp proxy, auth login, auth logout)"
+            "MCP tool prefixes must match CLI_LEAVES except the seven CLI-only leaves (gc dedup, gc sweep, finding migrate, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 92);
+        assert_eq!(cli_paths.len(), 93);
         assert_eq!(mcp_paths.len(), 86);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
