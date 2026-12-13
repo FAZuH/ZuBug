@@ -336,7 +336,7 @@ static TOOLS: &[Tool] = &[
         str_opt("nonce", "--nonce", true),
         str_opt("from", "--from", true),
     ], Ann::Write, false),
-    tool("lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Prints a table, or a JSON array with json=true.", &["lane", "stats"], &[
+    tool("lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Returns a JSON array: this tool always passes --json, so the CLI's table form never appears here.", &["lane", "stats"], &[
         str_opt("since", "--since", false),
         str_opt("groupBy", "--group-by", false),
         bool_flag("json", "--json"),
