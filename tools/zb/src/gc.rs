@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::git::git_line;
 use crate::misc::load_config;
 use crate::store::*;
 use crate::util::*;
@@ -509,17 +510,157 @@ fn scan_record_candidates(
 }
 
 #[derive(Clone, Default)]
-struct RegEntry {
-    path: String,
-    kind: String,
-    pinned: bool,
-    owner_hunt: Option<String>,
-    owner_program: Option<String>,
-    last_use: Option<String>,
+pub struct RegEntry {
+    pub path: String,
+    pub kind: String,
+    pub remote: Option<String>,
+    pub remote_hash: Option<String>,
+    pub head: Option<String>,
+    pub pinned: bool,
+    pub pin_reason: Option<String>,
+    pub owner_hunt: Option<String>,
+    pub owner_program: Option<String>,
+    pub last_use: Option<String>,
+}
+
+impl RegEntry {
+    fn to_json(&self) -> Value {
+        let opt =
+            |v: &Option<String>| -> Value { v.clone().map(Value::String).unwrap_or(Value::Null) };
+        make_obj(vec![
+            ("path", Value::String(self.path.clone())),
+            ("kind", Value::String(self.kind.clone())),
+            ("remote", opt(&self.remote)),
+            ("remote_hash", opt(&self.remote_hash)),
+            ("head", opt(&self.head)),
+            ("owner_hunt", opt(&self.owner_hunt)),
+            ("owner_program", opt(&self.owner_program)),
+            ("last_use", opt(&self.last_use)),
+            ("pinned", Value::Bool(self.pinned)),
+            ("pin_reason", opt(&self.pin_reason)),
+        ])
+    }
+}
+
+pub const REGISTRY_VERSION: u64 = 1;
+
+pub fn registry_file_path(cache: &Path) -> PathBuf {
+    cache.join("registry.json")
+}
+
+/// Canonical spelling of a remote for hashing: scheme and host lowercased
+/// (userinfo case preserved), trailing slashes and one trailing .git
+/// suffix removed. Path case is preserved.
+pub fn normalize_remote_url(raw: &str) -> String {
+    let mut t = raw.trim().to_string();
+    loop {
+        let prev_len = t.len();
+        while t.ends_with('/') {
+            t.pop();
+        }
+        if t.len() > 4 && t.to_lowercase().ends_with(".git") {
+            t.truncate(t.len() - 4);
+        }
+        if t.len() == prev_len {
+            break;
+        }
+    }
+    if let Some(pos) = t.find("://") {
+        let scheme = t[..pos].to_lowercase();
+        let rest = &t[pos + 3..];
+        let (auth, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let auth_norm = match auth.rfind('@') {
+            Some(at) => format!("{}@{}", &auth[..at], auth[at + 1..].to_lowercase()),
+            None => auth.to_lowercase(),
+        };
+        return format!("{scheme}://{auth_norm}{path}");
+    }
+    if let Some(at) = t.find('@') {
+        if let Some(rel) = t[at..].find(':') {
+            let colon = at + rel;
+            if !t[at..colon].contains('/') {
+                return format!(
+                    "{}@{}:{}",
+                    &t[..at],
+                    t[at + 1..colon].to_lowercase(),
+                    &t[colon + 1..]
+                );
+            }
+        }
+    }
+    t
+}
+
+/// First 16 hex chars of the SHA-256 of the normalized remote URL.
+pub fn remote_hash(remote: &str) -> String {
+    let normalized = normalize_remote_url(remote);
+    let digest = Sha256::digest(normalized.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+#[allow(dead_code)]
+pub fn mirror_rel_path(remote: &str) -> String {
+    format!("clones/mirrors/{}.git", remote_hash(remote))
+}
+
+/// One path component naming a hunt/program owner under the canonical
+/// layout. Separators and dot segments are refused; other characters
+/// outside [A-Za-z0-9._-] become '-'.
+#[allow(dead_code)]
+pub fn owner_key(owner: &str) -> Res<String> {
+    let trimmed = owner.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return zb_err(format!(
+            "gc register: owner key must be one path component, got {}",
+            name_text_str(trimmed)
+        ));
+    }
+    let mapped: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if mapped.is_empty() || mapped == "." || mapped == ".." {
+        return zb_err(format!(
+            "gc register: owner key must be one path component, got {}",
+            name_text_str(trimmed)
+        ));
+    }
+    Ok(mapped)
+}
+
+#[allow(dead_code)]
+pub fn worktree_rel_path(owner: &str, remote: &str) -> Res<String> {
+    Ok(format!(
+        "clones/worktrees/{}/{}",
+        owner_key(owner)?,
+        remote_hash(remote)
+    ))
 }
 
 fn registry_path_ok(rel: &str) -> bool {
-    if rel.is_empty() {
+    if rel.is_empty() || rel.contains('\\') {
+        return false;
+    }
+    // Textual segment check first: Path::components silently drops '.'
+    // segments and duplicate separators, so they must be refused here.
+    if rel
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return false;
     }
     let path = Path::new(rel);
@@ -528,17 +669,52 @@ fn registry_path_ok(rel: &str) -> bool {
     }
     path.components().all(|c| matches!(c, Component::Normal(_)))
 }
-fn load_registry(cache: &Path) -> (Vec<RegEntry>, bool, usize) {
-    let path = cache.join("registry.json");
-    let Ok(data) = read_json(&path) else {
-        return (vec![], false, 0);
-    };
-    let arr: Vec<Value> = if let Some(a) = data.get("entries").and_then(|v| v.as_array()) {
+pub struct RegistryFile {
+    pub present: bool,
+    pub entries: Vec<RegEntry>,
+    pub skipped: usize,
+}
+
+/// Strict registry read: an existing but unreadable, malformed, or
+/// unsupported-version registry is an error (fail closed), never an
+/// empty registry. Entry-level defects (bad path, non-bool pin) skip
+/// the entry and count in the skipped tally, matching the T1 seam. A
+/// bare top-level array and an object without version are legacy v1.
+pub fn load_registry_file(cache: &Path) -> Res<RegistryFile> {
+    let path = registry_file_path(cache);
+    if !path.exists() {
+        return Ok(RegistryFile {
+            present: false,
+            entries: vec![],
+            skipped: 0,
+        });
+    }
+    let data = read_json(&path).map_err(|e| format!("gc registry {}: {}", path.display(), e))?;
+    let arr: Vec<Value> = if let Some(a) = data.as_array() {
         a.clone()
-    } else if let Some(a) = data.as_array() {
+    } else if let Some(obj) = data.as_object() {
+        if let Some(version) = obj.get("version") {
+            if version.as_u64() != Some(REGISTRY_VERSION) {
+                return zb_err(format!(
+                    "gc registry {}: unsupported version {} (expected {})",
+                    path.display(),
+                    version,
+                    REGISTRY_VERSION
+                ));
+            }
+        }
+        let Some(a) = obj.get("entries").and_then(|v| v.as_array()) else {
+            return zb_err(format!(
+                "gc registry {}: entries must be a list",
+                path.display()
+            ));
+        };
         a.clone()
     } else {
-        return (vec![], false, 0);
+        return zb_err(format!(
+            "gc registry {}: must be an object with version and entries, or a legacy list",
+            path.display()
+        ));
     };
     let mut out = vec![];
     let mut skipped = 0usize;
@@ -552,19 +728,406 @@ fn load_registry(cache: &Path) -> (Vec<RegEntry>, bool, usize) {
             skipped += 1;
             continue;
         }
+        if entry
+            .get("pinned")
+            .is_some_and(|v| !v.is_null() && v.as_bool().is_none())
+        {
+            skipped += 1;
+            continue;
+        }
+        let remote = get_str(&entry, "remote");
+        let entry_hash =
+            get_str(&entry, "remote_hash").or_else(|| remote.as_ref().map(|r| remote_hash(r)));
         out.push(RegEntry {
-            path: get_str(&entry, "path").unwrap_or_default(),
+            path: entry_path,
             kind: get_str(&entry, "kind").unwrap_or_default(),
+            remote,
+            remote_hash: entry_hash,
+            head: get_str(&entry, "head"),
             pinned: entry
                 .get("pinned")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            pin_reason: get_str(&entry, "pin_reason"),
             owner_hunt: get_str(&entry, "owner_hunt"),
             owner_program: get_str(&entry, "owner_program"),
             last_use: get_str(&entry, "last_use"),
         });
     }
-    (out, true, skipped)
+    Ok(RegistryFile {
+        present: true,
+        entries: out,
+        skipped,
+    })
+}
+
+/// Doctor view of the registry: (error, warning). An invalid file is an
+/// error; skipped entries are a warning.
+pub fn gc_registry_problems(cache: &Path) -> (Option<String>, Option<String>) {
+    match load_registry_file(cache) {
+        Err(e) => (Some(e), None),
+        Ok(file) => {
+            if file.skipped > 0 {
+                (
+                    None,
+                    Some(format!(
+                        "gc registry {}: {} invalid entries skipped",
+                        registry_file_path(cache).display(),
+                        file.skipped
+                    )),
+                )
+            } else {
+                (None, None)
+            }
+        }
+    }
+}
+
+fn write_registry_file(cache: &Path, entries: &[RegEntry]) -> Res<()> {
+    let mut sorted: Vec<&RegEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let doc = make_obj(vec![
+        ("version", Value::from(REGISTRY_VERSION)),
+        (
+            "entries",
+            Value::Array(sorted.iter().map(|e| e.to_json()).collect()),
+        ),
+    ]);
+    atomic_write(&registry_file_path(cache), &json_dumps(&doc))
+}
+
+fn normalize_register_path(raw: &str) -> Res<String> {
+    let trimmed = raw.trim();
+    if trimmed.contains('\\') || !registry_path_ok(trimmed) {
+        return zb_err(format!(
+            "gc register --path must be a cache-relative path with no empty, '.' or '..' segments: {}",
+            name_text_str(trimmed)
+        ));
+    }
+    let parts: Vec<String> = Path::new(trimmed)
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    Ok(parts.join("/"))
+}
+
+fn validate_register_path(path: &str, kind: &str) -> Res<()> {
+    let segs: Vec<&str> = path.split('/').collect();
+    match kind {
+        "mirror" => {
+            if segs.len() != 3
+                || segs[0] != "clones"
+                || segs[1] != "mirrors"
+                || !segs[2].ends_with(".git")
+                || segs[2].len() <= 4
+            {
+                return zb_err(format!(
+                    "gc register: a mirror path must be clones/mirrors/<name>.git, got {}",
+                    name_text_str(path)
+                ));
+            }
+        }
+        "worktree" => {
+            if segs.len() != 4 || segs[0] != "clones" || segs[1] != "worktrees" {
+                return zb_err(format!(
+                    "gc register: a worktree path must be clones/worktrees/<owner-key>/<name>, got {}",
+                    name_text_str(path)
+                ));
+            }
+        }
+        _ => {
+            return zb_err(format!(
+                "gc register --kind must be mirror or worktree, got {}",
+                name_text_str(kind)
+            ))
+        }
+    }
+    Ok(())
+}
+
+fn path_is_ancestor(ancestor: &str, other: &str) -> bool {
+    !ancestor.is_empty() && other.starts_with(&format!("{}/", ancestor))
+}
+
+fn validate_no_overlap(path: &str, entries: &[RegEntry]) -> Res<()> {
+    for entry in entries {
+        if entry.path == path {
+            continue;
+        }
+        if path_is_ancestor(path, &entry.path) || path_is_ancestor(&entry.path, path) {
+            return zb_err(format!(
+                "gc register: path {} overlaps registered path {}; registered paths must not nest",
+                name_text_str(path),
+                name_text_str(&entry.path)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_full_hex_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// HEAD of the git repo rooted exactly at dir (bare mirror or worktree, a
+/// linked worktree included). None when dir is not the repo's own root.
+fn repo_head(dir: &Path) -> Option<String> {
+    let dir_r = resolve_path(dir);
+    match git_line(dir, &["rev-parse", "--show-toplevel"]) {
+        Ok(top) => {
+            if resolve_path(Path::new(top.trim())) != dir_r {
+                return None;
+            }
+        }
+        Err(_) => {
+            if git_line(dir, &["rev-parse", "--is-bare-repository"])
+                .ok()
+                .as_deref()
+                != Some("true")
+            {
+                return None;
+            }
+        }
+    }
+    git_line(dir, &["rev-parse", "HEAD"])
+        .ok()
+        .filter(|h| !h.is_empty())
+}
+
+struct RegistryLock {
+    path: PathBuf,
+    ino: u64,
+}
+
+impl Drop for RegistryLock {
+    fn drop(&mut self) {
+        // Only remove the lock this holder created: a lock stolen as stale
+        // and replaced by another writer must survive our Drop.
+        let own = std::fs::metadata(&self.path)
+            .map(|md| md.ino() == self.ino)
+            .unwrap_or(false);
+        if own {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+const REGISTRY_LOCK_RETRIES: u32 = 50;
+const REGISTRY_LOCK_SLEEP_MS: u64 = 20;
+const REGISTRY_LOCK_STALE_SECS: u64 = 60;
+
+/// Dependency-free exclusive lock: create_new lockfile under the cache
+/// root, bounded retry with backoff, stale lock (older than 60s) removed.
+fn acquire_registry_lock(cache: &Path) -> Res<RegistryLock> {
+    let path = cache.join(".registry.lock");
+    std::fs::create_dir_all(cache).map_err(|e| os_error_text(&e))?;
+    for _ in 0..REGISTRY_LOCK_RETRIES {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", std::process::id());
+                let ino = f.metadata().map(|md| md.ino()).unwrap_or(0);
+                return Ok(RegistryLock { path, ino });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&path)
+                    .and_then(|md| md.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .map(|age| age.as_secs() > REGISTRY_LOCK_STALE_SECS)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(REGISTRY_LOCK_SLEEP_MS));
+            }
+            Err(e) => {
+                return zb_err(format!(
+                    "gc registry lock {}: {}",
+                    path.display(),
+                    os_error_text(&e)
+                ))
+            }
+        }
+    }
+    zb_err(format!(
+        "gc registry lock {}: another writer holds it; retry later",
+        path.display()
+    ))
+}
+
+pub struct RegisterOpts {
+    pub path: String,
+    pub kind: String,
+    pub remote: String,
+    pub head: Option<String>,
+    pub owner_hunt: Option<String>,
+    pub owner_program: Option<String>,
+    pub pin: bool,
+    pub unpin: bool,
+    pub pin_reason: Option<String>,
+}
+
+fn clean_opt(value: Option<String>) -> Option<String> {
+    value.and_then(|v| {
+        let t = v.trim().to_string();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t)
+        }
+    })
+}
+
+pub fn cmd_gc_register(opts: RegisterOpts, as_json: bool) -> Res<i32> {
+    let path = normalize_register_path(&opts.path)?;
+    if !matches!(opts.kind.as_str(), "mirror" | "worktree") {
+        return zb_err(format!(
+            "gc register --kind must be mirror or worktree, got {}",
+            name_text_str(&opts.kind)
+        ));
+    }
+    let remote = opts.remote.trim().to_string();
+    if remote.is_empty() {
+        return zb_err("gc register --remote must not be empty");
+    }
+    if opts.pin && opts.unpin {
+        return zb_err("gc register: --pin and --unpin cannot be combined");
+    }
+    if opts.unpin && opts.pin_reason.is_some() {
+        return zb_err("gc register: --unpin cannot be combined with --pin-reason");
+    }
+    validate_register_path(&path, &opts.kind)?;
+    let cache = resolve_cache_root();
+    let _lock = acquire_registry_lock(&cache)?;
+    let mut file = load_registry_file(&cache)?;
+    validate_no_overlap(&path, &file.entries)?;
+    let existing = file.entries.iter().find(|e| e.path == path).cloned();
+    let pinned = if opts.unpin {
+        false
+    } else if opts.pin {
+        true
+    } else {
+        existing.as_ref().map(|e| e.pinned).unwrap_or(false)
+    };
+    let pin_reason = if opts.unpin {
+        None
+    } else {
+        clean_opt(opts.pin_reason.clone()).or_else(|| {
+            if pinned {
+                existing.as_ref().and_then(|e| e.pin_reason.clone())
+            } else {
+                None
+            }
+        })
+    };
+    if pin_reason.is_some() && !pinned {
+        return zb_err("gc register --pin-reason requires --pin");
+    }
+    let head = match clean_opt(opts.head.clone()) {
+        Some(h) => {
+            if !is_full_hex_sha(&h) {
+                return zb_err(format!(
+                    "gc register --head must be a full 40-hex commit SHA, got {}",
+                    name_text_str(&h)
+                ));
+            }
+            Some(h)
+        }
+        None => {
+            let dir = cache.join(&path);
+            if dir.exists() {
+                match repo_head(&dir) {
+                    Some(h) => Some(h),
+                    None => {
+                        return zb_err(format!(
+                            "gc register: {} exists but is not a git repository with a HEAD commit; pass --head",
+                            dir.display()
+                        ))
+                    }
+                }
+            } else {
+                return zb_err(format!(
+                    "gc register: {} does not exist; pass --head",
+                    cache.join(&path).display()
+                ));
+            }
+        }
+    };
+    let entry = RegEntry {
+        path: path.clone(),
+        kind: opts.kind.clone(),
+        remote: Some(remote.clone()),
+        remote_hash: Some(remote_hash(&remote)),
+        head,
+        pinned,
+        pin_reason,
+        owner_hunt: clean_opt(opts.owner_hunt.clone())
+            .or_else(|| existing.as_ref().and_then(|e| e.owner_hunt.clone())),
+        owner_program: clean_opt(opts.owner_program.clone())
+            .or_else(|| existing.as_ref().and_then(|e| e.owner_program.clone())),
+        last_use: Some(utc_today()),
+    };
+    file.entries.retain(|e| e.path != path);
+    file.entries.push(entry.clone());
+    write_registry_file(&cache, &file.entries)?;
+    if as_json {
+        print_json(&entry.to_json());
+    } else {
+        println!(
+            "registered {} kind={} remote_hash={} head={} pinned={}",
+            entry.path,
+            entry.kind,
+            entry.remote_hash.clone().unwrap_or_default(),
+            entry.head.clone().unwrap_or_default(),
+            entry.pinned
+        );
+    }
+    Ok(0)
+}
+
+pub fn cmd_gc_registry_list(as_json: bool) -> Res<i32> {
+    let cache = resolve_cache_root();
+    let file = load_registry_file(&cache)?;
+    let mut entries = file.entries.clone();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    if as_json {
+        print_json(&make_obj(vec![
+            ("version", Value::from(REGISTRY_VERSION)),
+            ("registry_present", Value::Bool(file.present)),
+            (
+                "entries",
+                Value::Array(entries.iter().map(|e| e.to_json()).collect()),
+            ),
+        ]));
+    } else {
+        println!("Cache registry ({} entries):", entries.len());
+        if entries.is_empty() {
+            println!("  (none)");
+        }
+        for e in &entries {
+            println!(
+                "  {} kind={} remote_hash={} head={} owner_hunt={} owner_program={} last_use={} pinned={}",
+                e.path,
+                e.kind,
+                e.remote_hash.clone().unwrap_or_default(),
+                e.head.clone().unwrap_or_default(),
+                e.owner_hunt.clone().unwrap_or_default(),
+                e.owner_program.clone().unwrap_or_default(),
+                e.last_use.clone().unwrap_or_default(),
+                e.pinned
+            );
+        }
+    }
+    Ok(0)
 }
 
 fn registry_match<'a>(entries: &'a [RegEntry], rel: &str) -> Option<&'a RegEntry> {
@@ -583,6 +1146,24 @@ fn registry_match<'a>(entries: &'a [RegEntry], rel: &str) -> Option<&'a RegEntry
         }
     }
     best
+}
+
+/// Read-side layout validation: a clone-worktree candidate must be exactly
+/// clones/worktrees/<owner-key>/<name>, so a legacy entry such as
+/// clones/worktrees/lane1 never makes the whole owner dir a candidate.
+fn is_canonical_worktree_rel(path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').collect();
+    segs.len() == 4
+        && segs[0] == "clones"
+        && segs[1] == "worktrees"
+        && !segs[2].is_empty()
+        && !segs[3].is_empty()
+}
+
+fn entry_shadowed(path: &str, registry: &[RegEntry]) -> bool {
+    registry.iter().any(|o| {
+        o.path != path && (path_is_ancestor(path, &o.path) || path_is_ancestor(&o.path, path))
+    })
 }
 
 fn registry_eligibility(
@@ -746,6 +1327,11 @@ fn scan_cache(
         if entry.kind != "worktree" {
             continue;
         }
+        // Defense in depth: a worktree entry outside the canonical worktree
+        // root, or nested with another entry, never becomes a candidate.
+        if !is_canonical_worktree_rel(&entry.path) || entry_shadowed(&entry.path, registry) {
+            continue;
+        }
         let abs = cache.join(&entry.path);
         if !abs.exists() {
             continue;
@@ -789,7 +1375,11 @@ fn scan_cache(
                     ("registered", Value::Bool(true)),
                     ("entry", Value::String(entry.path.clone())),
                 ]));
-                if entry.kind == "worktree" {
+                if entry.kind == "worktree"
+                    && is_canonical_worktree_rel(&entry.path)
+                    && !rel.starts_with("clones/mirrors/")
+                    && !entry_shadowed(&entry.path, registry)
+                {
                     let (elig, state) = registry_eligibility(store, entry, retention_days, today);
                     candidates.push(Candidate {
                         record_kind: "cache".to_string(),
@@ -835,7 +1425,22 @@ fn remote_of_copy(copy: &Path) -> Option<String> {
                 } else {
                     copy.join(tp)
                 };
-                config_path = Some(resolved.join("config"));
+                // A linked worktree's gitdir has a commondir file naming the
+                // main repo; its remote config lives there, not in gitdir.
+                let base = std::fs::read_to_string(resolved.join("commondir"))
+                    .ok()
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .map(|c| {
+                        let cp = Path::new(&c);
+                        if cp.is_absolute() {
+                            cp.to_path_buf()
+                        } else {
+                            resolved.join(cp)
+                        }
+                    })
+                    .unwrap_or_else(|| resolved.clone());
+                config_path = Some(base.join("config"));
             }
         }
     }
@@ -896,30 +1501,52 @@ fn find_copies(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn clone_groups(cache: &Path) -> Vec<Value> {
+fn clone_groups(cache: &Path, registry: &[RegEntry]) -> Vec<Value> {
     if !cache.is_dir() {
         return vec![];
     }
     let mut copies = vec![];
     find_copies(cache, &mut copies);
-    let mut by_remote: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
+    // Group key: the registry remote_hash when the copy is registered (so
+    // URL spelling variants of one remote merge), else the raw remote.
+    let mut by_key: BTreeMap<String, (String, Option<String>, Vec<(String, u64)>)> =
+        BTreeMap::new();
     for copy in copies {
-        let Some(remote) = remote_of_copy(&copy) else {
+        let bytes = bytes_under(&copy, true, false);
+        let rel = copy
+            .strip_prefix(cache)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let reg = registry_match(registry, &rel);
+        let registered_hash = reg
+            .and_then(|e| e.remote_hash.clone())
+            .filter(|h| !h.is_empty());
+        // A registered copy groups by its registry hash even when its git
+        // remote cannot be read (linked worktree), so it is never dropped.
+        let remote = remote_of_copy(&copy).or_else(|| reg.and_then(|e| e.remote.clone()));
+        let Some(remote) = remote else {
             continue;
         };
-        let bytes = bytes_under(&copy, true, false);
-        by_remote
-            .entry(remote)
-            .or_default()
-            .push((display_path(&copy), bytes));
+        let (key, hash) = match &registered_hash {
+            Some(h) => (format!("hash:{h}"), Some(h.clone())),
+            None => (format!("remote:{remote}"), None),
+        };
+        let slot = by_key
+            .entry(key)
+            .or_insert_with(|| (remote.clone(), hash, vec![]));
+        slot.2.push((display_path(&copy), bytes));
     }
     let mut out = vec![];
-    for (remote, mut rows) in by_remote {
+    for (_key, (remote, hash, mut rows)) in by_key {
         rows.sort();
         let total: u64 = rows.iter().map(|r| r.1).sum();
         let largest = rows.iter().map(|r| r.1).max().unwrap_or(0);
         out.push(make_obj(vec![
             ("remote", Value::String(remote)),
+            (
+                "remote_hash",
+                hash.map(Value::String).unwrap_or(Value::Null),
+            ),
             (
                 "copies",
                 Value::Array(
@@ -1085,9 +1712,12 @@ fn build_plan_value(store: &Store, opts: &PlanOpts) -> Res<Value> {
     for info in &records {
         candidates.extend(scan_record_candidates(info, retention_days, today));
     }
-    let (registry, registry_present, skipped_registry) = load_registry(&cache);
+    let registry_file = load_registry_file(&cache)?;
+    let registry_present = registry_file.present;
+    let skipped_registry = registry_file.skipped;
+    let registry = &registry_file.entries;
     let (cache_candidates, registered_rows, legacy_rows) =
-        scan_cache(store, &cache, retention_days, today, &registry);
+        scan_cache(store, &cache, retention_days, today, registry);
     let hunt_filter_keys: Vec<String> = match &opts.hunt {
         Some(f) => {
             let mut keys = vec![f.clone()];
@@ -1131,7 +1761,7 @@ fn build_plan_value(store: &Store, opts: &PlanOpts) -> Res<Value> {
     });
     let groups = collect_dup_groups(store, &cache, opts.min_bytes);
     let total_reclaimable: u64 = groups.iter().map(|g| g.reclaimable()).sum();
-    let clones = clone_groups(&cache);
+    let clones = clone_groups(&cache, registry);
     Ok(make_obj(vec![
         ("min_bytes", Value::from(opts.min_bytes)),
         ("retention_days", Value::from(retention_days)),
@@ -1140,6 +1770,7 @@ fn build_plan_value(store: &Store, opts: &PlanOpts) -> Res<Value> {
             Value::String(retention_source.to_string()),
         ),
         ("registry_present", Value::Bool(registry_present)),
+        ("registry_entries", Value::from(registry.len() as u64)),
         ("skipped_records", Value::from(skipped as u64)),
         (
             "skipped_registry_entries",
@@ -1231,9 +1862,11 @@ fn render_plan_text(plan: &Value) -> String {
         lines.push("  (none)".to_string());
     }
     for g in &clones {
+        let hash = json_str(g, "remote_hash");
         lines.push(format!(
-            "  remote={} copies={} wasted_bytes={}",
+            "  remote={} remote_hash={} copies={} wasted_bytes={}",
             json_str(g, "remote"),
+            if hash.is_empty() { "-" } else { &hash },
             json_u64(g, "copy_count"),
             json_u64(g, "wasted_bytes")
         ));
@@ -1708,4 +2341,81 @@ pub fn cmd_gc_sweep(
         ));
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_remote_url_variants_converge() {
+        // Per the test writing guidelines, a test must be falsifiable: each
+        // assertion pins an independently stated canonical spelling.
+        for variant in [
+            "https://Example.COM/Owner/Repo.git/",
+            "HTTPS://example.com/Owner/Repo.git",
+            "https://example.com/Owner/Repo/",
+            "https://example.com/Owner/Repo///",
+            "  https://example.com/Owner/Repo.git  ",
+            "https://example.com/Owner/Repo",
+        ] {
+            assert_eq!(
+                normalize_remote_url(variant),
+                "https://example.com/Owner/Repo",
+                "variant {variant:?}"
+            );
+        }
+        assert_eq!(
+            normalize_remote_url("git@GitHub.COM:Owner/Repo.git/"),
+            "git@github.com:Owner/Repo"
+        );
+        assert_eq!(
+            normalize_remote_url("ssh://Git@Example.com/Owner/Repo.git"),
+            "ssh://Git@example.com/Owner/Repo"
+        );
+        assert_eq!(
+            normalize_remote_url("file:///tmp/Some/Repo.git/"),
+            "file:///tmp/Some/Repo"
+        );
+        assert_ne!(
+            normalize_remote_url("https://example.com/Owner/Repo"),
+            normalize_remote_url("https://example.com/Owner/Other")
+        );
+    }
+
+    #[test]
+    fn canonical_layout_paths_use_one_hash() {
+        let a = mirror_rel_path("https://Example.COM/Owner/Repo.git/");
+        let b = mirror_rel_path("https://example.com/Owner/Repo");
+        assert_eq!(a, b);
+        assert!(
+            a.starts_with("clones/mirrors/") && a.ends_with(".git"),
+            "{a}"
+        );
+        let wt = worktree_rel_path("lane 1", "https://example.com/Owner/Repo.git").unwrap();
+        assert_eq!(
+            wt,
+            format!(
+                "clones/worktrees/lane-1/{}",
+                remote_hash("https://example.com/Owner/Repo")
+            )
+        );
+        assert!(owner_key("lane1").is_ok());
+        assert!(owner_key("../evil").is_err());
+        assert!(owner_key("").is_err());
+        assert!(owner_key("..").is_err());
+        assert!(worktree_rel_path("a/b", "https://example.com/O/R").is_err());
+    }
+
+    #[test]
+    fn register_path_validation_rejects_traversal() {
+        for bad in ["", "../evil", "/abs/path", "a/../b", "a/./b", "a\\b"] {
+            assert!(normalize_register_path(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            normalize_register_path("clones/mirrors/x.git").unwrap(),
+            "clones/mirrors/x.git"
+        );
+        assert!(normalize_register_path("clones//mirrors/x.git").is_err());
+    }
 }
