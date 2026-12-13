@@ -2623,8 +2623,54 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
 }
 
 fn main() {
+    install_broken_pipe_hook();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(real_main(&argv));
+}
+
+/// Rust ignores SIGPIPE, so a reader that closes the pipe (`zb ... | head`)
+/// makes std's print macros panic on the EPIPE. Exit with the shell's SIGPIPE
+/// status instead of printing that panic. The signal stays ignored, so writes
+/// to child stdin and sockets keep seeing EPIPE as a normal error, and spawned
+/// children are unaffected because std resets SIGPIPE to SIG_DFL in them.
+/// Exiting from the hook skips unwinding, destructors and the stdout flush,
+/// and preempts serve's catch_unwind: a broken-pipe print in a serve request
+/// handler kills the server instead of returning -32603. That is acceptable
+/// because the reader is gone: the OS releases locks and SQLite is crash-safe.
+fn install_broken_pipe_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if is_broken_pipe_panic(info) {
+            std::process::exit(141);
+        }
+        default_hook(info);
+    }));
+}
+
+fn is_broken_pipe_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    let Some(message) = info.payload().downcast_ref::<String>() else {
+        return false;
+    };
+    let Some(location) = info.location() else {
+        return false;
+    };
+    is_broken_pipe_message(message, location.file())
+}
+
+/// The rendered message alone is not enough: a caller panic with the same
+/// text must keep its normal panic report, so the location must be std's
+/// print path.
+fn is_broken_pipe_message(message: &str, file: &str) -> bool {
+    if !file
+        .replace('\\', "/")
+        .ends_with("library/std/src/io/stdio.rs")
+    {
+        return false;
+    }
+    let Some(stream) = message.strip_prefix("failed printing to ") else {
+        return false;
+    };
+    stream.starts_with("stdout: Broken pipe") || stream.starts_with("stderr: Broken pipe")
 }
 
 fn real_main(argv: &[String]) -> i32 {
@@ -2643,5 +2689,34 @@ fn real_main(argv: &[String]) -> i32 {
                 2
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_broken_pipe_message;
+
+    #[test]
+    fn broken_pipe_message_is_recognized_only_from_std_print_path() {
+        let message = "failed printing to stdout: Broken pipe (os error 32)";
+        assert!(is_broken_pipe_message(
+            message,
+            "/rustc/abc/library/std/src/io/stdio.rs"
+        ));
+        assert!(!is_broken_pipe_message(message, "tools/zb/src/main.rs"));
+    }
+
+    #[test]
+    fn std_print_path_panics_other_than_broken_pipe_keep_their_report() {
+        let file = "library/std/src/io/stdio.rs";
+        assert!(is_broken_pipe_message(
+            "failed printing to stderr: Broken pipe (os error 32)",
+            file
+        ));
+        assert!(!is_broken_pipe_message("some other panic", file));
+        assert!(!is_broken_pipe_message(
+            "failed printing to stdout: Bad file descriptor (os error 9)",
+            file
+        ));
     }
 }
