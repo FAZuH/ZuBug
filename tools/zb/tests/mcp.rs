@@ -220,6 +220,15 @@ fn mcp_tools_list_schemas_and_annotations() {
         json!("array")
     );
     assert_eq!(vendor_add["inputSchema"]["required"], json!(["id", "name"]));
+    for name in ["finding_stats", "finding_search", "lane_stats"] {
+        assert!(
+            tool_by_name(&tools, name)["inputSchema"]["properties"]
+                .get("json")
+                .is_none(),
+            "{} always returns JSON, so it must not take a redundant json argument",
+            name
+        );
+    }
 }
 
 #[test]
@@ -1095,4 +1104,67 @@ fn mcp_gc_plan_is_read_only_twin() {
     assert!(plan["duplicates"].is_array());
     assert!(plan["sweep_candidates"].is_array());
     assert!(plan["clone_groups"].is_array());
+}
+
+#[test]
+fn mcp_query_tools_call_stats_search_and_schema() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Needle cache poison",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "x",
+        "severity_type=cvss-3.1",
+        "cvss_vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
+    ]);
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "finding_stats", "arguments": {"groupBy": "severity"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "finding_search", "arguments": {"text": "needle"}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "schema", "arguments": {"recordType": "finding"}}),
+        ),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "schema", "arguments": {}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    for response in &responses {
+        assert!(response.get("error").is_none(), "{}", response);
+        assert_eq!(response["result"]["isError"], json!(false), "{}", response);
+    }
+    let stats: Value = serde_json::from_str(&call_text(&responses[0])).expect("stats JSON");
+    assert_eq!(stats["group_by"], json!("severity"));
+    assert_eq!(stats["total"], json!(1));
+    assert_eq!(stats["buckets"][0]["severity"], json!("high"));
+    assert_eq!(stats["buckets"][0]["count"], json!(1));
+    let hits: Value = serde_json::from_str(&call_text(&responses[1])).expect("search JSON");
+    assert_eq!(hits[0]["kind"], json!("finding"));
+    assert_eq!(hits[0]["ref"], json!("hackerone/acme/x"));
+    assert_eq!(hits[0]["fields"], json!(["title"]));
+    let finding: Value = serde_json::from_str(&call_text(&responses[2])).expect("schema JSON");
+    assert_eq!(finding["$id"], json!("zb:finding"));
+    let all: Value = serde_json::from_str(&call_text(&responses[3])).expect("schema JSON");
+    let keys: Vec<&String> = all.as_object().expect("schema object").keys().collect();
+    assert_eq!(keys, ["finding", "program", "price-resolution"]);
 }
