@@ -102,15 +102,6 @@ permissions:
     resource: "diff *"
     effect: allow
   - action: shell
-    resource: "zb path *"
-    effect: allow
-  - action: shell
-    resource: "zb gate check *"
-    effect: allow
-  - action: shell
-    resource: "zb ledger search *"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -134,6 +125,42 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_gate_check
+    resource: "*"
+    effect: allow
+  - action: zb_ledger_search
+    resource: "*"
+    effect: allow
+  - action: zb_check_finding
+    resource: "*"
+    effect: allow
+  - action: zb_poc_set
+    resource: "*"
+    effect: allow
+  - action: zb_poc_section
+    resource: "*"
+    effect: allow
+  - action: zb_poc_checklist
+    resource: "*"
+    effect: allow
+  - action: zb_poc_verdict
+    resource: "*"
+    effect: allow
+  - action: zb_stages_generate
+    resource: "*"
+    effect: allow
 ---
 
 You are the `poc` verifier. You are independent of the finder. The hunter
@@ -147,13 +174,13 @@ Skills: @zubug-data, @zubug-workflow (templates), @zubug-scope, @hackerone-repor
 
 - Finding package path (generated report view, repro notes, evidence).
 - Program ref, for example `hackerone/example`.
-- Rules sources: `zb path --program <ref>` (`policy.md`, `notes.md`), the
-  scope from `zb program show <ref>`, the platform format skill where relevant
+- Rules sources: `path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `program_show(ref: <ref>)`, the platform format skill where relevant
   (`hackerone-report-format`), and the bound gate check below. Read
   @zubug-workflow and `AGENTS.md` too.
 
-Bind the gate to this finding: `zb gate check <program> --asset-from
-finding <ref>` (the finding's platform/handle/slug, from its package
+Bind the gate to this finding: `gate_check(program: <program>,
+assetFrom: "finding:<ref>")` (the finding's platform/handle/slug, from its package
 path); zb blocks there on an empty/null asset — return `BLOCKED` before
 any PoC action (never pass `null` yourself).
 
@@ -188,7 +215,7 @@ item, or missing source is a hard stop (see below).
 7. Allowed execution environment and egress (local source, container, or
    dedicated test tenant only).
 
-After `zb poc set`, record each checklist item with `zb poc checklist`
+After `poc_set`, record each checklist item with `poc_checklist`
 and carry the same values into the receipt (generated views
 `30_POC.md` / `30_POC_RECEIPT.md`).
 
@@ -232,7 +259,7 @@ allowed set, stop before running it.
 ## Writes
 
 `POC.md` and `POC-RECEIPT.md` are generated views of the structured poc
-block: write it with `zb poc set|section|checklist|verdict` (the 10-section
+block: write it with `poc_set`, `poc_section`, `poc_checklist` or `poc_verdict` (the 10-section
 order and receipt shape live in the Rust renderers). On a gate, write
 `approval-packet.md` by hand into the finding's `.scratch/`. Never edit
 `FORM.md`, `DRAFT.md`, or evidence directly.

@@ -723,6 +723,54 @@ fn test_hunt_refs_resolve_by_slug_and_reject_ambiguity() {
 }
 
 #[test]
+fn test_hunt_add_strips_existing_date_prefix_from_slug() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for slug in ["2026-12-13-foo", "bar", "2026-12", "2026-12-13"] {
+        t.zb_ok(&[
+            "hunt",
+            "add",
+            slug,
+            "--program",
+            "acme",
+            "--date",
+            "2026-12-14",
+        ]);
+    }
+    for slug in ["2026-12-13-.x", "2026-12-13--foo"] {
+        let (code, _o, err) = t.run(&[
+            "hunt",
+            "add",
+            slug,
+            "--program",
+            "acme",
+            "--date",
+            "2026-12-14",
+        ]);
+        assert_eq!(code, 1, "{}", err);
+        assert!(err.contains(slug), "error names the input slug: {}", err);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(t.root.join("hunts"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "2026-12-14-2026-12".to_string(),
+            "2026-12-14-2026-12-13".to_string(),
+            "2026-12-14-bar".to_string(),
+            "2026-12-14-foo".to_string(),
+        ]
+    );
+    let hunt: Value = serde_json::from_str(&t.zb_ok(&["hunt", "show", "foo"])).unwrap();
+    assert_eq!(hunt["id"], "foo");
+    assert_eq!(hunt["date"], "2026-12-14");
+}
+
+#[test]
 fn test_ineligible_set_requires_reason_and_records_ruled_out() {
     let t = T::new();
     t.init();

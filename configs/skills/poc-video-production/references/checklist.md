@@ -13,11 +13,11 @@ video-review checks the artifacts it left instead.
 
 ## Pre-record
 
-- [ ] Generated video script exists (`zb video set` + `zb stages generate`:
+- [ ] Generated video script exists (`video_set`:
       `40_VIDEO_SCRIPT.md`); every case names its on-screen event and ends
       in a readback.
-- [ ] FORM pin captured in the video record (script header; `zb check
-      finding` B21 warns when it drifts).
+- [ ] FORM pin captured in the video record (script header; `check_finding(ref: <ref>)`
+      B21 warns when it drifts).
 - [ ] (poc-video) `zb video record --check <v>/video-commands.txt` passes; panes and roles match
       the script.
 - [ ] (poc-video) Host load acceptable: `zb video record --check` warns when the 1-minute load
@@ -32,7 +32,7 @@ video-review checks the artifacts it left instead.
 
 ## Post-record
 
-- [ ] `zb finding video-check <ref>` passes (ffprobe specs, full decode,
+- [ ] `finding_video_check(ref: <ref>)` passes (ffprobe specs, full decode,
       receipt/trim compares, POC.mp4 symlink target — B20 lives there).
 - [ ] `zb video frames <v>/final.mp4 <out> --sheet 6 <t>...`: the contact
       sheet and an exact frame at each case readback, each one read.
@@ -60,7 +60,7 @@ video-review checks the artifacts it left instead.
 - [ ] File output ends on its own line; the next prompt is not glued to it.
 - [ ] Long commands are readable `\` continuations, not wrapped lines.
 - [ ] Commands and payloads match `FORM.md` at the pinned version
-      (`zb check finding` B21 warns on mismatch).
+      (`check_finding` B21 warns on mismatch).
 - [ ] No internal ID, lane name, hostname, home path, session ID or
       credential in frames, file name or metadata.
 

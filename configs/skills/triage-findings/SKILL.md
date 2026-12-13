@@ -27,13 +27,13 @@ of it.
 
 ## 1. Shape the list
 
-```bash
-zb finding stats --group-by state
-zb finding stats --group-by severity --json
-zb finding stats --group-by program,severity
-zb finding list --ready --json              # reportable|verified|poc_verified, no report_id
-zb finding list --severity high --sort severity --json
-zb finding list --state submitted --json    # what already went out
+```
+finding_stats(groupBy: "state")
+finding_stats(groupBy: "severity")
+finding_stats(groupBy: "program,severity")
+finding_list(ready: true)                  # reportable|verified|poc_verified, no report_id
+finding_list(severity: "high", sort: "severity")
+finding_list(state: "submitted")           # what already went out
 ```
 
 `--ready` gives the shortlist, not the ranking. `draft`, `blocked`,
@@ -42,17 +42,17 @@ zb finding list --state submitted --json    # what already went out
 exactly one bucket, so the totals are the honest picture of the pipeline.
 
 State is the orchestrator's claim, not proof the artifacts exist. For the
-winner, confirm the package on disk: `zb path --finding <ref>`, `FORM.md`,
+winner, confirm the package on disk: `path(finding: <ref>)`, `FORM.md`,
 `NOTES.md`, `POC.mp4`.
 
 ## 2. Resolve the price
 
-```bash
-zb finding list --ready --with-price --json   # price nested under each record
-zb finding price <ref>... --json             # the same resolver, one or many
-zb finding show <ref>                        # severity_derived + the record
-zb schema price-resolution                   # exact object shape for jq
-zb schema finding                            # record fields, including payout
+```
+finding_list(ready: true, withPrice: true)    # price nested under each record
+finding_price(ref: <ref>)                    # the same resolver; the CLI takes many
+finding_show(ref: <ref>)                     # severity_derived + the record
+schema(recordType: "price-resolution")        # exact object shape for jq
+schema(recordType: "finding")                 # record fields, including payout
 ```
 
 Read the resolution, not just its number:
@@ -134,7 +134,7 @@ records cannot:
   call a misconfiguration?
 - Are the needed artifacts present (`POC.mp4`, attachments, evidence)?
 
-`zb finding search <text> --in reports --max-hits N --json` greps
+`finding_search(text: <text>, in: "reports", maxHits: N)` greps
 `NOTES.md` and the generated report across findings; use it to find the one
 report you need instead of opening forty.
 
@@ -163,9 +163,9 @@ the survivor.
 ### Unresolved tiers
 
 `status: unresolved` with a warning is a data gap, not a low price. Check
-`zb program show <handle>` for `payout.rows`, the matched scope row's
+`program_show(ref: <handle>)` for `payout.rows`, the matched scope row's
 `payout_row` and `max_severity`. A missing table or tier is fixed in the
-store by a policy refresh (`zb policy fetch <program>`), never by inventing
+store by a policy refresh (`policy_fetch(program: <program>)`), never by inventing
 a number. Until it resolves, rank on severity plus the signals
 (`offers_bounties`, `paid_90d`) and say the price is unknown. Never write
 `paid_90d` into a band.
@@ -188,7 +188,7 @@ One table, best first, then one line per dropped finding:
 EV         REF                    EFF.SEV  BAND       ODDS  WHY
 800        acme/api/idor          medium   1000       0.8   wildcard row, clean risk; FORM needs a rewrite
 600        acme/web/ssrf-internal high     2000-5000  0.3   exact row, no cap, video PASS; duplicate-likely, midpoint is 1050
-unresolved acme/web/xss-stored   low      ?          0.6   payout tier missing; fix with zb policy fetch
+unresolved acme/web/xss-stored   low      ?          0.6   payout tier missing; fix with policy_fetch
 0          acme/web/self-xss     low      0          0.1   not eligible: scope row bounty=false
 ```
 

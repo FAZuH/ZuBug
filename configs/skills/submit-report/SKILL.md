@@ -47,7 +47,7 @@ Record the evidence, not a memory of it:
   when the report discloses them and does not claim real-world impact. Do not
   work around a gate or substitute a lower-scope target.
 - **Read the separate compliance file.** Compliance rows are recorded by
-  the hunter with `zb compliance set` (generated view at
+  the hunter with `compliance_set` (generated view at
   `.scratch/stages/10_HUNTER_COMPLIANCE.md`; rule texts live in the Rust
   registry, mirrored in `reference/compliance-checklist.md`). If it is
   missing or incomplete, return it to the hunter; never copy over it. Keep
@@ -95,12 +95,12 @@ Record the evidence, not a memory of it:
   lengths, target and VRT (from the `FORM.md` front matter), attachment
   hashes, scan result, and checklist.
 - Submission-day live recheck is @zubug-scope (drafter owns it): bind from
-  the finding with `zb gate check <program> --asset-from finding <ref>`
+  the finding with `gate_check(program: <program>, assetFrom: "finding:<ref>")`
   (zb blocks first on an empty asset; never pass `null`), which records the saved-record
   check and the dated evidence goes in `DRAFT.md`.
 - No browser session, no draft, no form fill. The user pastes `FORM.md` and
   submits.
-- The drafter records the receipt with `zb receipt set` (generated view
+- The drafter records the receipt with `receipt_set` (generated view
   at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and returns it; the packet
   path and form hash go back to the orchestrator.
 
