@@ -942,44 +942,35 @@ records), the tool returns the JSON form.
 
 Because the server lists every tool to every client, restrict writes where
 the client enforces agent permissions: for ZuBug agents, the `permissions:`
-frontmatter in `configs/agents/*.md`. Those files today express the policy
-for the CLI as shell rules. Scout, for example, allows the read commands
-plus `zb policy fetch`, denies the write commands it lists, and asks
-before anything else:
+frontmatter in `configs/agents/*.md`. An agent gets the zb MCP tools its
+lane needs and nothing else: each file starts its zb block with a `zb_*`
+deny, then allows single tools. The action is the client's tool name:
+OpenCode exposes an MCP tool as `zb.<tool>`, and a permission rule matches
+it as `zb_<tool>`, so the MCP tool `finding_list` is `zb_finding_list` in a
+rule (the MCP tool name itself carries no `zb_` prefix). Scout, for example, allows its read tools plus
+`policy_fetch`; the wildcard deny covers every write it does not list:
 
 ```yaml
 permissions:
-  - action: shell
-    resource: "zb program set *"
+  - action: zb_*
+    resource: "*"
     effect: deny
-  - action: shell
-    resource: "zb gate check *"
-    effect: deny
+  - action: zb_program_list
+    resource: "*"
+    effect: allow
+  - action: zb_policy_fetch
+    resource: "*"
+    effect: allow
 ```
 
-Apply the same split to the MCP tools exposed to an agent. A read-only
-agent (scout, video-review) should be denied every write tool:
-`init`, `platform_add`, `vendor_add`, `vendor_set`,
-`program_add`, `program_set`, `hunt_add`, `hunt_set`,
-`hunt_link`, `finding_new`, `finding_git_init`, `finding_attach`,
-`finding_set`,
-`ledger_add`, `policy_fetch`, `gate_check`, `evidence_package`,
-`finding_sync_setup`, `finding_fetch_blobs`, `video_set`,
-`import_policies`,
-`import_records`, `config_set` and `workspace_move`.
-Scout is the one exception for `policy_fetch`, matching its allowed
-CLI refresh; it still never runs the gate check. Critic is read-only
-too, with one exception of its own: `gate_check`.
-`configs/agents/critic.md` allows `zb gate check *` and instructs the
-critic to run the bound gate check (`zb gate check <program> --asset
-"$asset"`), even though the check writes the verdict. Critic's MCP deny
-list is therefore the same write list minus `gate_check` (its
-frontmatter denies `zb init`, `zb config`, the `* set` commands,
-`zb policy fetch` and `zb import`). The exact action syntax for MCP
-tools is defined by the client, so ZuBug's agent files ship no MCP
-entries yet: add the denies in the client configuration that wires the
-`zb` server to an agent, mirroring the shell rules each agent already
-has.
+Shell rules stay only where the MCP surface cannot go: CLI-only leaves
+(`gc sweep`, `video record`, ...) and pipelines whose point is the pipe
+(`| jq`, `| rg`, redirects, command substitution). A read-only agent
+(scout, video-review) has no zb shell allow beyond those, and a capture lane
+keeps just the `zb video record|frames|scan|fillcheck` rules. The shell
+denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
+close the CLI path, and the `zb_*` deny closes every MCP tool the lane does
+not allow, so neither entry point widens the lane.
 
 ## Wiki
 

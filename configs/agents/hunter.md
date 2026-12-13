@@ -114,42 +114,6 @@ permissions:
     resource: "strings *"
     effect: allow
   - action: shell
-    resource: "zb path *"
-    effect: allow
-  - action: shell
-    resource: "zb gate check *"
-    effect: allow
-  - action: shell
-    resource: "zb ledger *"
-    effect: allow
-  - action: shell
-    resource: "zb finding *"
-    effect: allow
-  - action: shell
-    resource: "zb hunt *"
-    effect: allow
-  - action: shell
-    resource: "zb wiki status*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki list*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki show*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki search*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki note add*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki note list*"
-    effect: allow
-  - action: shell
-    resource: "zb wiki note show*"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -182,6 +146,108 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_gate_check
+    resource: "*"
+    effect: allow
+  - action: zb_hunt_show
+    resource: "*"
+    effect: allow
+  - action: zb_hunt_list
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_finding_list
+    resource: "*"
+    effect: allow
+  - action: zb_finding_search
+    resource: "*"
+    effect: allow
+  - action: zb_finding_price
+    resource: "*"
+    effect: allow
+  - action: zb_finding_new
+    resource: "*"
+    effect: allow
+  - action: zb_finding_set
+    resource: "*"
+    effect: allow
+  - action: zb_finding_attach
+    resource: "*"
+    effect: allow
+  - action: zb_finding_commit
+    resource: "*"
+    effect: allow
+  - action: zb_finding_git_init
+    resource: "*"
+    effect: allow
+  - action: zb_finding_sync_setup
+    resource: "*"
+    effect: allow
+  - action: zb_finding_fetch_blobs
+    resource: "*"
+    effect: allow
+  - action: zb_ledger_search
+    resource: "*"
+    effect: allow
+  - action: zb_ledger_add
+    resource: "*"
+    effect: allow
+  - action: zb_report_set
+    resource: "*"
+    effect: allow
+  - action: zb_compliance_set
+    resource: "*"
+    effect: allow
+  - action: zb_stages_generate
+    resource: "*"
+    effect: allow
+  - action: zb_check_finding
+    resource: "*"
+    effect: allow
+  - action: zb_cvss_score
+    resource: "*"
+    effect: allow
+  - action: zb_evidence_package
+    resource: "*"
+    effect: allow
+  - action: zb_evidence_check
+    resource: "*"
+    effect: allow
+  - action: zb_schema
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_status
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_list
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_show
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_search
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_note_add
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_note_list
+    resource: "*"
+    effect: allow
+  - action: zb_wiki_note_show
+    resource: "*"
+    effect: allow
 ---
 
 One lane, one program surface. You are the hunter: you prove or disprove a
@@ -193,10 +259,10 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
 ## Start
 
 1. Read `AGENTS.md`, @zubug-workflow, and the live program brief from
-   `zb program show <ref>` plus `zb path --program <ref>` (`policy.md`, `notes.md`). The
+   `program_show(ref: <ref>)` plus `path(program: <ref>)` (`policy.md`, `notes.md`). The
    brief overrides any seed in your task.
-2. Run the prior-findings gate: `zb ledger search '<vendor/component>'` and `rg` over the store's
-   `zb finding search '<vendor/component>'`, and `rg` over the store's `findings/` and
+2. Run the prior-findings gate: `ledger_search(text: '<vendor/component>')` and
+   `finding_search(text: '<vendor/component>')`, and `rg` over the store's `findings/` and
    `hunts/` artifacts for the vendor and component. State the closest
    fingerprint and why yours differs.
 3. Work one surface deeply, not five shallowly.
@@ -230,8 +296,8 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
 
 In the finding directory:
 
-- The report record via `zb report set <ref> ...` (complete fingerprint on
-  first write); `zb stages generate` renders `.scratch/stages/10_HUNTER_REPORT.md`.
+- The report record via `report_set(ref: <ref>, ...)` (complete fingerprint on
+  first write); `stages_generate(ref: <ref>)` renders `.scratch/stages/10_HUNTER_REPORT.md`.
   Judgment stays yours: fingerprint claims, closest prior work, limits.
 - `FORM.md` at the top level only when the finding is reportable, from
   `.agents/skills/submit-report/templates/FORM.min.md`: front matter with
@@ -250,7 +316,7 @@ In the finding directory:
   duplicates and why they differ, counterarguments, the reason for any extra
   form section, review notes. Terse, simple terms, no agent notes, receipts,
   hashes, or tool output.
-- Compliance rows via `zb compliance set <ref> ...` (generated view at
+- Compliance rows via `compliance_set(ref: <ref>, ...)` (generated view at
   `.scratch/stages/10_HUNTER_COMPLIANCE.md`).
 - `.scratch/handoff.md`: from `.agents/skills/zubug-workflow/templates/handoff.md`,
   with the PoC candidate and repro notes for the `poc` agent.

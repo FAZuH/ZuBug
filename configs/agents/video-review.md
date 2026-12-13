@@ -107,6 +107,21 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_check_finding
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_finding_video_check
+    resource: "*"
+    effect: allow
 ---
 
 You gate the video before the human sees it. You do not re-record, edit the

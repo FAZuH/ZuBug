@@ -25,7 +25,7 @@ carries:
 
 In `FORM.md` the Summary's `Affected version` line and the Steps to
 reproduce are that introduction (setup first, then the input); step shape
-is linted by `zb check finding` (B7). No separate test section. After the
+is linted by `check_finding` (B7). No separate test section. After the
 steps, "in that run" is allowed.
 
 If the vendor brief forbids disclosing the setup, give the minimum that makes
@@ -100,7 +100,7 @@ Forbidden in the form text and every attachment member:
 - tokens, cookies, keys, personal email addresses.
 
 Use placeholders: `<artifact>`, `<host>`, `<account>`, `<path>`.
-`zb check finding` scans the form and attachments for the categories
+`check_finding` scans the form and attachments for the categories
 above (B8); fix every hit before saving.
 
 ## 5. Test account
@@ -115,17 +115,17 @@ of one, never a pre-existing account.
 - Target label matches the scope string exactly.
 - VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
   the mismatch. Never pick a node to raise or lower the badge.
-- Score with `zb cvss score --vector <vector>` (prints the canonical
+- Score with `cvss_score(vector: <vector>)` (prints the canonical
   vector, score and band); CVSS 3.x uses the FIRST round-up (8.708 is
   8.8, not 8.7). Never hand-compute: a CVSS finding stores
-  `severity_type` + `cvss_vector`, and `zb check finding` compares the
+  `severity_type` + `cvss_vector`, and `check_finding` compares the
   FORM severity line against the derived score/band (B1).
 - A program asset-tier cap is expressed as environmental requirements
   (CR/IR/AR) on the matched asset in the vector, never by lowering the base
   score in the front matter.
 - A user screenshot of the platform calculator or form is the source of
   truth for version, vector and score; accompanying garbled dictation is
-  ignored. `zb cvss` output must match the screenshot; a mismatch is
+  ignored. `cvss_score` output must match the screenshot; a mismatch is
   flagged, not smoothed over.
 - Never lower the severity to match a program maximum or payout band. The
   computed severity goes in the front matter; the cap and the expected band
@@ -135,7 +135,7 @@ of one, never a pre-existing account.
 
 Start from `templates/FORM.min.md`. It is a floor, not a schema:
 
-- Shape mechanics are linted by `zb check finding`: front-matter keys
+- Shape mechanics are linted by `check_finding`: front-matter keys
   and placeholders, title rules, section order and banned sections, step
   shape, diagram placement and the Impact bullet cap (B5/B6/B7). Start
   from `templates/FORM.min.md` as a floor, run the check, and justify any
@@ -188,7 +188,7 @@ attacker reads the response back from the object."
 
 ## 8. Pre-save checklist
 
-- [ ] `zb check finding <ref>` clean, or every warning justified by a
+- [ ] `check_finding(ref: <ref>)` clean, or every warning justified by a
       `NOTES.md` bullet (the lint owns front matter, section shape, step
       shape, private-detail scan and severity consistency).
 - [ ] Summary names the attacker, the victim system and the result.
