@@ -44,12 +44,6 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md"
     effect: allow
-  - action: write
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md"
-    effect: allow
-  - action: edit
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md"
-    effect: allow
   - action: shell
     resource: "sha256sum *"
     effect: allow
