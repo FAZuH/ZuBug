@@ -44,11 +44,6 @@ separate.
 The workspace never links to the repo. A repo edit reaches agents only after
 the next `./install.sh`.
 
-A named profile (see Install and workspace) replaces the directory symlinks
-with real directories holding one symlink per selected file, and records
-`"profile": "<name>"` in the workspace marker. The full profile (the
-default) keeps the diagram above and writes no profile field.
-
 ## Root
 
 Resolution order, first match wins:
@@ -1599,10 +1594,8 @@ larger value to wait longer) and `watch_events` requires `count` when
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
-./install.sh --profile reviewer <workspace>  # reviewer-only workspace (or ZB_PROFILE)
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
-zb init --profile reviewer # scoped links, per-file, under real directories
 zb init --rollback         # repoint current to the previous release
 
 zb workspace show
@@ -1641,22 +1634,10 @@ anything. It then runs `zb mcp connect` best-effort for the installing
 user's OpenCode config (see Connecting OpenCode above);
 `ZB_SKIP_MCP_CONNECT=1` opts out.
 
-`--profile NAME` (or `ZB_PROFILE`) installs a named profile: a workspace with
-only that profile's configs. Profiles are defined in
-`configs/profiles/<name>.json` (`files`, `agents`, `commands`, `plugins`,
-`skills` lists). The release is still rendered whole; only the workspace links
-are scoped. The shipped `reviewer` profile links the review-desk, critic,
-video-review and poc-video agents, the finding review commands, the
-`discord-notify` plugin (the shipped agent rules instruct calling it) and the
-skills those agents load. An unknown profile fails before anything is
-rendered. No profile flag means the full profile, unchanged.
-
-`zb init --profile NAME` re-renders a workspace for a profile (also
-`ZB_PROFILE`): managed links no longer selected are removed, unmanaged files
-are left untouched, and switching back to `full` restores the directory
-symlinks. `zb workspace show` appends one `profile:` line only when a non-full
-profile is installed, and `zb workspace check` / `zb doctor` validate the links
-that profile actually selected.
+Every workspace gets the full pipeline: all agents, commands, plugins and
+skills from `configs/` are linked. `zb init` reconciles the managed links with
+the installed release (stale managed links removed, unmanaged files left
+untouched), and `zb workspace check` / `zb doctor` validate that full link set.
 
 Release binaries are not published yet: until the maintainer uploads
 `zb-<os>-<arch>` assets to GitHub releases, the download step fails on a

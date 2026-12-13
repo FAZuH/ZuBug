@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install a ZuBug release into the store, then set up the workspace with zb init.
-# Usage: ./install.sh [DIR] [--allow-dirty] [--profile NAME]
+# Usage: ./install.sh [DIR] [--allow-dirty]
 set -euo pipefail
 
 err() { printf 'error: %s\n' "$*" >&2; }
@@ -26,26 +26,12 @@ PYRENAME
 
 DIR_ARG=""
 ALLOW_DIRTY=0
-PROFILE_ARG=""
-PROFILE_SEEN=0
 while [ $# -gt 0 ]; do
   arg="$1"
   shift
   case "$arg" in
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    --profile)
-      if [ "$PROFILE_SEEN" -eq 1 ]; then err "--profile given twice"; exit 2; fi
-      PROFILE_SEEN=1
-      if [ $# -lt 1 ]; then err "--profile needs a profile name"; exit 2; fi
-      PROFILE_ARG="$1"
-      shift
-      ;;
-    --profile=*)
-      if [ "$PROFILE_SEEN" -eq 1 ]; then err "--profile given twice"; exit 2; fi
-      PROFILE_SEEN=1
-      PROFILE_ARG="${arg#--profile=}"
-      ;;
-    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty] [--profile NAME]\n'; exit 0 ;;
+    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty]\n'; exit 0 ;;
     --*) err "unknown option: $arg"; exit 2 ;;
     *)
       if [ -n "$DIR_ARG" ]; then err "unexpected extra argument: $arg"; exit 2; fi
@@ -55,68 +41,6 @@ while [ $# -gt 0 ]; do
 done
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-
-PROFILE="${PROFILE_ARG:-${ZB_PROFILE:-}}"
-if [ "$PROFILE_SEEN" -eq 1 ] && [ -z "$PROFILE_ARG" ]; then
-  err "--profile needs a profile name"
-  exit 2
-fi
-if [ -n "$PROFILE" ] && [ "$PROFILE" != "full" ]; then
-  case "$PROFILE" in
-    *[!A-Za-z0-9._-]*|.*)
-      err "invalid profile name: $PROFILE (use letters, digits, '-', '_' or '.', not starting with '.')"
-      exit 2
-      ;;
-  esac
-  if [ ! -f "$REPO/configs/profiles/$PROFILE.json" ]; then
-    AVAILABLE=""
-    for profile_file in "$REPO"/configs/profiles/*.json; do
-      [ -e "$profile_file" ] || continue
-      profile_base=$(basename "$profile_file" .json)
-      AVAILABLE="${AVAILABLE:+$AVAILABLE }$profile_base"
-    done
-    err "unknown profile: $PROFILE (available: ${AVAILABLE:-none})"
-    exit 2
-  fi
-  if ! PROFILE_FILE="$REPO/configs/profiles/$PROFILE.json" PROFILE_NAME="$PROFILE" python3 - <<'PYVALIDATE'
-import json, os, sys
-from pathlib import Path
-
-path = Path(os.environ["PROFILE_FILE"])
-name = os.environ["PROFILE_NAME"]
-try:
-    data = json.loads(path.read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError) as exc:
-    print(f"{path}: invalid profile JSON: {exc}", file=sys.stderr)
-    sys.exit(1)
-if not isinstance(data, dict):
-    print(f"{path}: profile must be a JSON object", file=sys.stderr)
-    sys.exit(1)
-unknown = sorted(set(data) - {"name", "files", "agents", "commands", "plugins", "skills"})
-if unknown:
-    print(f"{path}: unknown key(s): {', '.join(unknown)}", file=sys.stderr)
-    sys.exit(1)
-if "name" in data and data["name"] != name:
-    print(f"{path}: name does not match the profile file name", file=sys.stderr)
-    sys.exit(1)
-for field in ("files", "agents", "commands", "plugins", "skills"):
-    value = data.get(field, [])
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        print(f"{path}: {field} must be an array of strings", file=sys.stderr)
-        sys.exit(1)
-    if len(value) != len(set(value)):
-        print(f"{path}: {field} lists an entry twice", file=sys.stderr)
-        sys.exit(1)
-    for entry in value:
-        if not entry or entry.startswith("/") or ".." in Path(entry).parts or chr(92) in entry:
-            print(f"{path}: {field} entry must be a relative path without '..': {entry}", file=sys.stderr)
-            sys.exit(1)
-PYVALIDATE
-  then
-    err "invalid profile: $PROFILE"
-    exit 2
-  fi
-fi
 
 # 1. FAZuH/agent must be installed locally.
 AGENT_HOME=$(expand_tilde "${FAZUH_AGENT_HOME:-${HOME:-}/.local/share/fazuh-agent}")
@@ -163,7 +87,7 @@ case "$CACHE" in
 esac
 
 # 3. Resolve the workspace for rendering and initialize the store layout.
-WORKSPACE=$(STORE="$STORE" DIR_ARG="$DIR_ARG" PROFILE="$PROFILE" python3 - <<'PYEOF'
+WORKSPACE=$(STORE="$STORE" DIR_ARG="$DIR_ARG" python3 - <<'PYEOF'
 import json, os, sys
 from pathlib import Path
 
@@ -208,25 +132,10 @@ store_resolved = store.resolve()
 if workspace == store_resolved or store_resolved in workspace.parents or workspace in store_resolved.parents:
     print(f"workspace {workspace} overlaps the store {store_resolved}", file=sys.stderr); sys.exit(1)
 
-profile = os.environ.get("PROFILE", "")
-marker_profile = ""
-marker_candidate = workspace / ".zubug"
-if marker_candidate.is_file():
-    try:
-        marker_data = json.loads(marker_candidate.read_text(encoding="utf-8"))
-    except Exception:
-        marker_data = {}
-    if isinstance(marker_data, dict) and isinstance(marker_data.get("profile"), str):
-        marker_profile = marker_data["profile"]
 for relative in ("AGENTS.md", ".opencode/agents", ".opencode/commands", ".opencode/plugins", ".agents/skills"):
     link = workspace / relative
     if link.is_symlink() or not link.exists():
         continue
-    if relative != "AGENTS.md" and link.is_dir():
-        if profile and profile != "full":
-            continue
-        if marker_profile:
-            continue
     print(f"refusing to replace {link}: exists and is not a symlink", file=sys.stderr); sys.exit(1)
 marker = workspace / ".zubug"
 if marker.exists():
@@ -470,9 +379,6 @@ os.replace(tmp, path)
 PYEOF
 
 printf 'release:   %s\n' "$RELEASE"
-if [ -n "$PROFILE" ] && [ "$PROFILE" != "full" ]; then
-  printf 'profile:   %s\n' "$PROFILE"
-fi
 printf 'commit:    %s%s\n' "$COMMIT" "$([ "$DIRTY" -eq 1 ] && printf ' (dirty)')"
 printf 'workspace: %s\n' "$WORKSPACE"
 printf 'files:     %s\n' "$FILES"
@@ -480,13 +386,7 @@ printf 'files:     %s\n' "$FILES"
 # 5. Set up (or repair) the workspace with the installed binary.
 export ZUBUG_DATA="$STORE"
 CURRENT_BIN="$STORE/configs/current/bin/zb"
-if [ -n "$PROFILE" ]; then
-  if [ -n "$DIR_ARG" ]; then
-    "$CURRENT_BIN" init --profile "$PROFILE" "$DIR_ARG"
-  else
-    "$CURRENT_BIN" init --profile "$PROFILE"
-  fi
-elif [ -n "$DIR_ARG" ]; then
+if [ -n "$DIR_ARG" ]; then
   "$CURRENT_BIN" init "$DIR_ARG"
 else
   "$CURRENT_BIN" init
