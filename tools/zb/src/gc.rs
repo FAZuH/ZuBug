@@ -896,8 +896,8 @@ fn repo_head(dir: &Path) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
-/// Dependency-free exclusive lock: create_new lockfile under the cache
-/// root, bounded retry with backoff, stale lock (older than 60s) removed.
+/// Exclusive lock: create_new lockfile under the cache root, bounded retry
+/// with backoff, stale lock (older than 60s) broken only under a flock.
 fn acquire_registry_lock(cache: &Path) -> Res<FileLock> {
     acquire_file_lock(
         &cache.join(".registry.lock"),
