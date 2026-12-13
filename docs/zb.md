@@ -1116,7 +1116,12 @@ refuses it.
 ```
 
 The `lanes` key is optional; each entry defaults as shown when absent, and
-the lane CLI flags override them per run.
+the lane CLI flags override them per run. `stale_lock_seconds` is how old a
+lock file must be before a waiter may break it, and a lock is only ever
+broken when no live process holds it (the holder keeps a kernel `flock`):
+a crashed process's lock is reclaimed after that age, a wedged but live
+process keeps its lock until it exits, and a waiter gives up after about a
+second with `another writer holds it`.
 
 `zb status [--since DATE] [--json]` is read-only. It prints open and blocked
 hunts, findings grouped by state, findings submitted or resolved since
@@ -1253,9 +1258,10 @@ for a mirror, `clones/worktrees/<owner-key>/<name>` for a worktree),
 ancestor of another), and `--head` must be a full 40-hex commit SHA when
 given; without it the head is read from the clone's own repository, and a
 missing path or a non-repository directory is refused. Writes take an
-exclusive lock (`.registry.lock`, bounded retry, stale after 60s). Each entry records `path`, `kind`, `remote`
-(as given), `remote_hash`, `head` (`--head`, else derived from the
-clone's `HEAD`), `owner_hunt`, `owner_program`, `last_use` (today at
+exclusive lock (`.registry.lock`, bounded retry, a dead holder's lock
+broken after 60s, never a live one). Each entry records `path`, `kind`,
+`remote` (as given), `remote_hash`, `head` (`--head`, else derived from
+the clone's `HEAD`), `owner_hunt`, `owner_program`, `last_use` (today at
 registration), `pinned` and `pin_reason`. Re-registering by path
 updates `head` and `last_use` and preserves an existing pin and owners
 unless the new call overrides them; `--unpin` clears a pin. An existing
@@ -1521,7 +1527,7 @@ each other. Records are plain files under the store:
 ```
 lanes/<hunt-ref>/<kind>.json            lane record (schema v1, atomic write)
 lanes/<hunt-ref>/<kind>-p<i>-<n>.json   part lane record of a split lane
-lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, stale-age break)
+lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, flock-guarded stale break)
 lanes/events.jsonl                     append-only lane event log
 ```
 

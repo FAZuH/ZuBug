@@ -917,30 +917,49 @@ mod tests {
             .check();
         }
 
-        #[tear_pbt::test]
+        /// Issue #128: this never reproduced outside a loaded full-suite run.
+        /// The property is total for every input (both framings must hit the
+        /// cap), so the only nondeterminism was the harness: an entropy seed,
+        /// `assume!` rejection sampling and wall-clock health checks. The
+        /// effective input space is small - only the body length, the body
+        /// cap, the framing and the read step reach the parser (body bytes are
+        /// opaque and copied verbatim) - so this sweeps all of it instead:
+        /// no seed, no rejection sampling, no health checks. The loops are the
+        /// case table.
+        #[test]
         fn oversized_body_is_refused_in_both_encodings() {
-            property(
-                gens::tuple((
-                    gens::bytes_len(1..=64),
-                    gens::u8_range(0..=63),
-                    gens::bool(),
-                )),
-                |_cx, (body, max_body, chunked): (Vec<u8>, u8, bool)| {
-                    let max_body = max_body as usize;
-                    assume!(body.len() > max_body);
-                    let req = RawRequest {
-                        method: "POST",
-                        target: "/mcp",
-                        headers: vec![],
-                        body,
-                        chunked,
-                        chunk_sizes: vec![3, 7, 1],
-                        read_step: 5,
-                    };
-                    prop_assert_eq!(parse(&req, max_body), Err(ReadError::BodyTooLarge));
-                },
-            )
-            .check();
+            for chunked in [false, true] {
+                for read_step in [1, 5, 7] {
+                    for max_body in 0..=63usize {
+                        for len in 1..=64usize {
+                            let body: Vec<u8> = (0..len).map(|i| (i * 37 + len) as u8).collect();
+                            let req = RawRequest {
+                                method: "POST",
+                                target: "/mcp",
+                                headers: vec![],
+                                body,
+                                chunked,
+                                chunk_sizes: vec![3, 7, 1],
+                                read_step,
+                            };
+                            let case = format!(
+                                "chunked={chunked} step={read_step} max_body={max_body} len={len}"
+                            );
+                            let got = parse(&req, max_body);
+                            if len > max_body {
+                                assert_eq!(got, Err(ReadError::BodyTooLarge), "{case}");
+                            } else {
+                                match &got {
+                                    Ok(Some(parsed)) => {
+                                        assert_eq!(parsed.body.len(), len, "{case}")
+                                    }
+                                    other => panic!("{case}: {other:?}"),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
