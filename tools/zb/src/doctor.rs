@@ -391,6 +391,9 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                     errors.push(format!("{}: {}", rel(&root, &path), msg));
                 }
                 if kind == "finding" {
+                    for problem in crate::severity::raw_problems(&data) {
+                        errors.push(format!("{}: {}", rel(&root, &path), problem));
+                    }
                     let finding_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
                     if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data)
                     {

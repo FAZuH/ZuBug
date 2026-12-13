@@ -757,14 +757,14 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
 
     let mut warnings: Vec<Warning> = Vec::new();
 
-    let vector = get_str(&record, "cvss_vector").filter(|s| !s.trim().is_empty());
-    if let Some(vector) = &vector {
-        let version_hint = get_str(&record, "severity_type")
-            .and_then(|s| s.strip_prefix("cvss-").map(|v| v.to_string()));
-        match crate::cvss::score_cvss_vector(vector, version_hint.as_deref()) {
-            Ok(payload) => {
-                let derived_band = payload["severity"].as_str().unwrap_or_default().to_string();
-                let derived_score = payload["score"].as_f64().unwrap_or(0.0);
+    match crate::severity::view(&record) {
+        Ok(view) if view.source == "cvss" || view.vector.is_some() => {
+            if let Some(derived_score) = view.score.as_f64() {
+                let derived_band = view
+                    .band
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| view.level.clone());
                 let derived_tenths = (derived_score * 10.0).round() as i64;
                 let form_raw = fm_get(&fm, "severity").unwrap_or("");
                 let mut reasons: Vec<String> = Vec::new();
@@ -824,20 +824,31 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                         ),
                     );
                 }
-            }
-            Err(e) => {
-                warn(
-                    &mut warnings,
-                    "B1",
-                    format!(
-                        "cannot derive score/band from stored cvss_vector: {}{}",
-                        e, scope_max_suffix
-                    ),
-                );
+            } else {
+                for message in &view.warnings {
+                    warn(
+                        &mut warnings,
+                        "B1",
+                        format!(
+                            "cannot derive score/band from stored severity: {}{}",
+                            message, scope_max_suffix
+                        ),
+                    );
+                }
             }
         }
+        Ok(_) => {}
+        Err(e) => {
+            warn(
+                &mut warnings,
+                "B1",
+                format!(
+                    "cannot derive score/band from stored cvss_vector: {}{}",
+                    e, scope_max_suffix
+                ),
+            );
+        }
     }
-
     let prose_lines: Vec<String> = {
         let mut in_fence = false;
         let mut out: Vec<String> = Vec::new();

@@ -415,6 +415,8 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "title") => Some((is_string, "a string")),
         ("finding", "hunt") => Some((is_opt_string, "a string or null")),
         ("finding", "asset") => Some((is_opt_string, "a string or null")),
+        ("finding", "severity_raw") => Some((is_opt_string, "a string or null")),
+        ("finding", "severity") => Some((is_severity_field, "an object, a legacy string or null")),
         ("finding", "severity_type") => Some((is_opt_string, "a string or null")),
         ("finding", "cvss_vector") => Some((is_opt_string, "a string or null")),
         ("finding", "risk") => Some((is_dict_or_null, "an object or null")),
@@ -470,6 +472,8 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "title",
             "hunt",
             "asset",
+            "severity",
+            "severity_raw",
             "severity_type",
             "cvss_vector",
             "risk",
@@ -1626,7 +1630,30 @@ fn validate_draft_receipt_block(record: &Value, block: &Value) -> Res<()> {
         crate::stages::render_draft_receipt(record),
     )
 }
+fn is_severity_field(value: &Value) -> bool {
+    value.is_null() || value.is_string() || value.is_object()
+}
+
 fn validate_finding_severity(obj: &Map<String, Value>) -> Res<()> {
+    if let Some(raw) = obj.get("severity_raw") {
+        if !raw.is_null() && !raw.is_string() {
+            return zb_err("finding: severity_raw must be a string or null");
+        }
+    }
+    match obj.get("severity") {
+        None | Some(Value::Null) => {}
+        // Pre-migration free string, moved to severity_raw by `finding migrate`.
+        Some(Value::String(_)) => {}
+        Some(value @ Value::Object(_)) => {
+            crate::severity::validate(value)?;
+        }
+        Some(other) => {
+            return zb_err(format!(
+                "finding: severity must be an object, a legacy string or null, got {}",
+                mask_value(other)
+            ))
+        }
+    }
     for derived_key in ["severity_score", "severity_band"] {
         if obj.contains_key(derived_key) {
             return zb_err(format!(
@@ -1669,7 +1696,7 @@ fn validate_finding_severity(obj: &Map<String, Value>) -> Res<()> {
     if let Some(severity) = obj.get("severity") {
         if !severity.is_null() {
             return zb_err(format!(
-                "finding: severity is set but severity_type is {} (expected severity null; score is derived from cvss_vector)",
+                "finding: severity is set but severity_type is {} (expected severity null; clear the typed severity or the legacy severity_type/cvss_vector pair - the score is derived)",
                 severity_type
             ));
         }
