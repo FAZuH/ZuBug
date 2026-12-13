@@ -719,12 +719,12 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
             req(
                 2,
                 "tools/call",
-                json!({"name": "zb_check_finding", "arguments": {"ref": "x"}}),
+                json!({"name": "check_finding", "arguments": {"ref": "x"}}),
             ),
             req(
                 3,
                 "tools/call",
-                json!({"name": "zb_check_finding", "arguments": {"ref": "y"}}),
+                json!({"name": "check_finding", "arguments": {"ref": "y"}}),
             ),
         ],
     );
@@ -734,8 +734,8 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool["name"] == json!("zb_check_finding")),
-        "zb_check_finding in tools/list"
+            .any(|tool| tool["name"] == json!("check_finding")),
+        "check_finding in tools/list"
     );
     assert_eq!(responses[1]["result"]["isError"], json!(false));
     let clean_text = responses[1]["result"]["content"][0]["text"]
