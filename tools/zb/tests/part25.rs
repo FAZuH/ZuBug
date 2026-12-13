@@ -350,19 +350,15 @@ fn mcp_watch_twins_are_read_only_and_read_lanes_and_events() {
     let lines = vec![
         req_line(json!(1), "initialize", json!({})),
         req_line(json!(2), "tools/list", json!({})),
-        call(3, "zb_watch_events", json!({"since": 0, "count": 1})),
-        call(
-            4,
-            "zb_watch_lane",
-            json!({"kind": "video", "timeout": "5s"}),
-        ),
-        call(5, "zb_watch_events", json!({"follow": true})),
+        call(3, "watch_events", json!({"since": 0, "count": 1})),
+        call(4, "watch_lane", json!({"kind": "video", "timeout": "5s"})),
+        call(5, "watch_events", json!({"follow": true})),
     ];
     let (code, responses, err) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "{}", err);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 87);
-    for (name, read_only) in [("zb_watch_lane", false), ("zb_watch_events", true)] {
+    for (name, read_only) in [("watch_lane", false), ("watch_events", true)] {
         let tool = tools
             .iter()
             .find(|tool| tool["name"] == json!(name))
@@ -376,7 +372,7 @@ fn mcp_watch_twins_are_read_only_and_read_lanes_and_events() {
     }
     let lane_tool = tools
         .iter()
-        .find(|tool| tool["name"] == json!("zb_watch_lane"))
+        .find(|tool| tool["name"] == json!("watch_lane"))
         .unwrap();
     assert!(
         lane_tool["description"]

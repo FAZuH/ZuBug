@@ -29,7 +29,7 @@ Preconditions:
 
 - **Serve probe.** Run `scripts/control-zb serve-probe "$RUN"`. Exit code `0`; the printed assertions are `unauth_401=ok`, `badtoken_401=ok`, `initialize=ok`, `tools=ok`, `call_path=ok`, `sse_event=ok` and `shutdown=ok exit=0`.
 - **Unauthenticated routes.** `serve-http-unauth.json` and `serve-http-badtoken.json` are the bodies of `401` responses; the first is empty (the 401 carries no body).
-- **HTTP MCP.** `serve-http-init.json` answers protocol `2025-11-25`, `serve-http-tools.json` lists 87 tools all named `zb_*`, and `serve-http-call.json` has `result.isError` `false` with `<run>/instance/store` in the text (the same path feature 01 prints).
+- **HTTP MCP.** `serve-http-init.json` answers protocol `2025-11-25`, `serve-http-tools.json` lists 87 tools, none named with a `zb_` prefix, and `serve-http-call.json` has `result.isError` `false` with `<run>/instance/store` in the text (the same path feature 01 prints).
 - **SSE stream.** `<run>/evidence/serve-sse.log` holds a `notifications/zb_event` message whose params name `"program":"hackerone/acme"` and `"event":"program_set"`, produced by a CLI `program set` while the stream was open.
 - **Token hygiene.** `<run>/evidence/serve.log` never contains the token; the token lives only in `instance/server-token` and the curl header file `instance/auth-header`, both mode `0600`.
 - **Credential roundtrip.**
@@ -49,4 +49,4 @@ Preconditions:
 - `serve-probe` starts the server with an ephemeral port and `exec`s it in the background, so `$!` is the server itself and SIGTERM is handled in-process; a wrapper shell would take the signal, report `143` and orphan the server.
 - The stdio-to-HTTP bridge (`zb mcp proxy`) needs a live server plus a saved credential; this harness does not drive the bridge itself, only its two inputs (serve-probe and the credential roundtrip), so do not report it as verified here. Its end-to-end proof is the `mcp_proxy_bridges_stdio_to_the_http_endpoint` integration test in `tools/zb/tests/part24.rs`.
 - With `opencode` on `PATH` the registration is delegated to it (`"registration": "opencode-add"` in the `--json` report); without it zb merges the entry itself (`direct-merge`). Both end in the same secret-free entry.
-- `zb serve` and `zb mcp proxy` are long-running and have no MCP twin; `zb auth login`/`logout` are CLI-only too, while `zb auth status` is the `zb_auth_status` tool (feature 04).
+- `zb serve` and `zb mcp proxy` are long-running and have no MCP twin; `zb auth login`/`logout` are CLI-only too, while `zb auth status` is the `auth_status` tool (feature 04).

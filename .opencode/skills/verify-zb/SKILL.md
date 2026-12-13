@@ -132,7 +132,7 @@ snapshot (see features/03-gate-check.md).
 
 Drive MCP through the probe, which sends one verbatim JSON-RPC batch
 (`initialize`, `notifications/initialized`, `tools/list`, `ping`,
-`tools/call zb_path`) to a short-lived `zb mcp` process pinned to the run
+`tools/call path`) to a short-lived `zb mcp` process pinned to the run
 store:
 
 ```bash
@@ -140,7 +140,7 @@ scripts/control-zb mcp-probe "$RUN"
 ```
 
 `mcp-probe` asserts protocol `2025-11-25`, 87 tools, a `ping` result, and a
-`zb_path` result containing the run store, then saves the transcript.
+`path` result containing the run store, then saves the transcript.
 
 Drive `zb serve` through its probe, which starts the server on loopback with
 a run-local 0600 token file, drives MCP over HTTP, opens one SSE stream, and
@@ -151,7 +151,7 @@ scripts/control-zb serve-probe "$RUN"
 ```
 
 `serve-probe` asserts a 401 with an empty body for a missing and a wrong
-token, `initialize`, 87 tools, a `zb_path` call, one `notifications/zb_event`
+token, `initialize`, 87 tools, a `path` call, one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
 
@@ -216,7 +216,7 @@ throughout). `--help` prints the same list.
   save the transcript to `evidence/`, assert 87 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
-  a run-local 0600 token, assert 401s, initialize, 87 tools, a `zb_path`
+  a run-local 0600 token, assert 401s, initialize, 87 tools, a `path`
   call, one SSE lane event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
