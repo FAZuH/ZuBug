@@ -1734,6 +1734,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         .unwrap_or_default();
     let result: Res<()> = (|| {
         let mut team: Option<Value> = None;
+        let mut bugcrowd: Option<BugcrowdFetch> = None;
         let policy_text: String;
         if platform == "hackerone" && url.is_none() {
             let t = fetch_h1_team(&handle)?;
@@ -1744,6 +1745,38 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 .to_string();
             source = format!("https://hackerone.com/{}", handle);
             team = Some(t);
+        } else if platform == "bugcrowd" && url.is_none() {
+            let mut fetched_bc: Option<BugcrowdFetch> = None;
+            let token = std::env::var("ZB_BUGCROWD_API_TOKEN").unwrap_or_default();
+            if !token.trim().is_empty() {
+                let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
+                let base = if base_env.trim().is_empty() {
+                    BUGCROWD_API_BASE_DEFAULT.to_string()
+                } else {
+                    base_env
+                };
+                if let Ok(f) = fetch_bugcrowd_official(&handle, &token, &base) {
+                    fetched_bc = Some(f);
+                }
+            }
+            if fetched_bc.is_none() {
+                if let Ok(f) = fetch_bugcrowd_brief(&handle) {
+                    fetched_bc = Some(f);
+                }
+            }
+            match fetched_bc {
+                Some(f) => {
+                    source = f.source.clone();
+                    policy_text = html_to_text(&f.policy_text);
+                    bugcrowd = Some(f);
+                }
+                None => {
+                    if source.is_empty() {
+                        return zb_err("no policy URL: pass --url or set policy_url");
+                    }
+                    policy_text = html_to_text(&http_get(&source)?);
+                }
+            }
         } else {
             if source.is_empty() {
                 return zb_err("no policy URL: pass --url or set policy_url");
@@ -1769,6 +1802,16 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         );
         if let Some(t) = &team {
             apply_h1_team(&mut record, t, Some(&fetched_at));
+        }
+        if let Some(b) = &bugcrowd {
+            apply_bugcrowd_result(
+                &mut record,
+                b.rows.clone(),
+                b.scope_rows.clone(),
+                b.offers_bounties,
+                &b.source,
+                &fetched_at,
+            );
         }
         validate_record("program", &record)?;
         save_json(path, &record)?;

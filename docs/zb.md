@@ -138,7 +138,7 @@ zb ledger search "cache poisoning" --findings --json
 #   Receipt example: zb ledger search "cache poisoning" --findings --json
 
 zb policy show example                     # policy.md path and metadata
-zb policy fetch example                    # H1 GraphQL when no --url
+zb policy fetch example                    # platform route when no --url (see Policy fetch)
 zb policy fetch example --url https://example.com/policy
 
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
@@ -158,6 +158,30 @@ zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
 ```
+
+### Policy fetch
+
+Without `--url`, `zb policy fetch` uses the platform route when one exists.
+HackerOne uses GraphQL. Bugcrowd tries, in order:
+
+1. The official Hacker API, when `ZB_BUGCROWD_API_TOKEN` is set to a non-empty
+   value. The token is sent as the `Authorization` header value as-is; it is
+   never stored in records, policy snapshots, or logs, and the recorded source
+   is the API URL fetched. `ZB_BUGCROWD_API_BASE` overrides the default base
+   `https://hacker-api.bugcrowd.com` (EU: `https://hacker-api.eu.bugcrowd.net`).
+   The engagement is matched by its `code` (the record handle), then its scope
+   and brief are fetched. Any failure (network, non-200 including 401/404/429,
+   no match) falls through to the brief route.
+2. The public engagement brief JSON: the engagement page is fetched with a
+   browser user agent, the brief-version document path is read from its
+   `data-api-endpoints` attribute, and that JSON is fetched unauthenticated.
+3. The generic text fetch (`--url` or `policy_url`), unchanged. `--url` always
+   uses the generic route.
+
+Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
+`scope` rows, and a derived `offers_bounties` (any non-null reward minimum
+means `true`; a fetched brief with all reward ranges null means `false`), and
+take the policy text from the brief instead of the engagement-page shell.
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
