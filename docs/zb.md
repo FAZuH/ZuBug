@@ -165,9 +165,12 @@ Without `--url`, `zb policy fetch` uses the platform route when one exists.
 HackerOne uses GraphQL. Bugcrowd tries, in order:
 
 1. The official Hacker API, when `ZB_BUGCROWD_API_TOKEN` is set to a non-empty
-   value. The token is sent as the `Authorization` header value as-is; it is
-   never stored in records, policy snapshots, or logs, and the recorded source
-   is the API URL fetched. `ZB_BUGCROWD_API_BASE` overrides the default base
+   value. The value is sent verbatim as the `Authorization` header value, so
+   use the full value from Bugcrowd's API-token dialog, including the `Token `
+   prefix (`Token <id>:<secret>`); the bare `<id>:<secret>` composite without
+   the prefix is rejected (401, live-verified). The token is never stored in
+   records, policy snapshots, or logs, and the recorded source is the API URL
+   fetched. `ZB_BUGCROWD_API_BASE` overrides the default base
    `https://hacker-api.bugcrowd.com` (EU: `https://hacker-api.eu.bugcrowd.net`).
    The engagement is matched by its `code` (the record handle), then its scope
    and brief are fetched. Any failure (network, non-200 including 401/404/429,
