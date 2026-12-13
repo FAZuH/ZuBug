@@ -169,7 +169,7 @@ fn placeholder_violations(root: &Path) -> Vec<String> {
 
 // Flags a concrete `/home/<user>` token terminated by `/`, EOL, backtick,
 // quote, space, or any other non-segment char. Pattern literals in prose
-// and in scan.sh still pass by construction: `/home/...` is an all-dots
+// and in the scan engine still pass by construction: `/home/...` is an all-dots
 // segment, `/home/|` has no segment, and `/home/[A-Za-z0-9._-]+` has an
 // empty segment because `[` is not a segment char.
 fn absolute_home_violations(root: &Path) -> Vec<String> {
@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-13 (324 entries, 9 agents including
+// captured from the tree on 2026-12-13 (348 entries, 9 agents including
 // review-desk.md with no permissions block). Hunter's `zb finding *` allow
 // is a known deferred hole (spec ticket 07 / B24); this snapshot encodes
 // current state only -- update it in the same change as any intentional
@@ -639,6 +639,14 @@ shell | zb wiki note show* | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -666,8 +674,7 @@ shell | Xvfb * | allow
 shell | xterm * | allow
 shell | xsetroot * | allow
 shell | xwininfo * | allow
-shell | bash .agents/skills/poc-video-production/scripts/* | allow
-shell | bash {{ZUBUG_WORKSPACE}}/.agents/skills/poc-video-production/scripts/* | allow
+shell | zb video * | allow
 shell | fc-match * | allow
 shell | docker * | allow
 shell | sha256sum * | allow
@@ -806,8 +813,9 @@ shell | wc * | allow
 shell | rg * | allow
 shell | find * | allow
 shell | python3 * | allow
-shell | bash .agents/skills/poc-video-production/scripts/* | allow
-shell | bash {{ZUBUG_WORKSPACE}}/.agents/skills/poc-video-production/scripts/* | allow
+shell | zb video frames * | allow
+shell | zb video scan * | allow
+shell | zb video fillcheck * | allow
 shell | tesseract * | allow
 shell | git -C * diff * | allow
 shell | git -C * log * | allow

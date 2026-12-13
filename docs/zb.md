@@ -151,6 +151,7 @@ zb finding show cache-poison
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
 zb finding sync-setup cache-poison --host <ssh-alias>   # native git: clone or add host remote + fetch
+zb finding remote cache-poison --url http://hunt-host:8765  # the git endpoint URL for this finding
 zb finding fetch-blobs cache-poison --host <ssh-alias>  # rsync untracked blobs only (video target, evidence, evidence zips)
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding set cache-poison risk.level=medium \
@@ -202,6 +203,14 @@ zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
 zb import records .scratch/old-workspace.jsonl --dry-run
 zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
+
+zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps; exit 1 on a bad plan
+zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
+zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
+zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
+zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2
+zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
+
 zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --priority, --requires, --source-event, --parts N, --input, --output
 zb lane list [--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]
 zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>[#<i>/<n>]
@@ -299,10 +308,17 @@ empty commits, and writes a code-generated body (kind, finding ref,
 when a git repo is present: the dirty warning fires only once the repo has
 a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
 warning fires regardless. Native git sync replaces rsync for tracked
-files: `finding sync-setup <ref> --host <ssh-alias>` discovers the server
-finding dir via `ssh <alias> zb path --finding <ref>` (override with
-`--server-dir`), clones or adds the `host` remote, fetches, and — when
-attaching an existing repo — prints ahead/behind counts.
+files: `finding sync-setup <ref> --host <ssh-alias>` first asks the host
+for its git endpoint URL via `ssh <alias> zb finding remote <ref>` and
+clones or adds the `host` remote from that URL; when the host does not
+report one it falls back to the store path discovered via
+`ssh <alias> zb path --finding <ref>` (override with `--server-dir`).
+It fetches and, when attaching an existing repo, prints ahead/behind
+counts. `finding remote <ref> [--url URL]` prints the stable URL
+`<origin>/git/<platform>/<handle>/<slug>`: `--url` wins, otherwise the
+origin is `server.bind`/`server.port` (a wildcard bind prints loopback),
+so a remote client passes the reachable origin. Use it with
+`git remote add` or pass it to `sync-setup --remote-url`.
 `finding fetch-blobs` rsyncs only untracked blobs (video target,
 `.scratch/evidence/`, evidence zips) and never tracked files. Both accept
 `--remote-url` as a test seam replacing alias:path construction.
@@ -734,7 +750,10 @@ the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
 
 Every route requires the same bearer token, including loopback and MCP;
-there is no unauthenticated endpoint and no separate MCP OAuth layer. The
+there is no unauthenticated endpoint and no separate MCP OAuth layer. Git
+routes also accept the token as the password of a Basic credential (any
+username), because git clients cannot send a Bearer header without extra
+configuration; their 401 advertises `Basic realm="zb"`. The
 token is read only from `--token-file` / `server.token_file` (never argv,
 never a config value), that file must be mode `0600` (group/other bits are
 refused), and it is never logged. Rotate by replacing the file and
@@ -749,6 +768,30 @@ Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.
+
+The same listener serves finding repos over git smart HTTP: `GET
+/git/<ref>/info/refs?service=git-upload-pack` advertises refs and `POST
+/git/<ref>/git-upload-pack` serves clone/fetch; the `git-receive-pack`
+pair serves push. `<ref>` is a finding ref (slug or
+`platform/handle/slug`) resolved in the served store, and only a finding
+that already has a git repo is served. Before receive-pack the endpoint
+re-applies `receive.denyCurrentBranch=updateInstead`, so a push updates the
+finding's working tree exactly like `finding git-init` configured it, and
+the whitelist `.gitignore` is unchanged. `zb finding remote <ref>` prints
+the URL:
+
+```bash
+zb finding remote cache-poison --url http://hunt-host:8765
+git clone http://hunt-host:8765/git/hackerone/acme/cache-poison   # git asks; the token is the password
+# non-interactive: keep the header in a 0600 file, never in argv
+# ~/.config/zubug/git-auth: [http] extraHeader = Authorization: Bearer <token>
+git -c include.path=$HOME/.config/zubug/git-auth clone http://hunt-host:8765/git/hackerone/acme/cache-poison
+```
+
+A review workspace can be such a clone instead of a plain copy: it keeps
+`.git`, so its edits reconcile with the canonical finding history. The
+request bounds above still apply (the 1 MiB body cap limits pushes);
+responses stream pack data without a length cap.
 
 The client credential is separate from the server token. `zb auth login
 --url http://127.0.0.1:8765` reads the token from stdin (a hidden prompt on
@@ -775,12 +818,17 @@ Parity is full with a few CLI-only exceptions: every `zb` command leaf is
 an MCP tool (`path`, `platform_add`, `program_set`, ...), 87
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
-`gc_registry_list` cover the registry side); `zb finding migrate` is a
+`gc_registry_list` cover the registry side); `zb finding remote` only
+prints the git endpoint URL for git clients; `zb finding migrate` is a
 hidden store-wide migration; `zb serve` and
 `zb mcp proxy` are long-running processes a request/response tool call
 could never return from; `zb auth login` and `zb auth logout` handle the
 client credential (a secret read from a tty/stdin, and its lifecycle), while
-`zb auth status` is twinned as `auth_status`. `zb mcp` itself (the
+`zb auth status` is twinned as `auth_status`. The video engines are CLI-only:
+`zb video record` drives an X display for a whole capture, and
+`zb video frames|scan|fillcheck` are file utilities around
+ffmpeg/ffprobe/tesseract that read and write a caller-given directory outside
+the store. `zb mcp` itself (the
 stdio server) has no tool; its `connect` subcommand has the twin
 `mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
@@ -835,7 +883,7 @@ Three annotations deserve a second look:
   B14) instead of in the pure record validator.
 - The video block (`video` in the finding record, written via `zb video set` /
   `video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
-  (record.sh directives; pane commands may contain `{rc}`) and
+  (`zb video record` directives; pane commands may contain `{rc}`) and
   `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
   steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
