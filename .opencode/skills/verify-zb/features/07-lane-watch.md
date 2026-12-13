@@ -15,7 +15,7 @@
 
 - Shell on the store host: `zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]`.
 - Shell on the store host: `zb watch events [--since OFFSET] [--count N] [--follow] [--json]`.
-- MCP clients get the same two leaves as `zb_watch_lane` and `zb_watch_events` (feature 04).
+- MCP clients get the same two leaves as `watch_lane` and `watch_events` (feature 04).
 
 ## Driving it with scripts/control-zb
 

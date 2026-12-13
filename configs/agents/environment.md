@@ -169,7 +169,7 @@ Skills: @zubug-environment, @zubug-data.
 - Reuse what is ready. Before creating anything, check the cache and the
   previous receipt for an existing container, tool, tenant or account.
   Clones are the exception: never reuse a clone from memory or a past
-  receipt. Look the clone up in the cache registry (`zb_gc_registry_list`)
+  receipt. Look the clone up in the cache registry (`gc_registry_list`)
   by remote and owner; a registered path is the only reusable clone.
 
 ## Request protocol
@@ -214,7 +214,7 @@ Refuse anything without both, and report the refusal in the receipt.
      path basename (`<remote-hash>`), so the second owner's add would fail
      with "already used by worktree". The registry `head` field records the
      detached commit; agents create their own branches inside the worktree.
-     Register mirror and worktree through `zb_gc_register` (path, kind, the
+     Register mirror and worktree through `gc_register` (path, kind, the
      remote as given, head, owner hunt/program). Registration goes through
      the `zb` verb, never a direct edit of `registry.json`.
    - Before `git worktree add` at a canonical path, run `git worktree prune`

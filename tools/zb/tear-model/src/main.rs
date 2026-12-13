@@ -3928,7 +3928,7 @@ fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, &'static
         ),
         ServeAction::CallPath { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zb_path","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}"#,
         ),
         ServeAction::Notification { auth: a } => (
             auth(*a),

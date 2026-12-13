@@ -739,37 +739,37 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 87
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 87
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
-operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
-`zb_gc_registry_list` cover the registry side); `zb finding migrate` is a
+operator commands with no MCP twin (`gc_plan`, `gc_register` and
+`gc_registry_list` cover the registry side); `zb finding migrate` is a
 hidden store-wide migration; `zb serve` and
 `zb mcp proxy` are long-running processes a request/response tool call
 could never return from; `zb auth login` and `zb auth logout` handle the
 client credential (a secret read from a tty/stdin, and its lifecycle), while
-`zb auth status` is twinned as `zb_auth_status`. `zb mcp` itself (the
+`zb auth status` is twinned as `auth_status`. `zb mcp` itself (the
 stdio server) has no tool; its `connect` subcommand has the twin
-`zb_mcp_connect`. There is no server-side
+`mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
-`destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
-calls, because annotations are static), for `zb_init` and for `zb_wiki_note_remove`,
-`idempotentHint: true` only for `zb_vendor_set`, `zb_config_set`,
-`zb_gc_register`, `zb_mcp_connect` and `zb_finding_attach` (re-running it with the same files is a no-op;
-`zb_program_set`, `zb_hunt_set` and `zb_finding_set` append a timestamped
+`destructiveHint: true` for `import_records` (always, even for `dryRun`
+calls, because annotations are static), for `init` and for `wiki_note_remove`,
+`idempotentHint: true` only for `vendor_set`, `config_set`,
+`gc_register`, `mcp_connect` and `finding_attach` (re-running it with the same files is a no-op;
+`program_set`, `hunt_set` and `finding_set` append a timestamped
 event on every call, so they are not idempotent), and
-`openWorldHint: true` only for `zb_policy_fetch` and for `zb_wiki_init` /
-`zb_wiki_pull`, the tools that reach the network.
+`openWorldHint: true` only for `policy_fetch` and for `wiki_init` /
+`wiki_pull`, the tools that reach the network.
 
 Three annotations deserve a second look:
 
-- `zb_gate_check` is **mutating** despite the name: it records the verdict
+- `gate_check` is **mutating** despite the name: it records the verdict
   on the program (`gate` state and `checked_at`) and appends a `gate_check`
   event, exactly like the CLI. It is annotated `readOnlyHint: false`, and
   its `PASS` / `BLOCKED` / `RULED_OUT` verdicts (CLI exits 0/2/3) are
   successful tool results, never tool errors (a gate call that fails
   before any verdict, such as an unknown program, is a tool error).
-- `zb_check_finding` (`zb check finding <ref>`) is read-only: it lints
+- `check_finding` (`zb check finding <ref>`) is read-only: it lints
   `FORM.md` (warnings B1/B2/B5-B9 plus generated stage-view drift
   B12/B13/B14/B18 plus video B21 (view drift, FORM-command mismatch,
   stale FORM pin); absent stage/video blocks warn nothing). Each warning is justified by one
@@ -783,10 +783,10 @@ Three annotations deserve a second look:
   `30_POC_RECEIPT.md`, `40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`, and
   `.scratch/video/video-commands.txt`). Write them only through
   `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`,
-  `zb receipt set` and `zb video set` (MCP twins `zb_compliance_set`, `zb_report_set`,
-  `zb_poc_set`, `zb_poc_section`, `zb_poc_checklist`, `zb_poc_verdict`,
-  `zb_receipt_set`, `zb_video_set`); every write re-renders its view and updates the block's
-  `view_sha256`. `zb stages generate <ref>` (`zb_stages_generate`) re-renders
+  `zb receipt set` and `zb video set` (MCP twins `compliance_set`, `report_set`,
+  `poc_set`, `poc_section`, `poc_checklist`, `poc_verdict`,
+  `receipt_set`, `video_set`); every write re-renders its view and updates the block's
+  `view_sha256`. `zb stages generate <ref>` (`stages_generate`) re-renders
   all present views. Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
@@ -801,14 +801,14 @@ Three annotations deserve a second look:
   `finding set` rejects an explicit forged hash, `zb check finding` warns
   B14) instead of in the pure record validator.
 - The video block (`video` in `finding.json`, written via `zb video set` /
-  `zb_video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
+  `video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (record.sh directives; pane commands may contain `{rc}`) and
   `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
   steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
   incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
   forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
-  mismatch. `zb finding video-check` (`zb_finding_video_check`) is the B20
+  mismatch. `zb finding video-check` (`finding_video_check`) is the B20
   surface and is not duplicated in check finding: it asserts 1920x1080,
   15 fps, h264, yuv420p, no audio, 20-60 s, size under 10000000 bytes, frame
   count == round(duration*15) within tolerance 1, a clean full ffmpeg
@@ -822,7 +822,7 @@ Three annotations deserve a second look:
   video-check also requires `.scratch/video/capture.log` (with a matching
   last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
 - Notify gate (message sending stays outside zb): `zb finding notify-check <ref> [--round N]`
-  (`zb_finding_notify_check`, read-only) passes only when the finding state is
+  (`finding_notify_check`, read-only) passes only when the finding state is
   `verified`, the poc verdict is PASS, the latest video-review round (highest
   numeric dir under `.scratch/video/review/`; its `REVIEW.md` first
   non-empty line `Verdict: ...`)
@@ -831,18 +831,18 @@ Three annotations deserve a second look:
   never block; when `data.finding` is present it must equal the full
   ref). Sequence:
   notify-check -> send via the notify plugin -> `zb finding notify-record <ref>`
-  (`zb_finding_notify_record`), which re-runs the gate and appends exactly one
+  (`finding_notify_record`), which re-runs the gate and appends exactly one
   dedup notify event; a second record for the same round refuses.
-- `zb_config_show` is read-only and returns the stored `config.json`.
-  `zb_workspace_check` is also read-only (verified: it writes nothing).
-- `zb_init` has `destructiveHint: true`: it replaces workspace symlinks,
+- `config_show` is read-only and returns the stored `config.json`.
+  `workspace_check` is also read-only (verified: it writes nothing).
+- `init` has `destructiveHint: true`: it replaces workspace symlinks,
   overwrites the workspace marker and rewrites rendered files, and
   `rollback: true` also removes stale workspace links. No store records
   are deleted.
 
 Other CLI failures (exit 1 or 2) come back as tool results with
 `isError: true` and the CLI's stderr as the text, not as JSON-RPC errors.
-So a store with `zb_doctor` errors, workspace problems or import conflicts
+So a store with `doctor` errors, workspace problems or import conflicts
 reports `isError: true` with the JSON/text report in the text. Unknown
 tools and malformed `tools/call` params are JSON-RPC `-32602`, unknown
 methods `-32601`, unparseable lines `-32700`. Where a leaf supports
@@ -870,21 +870,21 @@ permissions:
 
 Apply the same split to the MCP tools exposed to an agent. A read-only
 agent (scout, video-review) should be denied every write tool:
-`zb_init`, `zb_platform_add`, `zb_vendor_add`, `zb_vendor_set`,
-`zb_program_add`, `zb_program_set`, `zb_hunt_add`, `zb_hunt_set`,
-`zb_hunt_link`, `zb_finding_new`, `zb_finding_git_init`, `zb_finding_attach`,
-`zb_finding_set`,
-`zb_ledger_add`, `zb_policy_fetch`, `zb_gate_check`, `zb_evidence_package`,
-`zb_finding_sync_setup`, `zb_finding_fetch_blobs`, `zb_video_set`,
-`zb_import_policies`,
-`zb_import_records`, `zb_config_set` and `zb_workspace_move`.
-Scout is the one exception for `zb_policy_fetch`, matching its allowed
+`init`, `platform_add`, `vendor_add`, `vendor_set`,
+`program_add`, `program_set`, `hunt_add`, `hunt_set`,
+`hunt_link`, `finding_new`, `finding_git_init`, `finding_attach`,
+`finding_set`,
+`ledger_add`, `policy_fetch`, `gate_check`, `evidence_package`,
+`finding_sync_setup`, `finding_fetch_blobs`, `video_set`,
+`import_policies`,
+`import_records`, `config_set` and `workspace_move`.
+Scout is the one exception for `policy_fetch`, matching its allowed
 CLI refresh; it still never runs the gate check. Critic is read-only
-too, with one exception of its own: `zb_gate_check`.
+too, with one exception of its own: `gate_check`.
 `configs/agents/critic.md` allows `zb gate check *` and instructs the
 critic to run the bound gate check (`zb gate check <program> --asset
 "$asset"`), even though the check writes the verdict. Critic's MCP deny
-list is therefore the same write list minus `zb_gate_check` (its
+list is therefore the same write list minus `gate_check` (its
 frontmatter denies `zb init`, `zb config`, the `* set` commands,
 `zb policy fetch` and `zb import`). The exact action syntax for MCP
 tools is defined by the client, so ZuBug's agent files ship no MCP
@@ -1051,7 +1051,7 @@ and before the program record is touched. When `--asset` is given
 alongside `--asset-from`, the two must agree; a disagreement fails before
 any event is written, naming both values. Without `--asset-from`,
 `--asset` alone (or no asset at all) keeps the previous behavior. The MCP
-`zb_gate_check` tool mirrors this with its `assetFrom` argument
+`gate_check` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
 
 ## Garbage collection (`zb gc`)
@@ -1128,8 +1128,8 @@ is plan-only. Retention is `gc.retention_days` in `config.json`
 apply). Cache entries follow the registry: a pinned entry is never
 eligible, and with no registry (or an unregistered legacy entry) cache
 
-paths stay plan-only. `zb_gc_plan` and `zb_gc_registry_list` are
-read-only MCP twins and `zb_gc_register` is the idempotent registration
+paths stay plan-only. `gc_plan` and `gc_registry_list` are
+read-only MCP twins and `gc_register` is the idempotent registration
 twin; dedup and sweep are CLI-only operator commands.
 
 ### Cache registry and canonical clones
@@ -1588,9 +1588,9 @@ arrives, so a cursor never prints half an event; a log that shrank
 (truncation) resets the cursor to 0 with a note on stderr.
 
 Over MCP the two watchers are bounded because the server is synchronous:
-`zb_watch_lane` defaults `timeout` to 60s (the CLI defaults to 10m; pass a
-larger value to wait longer) and `zb_watch_events` requires `count` when
-`follow` is true. `zb_watch_lane` is annotated as a write tool since
+`watch_lane` defaults `timeout` to 60s (the CLI defaults to 10m; pass a
+larger value to wait longer) and `watch_events` requires `count` when
+`follow` is true. `watch_lane` is annotated as a write tool since
 `claim=true` writes a claim; without it the call only reads and waits.
 
 ## Install and workspace
