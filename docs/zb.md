@@ -41,6 +41,11 @@ separate.
 The workspace never links to the repo. A repo edit reaches agents only after
 the next `./install.sh`.
 
+A named profile (see Install and workspace) replaces the directory symlinks
+with real directories holding one symlink per selected file, and records
+`"profile": "<name>"` in the workspace marker. The full profile (the
+default) keeps the diagram above and writes no profile field.
+
 ## Root
 
 Resolution order, first match wins:
@@ -158,6 +163,7 @@ zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
 zb mcp connect [--json]                   # register zb with the global OpenCode config + verify (idempotent)
+zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
 
 zb wiki status                             # clone present? path, commit, remote, dirty, file count (JSON)
 zb wiki init                               # clone the upstream wiki into the cache if absent (idempotent)
@@ -332,6 +338,25 @@ server by default. The `ZUBUG_DATA` pin is the store resolved at connect
 time (`--root`, then `$ZUBUG_DATA`, then the nearest `.zubug` workspace
 marker, then `~/.local/share/zubug`); re-run `zb mcp connect` after moving
 the store. No token or other secret is involved or read.
+
+For a store on another host, pass both `--remote <ssh-dest>` and
+`--remote-store <store path on that host>`:
+
+```bash
+zb mcp connect --remote reviewer@hunt-host --remote-store /srv/zubug/store
+```
+
+The registered entry is a local server whose command is the ssh wrapper
+`{"type": "local", "command": ["ssh", "reviewer@hunt-host",
+"ZUBUG_DATA=/srv/zubug/store zb mcp"]}`: no local `environment` field, and
+the remote login shell resolves `zb` from the remote user's PATH while
+`ZUBUG_DATA` is exported for that one command. `--remote-store` is required
+with `--remote` (a local store path need not exist on the remote host), and
+the path may not contain whitespace or shell metacharacters. Delegation passes
+`opencode mcp add --global zb -- ssh <dest> "ZUBUG_DATA=<store> zb mcp"`;
+without `opencode` the direct merge writes the same entry. The postcheck
+accepts exactly that ssh command shape. The same-host entry above stays the
+default: no `--remote` means a local stdio server.
 
 When `opencode` is on PATH (the normal case), registration is delegated
 to OpenCode itself: `opencode mcp add --global
@@ -1048,8 +1073,10 @@ written. `hook_failed` events themselves never dispatch hooks.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
+./install.sh --profile reviewer <workspace>  # reviewer-only workspace (or ZB_PROFILE)
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
+zb init --profile reviewer # scoped links, per-file, under real directories
 zb init --rollback         # repoint current to the previous release
 
 zb workspace show
@@ -1087,6 +1114,23 @@ with the same id already exists, `install.sh` refuses before changing
 anything. It then runs `zb mcp connect` best-effort for the installing
 user's OpenCode config (see Connecting OpenCode above);
 `ZB_SKIP_MCP_CONNECT=1` opts out.
+
+`--profile NAME` (or `ZB_PROFILE`) installs a named profile: a workspace with
+only that profile's configs. Profiles are defined in
+`configs/profiles/<name>.json` (`files`, `agents`, `commands`, `plugins`,
+`skills` lists). The release is still rendered whole; only the workspace links
+are scoped. The shipped `reviewer` profile links the review-desk, critic and
+video-review agents, the finding review commands, the `discord-notify` plugin
+(the shipped agent rules instruct calling it) and the skills those agents
+load. An unknown profile fails before anything is rendered. No profile flag
+means the full profile, unchanged.
+
+`zb init --profile NAME` re-renders a workspace for a profile (also
+`ZB_PROFILE`): managed links no longer selected are removed, unmanaged files
+are left untouched, and switching back to `full` restores the directory
+symlinks. `zb workspace show` appends one `profile:` line only when a non-full
+profile is installed, and `zb workspace check` / `zb doctor` validate the links
+that profile actually selected.
 
 Release binaries are not published yet: until the maintainer uploads
 `zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
