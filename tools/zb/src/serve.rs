@@ -665,6 +665,20 @@ fn git_rpc(stream: &mut TcpStream, request: &httpd::Request, repo: &Path, servic
     let _ = child.wait();
 }
 
+/// Move a program's event cursor to the store head and return the seq to
+/// read after. Seqs are AUTOINCREMENT and never reused, so a max below the
+/// cursor means the store was replaced or pruned: resync to the head instead
+/// of replaying the whole log from the start.
+fn next_event_offset(offset: &mut i64, max_seq: i64) -> Option<i64> {
+    if max_seq < *offset {
+        *offset = max_seq;
+    }
+    if max_seq == *offset {
+        return None;
+    }
+    Some(*offset)
+}
+
 fn watch_events(root: &Path, bus: Arc<Mutex<EventBus>>, stop: Arc<AtomicBool>) {
     let store = crate::store::Store::new(root.to_path_buf());
     let mut offsets: HashMap<String, i64> = store
@@ -677,13 +691,10 @@ fn watch_events(root: &Path, bus: Arc<Mutex<EventBus>>, stop: Arc<AtomicBool>) {
             // Programs seen at startup start at the end of their log (only new
             // events stream); a program that appears later starts at 0.
             let offset = offsets.entry(program.clone()).or_insert(0);
-            if max_seq < *offset {
-                *offset = 0;
-            }
-            if max_seq == *offset {
+            let Some(from) = next_event_offset(offset, max_seq) else {
                 continue;
-            }
-            let Ok(events) = store.events_after(&program, *offset) else {
+            };
+            let Ok(events) = store.events_after(&program, from) else {
                 continue;
             };
             for (seq, event) in events {
@@ -728,6 +739,23 @@ mod tests {
         drop(receiver);
         bus.push("four".to_string());
         assert_eq!(bus.subscribers.len(), 1, "closed subscribers are dropped");
+    }
+
+    #[test]
+    fn event_cursor_resyncs_to_the_head_without_replaying() {
+        let mut offset = 0;
+        assert_eq!(next_event_offset(&mut offset, 5), Some(0));
+        assert_eq!(offset, 0, "fresh program reads from the start");
+
+        let mut offset = 5;
+        assert_eq!(next_event_offset(&mut offset, 5), None, "caught up");
+
+        // A replaced or pruned store ends below the cursor: move to its head
+        // (no replay from the start) and stream only what comes after.
+        let mut offset = 9;
+        assert_eq!(next_event_offset(&mut offset, 3), None);
+        assert_eq!(offset, 3);
+        assert_eq!(next_event_offset(&mut offset, 4), Some(3));
     }
 
     #[test]
