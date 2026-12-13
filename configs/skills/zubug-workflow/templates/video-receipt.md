@@ -1,7 +1,7 @@
 # Video receipt template (generated)
 
 The video receipt is a generated view of the structured video block in
-`finding.json`: write the block with `zb video set <ref> --from-file <file>`,
+the finding record: write the block with `zb video set <ref> --from-file <file>`,
 complete it with `--duration-s/--frame-count` after recording, and render
 with `zb stages generate <ref>` (`.scratch/stages/40_VIDEO_RECEIPT.md`,
 beside `40_VIDEO_SCRIPT.md` and `.scratch/video/video-commands.txt`).

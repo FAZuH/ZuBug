@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const V31: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
@@ -178,12 +179,21 @@ fn migrate_backs_up_the_store_root_before_writing() {
     setup(&t);
     let path = new_finding(&t, "x");
     set_field(&t, &path, "severity", json!(V31));
+    // An artifact that happens to be named store.db inside a finding dir is
+    // not the store database: the backup must keep it.
+    let artifact = t.root.join("findings/hackerone/acme/x/store.db");
+    t.write_text(&artifact, "not a database\n");
 
     let out = t.zb_ok(&["finding", "migrate", "--apply"]);
     let backup = backup_dir(&out);
     assert!(backup.is_dir(), "{}", backup.display());
     let saved = backup.join("findings/hackerone/acme/x/finding.json");
     assert_eq!(t.read_json(&saved)["severity"], json!(V31));
+    assert_eq!(
+        fs::read_to_string(backup.join("findings/hackerone/acme/x/store.db")).unwrap(),
+        "not a database\n",
+        "only the store root's database is handled by VACUUM INTO"
+    );
     assert_eq!(t.read_json(&path)["severity"]["type"], json!("cvss"));
 }
 

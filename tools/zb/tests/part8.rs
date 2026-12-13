@@ -175,7 +175,7 @@ fn test_read_json_deeply_nested_reports_clean_error() {
         "{{\"platform\": \"hackerone\", \"handle\": \"acme\", \"state\": \"open\", \"deep\": {} }}",
         "[".repeat(150) + &"]".repeat(150)
     );
-    t.write_text(&t.root.join("programs/hackerone/acme/program.json"), &deep);
+    t.write_record_text(&t.root.join("programs/hackerone/acme/program.json"), &deep);
     let (code, _o, err) = t.run(&["program", "show", "acme"]);
     assert_eq!(code, 1, "{}", err);
     assert!(err.contains("JSON too deeply nested"), "{}", err);

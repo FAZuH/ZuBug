@@ -35,7 +35,8 @@ signup/login requests any captcha solve up front at lane start, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.
 
-A lane is a hunt: one `hunt.json` under `hunts/<YYYY-MM-DD>-<slug>/`. The
+A lane is a hunt: one hunt record under `hunts/<YYYY-MM-DD>-<slug>/` (the
+record is a row in `store.db`; the directory holds its artifacts). The
 agents say lane; the store and `zb` say hunt; they are the same record.
 
 | Stage | Owner | Produces |
@@ -57,8 +58,7 @@ approval packet.
 Finding directory in the store:
 
 ```text
-findings/<platform>/<handle>/<slug>/
-├── finding.json          zb-owned
+findings/<platform>/<handle>/<slug>/   (the finding record is in store.db)
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
@@ -90,7 +90,7 @@ plus retention (see Recording stage state). Nine lanes once filled
 ### Finding history
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
-`NOTES.md`, `finding.json`, `.gitignore` and the `POC.mp4` symlink
+`NOTES.md`, `.gitignore` and the `POC.mp4` symlink
 (git stores the link, not the video). `.scratch/` and `attachments/`
 symlinks are never tracked. The hunting-host copy is canonical: sync by
 native git — `zb finding sync-setup <ref> --host <ssh-alias>` clones or
@@ -130,7 +130,7 @@ tracked files are never rsynced.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
   quotes the literal `zb gate check` output it relied on, never fields
-  copied from `program.json`: the shared `.gate` record is overwritten by
+  copied from the program record: the shared `.gate` record is overwritten by
   other lanes within a minute, so only the check output at receipt time is
   stable evidence.
 - Batch gate requests into one user prompt with approval packets, not one
@@ -208,9 +208,10 @@ Record the packet path. Reject a receipt that does not match the artifact.
 - Hunt states and the program gate: `references/hunt.mmd`.
 - Pipeline and rework edges: `references/pipeline.mmd`.
 
-Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`hunt.json`, `notes.md`; an
-optional `batch` field groups related hunts). `finding.json` and
-`hunt.json` hold the state; `zb` is the only writer. Create each hunt with
+Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`notes.md` plus artifacts; the
+hunt record is in `store.db`, and an optional `batch` field groups related
+hunts). The finding and hunt records hold the state; `zb` is the only
+writer. Create each hunt with
 `zb hunt add <slug> --program <ref> --asset <candidate asset from the scout
 receipt>`: `hunt.asset` is the tested asset, bound pre-finding at
 GateTest. Setting a hunt's asset later backfills linked findings that
@@ -242,7 +243,7 @@ cannot set records. After verifying a receipt, run the matching command:
 | prior work recorded | `zb ledger add --target <target> --verdict <finding\|rejected\|duplicate\|provisional> --reason '<why>'` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
-an event to the program's `events.jsonl`.
+an event to the program's event log in `store.db`.
 
 #### Close-out at a terminal transition
 
@@ -265,8 +266,8 @@ first, then the same command without `--dry-run` after approval
 
 Keep-list, never swept: `REPORT.md`, `POC.md`, `NOTES.md`, the evidence
 zip, its `.sha256` sidecar and the payloads under `evidence/`,
-`final.mp4`, and the text records and rounds `FORM.md`, `finding.json`,
-`hunt.json`, `CRITIQUE.md`, `REVIEW.md`, `takes.log`.
+`final.mp4`, and the text records and rounds `FORM.md`, `CRITIQUE.md`,
+`REVIEW.md`, `takes.log`.
 
 ## Form and notes
 

@@ -10,9 +10,13 @@ description: >-
 # ZuBug data
 
 Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).
-`zb` is the only writer; agents read plain files with `rg` and `jq`. The
-workspace (`AGENTS.md`, agent and skill files) is installed by the operator
-with `./install.sh` and `zb init`; never edit the installed copies.
+Records, events and the ledger are rows in `store.db` (SQLite, WAL);
+finding and hunt directories hold artifacts (reports, `FORM.md`,
+`NOTES.md`, evidence, git repos). `zb` is the only writer of record rows;
+agents read records through `zb` (or `sqlite3`) and artifacts with `rg`
+and `jq`. The workspace (`AGENTS.md`, agent and skill files) is installed
+by the operator with `./install.sh` and `zb init`; never edit the
+installed copies.
 
 ## Resume and overview
 
@@ -26,18 +30,19 @@ zb config show
 
 ```bash
 p=$(zb path --program example)      # absolute program dir, exits 1 if missing
-jq '.state, .offers_bounties' "$p/program.json"
-jq '.scope[] | select(.bounty) | .asset' "$p/program.json"
+zb program show example | jq '.state, .offers_bounties'
+zb program show example | jq '.scope[] | select(.bounty) | .asset'
 rg -i 'out of scope' "$p/policy.md"
 zb program show example              # pretty JSON through the CLI
 zb gate check example --asset-from finding <slug> --json   # bound to the finding's asset in code; empty asset BLOCKS first; records PASS (0), BLOCKED (2), RULED_OUT (3)
 zb ledger search 'cache poisoning'  # prior work, all fields
-zb path --finding <slug>            # also --hunt, --platform, --vendor, --ledger
+zb path --finding <slug>            # also --hunt; --platform, --vendor and
+                                    # --ledger print store.db (rows, not files)
 zb hunt list --state open --program example
 ```
 
-Never guess a record path: ask `zb path` first. `rg` is fine for text; use `jq`
-for JSON.
+Never guess a record path: ask `zb path` first for artifacts, and
+`zb <kind> show` for records. `rg` is fine for text; use `jq` for JSON.
 
 A program in state `ineligible` was already checked and ruled out. `zb gate
 check` records the check and reports `RULED_OUT` (exit 3) with the reason: do
@@ -80,7 +85,7 @@ the platform later closes the finding with no pay, set `informative` (or
 Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. `set`
 takes `key=value`; dotted keys set nested fields; values that are valid JSON
 are stored as JSON. Every program, finding and hunt `set` appends an event to
-the program's `events.jsonl`, which is append-only.
+the program's event log in `store.db`, which is append-only.
 
 `zb import records` is operator-only: agents never run it.
 

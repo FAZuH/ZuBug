@@ -21,8 +21,7 @@ fn write_hooks_config(t: &T, hooks: Value) {
 }
 
 fn program_events(t: &T) -> Vec<Value> {
-    let path = t.root.join("programs/hackerone/acme/events.jsonl");
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = t.events_text("hackerone/acme");
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
@@ -30,7 +29,7 @@ fn program_events(t: &T) -> Vec<Value> {
 }
 
 fn events_text(t: &T) -> String {
-    fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl")).unwrap_or_default()
+    t.events_text("hackerone/acme")
 }
 
 fn setup_finding(t: &T) {

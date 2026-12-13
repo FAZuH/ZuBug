@@ -16,24 +16,6 @@ fn rel(root: &Path, path: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
-fn record_kind(root: &Path, path: &Path) -> Option<&'static str> {
-    let Ok(relp) = path.strip_prefix(root) else {
-        return None;
-    };
-    let parts: Vec<String> = relp
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .collect();
-    match parts.len() {
-        2 if parts[0] == "platforms" && parts[1].ends_with(".json") => Some("platform"),
-        2 if parts[0] == "vendors" && parts[1].ends_with(".json") => Some("vendor"),
-        4 if parts[0] == "programs" && parts[3] == "program.json" => Some("program"),
-        3 if parts[0] == "hunts" && parts[2] == "hunt.json" => Some("hunt"),
-        5 if parts[0] == "findings" && parts[4] == "finding.json" => Some("finding"),
-        _ => None,
-    }
-}
-
 fn dangling_refs(store: &Store, kind: &str, record: &Value) -> Vec<String> {
     let mut problems = vec![];
     match kind {
@@ -42,7 +24,7 @@ fn dangling_refs(store: &Store, kind: &str, record: &Value) -> Vec<String> {
                 if !vendor.is_empty() {
                     let exists = store
                         .vendor_file(&vendor)
-                        .map(|p| p.is_file())
+                        .map(|p| store.record_exists(&p))
                         .unwrap_or(false);
                     if !exists {
                         problems.push(format!(
@@ -189,15 +171,9 @@ fn program_policy_path(root: &Path, path: &Path) -> bool {
     parts.len() == 4 && parts[0] == "programs" && parts[3] == "policy.md"
 }
 
-fn load_scan_exemptions(root: &Path) -> HashMap<PathBuf, String> {
+fn load_scan_exemptions(store: &Store) -> Res<HashMap<PathBuf, String>> {
     let mut exemptions: HashMap<PathBuf, String> = HashMap::new();
-    for finding_json in glob_rel(root, "findings/*/*/*/finding.json") {
-        if !finding_json.is_file() {
-            continue;
-        }
-        let Ok(data) = read_json(&finding_json) else {
-            continue;
-        };
+    for (finding_json, data) in store.records_of("finding")? {
         let Some(entries) = data.get("scan_exempt") else {
             continue;
         };
@@ -217,7 +193,7 @@ fn load_scan_exemptions(root: &Path) -> HashMap<PathBuf, String> {
             }
         }
     }
-    exemptions
+    Ok(exemptions)
 }
 
 pub fn payout_band_not_recorded(
@@ -249,6 +225,9 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         return Ok(doctor_report(errors, warnings, info, as_json));
     }
     let archive = root.join("archive");
+    let (db_errors, db_info) = store.schema_problems();
+    errors.extend(db_errors);
+    info.extend(db_info);
     let marker_path = root.join(MARKER);
     if !marker_path.is_file() {
         errors.push(format!("{}: missing store marker", MARKER));
@@ -264,13 +243,14 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             errors.push(format!("{}: unknown role {}", MARKER, mask_value(&role)));
         }
     }
-    for program_path in glob_rel(&root, "programs/*/*/program.json") {
-        if !program_path.is_file() {
-            continue;
+    let program_records = match store.records_of("program") {
+        Ok(records) => records,
+        Err(e) => {
+            errors.push(e);
+            vec![]
         }
-        let Ok(program) = read_json(&program_path) else {
-            continue;
-        };
+    };
+    for (program_path, program) in program_records {
         let payout = obj_get(&program, "payout");
         if payout_band_not_recorded(
             get_str(&program, "state").as_deref(),
@@ -308,7 +288,13 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             errors.push(format!("{}: leftover temp file", rel(&root, &path)));
         }
     }
-    let exemptions = load_scan_exemptions(&root);
+    let exemptions = match load_scan_exemptions(store) {
+        Ok(exemptions) => exemptions,
+        Err(e) => {
+            errors.push(e);
+            HashMap::new()
+        }
+    };
     let mut exemption_items: Vec<(&PathBuf, &String)> = exemptions.iter().collect();
     exemption_items.sort_by(|a, b| a.0.cmp(b.0));
     for (path, _) in &exemption_items {
@@ -338,6 +324,128 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             }
         }
     };
+    // SQLite records: the same checks the JSON tree used to get, now over
+    // the database rows with their virtual record paths. Raw rows so one
+    // corrupt record is reported without hiding the rest.
+    let records = match store.all_records_raw() {
+        Ok(records) => records,
+        Err(e) => {
+            errors.push(e);
+            vec![]
+        }
+    };
+    for (path, kind, text) in records {
+        let label = rel(&root, &path);
+        let data: Value = match serde_json::from_str(&text) {
+            Ok(data) => data,
+            Err(e) => {
+                errors.push(format!("{}: invalid JSON in store: {}", label, e));
+                continue;
+            }
+        };
+        if let Err(msg) = validate_record(kind, &data) {
+            errors.push(format!("{}: {}", label, msg));
+        }
+        if kind == "finding" {
+            for problem in crate::severity::raw_problems(&data) {
+                errors.push(format!("{}: {}", label, problem));
+            }
+            let finding_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data) {
+                errors.push(format!("{}: {}", label, problem));
+            }
+            let mut unknown_codes: Vec<&String> = data
+                .get("risk")
+                .and_then(|risk| risk.get("reasons"))
+                .and_then(|reasons| reasons.as_object())
+                .map(|reasons| {
+                    reasons
+                        .keys()
+                        .filter(|code| !DEFAULT_RISK_CODES.contains(&code.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            unknown_codes.sort();
+            for code in unknown_codes {
+                info.push(format!(
+                    "{}: unknown risk code '{}' (custom codes are allowed; defaults are documented in docs/zb.md)",
+                    label,
+                    name_text_str(code)
+                ));
+            }
+        }
+        for problem in dangling_refs(store, kind, &data) {
+            errors.push(format!("{}: {}", label, problem));
+        }
+        for hit in scan_secrets_keys(&data, true) {
+            errors.push(format!("{}: {}", label, hit));
+        }
+    }
+    let event_rows = match store.all_events_raw() {
+        Ok(rows) => rows,
+        Err(e) => {
+            errors.push(e);
+            vec![]
+        }
+    };
+    for (program, text) in event_rows {
+        let label = format!("programs/{}/events.jsonl", program);
+        let record: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(e) => {
+                errors.push(format!("{}: invalid JSONL line: {}", label, e));
+                continue;
+            }
+        };
+        for key in ["ts", "event"] {
+            if !value_is_truthy(obj_get(&record, key)) {
+                errors.push(format!("{}: missing required key '{}'", label, key));
+            }
+        }
+        for hit in scan_secrets_keys(&record, true) {
+            errors.push(format!("{}: {}", label, hit));
+        }
+    }
+    let ledger_rows = match store.ledger_raw() {
+        Ok(rows) => rows,
+        Err(e) => {
+            errors.push(e);
+            vec![]
+        }
+    };
+    for (index, text) in ledger_rows.iter().enumerate() {
+        let label = format!("ledger.jsonl:{}", index + 1);
+        let record: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(e) => {
+                errors.push(format!("{}: invalid JSONL line: {}", label, e));
+                continue;
+            }
+        };
+        for key in ["ts", "target", "verdict"] {
+            if !value_is_truthy(obj_get(&record, key)) {
+                errors.push(format!("{}: missing required key '{}'", label, key));
+            }
+        }
+        if let Some(verdict) = record.get("verdict") {
+            if value_is_truthy(Some(verdict)) {
+                let ok = verdict
+                    .as_str()
+                    .map(|s| LEDGER_VERDICTS.contains(&s))
+                    .unwrap_or(false);
+                if !ok {
+                    errors.push(format!(
+                        "{}: bad enum for verdict: {}",
+                        label,
+                        mask_value(verdict)
+                    ));
+                }
+            }
+        }
+        for hit in scan_secrets_keys(&record, true) {
+            errors.push(format!("{}: {}", label, hit));
+        }
+    }
     // JSON files
     for path in rglob_suffix(&root, "*.json") {
         if !path.is_file() {
@@ -385,45 +493,6 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                 continue;
             }
         };
-        if !archived {
-            if let Some(kind) = record_kind(&root, &path) {
-                if let Err(msg) = validate_record(kind, &data) {
-                    errors.push(format!("{}: {}", rel(&root, &path), msg));
-                }
-                if kind == "finding" {
-                    for problem in crate::severity::raw_problems(&data) {
-                        errors.push(format!("{}: {}", rel(&root, &path), problem));
-                    }
-                    let finding_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-                    if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data)
-                    {
-                        errors.push(format!("{}: {}", rel(&root, &path), problem));
-                    }
-                    let mut unknown_codes: Vec<&String> = data
-                        .get("risk")
-                        .and_then(|risk| risk.get("reasons"))
-                        .and_then(|reasons| reasons.as_object())
-                        .map(|reasons| {
-                            reasons
-                                .keys()
-                                .filter(|code| !DEFAULT_RISK_CODES.contains(&code.as_str()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    unknown_codes.sort();
-                    for code in unknown_codes {
-                        info.push(format!(
-                            "{}: unknown risk code '{}' (custom codes are allowed; defaults are documented in docs/zb.md)",
-                            rel(&root, &path),
-                            name_text_str(code)
-                        ));
-                    }
-                }
-                for problem in dangling_refs(store, kind, &data) {
-                    errors.push(format!("{}: {}", rel(&root, &path), problem));
-                }
-            }
-        }
         let (check_keys, stale) = key_check(&path);
         let hits = scan_secrets_keys(&data, check_keys);
         for hit in &hits {
@@ -651,10 +720,14 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         }
     }
     // Finding directory entries
-    for finding_json in glob_rel(&root, "findings/*/*/*/finding.json") {
-        if !finding_json.is_file() {
-            continue;
+    let finding_paths = match store.record_paths("finding") {
+        Ok(paths) => paths,
+        Err(e) => {
+            errors.push(e);
+            vec![]
         }
+    };
+    for finding_json in finding_paths {
         let directory = finding_json.parent().unwrap().to_path_buf();
         let poc = directory.join("POC.mp4");
         let poc_is_link = std::fs::symlink_metadata(&poc)
@@ -732,14 +805,8 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         }
     }
     // Program policy warnings
-    for program_json in glob_rel(&root, "programs/*/*/program.json") {
-        if !program_json.is_file() {
-            continue;
-        }
+    for (program_json, record) in store.records_of("program").unwrap_or_default() {
         let directory = program_json.parent().unwrap().to_path_buf();
-        let Ok(record) = read_json(&program_json) else {
-            continue;
-        };
         if get_str(&record, "state").as_deref() != Some("ineligible")
             && !directory.join("policy.md").is_file()
         {
@@ -926,6 +993,16 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let (lane_errors, lane_warnings) = crate::lane::lane_doctor_problems(&root);
     errors.extend(lane_errors);
     warnings.extend(lane_warnings);
+    let legacy = store.legacy_record_files();
+    if !legacy.is_empty() {
+        warnings.push(format!(
+            "legacy JSON record files are not read (records live in store.db): {} file(s); migrate them manually, then remove them",
+            legacy.len()
+        ));
+    }
+    // One missing database surfaces from several checks; report it once.
+    let mut seen = std::collections::HashSet::new();
+    errors.retain(|e| seen.insert(e.clone()));
     Ok(doctor_report(errors, warnings, info, as_json))
 }
 

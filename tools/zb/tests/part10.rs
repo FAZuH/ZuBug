@@ -84,11 +84,7 @@ impl Default for Plant {
 
 fn plant(t: &T, p: Plant) -> PathBuf {
     t.init();
-    if !t
-        .root
-        .join("programs/hackerone/acme/program.json")
-        .is_file()
-    {
+    if !t.record_exists(&t.root.join("programs/hackerone/acme/program.json")) {
         t.program("hackerone/acme", &[]);
     }
     let scope = format!(

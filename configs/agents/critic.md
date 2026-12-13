@@ -114,8 +114,8 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
 - The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
-- Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
-  scope, `notes.md`) and the bound gate check:
+- Rules and gate: `zb path --program <ref>` (`policy.md`, `notes.md`), the
+  scope from `zb program show <ref>`, and the bound gate check:
   `zb gate check <program> --asset-from finding <finding>`
   (an empty/null asset blocks there and is a blocking defect; never pass
   `null` yourself). The platform format skill where relevant
@@ -248,7 +248,7 @@ Record each argument separately with why it fails or succeeds. One argument is n
 - Commands and payloads match `FORM.md`, or the FORM change since the pin
   is wording only.
 - Top level contains only `.scratch/`, `FORM.md`, `NOTES.md`, `POC.mp4`,
-  `attachments/`, `finding.json`, `.gitignore` and `.git/`; the `POC.mp4`
+  `attachments/`, `.gitignore` and `.git/`; the `POC.mp4`
   symlink resolves, and `attachments/` holds only relative symlinks
   (never copies).
 - `NOTES.md` opens with the `Attack story` (plain English, a Mermaid

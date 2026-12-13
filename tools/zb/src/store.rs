@@ -1,11 +1,65 @@
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::secrets::refuse_secrets;
 use crate::util::*;
 
 pub const MARKER: &str = ".zubug";
 pub const WORKSPACE_ROLE: &str = "workspace";
+
+/// One SQLite database per store, WAL mode, under the store root.
+pub const DB_NAME: &str = "store.db";
+/// Bump together with a migration step in `MIGRATIONS`.
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
+/// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
+/// errors when a version in between has no step here. Fresh stores start at
+/// SCHEMA_VERSION, so v1 is the initial SCHEMA below and needs no step. The
+/// whole upgrade is one transaction and rolls back on error, so a step may
+/// retry after a failure.
+const MIGRATIONS: &[(i64, &str)] = &[];
+
+const SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS platforms (id TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS programs (platform TEXT NOT NULL, handle TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (platform, handle))",
+    "CREATE TABLE IF NOT EXISTS hunts (name TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS findings (platform TEXT NOT NULL, handle TEXT NOT NULL, slug TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (platform, handle, slug))",
+    "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT NOT NULL, data TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS events_program_seq ON events (program, seq)",
+    "CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+];
+
+/// A record kind addressed by its historical store path. Paths stay the
+/// public identity (`zb path`, resolution, import/export refs); the bytes
+/// live in SQLite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordTarget {
+    Platform(String),
+    Vendor(String),
+    Program {
+        platform: String,
+        handle: String,
+    },
+    Hunt(String),
+    Finding {
+        platform: String,
+        handle: String,
+        slug: String,
+    },
+    ProgramEvents {
+        program: String,
+    },
+    Ledger,
+}
+
+fn sql_err(context: &str, error: rusqlite::Error) -> String {
+    format!("{}: {}", context, error)
+}
 
 pub const PROGRAM_STATES: &[&str] = &["open", "paused", "closed", "unknown", "ineligible"];
 pub const HUNT_STATES: &[&str] = &[
@@ -1814,6 +1868,182 @@ impl Store {
         Store { root }
     }
 
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join(DB_NAME)
+    }
+
+    /// One connection setting for every open: wait on a peer writer, and
+    /// use WAL's NORMAL sync (a crash keeps committed data; only a power
+    /// loss can drop the last commit).
+    fn configure(conn: &Connection, path: &Path) -> Res<()> {
+        let context = path.display().to_string();
+        conn.busy_timeout(Duration::from_secs(10))
+            .map_err(|e| sql_err(&context, e))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| sql_err(&context, e))?;
+        Ok(())
+    }
+
+    /// Open the store database read-write. Missing databases are an error:
+    /// only `zb init` creates one, so a command never silently starts an
+    /// empty store beside legacy JSON records.
+    fn open_db(&self) -> Res<Connection> {
+        let path = self.db_path();
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| format!("{}: {} (run zb init)", path.display(), e))?;
+        Self::configure(&conn, &path)?;
+        Ok(conn)
+    }
+
+    fn open_db_create(&self) -> Res<Connection> {
+        let path = self.db_path();
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(|e| sql_err(&path.display().to_string(), e))?;
+        Self::configure(&conn, &path)?;
+        Ok(conn)
+    }
+
+    /// Idempotent bootstrap: create every table when missing and move the
+    /// schema version to SCHEMA_VERSION. Runs from `zb init`. The whole
+    /// upgrade is one transaction: a failure leaves the previous version.
+    pub fn bootstrap_schema(&self) -> Res<()> {
+        let mut conn = self.open_db_create()?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|e| sql_err("journal_mode", e))?;
+        if mode.to_lowercase() != "wal" {
+            return zb_err(format!("store database is not in WAL mode: {}", mode));
+        }
+        let tx = conn.transaction().map_err(|e| sql_err("schema", e))?;
+        for statement in SCHEMA {
+            tx.execute(statement, [])
+                .map_err(|e| sql_err("schema", e))?;
+        }
+        // schema_version is a single row: collapse duplicates a hand edit
+        // may have left before reading it.
+        tx.execute(
+            "DELETE FROM schema_version WHERE rowid NOT IN (SELECT MIN(rowid) FROM schema_version)",
+            [],
+        )
+        .map_err(|e| sql_err("schema_version", e))?;
+        let current: Option<i64> = tx
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .optional()
+            .map_err(|e| sql_err("schema_version", e))?;
+        let mut version = match current {
+            // A fresh database is already the current schema: SCHEMA just
+            // created it, so there is nothing to migrate.
+            None => {
+                tx.execute(
+                    "INSERT INTO schema_version (version) VALUES (?1)",
+                    params![SCHEMA_VERSION],
+                )
+                .map_err(|e| sql_err("schema_version", e))?;
+                SCHEMA_VERSION
+            }
+            Some(version) => version,
+        };
+        if version > SCHEMA_VERSION {
+            return zb_err(format!(
+                "store schema version {} is newer than this zb supports ({}); update zb",
+                version, SCHEMA_VERSION
+            ));
+        }
+        while version < SCHEMA_VERSION {
+            let next = version + 1;
+            let Some((_, sql)) = MIGRATIONS.iter().find(|(target, _)| *target == next) else {
+                return zb_err(format!(
+                    "store schema version {} has no migration step to {}: this zb cannot upgrade it (restore a backup, or re-init a dev store)",
+                    version, next
+                ));
+            };
+            tx.execute_batch(sql)
+                .map_err(|e| sql_err(&format!("schema migration to {}", next), e))?;
+            tx.execute("UPDATE schema_version SET version = ?1", params![next])
+                .map_err(|e| sql_err("schema_version", e))?;
+            version = next;
+        }
+        tx.commit().map_err(|e| sql_err("schema", e))
+    }
+
+    /// Fold the WAL back into the database file. Fails when a peer keeps the
+    /// checkpoint busy: a caller that copies the DB afterwards must not
+    /// proceed on a partially checkpointed file.
+    pub fn checkpoint(&self) -> Res<()> {
+        let conn = self.open_db()?;
+        let (busy, log, checkpointed): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| sql_err("wal_checkpoint", e))?;
+        if busy != 0 {
+            return zb_err(format!(
+                "wal_checkpoint is blocked: another connection holds the WAL open ({} of {} frames checkpointed); retry when the store is idle",
+                checkpointed, log
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write a consistent copy of the database to `dest` with `VACUUM INTO`:
+    /// it runs in a read transaction, so concurrent writers cannot tear the
+    /// copy, and the result is a compact database without a WAL.
+    pub fn backup_db_to(&self, dest: &Path) -> Res<()> {
+        if dest.exists() {
+            return zb_err(format!(
+                "backup destination already exists: {}",
+                dest.display()
+            ));
+        }
+        let dest_text = dest.to_str().ok_or_else(|| {
+            format!(
+                "backup destination is not valid UTF-8, cannot name it to SQLite: {}",
+                dest.display()
+            )
+        })?;
+        let conn = self.open_db()?;
+        conn.execute("VACUUM INTO ?1", params![dest_text])
+            .map(|_| ())
+            .map_err(|e| sql_err(&format!("VACUUM INTO {}", dest.display()), e))
+    }
+
+    /// Schema version and integrity as doctor messages: (errors, info).
+    pub fn schema_problems(&self) -> (Vec<String>, Vec<String>) {
+        let mut errors = vec![];
+        let mut info = vec![];
+        let conn = match self.open_db() {
+            Ok(c) => c,
+            Err(e) => return (vec![e], info),
+        };
+        let version: Option<i64> = conn
+            .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .unwrap_or(None);
+        match version {
+            None => errors.push("store.db: missing schema_version".to_string()),
+            Some(v) if v > SCHEMA_VERSION => errors.push(format!(
+                "store.db: schema version {} is newer than this zb supports ({})",
+                v, SCHEMA_VERSION
+            )),
+            Some(v) if v < SCHEMA_VERSION => errors.push(format!(
+                "store.db: schema version {} is older than {}; run zb init",
+                v, SCHEMA_VERSION
+            )),
+            Some(v) => info.push(format!("store.db: schema version {}", v)),
+        }
+        match conn.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0)) {
+            Ok(result) if result == "ok" => {}
+            Ok(other) => errors.push(format!("store.db: integrity_check: {}", other)),
+            Err(e) => errors.push(format!("store.db: integrity_check: {}", e)),
+        }
+        (errors, info)
+    }
+
     pub fn init(&self) -> Res<PathBuf> {
         std::fs::create_dir_all(&self.root).map_err(|e| os_error_text(&e))?;
         let marker = self.root.join(MARKER);
@@ -1828,19 +2058,19 @@ impl Store {
         if !marker.exists() {
             atomic_write(&marker, &json_dumps(&store_marker()))?;
         }
-        for name in [
-            "platforms",
-            "vendors",
-            "programs",
-            "hunts",
-            "findings",
-            "archive",
-        ] {
+        // Artifact roots that stay on disk: finding/hunt directories hold
+        // reports, evidence and git repos; program dirs hold policy.md.
+        for name in ["programs", "hunts", "findings", "archive"] {
             std::fs::create_dir_all(self.root.join(name)).map_err(|e| os_error_text(&e))?;
         }
-        let ledger = self.root.join("ledger.jsonl");
-        if !ledger.exists() {
-            std::fs::write(&ledger, "").map_err(|e| os_error_text(&e))?;
+        self.bootstrap_schema()?;
+        let legacy = self.legacy_record_files();
+        if !legacy.is_empty() {
+            eprintln!(
+                "zb: warning: {} legacy JSON record file(s) under {} are not read (records live in store.db); migrate them manually, then remove them",
+                legacy.len(),
+                self.root.display()
+            );
         }
         Ok(self.root.clone())
     }
@@ -1879,19 +2109,658 @@ impl Store {
         self.root.join("ledger.jsonl")
     }
 
+    /// Map a historical record path to the table that now holds it. The path
+    /// is the record identity, not a file location.
+    pub fn record_target(&self, path: &Path) -> Option<RecordTarget> {
+        let rel = path.strip_prefix(&self.root).ok()?;
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        match parts.as_slice() {
+            [a, b] if a == "platforms" => {
+                Some(RecordTarget::Platform(b.strip_suffix(".json")?.to_string()))
+            }
+            [a, b] if a == "vendors" => {
+                Some(RecordTarget::Vendor(b.strip_suffix(".json")?.to_string()))
+            }
+            [a, p, h, f] if a == "programs" && f == "program.json" => Some(RecordTarget::Program {
+                platform: p.clone(),
+                handle: h.clone(),
+            }),
+            [a, p, h, f] if a == "programs" && f == "events.jsonl" => {
+                Some(RecordTarget::ProgramEvents {
+                    program: format!("{}/{}", p, h),
+                })
+            }
+            [a, name, f] if a == "hunts" && f == "hunt.json" => {
+                Some(RecordTarget::Hunt(name.clone()))
+            }
+            [a, p, h, s, f] if a == "findings" && f == "finding.json" => {
+                Some(RecordTarget::Finding {
+                    platform: p.clone(),
+                    handle: h.clone(),
+                    slug: s.clone(),
+                })
+            }
+            [a] if a == "ledger.jsonl" => Some(RecordTarget::Ledger),
+            _ => None,
+        }
+    }
+
+    /// The path a record of this kind is addressed by.
+    pub fn record_path(&self, target: &RecordTarget) -> Res<PathBuf> {
+        Ok(match target {
+            RecordTarget::Platform(id) => self.platform_file(id)?,
+            RecordTarget::Vendor(id) => self.vendor_file(id)?,
+            RecordTarget::Program { platform, handle } => self.program_file(platform, handle)?,
+            RecordTarget::Hunt(name) => self
+                .root
+                .join("hunts")
+                .join(check_component("hunt", name)?)
+                .join("hunt.json"),
+            RecordTarget::Finding {
+                platform,
+                handle,
+                slug,
+            } => self
+                .finding_dir(platform, handle, slug)?
+                .join("finding.json"),
+            RecordTarget::ProgramEvents { program } => {
+                let (p, h) = split_program_ref(program)?;
+                self.program_dir(&p, &h)?.join("events.jsonl")
+            }
+            RecordTarget::Ledger => self.ledger_file(),
+        })
+    }
+
+    /// Whether the row exists, by identity: a corrupt stored record still
+    /// exists (and must be reported, not overwritten as if absent).
+    pub fn record_exists(&self, path: &Path) -> bool {
+        let Some(target) = self.record_target(path) else {
+            return false;
+        };
+        let Ok(conn) = self.open_db() else {
+            return false;
+        };
+        let found = match &target {
+            RecordTarget::Platform(id) => conn
+                .query_row("SELECT 1 FROM platforms WHERE id = ?1", params![id], |_| {
+                    Ok(())
+                })
+                .optional(),
+            RecordTarget::Vendor(id) => conn
+                .query_row("SELECT 1 FROM vendors WHERE id = ?1", params![id], |_| {
+                    Ok(())
+                })
+                .optional(),
+            RecordTarget::Program { platform, handle } => conn
+                .query_row(
+                    "SELECT 1 FROM programs WHERE platform = ?1 AND handle = ?2",
+                    params![platform, handle],
+                    |_| Ok(()),
+                )
+                .optional(),
+            RecordTarget::Hunt(name) => conn
+                .query_row("SELECT 1 FROM hunts WHERE name = ?1", params![name], |_| {
+                    Ok(())
+                })
+                .optional(),
+            RecordTarget::Finding {
+                platform,
+                handle,
+                slug,
+            } => conn
+                .query_row(
+                    "SELECT 1 FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+                    params![platform, handle, slug],
+                    |_| Ok(()),
+                )
+                .optional(),
+            RecordTarget::ProgramEvents { program } => conn
+                .query_row(
+                    "SELECT 1 FROM events WHERE program = ?1 LIMIT 1",
+                    params![program],
+                    |_| Ok(()),
+                )
+                .optional(),
+            RecordTarget::Ledger => conn
+                .query_row("SELECT 1 FROM ledger LIMIT 1", [], |_| Ok(()))
+                .optional(),
+        };
+        matches!(found, Ok(Some(())))
+    }
+
+    pub fn read_record(&self, path: &Path) -> Res<Value> {
+        let target = self
+            .record_target(path)
+            .ok_or_else(|| format!("not a store record path: {}", path.display()))?;
+        let conn = self.open_db()?;
+        let not_found = || format!("not found: {}", path.display());
+        let data: Option<String> = match &target {
+            RecordTarget::Platform(id) => conn
+                .query_row(
+                    "SELECT data FROM platforms WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional(),
+            RecordTarget::Vendor(id) => conn
+                .query_row(
+                    "SELECT data FROM vendors WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional(),
+            RecordTarget::Program { platform, handle } => conn
+                .query_row(
+                    "SELECT data FROM programs WHERE platform = ?1 AND handle = ?2",
+                    params![platform, handle],
+                    |row| row.get(0),
+                )
+                .optional(),
+            RecordTarget::Hunt(name) => conn
+                .query_row(
+                    "SELECT data FROM hunts WHERE name = ?1",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .optional(),
+            RecordTarget::Finding {
+                platform,
+                handle,
+                slug,
+            } => conn
+                .query_row(
+                    "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+                    params![platform, handle, slug],
+                    |row| row.get(0),
+                )
+                .optional(),
+            RecordTarget::ProgramEvents { .. } | RecordTarget::Ledger => {
+                return zb_err(format!(
+                    "{}: not a single-record path (read events or ledger rows)",
+                    path.display()
+                ))
+            }
+        }
+        .map_err(|e| sql_err(&path.display().to_string(), e))?;
+        let Some(text) = data else {
+            return zb_err(not_found());
+        };
+        serde_json::from_str(&text).map_err(|e| {
+            if e.to_string().contains("recursion limit exceeded") {
+                format!("{}: JSON too deeply nested", path.display())
+            } else {
+                format!("{}: invalid JSON in store: {}", path.display(), e)
+            }
+        })
+    }
+
+    pub fn write_record(&self, path: &Path, data: &Value) -> Res<()> {
+        refuse_secrets(data)?;
+        if !data.is_object() {
+            return zb_err(format!("{}: record must be a JSON object", path.display()));
+        }
+        let target = self
+            .record_target(path)
+            .ok_or_else(|| format!("not a store record path: {}", path.display()))?;
+        let conn = self.open_db()?;
+        let text = json_dumps(data);
+        let context = path.display().to_string();
+        match &target {
+            RecordTarget::Platform(id) => conn
+                .execute(
+                    "INSERT INTO platforms (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                    params![id, text],
+                )
+                .map(|_| ())
+                .map_err(|e| sql_err(&context, e))?,
+            RecordTarget::Vendor(id) => conn
+                .execute(
+                    "INSERT INTO vendors (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+                    params![id, text],
+                )
+                .map(|_| ())
+                .map_err(|e| sql_err(&context, e))?,
+            RecordTarget::Program { platform, handle } => conn
+                .execute(
+                    "INSERT INTO programs (platform, handle, data) VALUES (?1, ?2, ?3) ON CONFLICT(platform, handle) DO UPDATE SET data = excluded.data",
+                    params![platform, handle, text],
+                )
+                .map(|_| ())
+                .map_err(|e| sql_err(&context, e))?,
+            RecordTarget::Hunt(name) => conn
+                .execute(
+                    "INSERT INTO hunts (name, data) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET data = excluded.data",
+                    params![name, text],
+                )
+                .map(|_| ())
+                .map_err(|e| sql_err(&context, e))?,
+            RecordTarget::Finding {
+                platform,
+                handle,
+                slug,
+            } => conn
+                .execute(
+                    "INSERT INTO findings (platform, handle, slug, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(platform, handle, slug) DO UPDATE SET data = excluded.data",
+                    params![platform, handle, slug, text],
+                )
+                .map(|_| ())
+                .map_err(|e| sql_err(&context, e))?,
+            RecordTarget::ProgramEvents { .. } | RecordTarget::Ledger => {
+                return zb_err(format!("{}: not a single-record path", path.display()))
+            }
+        }
+        Ok(())
+    }
+
+    /// Records of a kind as (identity path, raw stored JSON). Kept separate
+    /// from parsing so doctor can report one corrupt row and keep checking
+    /// the others.
+    pub fn records_raw(&self, kind: &str) -> Res<Vec<(PathBuf, String)>> {
+        let conn = self.open_db()?;
+        let context = format!("{}: records", self.db_path().display());
+        let mut out: Vec<(PathBuf, String)> = vec![];
+        let push = |out: &mut Vec<(PathBuf, String)>, path: PathBuf, text: String| {
+            out.push((path, text));
+        };
+        match kind {
+            "platform" => {
+                let mut stmt = conn
+                    .prepare("SELECT id, data FROM platforms ORDER BY id")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (id, text) = row.map_err(|e| sql_err(&context, e))?;
+                    push(&mut out, self.platform_file(&id)?, text);
+                }
+            }
+            "vendor" => {
+                let mut stmt = conn
+                    .prepare("SELECT id, data FROM vendors ORDER BY id")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (id, text) = row.map_err(|e| sql_err(&context, e))?;
+                    push(&mut out, self.vendor_file(&id)?, text);
+                }
+            }
+            "program" => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT platform, handle, data FROM programs ORDER BY platform, handle",
+                    )
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (platform, handle, text) = row.map_err(|e| sql_err(&context, e))?;
+                    push(&mut out, self.program_file(&platform, &handle)?, text);
+                }
+            }
+            "hunt" => {
+                let mut stmt = conn
+                    .prepare("SELECT name, data FROM hunts ORDER BY name")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (name, text) = row.map_err(|e| sql_err(&context, e))?;
+                    let name = check_component("hunt", &name)?;
+                    push(
+                        &mut out,
+                        self.root.join("hunts").join(&name).join("hunt.json"),
+                        text,
+                    );
+                }
+            }
+            "finding" => {
+                let mut stmt = conn
+                    .prepare("SELECT platform, handle, slug, data FROM findings ORDER BY platform, handle, slug")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (platform, handle, slug, text) = row.map_err(|e| sql_err(&context, e))?;
+                    push(
+                        &mut out,
+                        self.finding_dir(&platform, &handle, &slug)?
+                            .join("finding.json"),
+                        text,
+                    );
+                }
+            }
+            other => return zb_err(format!("unknown record kind: {}", other)),
+        }
+        Ok(out)
+    }
+
+    pub fn records_of(&self, kind: &str) -> Res<Vec<(PathBuf, Value)>> {
+        let mut out = vec![];
+        for (path, text) in self.records_raw(kind)? {
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("{}: invalid JSON in store: {}", path.display(), e))?;
+            out.push((path, value));
+        }
+        Ok(out)
+    }
+
+    pub fn list_records(&self, kind: &str) -> Res<Vec<Value>> {
+        Ok(self.records_of(kind)?.into_iter().map(|(_, v)| v).collect())
+    }
+
+    /// Identity paths of every record of a kind, without parsing the stored
+    /// JSON: callers that must tolerate a corrupt row can read each one.
+    pub fn record_paths(&self, kind: &str) -> Res<Vec<PathBuf>> {
+        let conn = self.open_db()?;
+        let context = format!("{}: records", self.db_path().display());
+        let mut out: Vec<PathBuf> = vec![];
+        match kind {
+            "platform" => {
+                let mut stmt = conn
+                    .prepare("SELECT id FROM platforms ORDER BY id")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let id = row.map_err(|e| sql_err(&context, e))?;
+                    out.push(self.platform_file(&id)?);
+                }
+            }
+            "vendor" => {
+                let mut stmt = conn
+                    .prepare("SELECT id FROM vendors ORDER BY id")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let id = row.map_err(|e| sql_err(&context, e))?;
+                    out.push(self.vendor_file(&id)?);
+                }
+            }
+            "program" => {
+                let mut stmt = conn
+                    .prepare("SELECT platform, handle FROM programs ORDER BY platform, handle")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (platform, handle) = row.map_err(|e| sql_err(&context, e))?;
+                    out.push(self.program_file(&platform, &handle)?);
+                }
+            }
+            "hunt" => {
+                let mut stmt = conn
+                    .prepare("SELECT name FROM hunts ORDER BY name")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let name = check_component("hunt", &row.map_err(|e| sql_err(&context, e))?)?;
+                    out.push(self.root.join("hunts").join(name).join("hunt.json"));
+                }
+            }
+            "finding" => {
+                let mut stmt = conn
+                    .prepare("SELECT platform, handle, slug FROM findings ORDER BY platform, handle, slug")
+                    .map_err(|e| sql_err(&context, e))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|e| sql_err(&context, e))?;
+                for row in rows {
+                    let (platform, handle, slug) = row.map_err(|e| sql_err(&context, e))?;
+                    out.push(
+                        self.finding_dir(&platform, &handle, &slug)?
+                            .join("finding.json"),
+                    );
+                }
+            }
+            other => return zb_err(format!("unknown record kind: {}", other)),
+        }
+        Ok(out)
+    }
+
+    /// Every record in the store as (path, kind, value), for doctor and
+    /// path-based scans.
+    /// Every record as (path, kind, raw JSON): a corrupt row is data doctor
+    /// reports, not a reason to hide the rest.
+    pub fn all_records_raw(&self) -> Res<Vec<(PathBuf, &'static str, String)>> {
+        let mut out = vec![];
+        for kind in ["platform", "vendor", "program", "hunt", "finding"] {
+            for (path, text) in self.records_raw(kind)? {
+                out.push((path, kind, text));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Record files left by the pre-SQLite file store. They are never read:
+    /// callers use this to say so instead of showing an empty store.
+    pub fn legacy_record_files(&self) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for pattern in [
+            "platforms/*.json",
+            "vendors/*.json",
+            "programs/*/*/program.json",
+            "programs/*/*/events.jsonl",
+            "hunts/*/hunt.json",
+            "findings/*/*/*/finding.json",
+        ] {
+            out.extend(
+                glob_rel(&self.root, pattern)
+                    .into_iter()
+                    .filter(|p| p.is_file()),
+            );
+        }
+        if self.ledger_file().is_file() {
+            out.push(self.ledger_file());
+        }
+        out.sort();
+        out
+    }
+
+    pub fn program_exists(&self, platform: &str, handle: &str) -> bool {
+        self.record_exists(&match self.program_file(platform, handle) {
+            Ok(path) => path,
+            Err(_) => return false,
+        })
+    }
+
+    pub fn append_event_record(&self, program: &str, record: &Value) -> Res<()> {
+        let conn = self.open_db()?;
+        conn.execute(
+            "INSERT INTO events (program, data) VALUES (?1, ?2)",
+            params![program, compact_json(record)],
+        )
+        .map(|_| ())
+        .map_err(|e| sql_err("events", e))
+    }
+
+    pub fn read_events(&self, program: &str) -> Res<Vec<Value>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT data FROM events WHERE program = ?1 ORDER BY seq")
+            .map_err(|e| sql_err("events", e))?;
+        let rows = stmt
+            .query_map(params![program], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("events", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let text = row.map_err(|e| sql_err("events", e))?;
+            out.push(
+                serde_json::from_str(&text)
+                    .map_err(|e| format!("events: invalid JSON in store: {}", e))?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// Raw stored event rows as (program, text), for doctor, which reports
+    /// corrupt rows with a line number instead of failing the whole read.
+    pub fn all_events_raw(&self) -> Res<Vec<(String, String)>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT program, data FROM events ORDER BY seq")
+            .map_err(|e| sql_err("events", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| sql_err("events", e))?;
+        let mut out = vec![];
+        for row in rows {
+            out.push(row.map_err(|e| sql_err("events", e))?);
+        }
+        Ok(out)
+    }
+
+    /// Raw stored ledger rows, for doctor.
+    pub fn ledger_raw(&self) -> Res<Vec<String>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT data FROM ledger ORDER BY seq")
+            .map_err(|e| sql_err("ledger", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("ledger", e))?;
+        let mut out = vec![];
+        for row in rows {
+            out.push(row.map_err(|e| sql_err("ledger", e))?);
+        }
+        Ok(out)
+    }
+
+    /// Cursor for a program's event log: (last seq, per-program last seqs).
+    pub fn event_max_seqs(&self) -> Res<Vec<(String, i64)>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT program, MAX(seq) FROM events GROUP BY program ORDER BY program")
+            .map_err(|e| sql_err("events", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| sql_err("events", e))?;
+        let mut out = vec![];
+        for row in rows {
+            out.push(row.map_err(|e| sql_err("events", e))?);
+        }
+        Ok(out)
+    }
+
+    pub fn events_after(&self, program: &str, seq: i64) -> Res<Vec<(i64, Value)>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT seq, data FROM events WHERE program = ?1 AND seq > ?2 ORDER BY seq")
+            .map_err(|e| sql_err("events", e))?;
+        let rows = stmt
+            .query_map(params![program, seq], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| sql_err("events", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let (seq, text) = row.map_err(|e| sql_err("events", e))?;
+            out.push((
+                seq,
+                serde_json::from_str(&text)
+                    .map_err(|e| format!("events: invalid JSON in store: {}", e))?,
+            ));
+        }
+        Ok(out)
+    }
+
+    pub fn append_ledger(&self, record: &Value) -> Res<()> {
+        let conn = self.open_db()?;
+        conn.execute(
+            "INSERT INTO ledger (data) VALUES (?1)",
+            params![compact_json(record)],
+        )
+        .map(|_| ())
+        .map_err(|e| sql_err("ledger", e))
+    }
+
+    pub fn read_ledger(&self) -> Res<Vec<Value>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT data FROM ledger ORDER BY seq")
+            .map_err(|e| sql_err("ledger", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("ledger", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let text = row.map_err(|e| sql_err("ledger", e))?;
+            out.push(
+                serde_json::from_str(&text)
+                    .map_err(|e| format!("ledger: invalid JSON in store: {}", e))?,
+            );
+        }
+        Ok(out)
+    }
+
     pub fn program_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         if reference.contains('/') {
             let (p, h) = split_program_ref(reference)?;
             let path = self.program_file(&p, &h)?;
-            return Ok(if path.is_file() { vec![path] } else { vec![] });
+            return Ok(if self.record_exists(&path) {
+                vec![path]
+            } else {
+                vec![]
+            });
         }
         let handle = check_component("handle", reference)?;
-        let mut out: Vec<PathBuf> =
-            glob_rel(&self.root, &format!("programs/*/{}/program.json", handle))
-                .into_iter()
-                .filter(|p| p.is_file())
-                .collect();
-        out.sort();
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT platform FROM programs WHERE handle = ?1 ORDER BY platform")
+            .map_err(|e| sql_err("programs", e))?;
+        let rows = stmt
+            .query_map(params![handle], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("programs", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let platform = row.map_err(|e| sql_err("programs", e))?;
+            out.push(self.program_file(&platform, &handle)?);
+        }
         Ok(out)
     }
 
@@ -1929,7 +2798,7 @@ impl Store {
 
     pub fn load_program(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_program(reference)?;
-        let value = read_json(&path)?;
+        let value = self.read_record(&path)?;
         ensure_object(&value, &path, "program")?;
         Ok((path.clone(), value))
     }
@@ -1938,15 +2807,32 @@ impl Store {
         if reference.contains('/') {
             let (p, h, s) = split_finding_path(reference)?;
             let path = self.finding_dir(&p, &h, &s)?.join("finding.json");
-            return Ok(if path.is_file() { vec![path] } else { vec![] });
+            return Ok(if self.record_exists(&path) {
+                vec![path]
+            } else {
+                vec![]
+            });
         }
         let slug = check_component("slug", reference)?;
-        let mut out: Vec<PathBuf> =
-            glob_rel(&self.root, &format!("findings/*/*/{}/finding.json", slug))
-                .into_iter()
-                .filter(|p| p.is_file())
-                .collect();
-        out.sort();
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT platform, handle FROM findings WHERE slug = ?1 ORDER BY platform, handle",
+            )
+            .map_err(|e| sql_err("findings", e))?;
+        let rows = stmt
+            .query_map(params![slug], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| sql_err("findings", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let (platform, handle) = row.map_err(|e| sql_err("findings", e))?;
+            out.push(
+                self.finding_dir(&platform, &handle, &slug)?
+                    .join("finding.json"),
+            );
+        }
         Ok(out)
     }
 
@@ -1984,32 +2870,27 @@ impl Store {
 
     pub fn load_finding(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_finding(reference)?;
-        let value = read_json(&path)?;
+        let value = self.read_record(&path)?;
         ensure_object(&value, &path, "finding")?;
         Ok((path.clone(), value))
     }
 
     pub fn hunt_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         let text = check_hunt_ref(reference)?;
-        let exact = self.root.join("hunts").join(&text).join("hunt.json");
-        if exact.is_file() {
-            return Ok(vec![exact]);
-        }
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT name FROM hunts ORDER BY name")
+            .map_err(|e| sql_err("hunts", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("hunts", e))?;
         let mut matches = vec![];
-        for path in glob_rel(&self.root, "hunts/*/hunt.json") {
-            if !path.is_file() {
-                continue;
-            }
-            let dir_name = path
-                .parent()
-                .and_then(|d| d.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+        for row in rows {
+            let dir_name = check_component("hunt", &row.map_err(|e| sql_err("hunts", e))?)?;
             if dir_name == text || hunt_slug_of(&dir_name).as_deref() == Some(text.as_str()) {
-                matches.push(path);
+                matches.push(self.root.join("hunts").join(&dir_name).join("hunt.json"));
             }
         }
-        matches.sort();
         Ok(matches)
     }
 
@@ -2039,7 +2920,7 @@ impl Store {
 
     pub fn load_hunt(&self, reference: &str) -> Res<(PathBuf, Value)> {
         let path = self.resolve_hunt(reference)?;
-        let value = read_json(&path)?;
+        let value = self.read_record(&path)?;
         ensure_object(&value, &path, "hunt")?;
         Ok((path.clone(), value))
     }
@@ -2083,7 +2964,7 @@ pub fn append_event(
         return Ok(());
     }
     let (platform, handle) = split_program_ref(program_ref)?;
-    if !store.program_file(&platform, &handle)?.is_file() {
+    if !store.program_exists(&platform, &handle) {
         return Ok(());
     }
     let mut record = make_obj(vec![
@@ -2096,10 +2977,7 @@ pub fn append_event(
         obj_mut(&mut record)?.insert("finding".to_string(), Value::String(f.to_string()));
     }
     refuse_secrets(&record)?;
-    append_jsonl(
-        &store.program_dir(&platform, &handle)?.join("events.jsonl"),
-        &record,
-    )?;
+    store.append_event_record(program_ref, &record)?;
     crate::hooks::dispatch_hooks(store, program_ref, &record);
     Ok(())
 }

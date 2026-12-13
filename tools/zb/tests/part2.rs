@@ -39,8 +39,7 @@ fn test_import_change_appends_event() {
     let fixture = t.tmp.join("policies");
     write_policy_fixture(&t, &fixture);
     t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
-    let events = t.root.join("programs/hackerone/acme/events.jsonl");
-    let count = fs::read_to_string(&events).unwrap().lines().count();
+    let count = t.events_text("hackerone/acme").lines().count();
     let mut payload: Value =
         serde_json::from_str(&fs::read_to_string(fixture.join("acme.json")).unwrap()).unwrap();
     payload["data"]["team"]["offers_bounties"] = json!(false);
@@ -48,10 +47,7 @@ fn test_import_change_appends_event() {
     t.write_text(&fixture.join("acme.json"), &payload.to_string());
     let out = t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
     assert!(out.contains("acme.json: updated"), "{}", out);
-    assert_eq!(
-        fs::read_to_string(&events).unwrap().lines().count(),
-        count + 1
-    );
+    assert_eq!(t.events_text("hackerone/acme").lines().count(), count + 1);
     let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
     assert_eq!(record["paid_90d"], 2000);
     // Scope rows carry a bounty:true row, so offers_bounties is derived
@@ -144,8 +140,7 @@ fn test_finding_new_show_set_and_hunt_link() {
         .zb_ok(&["finding", "show", "cache-poison"])
         .contains("Cache poisoning"));
     t.zb_ok(&["finding", "set", "cache-poison", "state=poc"]);
-    let events_text =
-        fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl")).unwrap();
+    let events_text = t.events_text("hackerone/acme");
     let events: Vec<Value> = events_text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -617,8 +612,7 @@ fn test_finding_git_new_tracks_only_user_facing_files() {
             ".gitignore".to_string(),
             "FORM.md".to_string(),
             "NOTES.md".to_string(),
-            "POC.mp4".to_string(),
-            "finding.json".to_string()
+            "POC.mp4".to_string()
         ]
     );
 }
@@ -674,7 +668,7 @@ fn test_finding_new_without_git_still_creates_the_finding() {
         err
     );
     let directory = PathBuf::from(out.trim());
-    assert!(directory.join("finding.json").is_file());
+    assert!(t.record_exists(&directory.join("finding.json")));
     assert!(!directory.join(".git").exists());
 }
 
@@ -730,7 +724,7 @@ fn test_ledger_add_and_search() {
         "--json",
         "{\"cwe\": \"CWE-79\", \"impact\": \"XSS\"}",
     ]);
-    let lines = fs::read_to_string(t.root.join("ledger.jsonl")).unwrap();
+    let lines = t.ledger_text();
     assert_eq!(lines.lines().count(), 2);
     let first: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
     assert_eq!(first["verdict"], "rejected");
@@ -890,8 +884,7 @@ fn test_ledger_search_findings_oversize_record_skipped_with_note() {
     let big_path = t.root.join("findings/hackerone/org-alpha/big/finding.json");
     let mut record = t.read_json(&big_path);
     record["pad"] = json!("a".repeat(2 * 1024 * 1024));
-    t.write_json(&big_path, &record);
-    assert!(fs::metadata(&big_path).unwrap().len() > 2 * 1024 * 1024);
+    t.write_record(&big_path, &record);
     let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
     assert_eq!(code, 0, "{}", err);
     let payload: Value = serde_json::from_str(&out).unwrap();
@@ -921,7 +914,7 @@ fn test_ledger_search_findings_unparseable_record_counted_in_note() {
     let broken_path = t
         .root
         .join("findings/hackerone/org-alpha/broken/finding.json");
-    t.write_text(&broken_path, "{not json needle");
+    t.write_record_text(&broken_path, "{not json needle");
     let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
     assert_eq!(code, 0, "{}", err);
     let payload: Value = serde_json::from_str(&out).unwrap();

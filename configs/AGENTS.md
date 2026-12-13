@@ -35,11 +35,12 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 - **Scratch.** Never write to `/tmp`. Use the finding's `.scratch/` or
   `{{ZUBUG_CACHE}}`.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
-  store `{{ZUBUG_DATA}}`. Write JSON/JSONL store records only through `zb`;
-  write finding artifacts (`FORM.md`, `NOTES.md`, `.scratch/*`) directly into
-  the finding directory; commit them only per the finding history rule in
-  @zubug-workflow. Read with `zb path` plus `jq`/`rg`. Never hardcode
-  store paths in a package.
+  store `{{ZUBUG_DATA}}` (records in `store.db`). Write store records only
+  through `zb`; write finding artifacts (`FORM.md`, `NOTES.md`,
+  `.scratch/*`) directly into the finding directory; commit them only per
+  the finding history rule in @zubug-workflow. Read records with `zb ... show`
+  / `zb ... list --json`, artifacts with `zb path` plus `jq`/`rg`. Never
+  hardcode store paths in a package.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`
   or `session_reset`; close only your own tab. Assert URL and title before
   typing or clicking; never type into an authenticated account, profile,

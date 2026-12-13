@@ -58,10 +58,7 @@ fn test_doctor_catches_planted_problems() {
         &format!("token: ghp_{}\n", "a".repeat(36)),
     );
     t.zb_ok(&["program", "set", "acme", "vendor=missing"]);
-    let events = t.root.join("programs/hackerone/acme/events.jsonl");
-    let mut content = fs::read_to_string(&events).unwrap();
-    content.push_str("this is not json\n");
-    t.write_text(&events, &content);
+    t.append_event_text("hackerone/acme", "this is not json");
     let (code, out, _e) = t.run(&["doctor"]);
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("secret-looking key"), "{}", out);
@@ -165,12 +162,12 @@ fn test_secret_set_refuses_secret_keys_and_values() {
     t.init();
     t.program("hackerone/acme", &[]);
     let path = t.root.join("programs/hackerone/acme/program.json");
-    let before = fs::read(&path).unwrap();
+    let before = t.read_record(&path);
     let (code, _o, err) = t.run(&["program", "set", "acme", "api_token=abc"]);
     assert_eq!(code, 1, "{}", err);
     assert!(err.contains("secret"), "{}", err);
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(!path.parent().unwrap().join("events.jsonl").exists());
+    assert_eq!(t.read_record(&path), before);
+    assert!(t.events_text("hackerone/acme").is_empty());
     let (code, _o, _e) = t.run(&[
         "program",
         "set",
@@ -178,7 +175,7 @@ fn test_secret_set_refuses_secret_keys_and_values() {
         &format!("notes=ghp_{}", "b".repeat(36)),
     ]);
     assert_eq!(code, 1);
-    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(t.read_record(&path), before);
 }
 
 #[test]
@@ -211,7 +208,7 @@ fn test_secret_key_shaped_values_are_refused_at_token_boundaries() {
     t.init();
     t.program("hackerone/acme", &[]);
     let path = t.root.join("programs/hackerone/acme/program.json");
-    let before = fs::read(&path).unwrap();
+    let before = t.read_record(&path);
     let body = "a1B2c3D4".repeat(5);
     let cases = vec![
         format!("sk-{}", body),
@@ -232,7 +229,7 @@ fn test_secret_key_shaped_values_are_refused_at_token_boundaries() {
         let (code, _o, err) = t.run(&["program", "set", "acme", &format!("notes={}", text)]);
         assert_eq!(code, 1, "{}: {}", &text[..text.len().min(14)], err);
         assert!(err.contains("secret-looking value"), "{}", err);
-        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(t.read_record(&path), before);
     }
 }
 
@@ -338,7 +335,7 @@ fn test_scan_exempt_malformed_exemptions_are_refused() {
     let f = exempt_setup();
     let good = exemption("run.json", EXEMPT_BODY);
     let path = f.directory.join("finding.json");
-    let before = fs::read(&path).unwrap();
+    let before = f.t.read_record(&path);
     let mut no_reason = good.as_object().unwrap().clone();
     no_reason.remove("reason");
     let mut blank_reason = good.clone();
@@ -369,7 +366,7 @@ fn test_scan_exempt_malformed_exemptions_are_refused() {
             f.t.run(&["finding", "set", "x", &format!("scan_exempt={}", value)]);
         assert_eq!(code, 1, "{}", err);
         assert!(err.contains("scan_exempt"), "{}", err);
-        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(f.t.read_record(&path), before);
     }
 }
 
@@ -891,7 +888,7 @@ fn test_policy_fetch_with_url_then_failure_keeps_snapshot() {
         .unwrap()
         .trim_end_matches('\n');
     assert_eq!(record["policy"]["sha256"], sha256_hex(body.as_bytes()));
-    let events_text = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+    let events_text = t.events_text("bugcrowd/acme");
     let events: Vec<Value> = events_text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -910,7 +907,7 @@ fn test_policy_fetch_with_url_then_failure_keeps_snapshot() {
     );
     assert_eq!(code, 1);
     assert_eq!(fs::read(directory.join("policy.md")).unwrap(), before);
-    let events_text = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+    let events_text = t.events_text("bugcrowd/acme");
     let events: Vec<Value> = events_text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
