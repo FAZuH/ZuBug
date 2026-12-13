@@ -131,6 +131,23 @@ pub enum ZbAction {
     LaneRelease {
         nonce: String,
     },
+    LaneOpenParts,
+    LaneClaimPart {
+        index: i64,
+        agent: String,
+    },
+    LaneReleasePart {
+        index: i64,
+        nonce: String,
+        outcome: String,
+    },
+    LaneClaimParent,
+    LaneOpenMedia,
+    LaneMaterialize,
+    LaneTamperStore,
+    LaneRestoreStore,
+    LaneEditAndSubmit,
+    LaneTamperLocalAndSubmit,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +184,14 @@ pub struct ZbReply {
     pub lane_claimed_by: Option<bool>,
     pub lane_event_claims: Option<i64>,
     pub lane_event_expires: Option<i64>,
+    pub lane_part_state: Option<String>,
+    pub lane_parent_state: Option<String>,
+    pub lane_parent_parts_done: Option<i64>,
+    pub lane_parent_parts_total: Option<i64>,
+    pub lane_refused: Option<bool>,
+    pub lane_refusal_hash: Option<bool>,
+    pub lane_work_content: Option<String>,
+    pub lane_store_content: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -363,7 +388,17 @@ impl Host for ZbHost {
             | ZbAction::LaneClaim { .. }
             | ZbAction::LaneHeartbeat { .. }
             | ZbAction::LaneExpire
-            | ZbAction::LaneRelease { .. } => {
+            | ZbAction::LaneRelease { .. }
+            | ZbAction::LaneOpenParts
+            | ZbAction::LaneClaimPart { .. }
+            | ZbAction::LaneReleasePart { .. }
+            | ZbAction::LaneClaimParent
+            | ZbAction::LaneOpenMedia
+            | ZbAction::LaneMaterialize
+            | ZbAction::LaneTamperStore
+            | ZbAction::LaneRestoreStore
+            | ZbAction::LaneEditAndSubmit
+            | ZbAction::LaneTamperLocalAndSubmit => {
                 let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
                 app.refresh()?;
                 return Ok(reply);
@@ -779,7 +814,17 @@ impl Test for ZbConcurrentTest {
             | ZbAction::LaneClaim { .. }
             | ZbAction::LaneHeartbeat { .. }
             | ZbAction::LaneExpire
-            | ZbAction::LaneRelease { .. } => {
+            | ZbAction::LaneRelease { .. }
+            | ZbAction::LaneOpenParts
+            | ZbAction::LaneClaimPart { .. }
+            | ZbAction::LaneReleasePart { .. }
+            | ZbAction::LaneClaimParent
+            | ZbAction::LaneOpenMedia
+            | ZbAction::LaneMaterialize
+            | ZbAction::LaneTamperStore
+            | ZbAction::LaneRestoreStore
+            | ZbAction::LaneEditAndSubmit
+            | ZbAction::LaneTamperLocalAndSubmit => {
                 w.send("zb", action);
             }
         }
@@ -1690,7 +1735,17 @@ fn apply_action(
         | ZbAction::LaneClaim { .. }
         | ZbAction::LaneHeartbeat { .. }
         | ZbAction::LaneExpire
-        | ZbAction::LaneRelease { .. } => {
+        | ZbAction::LaneRelease { .. }
+        | ZbAction::LaneOpenParts
+        | ZbAction::LaneClaimPart { .. }
+        | ZbAction::LaneReleasePart { .. }
+        | ZbAction::LaneClaimParent
+        | ZbAction::LaneOpenMedia
+        | ZbAction::LaneMaterialize
+        | ZbAction::LaneTamperStore
+        | ZbAction::LaneRestoreStore
+        | ZbAction::LaneEditAndSubmit
+        | ZbAction::LaneTamperLocalAndSubmit => {
             return apply_lane(zb, root, home, trial, action);
         }
     }
@@ -2582,6 +2637,47 @@ fn hunt_component(root: &Path) -> Result<String, Failure> {
         .ok_or_else(|| Failure::assert("hunt-component", "hunt directory missing"))
 }
 
+fn parts_records(root: &Path, hunt: &str) -> Vec<Value> {
+    let dir = root.join("lanes").join(hunt);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return vec![];
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|name| name.contains("-p") && name.ends_with(".json"))
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|name| read_record(&dir.join(name)))
+        .collect()
+}
+
+fn part_record(root: &Path, hunt: &str, index: i64) -> Option<Value> {
+    read_record(
+        &root
+            .join("lanes")
+            .join(hunt)
+            .join(format!("video-p{}-2.json", index)),
+    )
+}
+
+fn claim_nonce(record_path: &Path) -> Option<String> {
+    read_record(record_path)
+        .and_then(|record| record.get("claim").cloned())
+        .filter(|claim| !claim.is_null())
+        .and_then(|claim| {
+            claim
+                .get("nonce")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+}
+
+fn media_dir(root: &Path) -> PathBuf {
+    root.join("findings/hackerone/acme/media")
+}
 fn apply_lane(
     zb: &Path,
     root: &Path,
@@ -2712,6 +2808,231 @@ fn apply_lane(
                 &["lane", "release", &lane_id, "--nonce", nonce],
             )?;
             reply.lane_claim_ok = Some(out.status.success());
+        }
+        ZbAction::LaneOpenParts => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "lane-open-parts",
+                &["lane", "open", "lane1", "--kind", "video", "--parts", "2"],
+            )?;
+            let parent = read_record(&root.join("lanes").join(&hunt).join("video.json"));
+            let parts = parts_records(root, &hunt);
+            reply.lane_exists = Some(parent.is_some());
+            reply.lane_parent_parts_total = Some(parts.len() as i64);
+            reply.lane_parent_state = parent
+                .as_ref()
+                .and_then(|r| r.get("state"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+        }
+        ZbAction::LaneClaimPart { index, agent } => {
+            let lane = format!("{}/video#{}/2", hunt, index);
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane", "claim", &lane, "--agent", agent, "--ttl", "1h", "--json",
+                ],
+            )?;
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            reply.lane_claim_ok = Some(out.status.success());
+            if out.status.success() {
+                let value: Value = serde_json::from_str(&stdout).map_err(|e| {
+                    Failure::assert(
+                        "part-claim-json",
+                        format!("part claim --json is not JSON: {e}"),
+                    )
+                })?;
+                reply.lane_nonce = value
+                    .get("nonce")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+            }
+            reply.lane_part_state = part_record(root, &hunt, *index)
+                .and_then(|r| r.get("state").and_then(|v| v.as_str()).map(str::to_owned));
+        }
+        ZbAction::LaneReleasePart {
+            index,
+            nonce,
+            outcome,
+        } => {
+            let lane = format!("{}/video#{}/2", hunt, index);
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane",
+                    "release",
+                    &lane,
+                    "--nonce",
+                    nonce,
+                    "--outcome",
+                    outcome,
+                ],
+            )?;
+            reply.lane_claim_ok = Some(out.status.success());
+            reply.lane_part_state = part_record(root, &hunt, *index)
+                .and_then(|r| r.get("state").and_then(|v| v.as_str()).map(str::to_owned));
+            reply.lane_parent_state =
+                read_record(&root.join("lanes").join(&hunt).join("video.json"))
+                    .and_then(|r| r.get("state").and_then(|v| v.as_str()).map(str::to_owned));
+            reply.lane_parent_parts_done = Some(
+                parts_records(root, &hunt)
+                    .iter()
+                    .filter(|r| r.get("state").and_then(|v| v.as_str()) == Some("done"))
+                    .count() as i64,
+            );
+        }
+        ZbAction::LaneClaimParent => {
+            let lane = format!("{}/video", hunt);
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &["lane", "claim", &lane, "--agent", "c/video"],
+            )?;
+            reply.lane_claim_ok = Some(out.status.success());
+        }
+        ZbAction::LaneOpenMedia => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "finding-new",
+                &[
+                    "finding",
+                    "new",
+                    "hackerone/acme/media",
+                    "--title",
+                    "Media",
+                    "--hunt",
+                    "lane1",
+                ],
+            )?;
+            let dir = media_dir(root);
+            std::fs::create_dir_all(&dir).map_err(|e| {
+                Failure::assert("media-open", format!("create {}: {e}", dir.display()))
+            })?;
+            std::fs::write(dir.join("FORM.md"), "form v1\n")
+                .map_err(|e| Failure::assert("media-open", format!("write FORM.md: {e}")))?;
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "lane-open-media",
+                &[
+                    "lane",
+                    "open",
+                    "lane1",
+                    "--kind",
+                    "video",
+                    "--input",
+                    "findings/hackerone/acme/media/FORM.md",
+                    "--output",
+                    "findings/hackerone/acme/media/FORM.md",
+                ],
+            )?;
+        }
+        ZbAction::LaneMaterialize => {
+            let nonce = claim_nonce(&record_path).unwrap_or_default();
+            let work = trial.join("work");
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane",
+                    "materialize",
+                    &lane_id,
+                    "--nonce",
+                    &nonce,
+                    "--to",
+                    work.to_str().unwrap_or_default(),
+                ],
+            )?;
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            reply.lane_claim_ok = Some(out.status.success());
+            reply.lane_refused = Some(!out.status.success());
+            reply.lane_refusal_hash =
+                Some(!out.status.success() && stderr.contains("hash mismatch"));
+            reply.lane_work_content =
+                std::fs::read_to_string(work.join("findings/hackerone/acme/media/FORM.md")).ok();
+        }
+        ZbAction::LaneTamperStore => {
+            std::fs::write(media_dir(root).join("FORM.md"), "tampered\n")
+                .map_err(|e| Failure::assert("media-tamper", format!("write FORM.md: {e}")))?;
+        }
+        ZbAction::LaneRestoreStore => {
+            std::fs::write(media_dir(root).join("FORM.md"), "form v1\n")
+                .map_err(|e| Failure::assert("media-restore", format!("write FORM.md: {e}")))?;
+        }
+        ZbAction::LaneEditAndSubmit => {
+            let nonce = claim_nonce(&record_path).unwrap_or_default();
+            let work = trial.join("work");
+            std::fs::write(
+                work.join("findings/hackerone/acme/media/FORM.md"),
+                "form v2\n",
+            )
+            .map_err(|e| Failure::assert("media-edit", format!("write FORM.md: {e}")))?;
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane",
+                    "submit",
+                    &lane_id,
+                    "--nonce",
+                    &nonce,
+                    "--from",
+                    work.to_str().unwrap_or_default(),
+                ],
+            )?;
+            reply.lane_claim_ok = Some(out.status.success());
+            reply.lane_store_content =
+                std::fs::read_to_string(media_dir(root).join("FORM.md")).ok();
+        }
+        ZbAction::LaneTamperLocalAndSubmit => {
+            let nonce = claim_nonce(&record_path).unwrap_or_default();
+            let work = trial.join("work");
+            std::fs::write(
+                work.join("findings/hackerone/acme/media/FORM.md"),
+                "form v3\n",
+            )
+            .map_err(|e| Failure::assert("media-edit", format!("write FORM.md: {e}")))?;
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane",
+                    "submit",
+                    &lane_id,
+                    "--nonce",
+                    &nonce,
+                    "--from",
+                    work.to_str().unwrap_or_default(),
+                ],
+            )?;
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            reply.lane_refused = Some(!out.status.success());
+            reply.lane_refusal_hash =
+                Some(!out.status.success() && stderr.contains("hash mismatch"));
+            reply.lane_store_content =
+                std::fs::read_to_string(media_dir(root).join("FORM.md")).ok();
         }
         _ => {}
     }
@@ -3038,6 +3359,448 @@ impl Test for ZbLaneTest {
     }
 }
 
+// ---------------------------------------------------------------- part rollup
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum PartsExpect {
+    #[default]
+    None,
+    OpenOk,
+    ClaimOk(i64),
+    ParentRefused,
+    ReleaseOk(i64),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbLanePartsState {
+    pub opened: bool,
+    pub claimed: [bool; 2],
+    pub nonces: [Option<String>; 2],
+    pub done: [bool; 2],
+    pub expect: PartsExpect,
+}
+
+/// Part lanes claim independently and the parent is coordination only: it
+/// never takes a claim, its progress follows the parts, and it rolls up to
+/// done exactly when both parts are done. Plant proof: skipping the rollup
+/// leaves the parent open after the last part, failing the reply and check.
+pub struct ZbLanePartsTest;
+
+impl Test for ZbLanePartsTest {
+    type State = ZbLanePartsState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-lane-parts".to_owned(),
+            description: Some("Independent part claims and parent rollup".to_owned()),
+            max_steps: Some(8),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbLaneHost)
+    }
+
+    fn state(&self) -> ZbLanePartsState {
+        ZbLanePartsState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbLanePartsState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.opened {
+            return vec![Choice::exact(ZbAction::LaneOpenParts)];
+        }
+        if !w.state.claimed[0] {
+            return vec![Choice::exact(ZbAction::LaneClaimPart {
+                index: 1,
+                agent: "a/video".to_owned(),
+            })];
+        }
+        if !w.state.claimed[1] {
+            return vec![Choice::exact(ZbAction::LaneClaimPart {
+                index: 2,
+                agent: "b/video".to_owned(),
+            })];
+        }
+        if !w.state.done[0] {
+            return vec![
+                Choice::exact(ZbAction::LaneClaimParent),
+                Choice::exact(ZbAction::LaneReleasePart {
+                    index: 1,
+                    nonce: w.state.nonces[0].clone().unwrap_or_default(),
+                    outcome: "done".to_owned(),
+                }),
+            ];
+        }
+        if !w.state.done[1] {
+            return vec![Choice::exact(ZbAction::LaneReleasePart {
+                index: 2,
+                nonce: w.state.nonces[1].clone().unwrap_or_default(),
+                outcome: "done".to_owned(),
+            })];
+        }
+        vec![]
+    }
+
+    fn act(&self, w: &mut World<'_, ZbLanePartsState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::LaneOpenParts => {
+                w.state.opened = true;
+                w.state.expect = PartsExpect::OpenOk;
+            }
+            ZbAction::LaneClaimPart { index, .. } => {
+                w.state.claimed[*index as usize - 1] = true;
+                w.state.expect = PartsExpect::ClaimOk(*index);
+            }
+            ZbAction::LaneClaimParent => w.state.expect = PartsExpect::ParentRefused,
+            ZbAction::LaneReleasePart { index, .. } => {
+                w.state.done[*index as usize - 1] = true;
+                w.state.expect = PartsExpect::ReleaseOk(*index);
+            }
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, ZbLanePartsState>,
+        _sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert("parts-reply-decode", format!("reply is not a ZbReply: {e}"))
+        })?;
+        match w.state.expect {
+            PartsExpect::OpenOk => {
+                expect_eq!("parent-created", parsed.lane_exists, Some(true));
+                expect_eq!("two-parts", parsed.lane_parent_parts_total, Some(2));
+            }
+            PartsExpect::ClaimOk(index) => {
+                expect_eq!("part-claim-succeeds", parsed.lane_claim_ok, Some(true));
+                let nonce = parsed.lane_nonce.clone().ok_or_else(|| {
+                    Failure::assert("part-nonce", "a successful part claim returns its nonce")
+                })?;
+                w.state.nonces[index as usize - 1] = Some(nonce);
+            }
+            PartsExpect::ParentRefused => {
+                expect_eq!("parent-claim-refused", parsed.lane_claim_ok, Some(false));
+            }
+            PartsExpect::ReleaseOk(_) => {
+                expect_eq!("part-release-succeeds", parsed.lane_claim_ok, Some(true));
+                expect_eq!(
+                    "released-part-done",
+                    parsed.lane_part_state.as_deref(),
+                    Some("done")
+                );
+                let done = w.state.done.iter().filter(|d| **d).count() as i64;
+                expect_eq!(
+                    "parent-parts-done-matches",
+                    parsed.lane_parent_parts_done,
+                    Some(done)
+                );
+                if done == 2 {
+                    expect_eq!(
+                        "parent-rolls-up",
+                        parsed.lane_parent_state.as_deref(),
+                        Some("done")
+                    );
+                } else {
+                    expect_eq!(
+                        "parent-waits",
+                        parsed.lane_parent_state.as_deref(),
+                        Some("open")
+                    );
+                }
+            }
+            PartsExpect::None => {}
+        }
+        w.state.expect = PartsExpect::None;
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbLanePartsState>) -> Result<(), Failure> {
+        let app = w.app::<ZbLaneApp>("zb");
+        expect_eq!("doctor-clean", app.doctor_errors, 0);
+        if !w.state.opened {
+            return Ok(());
+        }
+        let parent_path = app.root.join("lanes").join(&app.hunt).join("video.json");
+        let parent = read_record(&parent_path)
+            .ok_or_else(|| Failure::assert("parent-record", "split parent missing"))?;
+        let done = w.state.done.iter().filter(|d| **d).count();
+        expect_eq!(
+            "parent-state-follows-parts",
+            parent.get("state").and_then(|v| v.as_str()),
+            Some(if done == 2 { "done" } else { "open" })
+        );
+        expect_eq!(
+            "parent-has-no-claim",
+            parent.get("claim").map(|c| c.is_null()).unwrap_or(true),
+            true
+        );
+        if done == 2 {
+            expect_eq!(
+                "parent-rollup-note",
+                parent.pointer("/result/note").and_then(|v| v.as_str()),
+                Some("all 2 parts done")
+            );
+        } else if done == 1 {
+            expect_eq!(
+                "parent-progress",
+                parent.pointer("/progress/percent").and_then(|v| v.as_i64()),
+                Some(50)
+            );
+        }
+        for index in 1..=2 {
+            let part = part_record(&app.root, &app.hunt, index);
+            let state = part
+                .as_ref()
+                .and_then(|p| p.get("state"))
+                .and_then(|v| v.as_str());
+            let expected = if w.state.done[index as usize - 1] {
+                "done"
+            } else if w.state.claimed[index as usize - 1] {
+                "claimed"
+            } else {
+                "open"
+            };
+            expect_eq!("part-state-matches-model", state, Some(expected));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- media transfer
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum MediaExpect {
+    #[default]
+    None,
+    ClaimOk,
+    MaterializeOk,
+    MaterializeRefused,
+    SubmitOk,
+    SubmitRefused,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbLaneMediaState {
+    pub opened: bool,
+    pub nonce: Option<String>,
+    pub materialized: bool,
+    pub tampered: bool,
+    pub materialize_refused: bool,
+    pub restored: bool,
+    pub submitted: bool,
+    pub local_tampered: bool,
+    pub submit_refused: bool,
+    pub expect: MediaExpect,
+}
+
+/// Materialize copies the manifest out intact, a changed store file is refused
+/// with nothing copied, submit writes the edited output back and records its
+/// hash, and a second submit with different bytes is refused with the store
+/// unchanged. Plant proof: dropping either hash verification flips the
+/// refusal expectations.
+pub struct ZbLaneMediaTest;
+
+impl Test for ZbLaneMediaTest {
+    type State = ZbLaneMediaState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-lane-media".to_owned(),
+            description: Some("Materialize/submit roundtrip with hash refusals".to_owned()),
+            max_steps: Some(8),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbLaneHost)
+    }
+
+    fn state(&self) -> ZbLaneMediaState {
+        ZbLaneMediaState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbLaneMediaState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.opened {
+            return vec![Choice::exact(ZbAction::LaneOpenMedia)];
+        }
+        if w.state.nonce.is_none() {
+            return vec![Choice::exact(ZbAction::LaneClaim {
+                agent: "a/video".to_owned(),
+            })];
+        }
+        if !w.state.materialized {
+            return vec![Choice::exact(ZbAction::LaneMaterialize)];
+        }
+        if !w.state.tampered {
+            return vec![Choice::exact(ZbAction::LaneTamperStore)];
+        }
+        if !w.state.materialize_refused {
+            return vec![Choice::exact(ZbAction::LaneMaterialize)];
+        }
+        if !w.state.restored {
+            return vec![Choice::exact(ZbAction::LaneRestoreStore)];
+        }
+        if !w.state.submitted {
+            return vec![Choice::exact(ZbAction::LaneEditAndSubmit)];
+        }
+        if !w.state.local_tampered {
+            return vec![Choice::exact(ZbAction::LaneTamperLocalAndSubmit)];
+        }
+        vec![]
+    }
+
+    fn act(&self, w: &mut World<'_, ZbLaneMediaState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::LaneOpenMedia => w.state.opened = true,
+            ZbAction::LaneClaim { .. } => w.state.expect = MediaExpect::ClaimOk,
+            ZbAction::LaneMaterialize => {
+                w.state.expect = if w.state.materialized {
+                    MediaExpect::MaterializeRefused
+                } else {
+                    MediaExpect::MaterializeOk
+                }
+            }
+            ZbAction::LaneTamperStore => w.state.tampered = true,
+            ZbAction::LaneRestoreStore => w.state.restored = true,
+            ZbAction::LaneEditAndSubmit => w.state.expect = MediaExpect::SubmitOk,
+            ZbAction::LaneTamperLocalAndSubmit => {
+                w.state.local_tampered = true;
+                w.state.expect = MediaExpect::SubmitRefused;
+            }
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, ZbLaneMediaState>,
+        _sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert("media-reply-decode", format!("reply is not a ZbReply: {e}"))
+        })?;
+        match w.state.expect {
+            MediaExpect::ClaimOk => {
+                expect_eq!("media-claim-ok", parsed.lane_claim_ok, Some(true));
+                w.state.nonce = parsed.lane_nonce.clone();
+            }
+            MediaExpect::MaterializeOk => {
+                expect_eq!("materialize-ok", parsed.lane_claim_ok, Some(true));
+                expect_eq!(
+                    "materialized-content",
+                    parsed.lane_work_content.as_deref(),
+                    Some("form v1\n")
+                );
+                w.state.materialized = true;
+            }
+            MediaExpect::MaterializeRefused => {
+                expect_eq!("materialize-refused", parsed.lane_refused, Some(true));
+                expect_eq!(
+                    "materialize-names-hash",
+                    parsed.lane_refusal_hash,
+                    Some(true)
+                );
+                expect_eq!(
+                    "materialize-keeps-old-copy",
+                    parsed.lane_work_content.as_deref(),
+                    Some("form v1\n")
+                );
+                w.state.materialize_refused = true;
+            }
+            MediaExpect::SubmitOk => {
+                expect_eq!("submit-ok", parsed.lane_claim_ok, Some(true));
+                expect_eq!(
+                    "submit-writes-back",
+                    parsed.lane_store_content.as_deref(),
+                    Some("form v2\n")
+                );
+                w.state.submitted = true;
+            }
+            MediaExpect::SubmitRefused => {
+                expect_eq!("submit-refused", parsed.lane_refused, Some(true));
+                expect_eq!("submit-names-hash", parsed.lane_refusal_hash, Some(true));
+                expect_eq!(
+                    "submit-writes-nothing",
+                    parsed.lane_store_content.as_deref(),
+                    Some("form v2\n")
+                );
+                w.state.submit_refused = true;
+            }
+            MediaExpect::None => {}
+        }
+        w.state.expect = MediaExpect::None;
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbLaneMediaState>) -> Result<(), Failure> {
+        let app = w.app::<ZbLaneApp>("zb");
+        expect_eq!("doctor-clean", app.doctor_errors, 0);
+        if !w.state.opened {
+            return Ok(());
+        }
+        let store =
+            std::fs::read_to_string(media_dir(&app.root).join("FORM.md")).unwrap_or_default();
+        let expected = if w.state.submitted {
+            "form v2\n"
+        } else if w.state.tampered && !w.state.restored {
+            "tampered\n"
+        } else {
+            "form v1\n"
+        };
+        expect_eq!("store-content-matches-model", store, expected.to_string());
+        if w.state.materialized {
+            let work = std::fs::read_to_string(
+                app.trial
+                    .join("work")
+                    .join("findings/hackerone/acme/media/FORM.md"),
+            )
+            .unwrap_or_default();
+            let expected = if w.state.local_tampered {
+                "form v3\n"
+            } else if w.state.submitted {
+                "form v2\n"
+            } else {
+                "form v1\n"
+            };
+            expect_eq!("work-content-matches-model", work, expected.to_string());
+        }
+        if w.state.submitted {
+            let record = read_record(&app.root.join("lanes").join(&app.hunt).join("video.json"))
+                .unwrap_or(Value::Null);
+            expect_eq!(
+                "recorded-output-hash",
+                record
+                    .pointer("/outputs/0/sha256")
+                    .and_then(|v| v.as_str())
+                    .is_some(),
+                true
+            );
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServeAuth {
     Good,
@@ -3093,9 +3856,8 @@ fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Fa
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
-        Failure::assert("serve-http", format!("connect 127.0.0.1:{port}: {e}"))
-    })?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .map_err(|e| Failure::assert("serve-http", format!("connect 127.0.0.1:{port}: {e}")))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
     let mut request = format!(
@@ -3300,18 +4062,16 @@ impl Host for ZbServeHost {
         run_ok_zb(&zb, &root, &home, &trial, "zb-init", &["init"])?;
         let token_path = trial.join("server-token");
         let token = format!("serve-model-token-{}", std::process::id());
-        std::fs::write(&token_path, format!("{token}\n")).map_err(|e| {
-            Failure::assert("open", format!("write {}: {e}", token_path.display()))
-        })?;
+        std::fs::write(&token_path, format!("{token}\n"))
+            .map_err(|e| Failure::assert("open", format!("write {}: {e}", token_path.display())))?;
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|e| Failure::assert("open", format!("chmod token: {e}")))?;
         }
         let log_path = trial.join("serve.log");
-        let log = std::fs::File::create(&log_path).map_err(|e| {
-            Failure::assert("open", format!("create {}: {e}", log_path.display()))
-        })?;
+        let log = std::fs::File::create(&log_path)
+            .map_err(|e| Failure::assert("open", format!("create {}: {e}", log_path.display())))?;
         let mut child = Command::new(&zb)
             .arg("--root")
             .arg(&root)
@@ -3336,17 +4096,14 @@ impl Host for ZbServeHost {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut port = None;
         while Instant::now() < deadline {
-            if let Some(found) = std::fs::read_to_string(&log_path)
-                .ok()
-                .and_then(|text| {
-                    text.lines().find_map(|line| {
-                        line.split("listening on http://")
-                            .nth(1)
-                            .and_then(|rest| rest.trim().rsplit(':').next())
-                            .and_then(|p| p.parse::<u16>().ok())
-                    })
+            if let Some(found) = std::fs::read_to_string(&log_path).ok().and_then(|text| {
+                text.lines().find_map(|line| {
+                    line.split("listening on http://")
+                        .nth(1)
+                        .and_then(|rest| rest.trim().rsplit(':').next())
+                        .and_then(|p| p.parse::<u16>().ok())
                 })
-            {
+            }) {
                 port = Some(found);
                 break;
             }
@@ -3361,7 +4118,10 @@ impl Host for ZbServeHost {
             let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
             return Err(Failure::assert(
                 "serve-start",
-                format!("zb serve did not report a listening port: {}", log_text.trim()),
+                format!(
+                    "zb serve did not report a listening port: {}",
+                    log_text.trim()
+                ),
             ));
         };
         Ok(ZbServeApp {
@@ -3505,11 +4265,7 @@ impl Test for ZbServeTest {
         ]
     }
 
-    fn act(
-        &self,
-        w: &mut World<'_, ServeState>,
-        action: ServeAction,
-    ) -> Result<(), Failure> {
+    fn act(&self, w: &mut World<'_, ServeState>, action: ServeAction) -> Result<(), Failure> {
         match &action {
             ServeAction::Initialize { auth } => {
                 if *auth == ServeAuth::Good {
@@ -3591,7 +4347,10 @@ impl Test for ZbServeTest {
             )
         })?;
         let parsed: ServeReply = serde_json::from_value(reply).map_err(|e| {
-            Failure::assert("serve-reply-decode", format!("reply is not a ServeReply: {e}"))
+            Failure::assert(
+                "serve-reply-decode",
+                format!("reply is not a ServeReply: {e}"),
+            )
         })?;
         match action {
             ServeAction::Initialize { auth } => {
@@ -3604,13 +4363,17 @@ impl Test for ZbServeTest {
                     );
                 } else {
                     expect_eq!("initialize-unauthorized", parsed.status, Some(401));
-                    expect_eq!("initialize-unauthorized-empty", parsed.empty_body, Some(true));
+                    expect_eq!(
+                        "initialize-unauthorized-empty",
+                        parsed.empty_body,
+                        Some(true)
+                    );
                 }
             }
             ServeAction::ToolsList { auth } => {
                 if auth == ServeAuth::Good {
                     expect_eq!("tools-200", parsed.status, Some(200));
-                    expect_eq!("tools-count", parsed.tool_count, Some(80usize));
+                    expect_eq!("tools-count", parsed.tool_count, Some(83usize));
                 } else {
                     expect_eq!("tools-unauthorized", parsed.status, Some(401));
                 }
@@ -3665,7 +4428,7 @@ impl Test for ZbServeTest {
             w.state.accepted as usize
         );
         if w.state.tools_listed {
-            expect_eq!("tools-count-seen", app.tools_seen, 80);
+            expect_eq!("tools-count-seen", app.tools_seen, 83);
         }
         if w.state.path_called {
             expect_eq!("path-seen", app.path_seen, true);
@@ -3681,6 +4444,8 @@ fn main() {
         Box::new(ZbGateTest),
         Box::new(ZbGcTest),
         Box::new(ZbLaneTest),
+        Box::new(ZbLanePartsTest),
+        Box::new(ZbLaneMediaTest),
         Box::new(ZbServeTest),
     ];
     if let Err(err) = serve_tests(tests) {

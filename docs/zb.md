@@ -76,7 +76,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
-| lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
+| lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
 records that keeps the old workspace coordinates during a migration:
@@ -164,12 +164,15 @@ zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
 zb import records .scratch/old-workspace.jsonl --dry-run
 zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
-zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --priority, --requires, --source-event, --parts (L4)
+zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --priority, --requires, --source-event, --parts N, --input, --output
 zb lane list [--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]
-zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>
+zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>[#<i>/<n>]
 zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
 zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
 zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
+zb lane materialize <lane> --nonce N --to DIR   # copy the input manifest out, hash-verified
+zb lane submit <lane> --nonce N --from DIR      # verify and write the outputs back
+zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]
 zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
 zb watch events [--since OFFSET] [--count N] [--follow] [--json]
 zb doctor                                 # exit 1 on errors
@@ -1161,24 +1164,46 @@ time, so several machines can work one hunt pipeline without stepping on
 each other. Records are plain files under the store:
 
 ```
-lanes/<hunt-ref>/<kind>.json   lane record (schema v1, atomic write)
-lanes/<hunt-ref>/<kind>.lock   per-lane lock (O_EXCL, stale-age break)
-lanes/events.jsonl            append-only lane event log
+lanes/<hunt-ref>/<kind>.json            lane record (schema v1, atomic write)
+lanes/<hunt-ref>/<kind>-p<i>-<n>.json   part lane record of a split lane
+lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, stale-age break)
+lanes/events.jsonl                     append-only lane event log
 ```
 
 A lane id is `<hunt-ref>/<kind>`: the hunt resolves like any hunt ref (the
 exact directory name or a unique slug) and the kind is an open token,
 `[a-z0-9-]+` (`scout`, `poc`, `video`, `review`, `draft`, `submit`, ...).
 Both components are validated, so a lane id can never traverse outside
-`lanes/`.
+`lanes/`. A part lane adds `#<index>/<total>`, e.g.
+`2026-12-13-h1-x/video#2/3`, stored as `video-p2-3.json`; `-p<i>-<n>` is
+reserved, so a kind cannot end that way.
 
 `zb lane open <hunt> --kind K` creates the record in state `open` with
 `claim: null`. `--priority normal|high|low`, `--requires <lane>`
-(repeatable; format-validated, dependency enforcement comes with watch) and
-`--source-event E` (an event name, or a JSON object `{event, finding, ts}`)
-fill the optional fields. `--parts N` is accepted and validated, but only
-`--parts 1` (one lane) is supported: part lanes and parent rollup land in
-L4, and `N > 1` is refused without creating anything.
+(repeatable; canonicalized to the hunt directory, so `lane1/poc` and
+`<resolved-hunt>/poc` name the same lane), `--source-event E` (an event
+name, or a JSON object `{event, finding, ts}`), `--input PATH` and
+`--output PATH` (repeatable, store-relative) fill the optional fields.
+`--input` records the file's `sha256` and size for `materialize`;
+`--output` names a file `submit` writes back. `--parts N` (1 to 1000)
+creates one parent lane plus N part lanes sharing it; `--parts 1` or no
+flag creates the single lane.
+
+### Parts and rollup
+
+`zb lane open <hunt> --kind video --parts 2` creates the parent
+`<hunt>/video` and the parts `<hunt>/video#1/2` and `<hunt>/video#2/2`.
+Parts are separate records with separate locks, so each claims
+independently - two machines can split one lane - while the parent is
+coordination only: it refuses claims while parts exist. Releasing a part
+with `--outcome done` updates the parent's progress (`parts` phase, percent,
+note) and, when every part is done, rolls the parent up to `done` with
+`result.note` `all N parts done` and one `done` event. `zb lane show
+<parent>` lists the parts and their states, and `--json` adds
+`parts: {done, total}`.
+
+`zb lane list --available` and `zb watch lane` skip split parents, since
+their parts are the claimable work.
 
 `zb lane list` filters by `--kind`, `--hunt`, `--state`, `--available`
 (claimable right now) or `--mine` (claimed by `$ZB_AGENT_ID`, which must be
@@ -1225,9 +1250,50 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
 
 Every mutation appends one line to `lanes/events.jsonl`
 (`{ts, lane, hunt, kind, action, agent, machine, nonce, attempt, data}`).
-Clock rule: lane mutations normally run on the store host, so one clock
-decides expiry; if the store is shared over a mount, clocks must be
-NTP-synced (documented, not compensated).
+The `claim`, `release` with outcome `done` and `release` with outcome
+`blocked` events are also mirrored into the hunt program's
+`events.jsonl` as `lane_claimed`, `lane_done` and `lane_blocked` (with
+`lane`, `kind`, `agent`, `machine`, `attempt`, `expires_at`/`note`, and the
+source finding ref in `data.finding`), so existing command hooks and the
+Discord preset fire; the nonce never leaves the lane log. Clock rule: lane
+mutations normally run on the store host, so one clock decides expiry; if
+the store is shared over a mount, clocks must be NTP-synced (documented,
+not compensated).
+
+### Materialize and submit
+
+```bash
+zb lane materialize <lane> --nonce N --to DIR
+zb lane submit <lane> --nonce N --from DIR
+```
+
+These move a lane's media between machines that do not share a filesystem.
+`materialize` copies the lane's `inputs` manifest (`{path, sha256, bytes}`,
+store-relative) out of the store into `DIR` under the same relative paths,
+verifying every source hash before writing anything and each copy after it;
+a hash mismatch refuses with nothing written. `submit` takes the files named
+by the lane's `outputs` from `DIR`, requires each to be a regular file, and
+refuses a hash mismatch against an already-recorded output hash, a symlink,
+or a path that resolves outside the store - all checks run before any write.
+It then writes the files into the store atomically under the lane lock and
+records each output's `sha256` and size in the lane record.
+
+Both commands require the current claim nonce (a stale nonce is `claim lost
+(fenced)`, an expired lease is refused) and both append a `materialize` or
+`submit` event. Manifest paths are store-relative: absolute paths, `.` and
+`..` are refused, and the resolved path must stay inside the store (and,
+for local work, inside `--to`/`--from`).
+
+### Stats
+
+`zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]`
+aggregates `lanes/events.jsonl`: `claims` (claim events), `completions`
+(release with outcome `done`), `blocked` (release with outcome `blocked`),
+`expired` (expire events) and `working_seconds` (release time minus claim
+time, paired per lane, nonce and attempt). `--since` keeps events newer
+than the duration (`7d`, `24h`, `90m`); `--group-by` splits the totals by
+the claim's agent, machine, kind or calendar day. Without it there is one
+total row.
 
 ### Watching (`zb watch`)
 
