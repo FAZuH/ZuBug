@@ -506,8 +506,30 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
             fields.push(("name", name_v.clone()));
         }
     }
+    let payout_rows = map_h1_payout_rows(&team);
+    let mapped_scopes: Option<Vec<Value>> = if team
+        .get("structured_scopes")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        Some(map_scopes(team.get("structured_scopes"), &payout_rows))
+    } else {
+        None
+    };
+    let derived_offers = mapped_scopes
+        .as_ref()
+        .and_then(|scopes| derive_offers_bounties(scopes));
+    match derived_offers {
+        Some(derived) => fields.push(("offers_bounties", Value::Bool(derived))),
+        None => {
+            if let Some(v) = team.get("offers_bounties") {
+                if !v.is_null() {
+                    fields.push(("offers_bounties", v.clone()));
+                }
+            }
+        }
+    }
     for (tk, rk) in [
-        ("offers_bounties", "offers_bounties"),
         ("i_must_verify_identity_to_submit", "idv_required"),
         ("formatted_bounties_paid_last_90_days", "paid_90d"),
     ] {
@@ -517,14 +539,34 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
             }
         }
     }
+    if let Some(scopes) = mapped_scopes {
+        fields.push(("scope", Value::Array(scopes)));
+    }
     if team
-        .get("structured_scopes")
-        .map(|v| v.is_object())
+        .get("bounty_table")
+        .map(|v| !v.is_null())
         .unwrap_or(false)
     {
+        let payout_fetched_at = {
+            let mtime = std::fs::metadata(file)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let dt: chrono::DateTime<chrono::Utc> = mtime.into();
+            fmt_ts(&dt)
+        };
         fields.push((
-            "scope",
-            Value::Array(map_scopes(team.get("structured_scopes"), &[])),
+            "payout",
+            payout_value(
+                &format!(
+                    "import:{}",
+                    file.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ),
+                clean_payout_rows(&payout_rows),
+                &payout_fetched_at,
+            ),
         ));
     }
     let mut policy_content: Option<String> = None;

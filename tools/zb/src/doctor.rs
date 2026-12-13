@@ -237,9 +237,19 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         let Ok(program) = read_json(&program_path) else {
             continue;
         };
+        let payout = obj_get(&program, "payout");
+        let rows_recorded = matches!(
+            payout.and_then(|p| p.get("rows")),
+            Some(Value::Array(rows)) if !rows.is_empty()
+        );
+        let fetched_recorded = payout
+            .and_then(|p| p.get("fetched_at"))
+            .map(|v| value_is_truthy(Some(v)))
+            .unwrap_or(false);
         if get_str(&program, "state").as_deref() == Some("open")
             && obj_get(&program, "offers_bounties") == Some(&Value::Bool(true))
-            && !value_is_truthy(obj_get(&program, "payout"))
+            && !rows_recorded
+            && !fetched_recorded
         {
             warnings.push(format!(
                 "{}: payout band not recorded; refresh the snapshot (zb policy fetch)",
@@ -682,7 +692,9 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         let Ok(record) = read_json(&program_json) else {
             continue;
         };
-        if !directory.join("policy.md").is_file() {
+        if get_str(&record, "state").as_deref() != Some("ineligible")
+            && !directory.join("policy.md").is_file()
+        {
             warnings.push(format!("{}: no policy.md", rel(&root, &directory)));
         }
         let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);

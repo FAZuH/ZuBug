@@ -92,6 +92,81 @@ fn test_doctor_no_payout_warning_once_band_recorded() {
 }
 
 #[test]
+fn test_doctor_no_policy_warning_exempts_ineligible_programs() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=ineligible",
+        "--reason",
+        "team rejects all reports",
+    ]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(
+        !out.contains("programs/hackerone/acme: no policy.md"),
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn test_doctor_warns_no_policy_md_when_open_program_has_no_snapshot() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["program", "set", "acme", "state=open"]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(
+        out.contains("programs/hackerone/acme: no policy.md"),
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn test_doctor_warns_when_payout_rows_empty_without_fetched_at() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=open",
+        "offers_bounties=true",
+        "payout.rows=[]",
+    ]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("payout band not recorded"), "{}", out);
+}
+
+#[test]
+fn test_doctor_silent_when_bandless_payout_has_fetched_at() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=open",
+        "offers_bounties=true",
+        "payout.rows=[]",
+        "payout.source=https://hackerone.com/acme",
+        "payout.fetched_at=2026-12-01T00:00:00Z",
+    ]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("payout band not recorded"), "{}", out);
+}
+
+#[test]
 fn test_read_json_deeply_nested_reports_clean_error() {
     let t = T::new();
     t.init();
@@ -168,4 +243,78 @@ fn test_import_policy_maps_scope_caps_and_skips_archived() {
     assert_eq!(scope[0]["submission"], false);
     assert_eq!(scope[0]["max_severity"], "high");
     assert!(scope[0]["payout_row"].is_null());
+}
+
+#[test]
+fn test_import_records_bandless_payout() {
+    let t = T::new();
+    t.init();
+    let fixture = t.tmp.join("policies3");
+    fs::create_dir_all(&fixture).unwrap();
+    let payload = json!({"team": {"handle": "acme", "submission_state": "open", "offers_bounties": true,
+    "bounty_table": {"bounty_table_rows": {"edges": [{"node": {"name": "Empty"}}]}},
+    "structured_scopes": {"edges": [
+        {"node": {"asset_identifier": "api.acme.com", "asset_type": "URL", "eligible_for_bounty": true, "eligible_for_submission": true, "instruction": "test"}}
+    ]}}});
+    t.write_text(&fixture.join("acme.json"), &payload.to_string());
+    let out = t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
+    assert!(out.contains("acme.json: created"), "{}", out);
+    let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
+    assert_eq!(record["payout"]["rows"], json!([]));
+    assert_eq!(record["payout"]["source"], "import:acme.json");
+    let fetched_at = record["payout"]["fetched_at"].as_str().unwrap();
+    assert!(!fetched_at.is_empty());
+    assert_eq!(record["scope"][0]["bounty"], true);
+}
+
+#[test]
+fn test_import_without_bounty_table_preserves_existing_payout() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=open",
+        "offers_bounties=true",
+        "payout.rows=[{\"name\": \"Core\", \"use_range\": false, \"low\": 100, \"medium\": 500, \"high\": 1000, \"critical\": 2000}]",
+        "payout.source=https://hackerone.com/acme",
+        "payout.fetched_at=2026-12-01T00:00:00Z",
+    ]);
+    let program_path = t.root.join("programs/hackerone/acme/program.json");
+    let payout_before = t.read_json(&program_path)["payout"].clone();
+    let fixture = t.tmp.join("policies5");
+    fs::create_dir_all(&fixture).unwrap();
+    let payload = json!({"team": {"handle": "acme", "submission_state": "open", "offers_bounties": true,
+    "structured_scopes": {"edges": [
+        {"node": {"asset_identifier": "api.acme.com", "asset_type": "URL", "eligible_for_bounty": true, "eligible_for_submission": true, "instruction": "test"}}
+    ]}}});
+    t.write_text(&fixture.join("acme.json"), &payload.to_string());
+    let out = t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
+    assert!(out.contains("acme.json:"), "{}", out);
+    let record = t.read_json(&program_path);
+    assert_eq!(record["payout"], payout_before);
+    assert_eq!(
+        record["payout"],
+        json!({"rows": [{"name": "Core", "use_range": false, "low": 100, "medium": 500, "high": 1000, "critical": 2000}], "source": "https://hackerone.com/acme", "fetched_at": "2026-12-01T00:00:00Z"})
+    );
+    assert_eq!(record["scope"][0]["bounty"], true);
+}
+
+#[test]
+fn test_import_derives_offers_bounties_from_scope_rows() {
+    let t = T::new();
+    t.init();
+    let fixture = t.tmp.join("policies4");
+    fs::create_dir_all(&fixture).unwrap();
+    let payload = json!({"team": {"handle": "acme", "submission_state": "open", "offers_bounties": true,
+    "structured_scopes": {"edges": [
+        {"node": {"asset_identifier": "api.acme.com", "asset_type": "URL", "eligible_for_bounty": false, "instruction": "test"}},
+        {"node": {"asset_identifier": "www.acme.com", "asset_type": "URL", "eligible_for_bounty": false, "instruction": ""}}
+    ]}}});
+    t.write_text(&fixture.join("acme.json"), &payload.to_string());
+    t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
+    let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
+    assert_eq!(record["offers_bounties"], false);
 }
