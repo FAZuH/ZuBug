@@ -41,6 +41,8 @@ struct Action {
     path: Option<PathBuf>,
     record: Option<Value>,
     status: Option<String>,
+    /// Program that owns `events`, resolved once during planning.
+    program: Option<String>,
     events: Vec<Value>,
     files: Vec<(FileItem, String)>,
     link: Option<String>,
@@ -102,16 +104,23 @@ fn import_record_path(store: &Store, kind: &str, record: &Value) -> Res<Option<P
 }
 
 /// Program that owns an imported record's events: the program record names
-/// itself by platform/handle, hunts and findings carry a program ref.
-fn record_program_ref(kind: &str, record: &Value) -> String {
+/// itself by platform/handle, hunts and findings carry a program ref. None
+/// when the record names no owner: its events are skipped, never stored
+/// under an empty program.
+fn record_program_ref(kind: &str, record: &Value) -> Option<String> {
     if kind == "program" {
-        format!(
-            "{}/{}",
-            get_str_or_empty(record, "platform"),
-            get_str_or_empty(record, "handle")
-        )
+        let platform = get_str_or_empty(record, "platform");
+        let handle = get_str_or_empty(record, "handle");
+        if platform.is_empty() || handle.is_empty() {
+            return None;
+        }
+        return Some(format!("{}/{}", platform, handle));
+    }
+    let program = get_str_or_empty(record, "program");
+    if program.is_empty() {
+        None
     } else {
-        get_str_or_empty(record, "program")
+        Some(program)
     }
 }
 
@@ -801,6 +810,7 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
             path: path.clone(),
             record: record.clone(),
             status: None,
+            program: None,
             events: vec![],
             files: vec![],
             link: None,
@@ -893,14 +903,22 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
             };
             action.status = Some(status);
             if !item.events.is_empty() {
-                let program = match &record {
-                    Some(rec) => record_program_ref(&kind, rec),
-                    None => String::new(),
-                };
-                let (appended, unchanged) = plan_events(store, &program, &item.events);
-                plan.events_appended += appended.len() as i64;
-                plan.events_unchanged += unchanged;
-                action.events = appended;
+                match record
+                    .as_ref()
+                    .and_then(|rec| record_program_ref(&kind, rec))
+                {
+                    Some(program) => {
+                        let (appended, unchanged) = plan_events(store, &program, &item.events);
+                        plan.events_appended += appended.len() as i64;
+                        plan.events_unchanged += unchanged;
+                        action.events = appended;
+                        action.program = Some(program);
+                    }
+                    None => plan.warnings.push(format!(
+                        "line {}: events have no owning program; skipped",
+                        line
+                    )),
+                }
             }
         }
         if kind != "archive" {
@@ -1057,10 +1075,9 @@ fn apply_import_plan(store: &Store, plan: &Plan) -> Res<()> {
                 }
             }
         }
-        if let Some(rec) = &action.record {
-            let program = record_program_ref(kind, rec);
+        if let Some(program) = &action.program {
             for event in &action.events {
-                store.append_event_record(&program, event)?;
+                store.append_event_record(program, event)?;
             }
         }
         for (file, fstatus) in &action.files {
@@ -1151,4 +1168,32 @@ pub fn cmd_import_records(
     }
     apply_import_plan(store, &plan)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn record_program_ref_names_the_owner_or_none() {
+        assert_eq!(
+            record_program_ref(
+                "program",
+                &json!({"platform": "hackerone", "handle": "acme"})
+            ),
+            Some("hackerone/acme".to_string())
+        );
+        assert_eq!(
+            record_program_ref("hunt", &json!({"program": "hackerone/acme"})),
+            Some("hackerone/acme".to_string())
+        );
+        // No owner: the callers skip the events instead of writing them
+        // under an empty program.
+        assert_eq!(
+            record_program_ref("program", &json!({"platform": "hackerone"})),
+            None
+        );
+        assert_eq!(record_program_ref("hunt", &json!({})), None);
+    }
 }
