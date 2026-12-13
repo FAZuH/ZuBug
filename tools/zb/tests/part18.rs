@@ -178,6 +178,221 @@ fn gc_dedup_hardlinks_preserves_bytes_and_is_idempotent() {
     assert_eq!(fs::read(&a).unwrap(), b"same-bytes-for-dedup".to_vec());
 }
 
+fn dup_group_of_size(plan: &Value, size: usize) -> Value {
+    plan["duplicates"]
+        .as_array()
+        .expect("duplicates array")
+        .iter()
+        .find(|g| g["size"] == json!(size))
+        .unwrap_or_else(|| panic!("no duplicate group of {size} bytes: {plan}"))
+        .clone()
+}
+
+#[test]
+fn gc_plan_reports_zero_for_already_hardlinked_duplicates() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let a = dir.join(".scratch/payload/a.bin");
+    let b = dir.join(".scratch/captures/b.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::create_dir_all(b.parent().unwrap()).unwrap();
+    let content = b"already-hardlinked-duplicate";
+    fs::write(&a, content).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    assert_eq!(inode_of(&a), inode_of(&b), "fixture must share one inode");
+
+    let out = t.zb_ok(&["gc", "plan", "--min-bytes", "1", "--json"]);
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(group["path_count"], json!(2));
+    assert_eq!(group["reclaimable_bytes"], json!(0));
+    assert_eq!(group["distinct_inodes"], json!(1));
+    assert_eq!(group["cross_device_paths"], json!(0));
+
+    let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["reclaimed_bytes"],
+        json!(0),
+        "plan must not promise bytes dedup cannot reclaim"
+    );
+}
+
+#[test]
+fn gc_plan_counts_a_fresh_duplicate_pair() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let a = dir.join(".scratch/payload/a.bin");
+    let b = dir.join(".scratch/captures/b.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::create_dir_all(b.parent().unwrap()).unwrap();
+    let content = b"fresh-duplicate-pair";
+    fs::write(&a, content).unwrap();
+    fs::write(&b, content).unwrap();
+    assert_ne!(
+        inode_of(&a),
+        inode_of(&b),
+        "fixture must not share an inode"
+    );
+
+    let out = t.zb_ok(&["gc", "plan", "--min-bytes", "1", "--json"]);
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(group["path_count"], json!(2));
+    assert_eq!(group["reclaimable_bytes"], json!(content.len() as u64));
+    assert_eq!(group["distinct_inodes"], json!(2));
+    assert_eq!(group["cross_device_paths"], json!(0));
+}
+
+#[test]
+fn gc_plan_counts_nothing_cross_device() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() {
+        eprintln!("skip gc_plan_counts_nothing_cross_device: /dev/shm is not a directory");
+        return;
+    }
+    let cache = shm.join(format!(
+        "zb-gc-cross-device-{}",
+        t.tmp
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    ));
+    let _ = fs::remove_dir_all(&cache);
+    if let Err(e) = fs::create_dir_all(&cache) {
+        eprintln!(
+            "skip gc_plan_counts_nothing_cross_device: cannot write {}: {e}",
+            cache.display()
+        );
+        return;
+    }
+    t.own_cleanup(cache.clone());
+    let content = b"cross-device-duplicate";
+    let a = dir.join(".scratch/payload/a.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::write(&a, content).unwrap();
+    let b = cache.join("b.bin");
+    fs::write(&b, content).unwrap();
+    if inode_of(&a).0 == inode_of(&b).0 {
+        eprintln!("skip gc_plan_counts_nothing_cross_device: /dev/shm is not a separate device");
+        return;
+    }
+    let cache_env = cache.to_str().unwrap();
+    let out = t.zb_ok_env(
+        &["gc", "plan", "--min-bytes", "1", "--json"],
+        &[("ZUBUG_CACHE", cache_env)],
+    );
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(group["path_count"], json!(2));
+    assert_eq!(group["reclaimable_bytes"], json!(0));
+    assert_eq!(group["distinct_inodes"], json!(2));
+    assert_eq!(group["cross_device_paths"], json!(1));
+
+    let out = t.zb_ok_env(
+        &["gc", "dedup", "--min-bytes", "1", "--json"],
+        &[("ZUBUG_CACHE", cache_env)],
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["reclaimed_bytes"],
+        json!(0),
+        "plan must match what dedup can reclaim across devices"
+    );
+}
+
+#[test]
+fn gc_plan_targets_the_existing_cas_inode() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let a = dir.join(".scratch/payload/a.bin");
+    let b = dir.join(".scratch/captures/b.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::create_dir_all(b.parent().unwrap()).unwrap();
+    let content = b"cas-target-multiplicity";
+    let size = content.len() as u64;
+    fs::write(&a, content).unwrap();
+    fs::write(&b, content).unwrap();
+    let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["reclaimed_bytes"], json!(size));
+    assert_eq!(inode_of(&a), inode_of(&b), "dedup must leave one inode");
+    fs::remove_file(&a).unwrap();
+
+    // Two copies sharing a second inode, sorted before the CAS path: the
+    // existing CAS inode is the target, so both are reclaimable. Without
+    // the CAS inode the first sorted path would be the target and only one
+    // would be.
+    let c = dir.join(".scratch/aaa/c.bin");
+    let d = dir.join(".scratch/aaa/d.bin");
+    fs::create_dir_all(c.parent().unwrap()).unwrap();
+    fs::write(&c, content).unwrap();
+    fs::hard_link(&c, &d).unwrap();
+    assert_ne!(inode_of(&c), inode_of(&b), "fixture needs a second inode");
+
+    let out = t.zb_ok(&["gc", "plan", "--min-bytes", "1", "--json"]);
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(group["path_count"], json!(3));
+    assert_eq!(group["distinct_inodes"], json!(2));
+    assert_eq!(group["reclaimable_bytes"], json!(2 * size));
+
+    let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["reclaimed_bytes"],
+        json!(2 * size),
+        "plan must match what dedup reclaims from the non-CAS inode"
+    );
+}
+
+#[test]
+fn gc_plan_reports_nothing_when_the_cas_object_is_corrupt() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let a = dir.join(".scratch/payload/a.bin");
+    let b = dir.join(".scratch/captures/b.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::create_dir_all(b.parent().unwrap()).unwrap();
+    let content = b"corrupt-cas-content";
+    fs::write(&a, content).unwrap();
+    fs::write(&b, content).unwrap();
+    t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let sha = sha256_hex(content);
+    let cas = t.root.join(format!("objects/sha256/{}/{}", &sha[..2], sha));
+    let corrupt = cas.with_file_name("corrupt.tmp");
+    fs::write(&corrupt, b"not the group content").unwrap();
+    fs::rename(&corrupt, &cas).unwrap();
+
+    let c = dir.join(".scratch/other/c.bin");
+    fs::create_dir_all(c.parent().unwrap()).unwrap();
+    fs::write(&c, content).unwrap();
+
+    let out = t.zb_ok(&["gc", "plan", "--min-bytes", "1", "--json"]);
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(
+        group["reclaimable_bytes"],
+        json!(0),
+        "a corrupt CAS object makes dedup refuse the group"
+    );
+
+    let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["reclaimed_bytes"], json!(0));
+    let skipped = report["skipped"].as_array().expect("skipped array");
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s["reason"] == json!("cas hash mismatch")),
+        "dedup must refuse the group: {report}"
+    );
+}
+
 #[test]
 fn gc_sweep_refuses_without_category() {
     let t = T::new();
