@@ -6,7 +6,7 @@
 
 - `serve-start` binds `--bind`/`--port` (default `127.0.0.1` and an ephemeral port), prints the listening URL on stderr, and refuses to start without a token file at mode `0600`.
 - `serve-auth` requires `Authorization: Bearer <token>` on every route; a missing or wrong token is a `401` with an empty body, and a request carrying a browser `Origin` header is a `403`.
-- `serve-mcp` answers `initialize`, `tools/list` (the same 86 tools as stdio) and `tools/call` on `POST /mcp`, with JSON-RPC errors for malformed input.
+- `serve-mcp` answers `initialize`, `tools/list` (the same 87 tools as stdio) and `tools/call` on `POST /mcp`, with JSON-RPC errors for malformed input.
 - `serve-sse` streams `notifications/zb_event` on `GET /mcp` with `Accept: text/event-stream` when a program's `events.jsonl` grows, plus keepalive comments.
 - `serve-shutdown` exits `0` on `SIGTERM` or `SIGINT`.
 - `auth-credential` saves (`zb auth login`), lists (`zb auth status`) and removes (`zb auth logout`) the client token at mode `0600`.
@@ -29,7 +29,7 @@ Preconditions:
 
 - **Serve probe.** Run `scripts/control-zb serve-probe "$RUN"`. Exit code `0`; the printed assertions are `unauth_401=ok`, `badtoken_401=ok`, `initialize=ok`, `tools=ok`, `call_path=ok`, `sse_event=ok` and `shutdown=ok exit=0`.
 - **Unauthenticated routes.** `serve-http-unauth.json` and `serve-http-badtoken.json` are the bodies of `401` responses; the first is empty (the 401 carries no body).
-- **HTTP MCP.** `serve-http-init.json` answers protocol `2025-11-25`, `serve-http-tools.json` lists 86 tools all named `zb_*`, and `serve-http-call.json` has `result.isError` `false` with `<run>/instance/store` in the text (the same path feature 01 prints).
+- **HTTP MCP.** `serve-http-init.json` answers protocol `2025-11-25`, `serve-http-tools.json` lists 87 tools all named `zb_*`, and `serve-http-call.json` has `result.isError` `false` with `<run>/instance/store` in the text (the same path feature 01 prints).
 - **SSE stream.** `<run>/evidence/serve-sse.log` holds a `notifications/zb_event` message whose params name `"program":"hackerone/acme"` and `"event":"program_set"`, produced by a CLI `program set` while the stream was open.
 - **Token hygiene.** `<run>/evidence/serve.log` never contains the token; the token lives only in `instance/server-token` and the curl header file `instance/auth-header`, both mode `0600`.
 - **Credential roundtrip.**

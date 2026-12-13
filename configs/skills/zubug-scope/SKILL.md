@@ -1,10 +1,11 @@
 ---
 name: zubug-scope
 description: >-
-  The single scope-eligibility rule for a ZuBug hunt: the tested asset itself
-  must equal a bounty scope row, with no inheritance from a parent row. Use
-  whenever deciding whether an asset may be tested or reported. Triggers: is
-  it in scope, scope row, tested asset, bounty eligibility, live recheck.
+  The single scope-eligibility rule for a ZuBug hunt: the tested asset must
+  match a bounty scope row, exact first, then a wildcard row, then the
+  org-level row, with no fuzzy matches. Use whenever deciding whether an
+  asset may be tested or reported. Triggers: is it in scope, scope row,
+  tested asset, bounty eligibility, live recheck.
 ---
 
 # ZuBug scope
@@ -16,12 +17,15 @@ for that platform.
 
 ## The rule
 
-- The tested asset string must equal a scope row's asset with `bounty: true`.
-  Equality is on the tested asset itself, character for character.
-- A parent, group or organization row does not confer eligibility on an
-  unlisted child asset. There is no inheritance: a listed parent never
-  covers its unlisted children, and an exclusion listed on another row
-  never creates eligibility either.
+- The tested asset is matched against scope rows in this order: the exact
+  asset string, then a wildcard row (`*` glob, e.g. `*.example.com`), then
+  the org-level row (`*` or an empty asset). The first matching row decides;
+  matching is case-insensitive, and nothing else is a match.
+- The matched row must have `bounty: true`. A row with `bounty: false`, or
+  no matching row at all, means BLOCKED: not a candidate, not reportable.
+- There is no implicit inheritance: a listed parent (`example.com`) never
+  covers an unlisted child (`sub.example.com`) on its own. Only an explicit
+  wildcard row or the org-level row covers it, and the exact row wins first.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
 
@@ -41,9 +45,9 @@ for that platform.
   exists, or `--asset-from hunt <ref>` before one does. zb resolves the
   asset in code and fails before writing any gate event when the ref is
   missing or its asset is empty, null, or omitted. PASS still requires the
-  open/paid/policy checks plus a row whose asset equals the tested asset
-  with `bounty: true`; a different row being bounty does not pass an asset
-  check.
+  open/paid/policy checks plus a matched row with `bounty: true` (exact,
+  then wildcard, then org); a different row being bounty does not pass an
+  asset check.
 
 ## Evidence to record
 
@@ -58,12 +62,14 @@ For every scope decision, record:
 
 ## Submission-day live recheck
 
-On submission day, before the packet is called ready:
+On submission day, before the packet is called ready (intentionally stricter
+than `zb gate check`, which also matches a wildcard or org-level row):
 
 1. Fetch the live scope list from the platform-defined source.
 2. Search it for the exact tested-asset string.
-3. Require the row to be present with `bounty: true`. Absent or not bounty
-   means BLOCKED; stop and report, do not substitute another asset.
+3. Require that exact row to be present with `bounty: true`, even when the
+   gate passed via a wildcard or org-level row. Absent or not bounty means
+   BLOCKED; stop and report, do not substitute another asset.
 4. Record the dated evidence (source, date, exact tested asset, bounty
    value, row instruction if any) in the finding's `DRAFT.md`.
 
@@ -71,10 +77,10 @@ On submission day, before the packet is called ready:
 
 | Stage | Duty |
 |---|---|
-| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset equals a bounty row. Refreshes the program snapshot on demand (`zb policy fetch`) when payout/scope/policy is missing or stale (older than 30 days). |
-| hunter | Quote the exact row for the tested asset in the package. |
-| poc | Verify the exact tested asset against the row before any PoC action. |
+| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset matches a bounty row (exact, wildcard, org). Refreshes the program snapshot on demand (`zb policy fetch`) when payout/scope/policy is missing or stale (older than 30 days). |
+| hunter | Quote the matched scope row (exact, wildcard or org) for the tested asset in the package. |
+| poc | Verify the tested asset against the matched row before any PoC action. |
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |
 | drafter | Submission-day live recheck; record the evidence in `DRAFT.md`. |
 | review-desk | Readiness includes a passed, current live recheck; no payout band or submit-link answer for a finding until then. |
-| orchestrator | GateTest and GateMission consume these verdicts; no gate passes on a parent row alone. |
+| orchestrator | GateTest and GateMission consume these verdicts; a parent row never inherits, only an explicit wildcard or org row matches. |
