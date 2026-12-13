@@ -512,10 +512,14 @@ static TOOLS: &[Tool] = &[
     tool("zb_wiki_note_remove", "zb wiki note remove: delete one own-words wiki note file; a missing note is an error.", &["wiki", "note", "remove"], &[
         str_pos("slug", true),
     ], Ann::DestructiveWrite, true),
-    tool("zb_mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Set remote (ssh destination) and remoteStore (store path on that host, both required together) to register an ssh-wrapped command against a store on another host instead. Returns JSON {config, server, command, store, verified, verify}.", &["mcp", "connect"], &[
+    tool("zb_mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Set remote (ssh destination) and remoteStore (store path on that host, both required together) to register an ssh-wrapped command against a store on another host instead. Set http (http://host:port of a zb serve endpoint) to register a stdio proxy instead: the entry runs zb mcp proxy --url <url>, reads the credential saved by zb auth login, and forwards to the HTTP MCP endpoint, so no token is written to the OpenCode config. Returns JSON {config, server, command, store or url, verified, verify}.", &["mcp", "connect"], &[
         str_opt("remote", "--remote", false),
         str_opt("remoteStore", "--remote-store", false),
+        str_opt("http", "--http", false),
     ], Ann::WriteIdempotent, true),
+    tool("zb_auth_status", "zb auth status: report saved client credentials per server URL (never the token itself) as JSON {credentials_file, servers[{url, saved, saved_at}]}, optionally filtered to one --url. The credential lives at 0600 under the user config dir; zb auth login/logout are CLI-only operator commands with no MCP twin.", &["auth", "status"], &[
+        str_opt("url", "--url", false),
+    ], Ann::Read, true),
 ];
 
 fn annotations_json(ann: Ann) -> Value {
@@ -824,7 +828,7 @@ fn valid_request_id(value: Option<&Value>) -> Option<Value> {
     }
 }
 
-fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
+pub(crate) fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
     let Some(obj) = value.as_object() else {
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
@@ -920,9 +924,20 @@ mod tests {
             .collect();
         mcp_paths.sort();
         cli_paths.sort();
+        // CLI-only leaves, each with a reason:
+        // - gc dedup/sweep: operator commands that reclaim space.
+        // - serve: a long-running server; a tool call would never return.
+        // - mcp proxy: a long-running stdio bridge; a tool call would never return.
+        // - auth login/logout: credential lifecycle reads a secret from a tty or
+        //   stdin and rewrites the invoking user's credential file; auth status
+        //   is twinned as zb_auth_status so agents can see what is saved.
         let cli_only: Vec<Vec<String>> = vec![
             vec!["gc".to_string(), "dedup".to_string()],
             vec!["gc".to_string(), "sweep".to_string()],
+            vec!["serve".to_string()],
+            vec!["mcp".to_string(), "proxy".to_string()],
+            vec!["auth".to_string(), "login".to_string()],
+            vec!["auth".to_string(), "logout".to_string()],
         ];
         let expected_mcp: Vec<Vec<String>> = cli_paths
             .iter()
@@ -931,10 +946,10 @@ mod tests {
             .collect();
         assert_eq!(
             mcp_paths, expected_mcp,
-            "MCP tool prefixes must match CLI_LEAVES except the CLI-only gc dedup/sweep leaves"
+            "MCP tool prefixes must match CLI_LEAVES except the six CLI-only leaves (gc dedup, gc sweep, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 73);
-        assert_eq!(mcp_paths.len(), 71);
+        assert_eq!(cli_paths.len(), 78);
+        assert_eq!(mcp_paths.len(), 72);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
