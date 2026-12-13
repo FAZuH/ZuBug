@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::commands2::policy_snapshot_hashes;
+use crate::gc::{gc_registry_problems, resolve_cache_root};
 use crate::install_init::{expected_workspace_links, stored_selection, WORKSPACE_LINKS};
 use crate::misc::{config_problems, load_config};
 use crate::secrets::{redact, scan_secrets_keys, unparsed_detail, value_looks_secret};
@@ -739,6 +740,13 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             }
             Err(msg) => errors.push(msg),
         }
+    }
+    let (registry_error, registry_warning) = gc_registry_problems(&resolve_cache_root());
+    if let Some(e) = registry_error {
+        errors.push(e);
+    }
+    if let Some(w) = registry_warning {
+        warnings.push(w);
     }
     let configs_dir = root.join("configs");
     let releases_dir = configs_dir.join("releases");
