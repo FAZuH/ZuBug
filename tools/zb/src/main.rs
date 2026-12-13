@@ -19,6 +19,7 @@ mod misc;
 mod net;
 mod secrets;
 mod serve;
+mod severity;
 mod stages;
 mod store;
 mod util;
