@@ -753,6 +753,94 @@ apply). Cache entries follow the registry: a pinned entry is never
 eligible, and with no registry (or an unregistered legacy entry) cache
 paths stay plan-only. `zb_gc_plan` is the only MCP twin and is
 read-only; dedup and sweep are CLI-only operator commands.
+
+### Weekly timer
+
+`configs/systemd/zb-gc.service` and `configs/systemd/zb-gc.timer` ship
+as templates. `install.sh` renders the whole `configs/` tree into each
+release, so after an install the rendered units are at
+`~/.local/share/zubug/configs/current/systemd/zb-gc.service` and
+`.../zb-gc.timer` (the unit files under `configs/current/systemd/`),
+with `{{ZUBUG_DATA}}` and `{{ZUBUG_CACHE}}` already substituted for
+this store and cache. Copy those rendered files out; do not edit the
+release copies (releases are read-only) and do not substitute the
+placeholders by hand. Quoting in the units covers spaces in
+store/cache paths; paths containing characters systemd or the shell
+expands or splits on (`$`, `%`, quotes, `;`) are not supported, because
+install rendering is plain substitution with no escaping.
+`install.sh` never installs or enables the
+timer. Installing it is a deliberate manual step by the store owner
+(the `zubug` user on the hunt host; paths below are that user's home
+and the default store/cache — substitute a custom `$ZUBUG_DATA` or
+`$ZUBUG_CACHE` if the install used one):
+
+```bash
+mkdir -p ~/.config/systemd/user
+install -m 644 ~/.local/share/zubug/configs/current/systemd/zb-gc.service ~/.config/systemd/user/
+install -m 644 ~/.local/share/zubug/configs/current/systemd/zb-gc.timer ~/.config/systemd/user/
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now zb-gc.timer
+systemctl --user list-timers zb-gc.timer
+```
+
+These are user units, managed with `systemctl --user`: there is no
+`User=` setting and nothing is installed system-wide.
+`loginctl enable-linger "$USER"` (run as the store owner, above) keeps
+the user manager running after logout. Without linger it stops at
+logout, the timer never fires while logged out, and `Persistent=true`
+catches up only at the next login.
+`zb-gc.service` is `oneshot`: it runs `zb gc plan` and appends the
+report to `zb-gc-plan-<yyyymmdd>.log` under `~/.cache/zubug/logs/`,
+then runs `zb gc sweep --approved-only` (plan errors and sweep output
+go to the journal). Both steps call the binary by its absolute
+rendered path, `~/.local/share/zubug/configs/current/bin/zb`, so each
+`install.sh` release swap updates the binary the unit runs without
+editing the unit; re-copy the units with `install -m 644` (which
+overwrites the previous copies) and run `daemon-reload` when the
+templates change or after a store/cache move, since the rendered
+units embed absolute paths. A failed plan fails the service and the
+sweep does not run after it.
+
+The timer fires weekly (`OnCalendar=weekly`, Monday 00:00) with
+`RandomizedDelaySec=1h` jitter and `Persistent=true` catch-up after
+downtime. It never runs `zb gc dedup`. Enabling it is safe before any
+category is approved: `--approved-only` reads `gc.sweep_categories`
+from `config.json`, which is empty by default, so the sweep deletes
+nothing until the operator deliberately sets categories
+(`zb config set gc.sweep_categories=<comma-list>`, after reviewing a
+plan as above). The hardlink caution for manual dedup runs still
+applies to anything writing store files: replace a file by rename,
+never rewrite a hardlinked path in place.
+
+Inspect a run:
+
+```bash
+systemctl --user start zb-gc.service   # manual run, same path as the timer
+systemctl --user status zb-gc.service zb-gc.timer
+journalctl --user -u zb-gc.service -n 100 --no-pager
+ls -t ~/.cache/zubug/logs/ | head      # newest: zb-gc-plan-<yyyymmdd>.log
+latest=$(ls -t ~/.cache/zubug/logs/zb-gc-plan-*.log | head -1)
+tail -n 100 "$latest"
+```
+
+Dated plan logs are small but unrotated (one per weekly run, plus
+same-day manual runs); prune old `zb-gc-plan-*.log` files by hand —
+no `zb gc sweep` category covers cache logs.
+
+Disable and roll back:
+
+```bash
+systemctl --user disable --now zb-gc.timer
+rm ~/.config/systemd/user/zb-gc.service ~/.config/systemd/user/zb-gc.timer
+systemctl --user daemon-reload
+```
+
+Disabling the timer and removing the two unit files is the rollback;
+no store data is touched. To make a still-enabled timer delete nothing
+again, clear the approved categories first:
+`zb config set gc.sweep_categories=`.
+
 ## Install and workspace
 
 ```bash
