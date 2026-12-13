@@ -303,6 +303,19 @@ static TOOLS: &[Tool] = &[
         str_opt("outcome", "--outcome", false),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
+    tool("zb_watch_lane", "zb watch lane: block until a claimable lane appears - a lane in state open/parked with no claim, or one whose claim lease expired - then print its record (JSON). kind and hunt filter candidates. Without claim it only reads and waits; claim=true takes the claim atomically on wake with the same nonce/attempt fencing as zb lane claim (agent required, ttl optional), so the call is annotated as a write even though the claim is optional; losing the race to another watcher keeps watching. timeout is a duration; the CLI defaults to 10m but this MCP tool defaults to 60s so a synchronous server is not blocked for long - pass a larger timeout explicitly to wait longer. On timeout it exits with status 8 and no claim.", &["watch", "lane"], &[
+        str_opt("kind", "--kind", false),
+        str_opt("hunt", "--hunt", false),
+        bool_flag("claim", "--claim"),
+        str_opt("agent", "--agent", false),
+        str_opt("ttl", "--ttl", false),
+        str_opt_default("timeout", "--timeout", Def::S("60s")),
+    ], Ann::Write, true),
+    tool("zb_watch_events", "zb watch events: read lanes/events.jsonl from a byte offset. Without since the offset starts at the end of the log; since must be a line boundary. count stops after N events (0 prints none). follow keeps streaming new events; it requires count here because the MCP server is synchronous and a never-returning call would stall every other call. json prints a JSON array of events when not following; while following the output is the raw JSONL lines.", &["watch", "events"], &[
+        int_opt_nodefault("since", "--since"),
+        int_opt_nodefault("count", "--count"),
+        bool_flag("follow", "--follow"),
+    ], Ann::Read, true),
     tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
         str_opt("vector", "--vector", true),
         str_opt("version", "--version", false),
@@ -792,7 +805,8 @@ fn call_tool(
     args: &Map<String, Value>,
     root: Option<&str>,
 ) -> Result<Value, (i64, String)> {
-    let argv = build_argv(tool, args, root);
+    let mut argv = build_argv(tool, args, root);
+    bound_blocking_argv(tool, &mut argv);
     let exe = std::env::current_exe().map_err(|e| {
         eprintln!("zb mcp: cannot locate current executable: {}", e);
         (-32603_i64, "Internal error".to_string())
@@ -853,7 +867,35 @@ fn handle_tools_call(params: Option<&Value>, root: Option<&str>) -> Result<Value
     if validate_args(tool, args).is_err() {
         return Err((-32602, "Invalid params".to_string()));
     }
+    bound_blocking_args(tool, args)?;
     call_tool(tool, args, root)
+}
+
+/// The MCP server is synchronous: a tool that never returns stalls every
+/// other call. The watch twins are the only blocking tools, so bound them:
+/// following the event log needs a count, and the lane watcher gets a short
+/// default timeout instead of the CLI's ten minutes.
+fn bound_blocking_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), (i64, String)> {
+    let following = args
+        .get("follow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let unbounded = args.get("count").map(|v| v.is_null()).unwrap_or(true);
+    if tool.name == "zb_watch_events" && following && unbounded {
+        return Err((
+            -32602,
+            "Invalid params: zb_watch_events follow=true needs count (the MCP server is synchronous)"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn bound_blocking_argv(tool: &Tool, argv: &mut Vec<String>) {
+    if tool.name == "zb_watch_lane" && !argv.iter().any(|token| token == "--timeout") {
+        argv.push("--timeout".to_string());
+        argv.push("60s".to_string());
+    }
 }
 
 fn valid_request_id(value: Option<&Value>) -> Option<Value> {
@@ -973,11 +1015,50 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only gc dedup/sweep leaves"
         );
-        assert_eq!(cli_paths.len(), 79);
-        assert_eq!(mcp_paths.len(), 77);
+        assert_eq!(cli_paths.len(), 81);
+        assert_eq!(mcp_paths.len(), 79);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
         }
+    }
+
+    #[test]
+    fn blocking_watch_tools_are_bounded() {
+        let lane = TOOLS
+            .iter()
+            .find(|tool| tool.name == "zb_watch_lane")
+            .unwrap();
+        let mut argv = build_argv(lane, &Map::new(), None);
+        bound_blocking_argv(lane, &mut argv);
+        assert!(
+            argv.windows(2).any(|pair| pair == ["--timeout", "60s"]),
+            "the MCP lane watcher defaults to a 60s timeout: {:?}",
+            argv
+        );
+        let mut args = Map::new();
+        args.insert("timeout".to_string(), json!("5m"));
+        let mut argv = build_argv(lane, &args, None);
+        bound_blocking_argv(lane, &mut argv);
+        assert_eq!(
+            argv.iter().filter(|token| *token == "--timeout").count(),
+            1,
+            "an explicit timeout is not overridden: {:?}",
+            argv
+        );
+        assert!(argv.windows(2).any(|pair| pair == ["--timeout", "5m"]));
+        let events = TOOLS
+            .iter()
+            .find(|tool| tool.name == "zb_watch_events")
+            .unwrap();
+        let mut args = Map::new();
+        args.insert("follow".to_string(), json!(true));
+        assert!(
+            bound_blocking_args(events, &args).is_err(),
+            "following without a count would never return"
+        );
+        args.insert("count".to_string(), json!(1));
+        assert!(bound_blocking_args(events, &args).is_ok());
+        assert!(bound_blocking_args(lane, &Map::new()).is_ok());
     }
 }

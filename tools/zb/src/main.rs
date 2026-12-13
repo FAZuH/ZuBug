@@ -18,6 +18,7 @@ mod secrets;
 mod stages;
 mod store;
 mod util;
+mod watch;
 mod wiki;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -326,7 +327,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,gc} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -431,6 +432,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["lane", "claim"],
     &["lane", "heartbeat"],
     &["lane", "release"],
+    &["watch", "lane"],
+    &["watch", "events"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -2056,6 +2059,53 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     nonce,
                     outcome: parsed.get("outcome"),
                     note: parsed.get("note"),
+                },
+            ))
+        }
+        ("watch", "lane") => {
+            let spec = Spec {
+                values: &["kind", "hunt", "agent", "ttl", "timeout"],
+                bools: &["claim", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --claim               claim the lane atomically on wake\n  --agent ID            agent identity for --claim (required with it)\n  --ttl DURATION        lease length for --claim (default from config lanes.default_ttl_seconds)\n  --timeout DURATION    give up after this long (default 10m); exits 8 with no claim\n  --json                print the lane record as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::watch::cmd_watch_lane(
+                store,
+                crate::watch::WatchLaneOpts {
+                    kind: parsed.get("kind"),
+                    hunt: parsed.get("hunt"),
+                    claim: parsed.flag("claim"),
+                    agent: parsed.get("agent"),
+                    ttl: parsed.get("ttl"),
+                    timeout: parsed.get("timeout"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("watch", "events") => {
+            let spec = Spec {
+                values: &["since", "count"],
+                bools: &["follow", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--since OFFSET] [--count N] [--follow] [--json]", "  --since OFFSET        byte offset to start at; must be a line boundary (default: end of log)\n  --count N             stop after N events (0 prints none)\n  --follow              keep streaming new events until interrupted\n  --json                print events as a JSON array (while following: JSONL as before)\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::watch::cmd_watch_events(
+                store,
+                crate::watch::WatchEventsOpts {
+                    since: parse_i64_opt(&parsed, "since")?,
+                    count: parse_i64_opt(&parsed, "count")?,
+                    follow: parsed.flag("follow"),
+                    as_json: parsed.flag("json"),
                 },
             ))
         }
