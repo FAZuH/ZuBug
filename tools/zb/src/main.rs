@@ -490,16 +490,17 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
     match command.as_str() {
         "init" => {
             let spec = Spec {
-                values: &["repo"],
+                values: &["repo", "profile"],
                 bools: &["rollback"],
                 multis: &[],
             };
-            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n"))?;
+            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n  --profile NAME        install only profile NAME (or 'full'); default $ZB_PROFILE, else the stored profile\n"))?;
             check_pos_count(&parsed, 0, Some(1), &["dir"])?;
             zb(cmd_init(
                 &store,
                 parsed.pos.first().cloned(),
                 parsed.flag("rollback"),
+                parsed.get("profile").map(|s| s.to_string()),
             ))
         }
         "path" => {
@@ -565,7 +566,7 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             }
             if rest.first().map(|s| s == "connect").unwrap_or(false) {
                 let spec = Spec {
-                    values: &[],
+                    values: &["remote", "remote-store"],
                     bools: &["json"],
                     multis: &[],
                 };
@@ -574,14 +575,16 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
                     spec,
                     leaf_help(
                         "mcp connect",
-                        "[--json]",
-                        "  Register this zb binary as the zb local MCP server in the global OpenCode config (merge, idempotent), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH.\n",
+                        "[--json] [--remote DEST --remote-store PATH]",
+                        "  Register this zb binary as the zb local MCP server in the global OpenCode config (merge, idempotent), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
                 return zb(crate::mcp_connect::cmd_mcp_connect(
                     root_arg.as_deref(),
                     parsed.flag("json"),
+                    parsed.get("remote").as_deref(),
+                    parsed.get("remote-store").as_deref(),
                 ));
             }
             if !rest.is_empty() {

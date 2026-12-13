@@ -59,21 +59,164 @@ pub fn fallback_config_file(dir: &Path) -> PathBuf {
     }
 }
 
-pub fn expected_entry(exe: &str, store: &Path) -> Value {
-    json!({
-        "type": "local",
-        "command": [exe, "mcp"],
-        "environment": {"ZUBUG_DATA": store.display().to_string()},
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectTarget {
+    Local { exe: String, store: PathBuf },
+    Remote { dest: String, remote_store: String },
+}
+
+impl ConnectTarget {
+    pub fn command_argv(&self) -> Vec<String> {
+        match self {
+            ConnectTarget::Local { exe, .. } => vec![exe.clone(), "mcp".to_string()],
+            ConnectTarget::Remote { dest, remote_store } => remote_command(dest, remote_store),
+        }
+    }
+
+    pub fn store_label(&self) -> String {
+        match self {
+            ConnectTarget::Local { store, .. } => store.display().to_string(),
+            ConnectTarget::Remote { remote_store, .. } => remote_store.clone(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            ConnectTarget::Local { exe, store } => format!(
+                "type local, command [{}, mcp], environment ZUBUG_DATA={}",
+                exe,
+                store.display()
+            ),
+            ConnectTarget::Remote { dest, remote_store } => format!(
+                "type local, command [ssh, {}, {}]",
+                dest,
+                remote_command_string(remote_store)
+            ),
+        }
+    }
+}
+
+pub fn remote_command_string(remote_store: &str) -> String {
+    format!("ZUBUG_DATA={} zb mcp", remote_store)
+}
+
+pub fn remote_command(dest: &str, remote_store: &str) -> Vec<String> {
+    vec![
+        "ssh".to_string(),
+        dest.to_string(),
+        remote_command_string(remote_store),
+    ]
+}
+
+pub fn validate_remote_store(remote_store: &str) -> Res<()> {
+    let bad = remote_store.is_empty()
+        || remote_store.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '`'
+                        | '$'
+                        | '\\'
+                        | ';'
+                        | '&'
+                        | '|'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '~'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '#'
+                        | '!'
+                )
+        });
+    if bad {
+        return zb_err(
+            "--remote-store must be a plain absolute path on the remote host: no whitespace, no '~' (it would expand on the remote shell), and no shell metacharacters"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub fn remote_target(dest: &str, remote_store: &str) -> Res<ConnectTarget> {
+    if dest.is_empty() {
+        return zb_err("--remote needs a destination: an ssh alias or user@host".to_string());
+    }
+    if dest.starts_with('-') {
+        return zb_err(
+            "--remote destination must not start with '-' (ssh would parse it as an option)"
+                .to_string(),
+        );
+    }
+    if dest.chars().any(|c| c.is_whitespace()) {
+        return zb_err("--remote destination must not contain whitespace".to_string());
+    }
+    validate_remote_store(remote_store)?;
+    Ok(ConnectTarget::Remote {
+        dest: dest.to_string(),
+        remote_store: remote_store.to_string(),
     })
 }
 
-fn entry_shape_ok(entry: &Value, exe: &str, store: &Path) -> bool {
-    entry.get("type") == Some(&json!("local"))
-        && entry.get("command") == Some(&json!([exe, "mcp"]))
-        && entry.get("environment") == Some(&json!({"ZUBUG_DATA": store.display().to_string()}))
+pub fn connect_target_for(
+    exe: &str,
+    store: &Path,
+    remote: Option<&str>,
+    remote_store: Option<&str>,
+) -> Res<ConnectTarget> {
+    match (remote, remote_store) {
+        (None, None) => Ok(ConnectTarget::Local {
+            exe: exe.to_string(),
+            store: store.to_path_buf(),
+        }),
+        (Some(dest), Some(remote_store)) => remote_target(dest, remote_store),
+        (Some(_), None) => {
+            zb_err("--remote requires --remote-store <store path on the remote host>".to_string())
+        }
+        (None, Some(_)) => zb_err("--remote-store requires --remote".to_string()),
+    }
+}
+
+pub fn expected_entry_for(target: &ConnectTarget) -> Value {
+    match target {
+        ConnectTarget::Local { exe, store } => json!({
+            "type": "local",
+            "command": [exe, "mcp"],
+            "environment": {"ZUBUG_DATA": store.display().to_string()},
+        }),
+        ConnectTarget::Remote { .. } => json!({
+            "type": "local",
+            "command": target.command_argv(),
+        }),
+    }
+}
+
+fn entry_shape_ok_for(entry: &Value, target: &ConnectTarget) -> bool {
+    let common_ok = entry.get("type") == Some(&json!("local"))
         && entry.get("url").is_none()
         && entry.get("disabled") != Some(&Value::Bool(true))
-        && entry.get("oauth").is_none()
+        && entry.get("oauth").is_none();
+    if !common_ok {
+        return false;
+    }
+    match target {
+        ConnectTarget::Local { exe, store } => {
+            entry.get("command") == Some(&json!([exe, "mcp"]))
+                && entry.get("environment")
+                    == Some(&json!({"ZUBUG_DATA": store.display().to_string()}))
+        }
+        ConnectTarget::Remote { .. } => {
+            entry.get("command") == Some(&json!(target.command_argv()))
+                && entry.get("environment").is_none()
+        }
+    }
 }
 
 fn entry_of(config: &Value) -> Option<&Value> {
@@ -204,18 +347,33 @@ fn read_tolerant(path: &Path) -> Result<Value, String> {
 
 /// The exact delegation argv: opencode mcp add --global
 /// --env ZUBUG_DATA=<store> zb -- <exe> mcp
-pub fn delegation_argv(exe: &str, store: &Path) -> Vec<String> {
-    vec![
-        "mcp".to_string(),
-        "add".to_string(),
-        "--global".to_string(),
-        "--env".to_string(),
-        format!("ZUBUG_DATA={}", store.display()),
-        SERVER_NAME.to_string(),
-        "--".to_string(),
-        exe.to_string(),
-        "mcp".to_string(),
-    ]
+pub fn delegation_argv_for(target: &ConnectTarget) -> Vec<String> {
+    match target {
+        ConnectTarget::Local { exe, store } => {
+            vec![
+                "mcp".to_string(),
+                "add".to_string(),
+                "--global".to_string(),
+                "--env".to_string(),
+                format!("ZUBUG_DATA={}", store.display()),
+                SERVER_NAME.to_string(),
+                "--".to_string(),
+                exe.clone(),
+                "mcp".to_string(),
+            ]
+        }
+        ConnectTarget::Remote { .. } => {
+            let mut argv = vec![
+                "mcp".to_string(),
+                "add".to_string(),
+                "--global".to_string(),
+                SERVER_NAME.to_string(),
+                "--".to_string(),
+            ];
+            argv.extend(target.command_argv());
+            argv
+        }
+    }
 }
 
 /// Extract the edited file path from "opencode mcp add" stdout
@@ -260,11 +418,10 @@ fn edited_candidate(dir: &Path, hint: Option<&Path>) -> PathBuf {
 /// direct "mcp"."zb" entry in either file is likewise rejected (add never
 /// removes it; only the direct fallback merge does). Any mismatch is an
 /// honest error naming the file to fix.
-pub fn postcheck_registration(
+pub fn postcheck_registration_for(
     dir: &Path,
     edited_hint: Option<&Path>,
-    exe: &str,
-    store: &Path,
+    target: &ConnectTarget,
 ) -> Res<PathBuf> {
     let edited = edited_candidate(dir, edited_hint);
     let config = read_tolerant(&edited).map_err(|e| {
@@ -275,13 +432,12 @@ pub fn postcheck_registration(
         )
     })?;
     match entry_of(&config) {
-        Some(entry) if entry_shape_ok(entry, exe, store) => {}
+        Some(entry) if entry_shape_ok_for(entry, target) => {}
         _ => {
             return zb_err(format!(
-                "{}: opencode mcp add reported success but mcp.servers.zb does not have the expected local shape (type local, command [{}, mcp], environment ZUBUG_DATA={}); fix the entry manually, then rerun zb mcp connect",
+                "{}: opencode mcp add reported success but mcp.servers.zb does not have the expected local shape ({}); fix the entry manually, then rerun zb mcp connect",
                 edited.display(),
-                exe,
-                store.display()
+                target.describe()
             ));
         }
     }
@@ -303,7 +459,7 @@ pub fn postcheck_registration(
             return zb_err(legacy_direct_error(&sibling));
         }
         if let Some(entry) = entry_of(&config) {
-            if !entry_shape_ok(entry, exe, store) {
+            if !entry_shape_ok_for(entry, target) {
                 return zb_err(format!(
                     "{}: contains a zb entry that differs from the registered one and shadows it (opencode reads this file for zb); remove or update that entry, then rerun zb mcp connect",
                     sibling.display()
@@ -323,7 +479,7 @@ pub fn postcheck_registration(
 /// persisting the value afterwards never clobbers a bad file with a
 /// half-applied edit. Used only by the direct fallback when opencode is
 /// absent from PATH.
-pub fn apply_zb_entry(config: &mut Value, exe: &str, store: &Path) -> Res<()> {
+pub fn apply_zb_entry_for(config: &mut Value, target: &ConnectTarget) -> Res<()> {
     let Some(root) = config.as_object() else {
         return zb_err("top level must be a JSON object".to_string());
     };
@@ -347,7 +503,7 @@ pub fn apply_zb_entry(config: &mut Value, exe: &str, store: &Path) -> Res<()> {
         .entry("servers".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     let servers = servers.as_object_mut().expect("checked object above");
-    servers.insert(SERVER_NAME.to_string(), expected_entry(exe, store));
+    servers.insert(SERVER_NAME.to_string(), expected_entry_for(target));
     Ok(())
 }
 
@@ -359,7 +515,7 @@ pub fn apply_zb_entry(config: &mut Value, exe: &str, store: &Path) -> Res<()> {
 /// refuses JSONC (comments, trailing commas) rather than silently
 /// rewriting it. When opencode is present, registration is delegated to
 /// "opencode mcp add" instead, which handles JSONC itself.
-pub fn write_zb_entry(path: &Path, exe: &str, store: &Path) -> Res<()> {
+pub fn write_zb_entry_for(path: &Path, target: &ConnectTarget) -> Res<()> {
     let mut config = if path.is_file() {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("{}: {}", path.display(), os_error_text(&e)))?;
@@ -372,7 +528,7 @@ pub fn write_zb_entry(path: &Path, exe: &str, store: &Path) -> Res<()> {
     } else {
         Value::Object(Map::new())
     };
-    apply_zb_entry(&mut config, exe, store).map_err(|e| format!("{}: {}", path.display(), e))?;
+    apply_zb_entry_for(&mut config, target).map_err(|e| format!("{}: {}", path.display(), e))?;
     atomic_write(path, &json_dumps(&config))
 }
 
@@ -521,15 +677,14 @@ fn run_capture(exe: &Path, args: &[String], timeout: Duration) -> RunOut {
 /// preservation), then readback-check the result. Any add failure,
 /// timeout, or shape mismatch is an error; there is no silent fallback
 /// to the strict merge once opencode has spoken.
-fn register_via_opencode(exe_bin: &Path, exe: &str, store: &Path) -> Res<PathBuf> {
-    let argv = delegation_argv(exe, store);
+fn register_via_opencode(exe_bin: &Path, target: &ConnectTarget) -> Res<PathBuf> {
+    let argv = delegation_argv_for(target);
     let run = run_capture(exe_bin, &argv, ADD_TIMEOUT);
     if run.timed_out {
         return zb_err(format!(
-            "opencode mcp add timed out after {}s; register manually with: opencode mcp add --global --env ZUBUG_DATA={} zb -- {} mcp",
+            "opencode mcp add timed out after {}s; register manually with: opencode {}",
             ADD_TIMEOUT.as_secs(),
-            store.display(),
-            exe
+            argv.join(" ")
         ));
     }
     if !run.succeeded {
@@ -549,7 +704,7 @@ fn register_via_opencode(exe_bin: &Path, exe: &str, store: &Path) -> Res<PathBuf
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
     let hint = parse_edited_path(&run.output);
-    postcheck_registration(&dir, hint.as_deref(), exe, store)
+    postcheck_registration_for(&dir, hint.as_deref(), target)
 }
 
 /// Verify with "opencode mcp list" (default mode, inheriting this process's
@@ -599,14 +754,20 @@ pub fn verify_with_opencode() -> Verify {
     }
 }
 
-pub fn cmd_mcp_connect(root_arg: Option<&str>, as_json: bool) -> Res<i32> {
+pub fn cmd_mcp_connect(
+    root_arg: Option<&str>,
+    as_json: bool,
+    remote: Option<&str>,
+    remote_store: Option<&str>,
+) -> Res<i32> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate current zb executable: {}", os_error_text(&e)))?;
     let exe_str = exe.display().to_string();
     let store = resolve_root(root_arg);
+    let target = connect_target_for(&exe_str, &store, remote, remote_store)?;
     let (path, registration): (PathBuf, &str) = match find_on_path("opencode") {
         Some(bin) => {
-            let edited = register_via_opencode(&bin, &exe_str, &store)?;
+            let edited = register_via_opencode(&bin, &target)?;
             (edited, "opencode-add")
         }
         None => {
@@ -616,7 +777,7 @@ pub fn cmd_mcp_connect(root_arg: Option<&str>, as_json: bool) -> Res<i32> {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."));
             let path = absolutize_literal(&fallback_config_file(&dir));
-            write_zb_entry(&path, &exe_str, &store)?;
+            write_zb_entry_for(&path, &target)?;
             (path, "direct-merge")
         }
     };
@@ -626,8 +787,11 @@ pub fn cmd_mcp_connect(root_arg: Option<&str>, as_json: bool) -> Res<i32> {
         let mut obj = Map::new();
         obj.insert("config".to_string(), json!(path.display().to_string()));
         obj.insert("server".to_string(), json!(SERVER_NAME));
-        obj.insert("command".to_string(), json!([exe_str.as_str(), "mcp"]));
-        obj.insert("store".to_string(), json!(store.display().to_string()));
+        obj.insert("command".to_string(), json!(target.command_argv()));
+        obj.insert("store".to_string(), json!(target.store_label()));
+        if let ConnectTarget::Remote { dest, .. } = &target {
+            obj.insert("remote".to_string(), json!(dest));
+        }
         obj.insert("registration".to_string(), json!(registration));
         match &verify {
             Verify::Connected => {
@@ -652,8 +816,20 @@ pub fn cmd_mcp_connect(root_arg: Option<&str>, as_json: bool) -> Res<i32> {
         print_json(&Value::Object(obj));
     } else {
         println!("zb MCP server registered in {}", path.display());
-        println!("  server zb: {} mcp", exe_str);
-        println!("  ZUBUG_DATA: {}", store.display());
+        match &target {
+            ConnectTarget::Local { exe, store } => {
+                println!("  server zb: {} mcp", exe);
+                println!("  ZUBUG_DATA: {}", store.display());
+            }
+            ConnectTarget::Remote { dest, remote_store } => {
+                println!(
+                    "  server zb: ssh {} \"{}\"",
+                    dest,
+                    remote_command_string(remote_store)
+                );
+                println!("  remote: {} (store {})", dest, remote_store);
+            }
+        }
         println!("  registration: {}", registration);
         match &verify {
             Verify::Connected => println!("opencode mcp list: zb connected"),
@@ -680,8 +856,50 @@ pub fn cmd_mcp_connect(root_arg: Option<&str>, as_json: bool) -> Res<i32> {
 }
 
 #[cfg(test)]
+mod test_support {
+    use super::*;
+
+    pub(super) fn local_target(exe: &str, store: &Path) -> ConnectTarget {
+        ConnectTarget::Local {
+            exe: exe.to_string(),
+            store: store.to_path_buf(),
+        }
+    }
+
+    pub(super) fn expected_entry(exe: &str, store: &Path) -> Value {
+        expected_entry_for(&local_target(exe, store))
+    }
+
+    pub(super) fn entry_shape_ok(entry: &Value, exe: &str, store: &Path) -> bool {
+        entry_shape_ok_for(entry, &local_target(exe, store))
+    }
+
+    pub(super) fn delegation_argv(exe: &str, store: &Path) -> Vec<String> {
+        delegation_argv_for(&local_target(exe, store))
+    }
+
+    pub(super) fn postcheck_registration(
+        dir: &Path,
+        edited_hint: Option<&Path>,
+        exe: &str,
+        store: &Path,
+    ) -> Res<PathBuf> {
+        postcheck_registration_for(dir, edited_hint, &local_target(exe, store))
+    }
+
+    pub(super) fn apply_zb_entry(config: &mut Value, exe: &str, store: &Path) -> Res<()> {
+        apply_zb_entry_for(config, &local_target(exe, store))
+    }
+
+    pub(super) fn write_zb_entry(path: &Path, exe: &str, store: &Path) -> Res<()> {
+        write_zb_entry_for(path, &local_target(exe, store))
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_connect::test_support::*;
+
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1143,6 +1361,161 @@ mod tests {
         ));
     }
 
+    fn remote_target_here() -> ConnectTarget {
+        remote_target("reviewer@hunt-host", "/srv/zubug-store").expect("valid remote target")
+    }
+
+    #[test]
+    fn remote_command_argv_is_ssh_wrapped_shell_string() {
+        assert_eq!(
+            remote_command("reviewer@hunt-host", "/srv/zubug-store"),
+            vec![
+                "ssh",
+                "reviewer@hunt-host",
+                "ZUBUG_DATA=/srv/zubug-store zb mcp",
+            ]
+        );
+    }
+
+    #[test]
+    fn remote_delegation_argv_has_no_env_flag() {
+        let argv = delegation_argv_for(&remote_target_here());
+        assert_eq!(
+            argv,
+            vec![
+                "mcp",
+                "add",
+                "--global",
+                "zb",
+                "--",
+                "ssh",
+                "reviewer@hunt-host",
+                "ZUBUG_DATA=/srv/zubug-store zb mcp",
+            ]
+        );
+        assert!(!argv.iter().any(|arg| arg == "--env"));
+    }
+
+    #[test]
+    fn remote_expected_entry_is_local_ssh_without_environment() {
+        assert_eq!(
+            expected_entry_for(&remote_target_here()),
+            json!({
+                "type": "local",
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"],
+            })
+        );
+    }
+
+    #[test]
+    fn remote_entry_shape_accepts_only_the_exact_remote_entry() {
+        let target = remote_target_here();
+        assert!(entry_shape_ok_for(&expected_entry_for(&target), &target));
+        for bad in [
+            json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store zb mcp"]}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"], "disabled": true}),
+            json!({"type": "remote", "url": "https://example.invalid/mcp"}),
+        ] {
+            assert!(!entry_shape_ok_for(&bad, &target), "must reject: {}", bad);
+        }
+    }
+
+    #[test]
+    fn remote_target_validation_rejects_unsafe_forms() {
+        let err = connect_target_for("/opt/zb/bin/zb", Path::new("/data"), Some("h"), None)
+            .expect_err("remote without store must fail");
+        assert!(err.contains("--remote-store"), "{}", err);
+        let err = connect_target_for(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            Some("/srv/zubug-store"),
+        )
+        .expect_err("store without remote must fail");
+        assert!(err.contains("--remote"), "{}", err);
+        for (dest, store) in [
+            ("", "/srv/zubug-store"),
+            ("-oProxyCommand=evil", "/srv/zubug-store"),
+            ("two words", "/srv/zubug-store"),
+            ("hunt-host", ""),
+            ("hunt-host", "/srv/zubug store"),
+            ("hunt-host", "/srv/zubug; rm -rf /"),
+            ("hunt-host", "/srv/$(whoami)"),
+            ("hunt-host", "~/zubug"),
+            ("hunt-host", "/srv/{a,b}"),
+            ("hunt-host", "/srv/*"),
+            ("hunt-host", "/srv/?x"),
+        ] {
+            assert!(
+                remote_target(dest, store).is_err(),
+                "must reject dest={:?} store={:?}",
+                dest,
+                store
+            );
+        }
+        assert!(remote_target("hunt-host", "/srv/zubug-store").is_ok());
+        assert!(remote_target("user@hunt-host:22", "/srv/zubug-store").is_ok());
+    }
+
+    #[test]
+    fn remote_postcheck_accepts_correct_entry_and_rejects_local_sibling() {
+        let target = remote_target_here();
+        let dir = temp_dir("remotepostcheckok");
+        let edited = dir.join("opencode.jsonc");
+        std::fs::write(
+            &edited,
+            "{ // comment\n \"mcp\": {\"servers\": {\"zb\": {\"type\": \"local\", \"command\": [\"ssh\", \"reviewer@hunt-host\", \"ZUBUG_DATA=/srv/zubug-store zb mcp\"],},}},\n}",
+        )
+        .expect("seed jsonc config");
+        let got = postcheck_registration_for(&dir, Some(&edited), &target)
+            .expect("remote postcheck accepts correct entry");
+        assert_eq!(got, edited);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("remotepostcheckshadow");
+        std::fs::write(
+            dir.join("opencode.json"),
+            "{\"mcp\": {\"servers\": {\"zb\": {\"type\": \"local\", \"command\": [\"ssh\", \"reviewer@hunt-host\", \"ZUBUG_DATA=/srv/zubug-store zb mcp\"]}}}}",
+        )
+        .expect("seed json");
+        std::fs::write(
+            dir.join("opencode.jsonc"),
+            "{\"mcp\": {\"servers\": {\"zb\": {\"type\": \"local\", \"command\": [\"/opt/zb/bin/zb\", \"mcp\"], \"environment\": {\"ZUBUG_DATA\": \"/data/store\"}}}}}",
+        )
+        .expect("seed local sibling");
+        let err = postcheck_registration_for(&dir, None, &target)
+            .expect_err("conflicting local sibling must be rejected");
+        assert!(
+            err.contains("opencode.jsonc"),
+            "error names sibling: {}",
+            err
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_apply_preserves_unrelated_servers() {
+        let mut config = json!({
+            "theme": "dark",
+            "mcp": {"servers": {"other": {"type": "local", "command": ["/bin/true"]}}},
+        });
+        apply_zb_entry_for(&mut config, &remote_target_here()).expect("apply remote");
+        assert_eq!(config["theme"], json!("dark"));
+        assert_eq!(
+            config["mcp"]["servers"]["other"],
+            json!({"type": "local", "command": ["/bin/true"]})
+        );
+        assert_eq!(
+            config["mcp"]["servers"]["zb"],
+            json!({
+                "type": "local",
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"],
+            })
+        );
+    }
+
     #[test]
     fn list_output_failed_absent_or_empty_is_not_connected() {
         assert!(!list_output_shows_connected(
@@ -1159,6 +1532,7 @@ mod tests {
 #[cfg(test)]
 mod tear_tests {
     use super::*;
+    use crate::mcp_connect::test_support::*;
     use tear_pbt::prelude::*;
 
     const EXE: &str = "/opt/zb/bin/zb";
