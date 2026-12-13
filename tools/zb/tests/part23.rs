@@ -750,12 +750,12 @@ fn mcp_lane_twins_cover_every_leaf() {
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!(2), "tools/list", json!({})),
-        call(3, "zb_lane_open", json!({"hunt": "lane1", "kind": "video"})),
-        call(4, "zb_lane_list", json!({})),
-        call(5, "zb_lane_show", json!({"lane": lane, "json": true})),
+        call(3, "lane_open", json!({"hunt": "lane1", "kind": "video"})),
+        call(4, "lane_list", json!({})),
+        call(5, "lane_show", json!({"lane": lane, "json": true})),
         call(
             6,
-            "zb_lane_claim",
+            "lane_claim",
             json!({"lane": lane, "agent": "m/video", "ttl": "1h", "json": true}),
         ),
     ];
@@ -765,12 +765,12 @@ fn mcp_lane_twins_cover_every_leaf() {
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 87);
     for name in [
-        "zb_lane_open",
-        "zb_lane_list",
-        "zb_lane_show",
-        "zb_lane_claim",
-        "zb_lane_heartbeat",
-        "zb_lane_release",
+        "lane_open",
+        "lane_list",
+        "lane_show",
+        "lane_claim",
+        "lane_heartbeat",
+        "lane_release",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == json!(name)),
@@ -792,12 +792,12 @@ fn mcp_lane_twins_cover_every_leaf() {
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         call(
             2,
-            "zb_lane_heartbeat",
+            "lane_heartbeat",
             json!({"lane": lane, "nonce": nonce, "percent": 50}),
         ),
         call(
             3,
-            "zb_lane_release",
+            "lane_release",
             json!({"lane": lane, "nonce": nonce, "outcome": "done"}),
         ),
     ];

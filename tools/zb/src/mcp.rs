@@ -193,7 +193,7 @@ const fn gate_tool(
 }
 
 static TOOLS: &[Tool] = &[
-    tool("zb_path", "zb path: print the store root, or the directory of one record. Set at most one of program, vendor, platform, hunt, finding, or ledger=true; omit all for the store root.", &["path"], &[
+    tool("path", "zb path: print the store root, or the directory of one record. Set at most one of program, vendor, platform, hunt, finding, or ledger=true; omit all for the store root.", &["path"], &[
         str_opt("program", "--program", false),
         str_opt("vendor", "--vendor", false),
         str_opt("platform", "--platform", false),
@@ -201,33 +201,33 @@ static TOOLS: &[Tool] = &[
         str_opt("finding", "--finding", false),
         bool_flag("ledger", "--ledger"),
     ], Ann::Read, false),
-    tool("zb_platform_show", "zb platform show: print one platform record as JSON.", &["platform", "show"], &[
+    tool("platform_show", "zb platform show: print one platform record as JSON.", &["platform", "show"], &[
         str_pos("id", true),
     ], Ann::Read, false),
-    tool("zb_platform_list", "zb platform list: list platform records as a JSON array.", &["platform", "list"], &[], Ann::Read, true),
-    tool("zb_vendor_show", "zb vendor show: print one vendor record as JSON.", &["vendor", "show"], &[
+    tool("platform_list", "zb platform list: list platform records as a JSON array.", &["platform", "list"], &[], Ann::Read, true),
+    tool("vendor_show", "zb vendor show: print one vendor record as JSON.", &["vendor", "show"], &[
         str_pos("id", true),
     ], Ann::Read, false),
-    tool("zb_vendor_list", "zb vendor list: list vendor records as a JSON array.", &["vendor", "list"], &[], Ann::Read, true),
-    tool("zb_program_show", "zb program show: print one program record as JSON.", &["program", "show"], &[
+    tool("vendor_list", "zb vendor list: list vendor records as a JSON array.", &["vendor", "list"], &[], Ann::Read, true),
+    tool("program_show", "zb program show: print one program record as JSON.", &["program", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_program_list", "zb program list: list program records as a JSON array, optionally filtered by platform or state.", &["program", "list"], &[
+    tool("program_list", "zb program list: list program records as a JSON array, optionally filtered by platform or state.", &["program", "list"], &[
         str_opt("platform", "--platform", false),
         str_opt("state", "--state", false),
     ], Ann::Read, true),
-    tool("zb_hunt_show", "zb hunt show: print one hunt record as JSON.", &["hunt", "show"], &[
+    tool("hunt_show", "zb hunt show: print one hunt record as JSON.", &["hunt", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_hunt_list", "zb hunt list: list hunt records as a JSON array, optionally filtered by state, program or batch.", &["hunt", "list"], &[
+    tool("hunt_list", "zb hunt list: list hunt records as a JSON array, optionally filtered by state, program or batch.", &["hunt", "list"], &[
         str_opt("state", "--state", false),
         str_opt("program", "--program", false),
         str_opt("batch", "--batch", false),
     ], Ann::Read, true),
-    tool("zb_finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair).", &["finding", "show"], &[
+    tool("finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair).", &["finding", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring, sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[
+    tool("finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring, sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[
         str_opt("program", "--program", false),
         str_opt("state", "--state", false),
         str_opt("severity", "--severity", false),
@@ -238,41 +238,41 @@ static TOOLS: &[Tool] = &[
         bool_flag("withReportId", "--with-report-id"),
         bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
-    tool("zb_finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Prints a table, or JSON {group_by,total,buckets} with json=true.", &["finding", "stats"], &[
+    tool("finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Prints a table, or JSON {group_by,total,buckets} with json=true.", &["finding", "stats"], &[
         str_opt("groupBy", "--group-by", false),
         bool_flag("json", "--json"),
     ], Ann::Read, true),
-    tool("zb_finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref) and capped; returns hits with kind, ref, path, fields and record as a JSON array with json=true.", &["finding", "search"], &[
+    tool("finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref) and capped; returns hits with kind, ref, path, fields and record as a JSON array with json=true.", &["finding", "search"], &[
         str_pos("text", true),
         str_opt("in", "--in", false),
         int_opt_nodefault("maxHits", "--max-hits"),
         bool_flag("json", "--json"),
     ], Ann::Read, true),
-    tool("zb_finding_price", "zb finding price: resolve one finding to its bounty price with the same resolver as finding list --with-price: match the asset to a scope row (exact, then wildcard, then org-level), apply the row's max severity cap and look the effective severity up in the program payout table. Unknowns stay unresolved with a reason; paid_90d is a signal only, never a price. Returns the resolution as JSON.", &["finding", "price"], &[
+    tool("finding_price", "zb finding price: resolve one finding to its bounty price with the same resolver as finding list --with-price: match the asset to a scope row (exact, then wildcard, then org-level), apply the row's max severity cap and look the effective severity up in the program payout table. Unknowns stay unresolved with a reason; paid_90d is a signal only, never a price. Returns the resolution as JSON.", &["finding", "price"], &[
         str_pos("ref", true),
     ], Ann::Read, true),
-    tool("zb_ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
+    tool("ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
         str_pos("text", true),
         str_opt("field", "--field", false),
         bool_flag("findings", "--findings"),
     ], Ann::Read, true),
-    tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
+    tool("policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
         str_pos("program", true),
     ], Ann::Read, false),
-    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings, info} report. Unknown finding risk codes are info only. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
-    tool("zb_schema", "zb schema: print JSON Schema for finding, program or price-resolution records (all three when recordType is omitted) so a client can build queries without reading Rust or docs.", &["schema"], &[
+    tool("doctor", "zb doctor: validate the store and print a JSON {errors, warnings, info} report. Unknown finding risk codes are info only. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
+    tool("schema", "zb schema: print JSON Schema for finding, program or price-resolution records (all three when recordType is omitted) so a client can build queries without reading Rust or docs.", &["schema"], &[
         str_pos("recordType", false),
     ], Ann::Read, false),
-    tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
+    tool("status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),
-    tool("zb_gc_plan", "zb gc plan: read-only garbage-collection plan (duplicate groups, terminal sweep candidates, clone groups, regenerable cache dirs) as JSON; writes nothing. gc dedup and gc sweep are CLI-only operator commands with no MCP twin.", &["gc", "plan"], &[
+    tool("gc_plan", "zb gc plan: read-only garbage-collection plan (duplicate groups, terminal sweep candidates, clone groups, regenerable cache dirs) as JSON; writes nothing. gc dedup and gc sweep are CLI-only operator commands with no MCP twin.", &["gc", "plan"], &[
         int_opt_nodefault("minBytes", "--min-bytes"),
         int_opt_nodefault("retentionDays", "--retention-days"),
         str_opt("finding", "--finding", false),
         str_opt("hunt", "--hunt", false),
     ], Ann::Read, true),
-    tool("zb_gc_register", "zb gc register: upsert one cache-clone registry entry (mirror/worktree) in <cache>/registry.json (schema v1, atomic write); stores the remote as given plus its normalized remote_hash, head, owners, last_use=today, pinned/pin_reason. Re-registering by path updates head/last_use and preserves an existing pin unless unpin=true. Invalid registry files fail closed and are never overwritten.", &["gc", "register"], &[
+    tool("gc_register", "zb gc register: upsert one cache-clone registry entry (mirror/worktree) in <cache>/registry.json (schema v1, atomic write); stores the remote as given plus its normalized remote_hash, head, owners, last_use=today, pinned/pin_reason. Re-registering by path updates head/last_use and preserves an existing pin unless unpin=true. Invalid registry files fail closed and are never overwritten.", &["gc", "register"], &[
         str_opt("path", "--path", true),
         str_opt("kind", "--kind", true),
         str_opt("remote", "--remote", true),
@@ -283,8 +283,8 @@ static TOOLS: &[Tool] = &[
         bool_flag("unpin", "--unpin"),
         str_opt("pinReason", "--pin-reason", false),
     ], Ann::WriteIdempotent, true),
-    tool("zb_gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
-    tool("zb_lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane into N part lanes (<kind>#i/N) sharing one parent; each part claims independently and the parent rolls up to done when every part is done. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable, canonicalized to the hunt dir). input records a store-relative file with its sha256 for materialize; output names a store-relative file submit writes back (both repeatable). Prints the record path(s).", &["lane", "open"], &[
+    tool("gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
+    tool("lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane into N part lanes (<kind>#i/N) sharing one parent; each part claims independently and the parent rolls up to done when every part is done. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable, canonicalized to the hunt dir). input records a store-relative file with its sha256 for materialize; output names a store-relative file submit writes back (both repeatable). Prints the record path(s).", &["lane", "open"], &[
         str_pos("hunt", true),
         str_opt("kind", "--kind", true),
         int_opt_nodefault("parts", "--parts"),
@@ -294,25 +294,25 @@ static TOOLS: &[Tool] = &[
         str_multi("input", "--input"),
         str_multi("output", "--output"),
     ], Ann::Write, false),
-    tool("zb_lane_list", "zb lane list: list lane records as a JSON array, optionally filtered by kind, hunt or state. available keeps only lanes a claim could take now (free, or lease expired); mine keeps only lanes claimed by $ZB_AGENT_ID and adds expires_in_seconds/expiring. available and mine are mutually exclusive.", &["lane", "list"], &[
+    tool("lane_list", "zb lane list: list lane records as a JSON array, optionally filtered by kind, hunt or state. available keeps only lanes a claim could take now (free, or lease expired); mine keeps only lanes claimed by $ZB_AGENT_ID and adds expires_in_seconds/expiring. available and mine are mutually exclusive.", &["lane", "list"], &[
         str_opt("kind", "--kind", false),
         str_opt("hunt", "--hunt", false),
         str_opt("state", "--state", false),
         bool_flag("available", "--available"),
         bool_flag("mine", "--mine"),
     ], Ann::Read, true),
-    tool("zb_lane_show", "zb lane show: print one lane record; json=true prints the full record with expires_in_seconds/expiring when claimed.", &["lane", "show"], &[
+    tool("lane_show", "zb lane show: print one lane record; json=true prints the full record with expires_in_seconds/expiring when claimed.", &["lane", "show"], &[
         str_pos("lane", true),
         bool_flag("json", "--json"),
     ], Ann::Read, false),
-    tool("zb_lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
+    tool("lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
         str_pos("lane", true),
         str_opt("agent", "--agent", true),
         str_opt("ttl", "--ttl", false),
         str_opt("session", "--session", false),
         bool_flag("json", "--json"),
     ], Ann::Write, false),
-    tool("zb_lane_heartbeat", "zb lane heartbeat: renew the claim lease for nonce (stale nonce is refused with claim lost (fenced)), optionally recording progress phase/percent/note. Prints expires_in_seconds and expiring; inside the warning window min(ttl/4, 900s) it warns and appends one expiring event per attempt.", &["lane", "heartbeat"], &[
+    tool("lane_heartbeat", "zb lane heartbeat: renew the claim lease for nonce (stale nonce is refused with claim lost (fenced)), optionally recording progress phase/percent/note. Prints expires_in_seconds and expiring; inside the warning window min(ttl/4, 900s) it warns and appends one expiring event per attempt.", &["lane", "heartbeat"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("ttl", "--ttl", false),
@@ -320,28 +320,28 @@ static TOOLS: &[Tool] = &[
         int_opt_nodefault("percent", "--percent"),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("zb_lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted; the note is stored with the result.", &["lane", "release"], &[
+    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted; the note is stored with the result.", &["lane", "release"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("outcome", "--outcome", false),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("zb_lane_materialize", "zb lane materialize: copy the lane's input manifest (store-relative path + sha256) out of the store into to, verifying every hash before writing anything and after each copy. Requires the claim nonce: a stale nonce or an expired lease is refused. Paths must be store-relative and resolve within the store.", &["lane", "materialize"], &[
+    tool("lane_materialize", "zb lane materialize: copy the lane's input manifest (store-relative path + sha256) out of the store into to, verifying every hash before writing anything and after each copy. Requires the claim nonce: a stale nonce or an expired lease is refused. Paths must be store-relative and resolve within the store.", &["lane", "materialize"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("to", "--to", true),
     ], Ann::Write, false),
-    tool("zb_lane_submit", "zb lane submit: verify the lane's expected outputs from the from directory by hash and write them back into the store atomically under the lane lock, recording each output sha256 in the lane record. Requires the claim nonce: a stale nonce, a hash mismatch, a symlink target or a path outside the store is refused with nothing written.", &["lane", "submit"], &[
+    tool("lane_submit", "zb lane submit: verify the lane's expected outputs from the from directory by hash and write them back into the store atomically under the lane lock, recording each output sha256 in the lane record. Requires the claim nonce: a stale nonce, a hash mismatch, a symlink target or a path outside the store is refused with nothing written.", &["lane", "submit"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("from", "--from", true),
     ], Ann::Write, false),
-    tool("zb_lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Prints a table, or a JSON array with json=true.", &["lane", "stats"], &[
+    tool("lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Prints a table, or a JSON array with json=true.", &["lane", "stats"], &[
         str_opt("since", "--since", false),
         str_opt("groupBy", "--group-by", false),
         bool_flag("json", "--json"),
     ], Ann::Read, true),
-    tool("zb_watch_lane", "zb watch lane: block until a claimable lane appears - a lane in state open/parked with no claim, or one whose claim lease expired - then print its record (JSON). kind and hunt filter candidates. Without claim it only reads and waits; claim=true takes the claim atomically on wake with the same nonce/attempt fencing as zb lane claim (agent required, ttl optional), so the call is annotated as a write even though the claim is optional; losing the race to another watcher keeps watching. timeout is a duration; the CLI defaults to 10m but this MCP tool defaults to 60s so a synchronous server is not blocked for long - pass a larger timeout explicitly to wait longer. On timeout it exits with status 8 and no claim.", &["watch", "lane"], &[
+    tool("watch_lane", "zb watch lane: block until a claimable lane appears - a lane in state open/parked with no claim, or one whose claim lease expired - then print its record (JSON). kind and hunt filter candidates. Without claim it only reads and waits; claim=true takes the claim atomically on wake with the same nonce/attempt fencing as zb lane claim (agent required, ttl optional), so the call is annotated as a write even though the claim is optional; losing the race to another watcher keeps watching. timeout is a duration; the CLI defaults to 10m but this MCP tool defaults to 60s so a synchronous server is not blocked for long - pass a larger timeout explicitly to wait longer. On timeout it exits with status 8 and no claim.", &["watch", "lane"], &[
         str_opt("kind", "--kind", false),
         str_opt("hunt", "--hunt", false),
         bool_flag("claim", "--claim"),
@@ -349,39 +349,39 @@ static TOOLS: &[Tool] = &[
         str_opt("ttl", "--ttl", false),
         str_opt_default("timeout", "--timeout", Def::S("60s")),
     ], Ann::Write, true),
-    tool("zb_watch_events", "zb watch events: read lanes/events.jsonl from a byte offset. Without since the offset starts at the end of the log; since must be a line boundary. count stops after N events (0 prints none). follow keeps streaming new events; it requires count here because the MCP server is synchronous and a never-returning call would stall every other call. json prints a JSON array of events when not following; while following the output is the raw JSONL lines.", &["watch", "events"], &[
+    tool("watch_events", "zb watch events: read lanes/events.jsonl from a byte offset. Without since the offset starts at the end of the log; since must be a line boundary. count stops after N events (0 prints none). follow keeps streaming new events; it requires count here because the MCP server is synchronous and a never-returning call would stall every other call. json prints a JSON array of events when not following; while following the output is the raw JSONL lines.", &["watch", "events"], &[
         int_opt_nodefault("since", "--since"),
         int_opt_nodefault("count", "--count"),
         bool_flag("follow", "--follow"),
     ], Ann::Read, true),
-    tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
+    tool("cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
         str_opt("vector", "--vector", true),
         str_opt("version", "--version", false),
     ], Ann::Read, false),
-    tool("zb_config_show", "zb config show: print the stored config.json as JSON.", &["config", "show"], &[], Ann::Read, false),
-    tool("zb_workspace_show", "zb workspace show: print the workspace pointer, store root and installed release.", &["workspace", "show"], &[], Ann::Read, false),
-    tool("zb_workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
+    tool("config_show", "zb config show: print the stored config.json as JSON.", &["config", "show"], &[], Ann::Read, false),
+    tool("workspace_show", "zb workspace show: print the workspace pointer, store root and installed release.", &["workspace", "show"], &[], Ann::Read, false),
+    tool("workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
         str_opt("repo", "--repo", false),
     ], Ann::Read, false),
-    tool("zb_init", "zb init: create or repair the store layout and workspace links. Managed links are re-rendered and stale managed links removed; unmanaged files are left alone. Replaces workspace symlinks and overwrites the workspace marker; rollback=true repoints configs/current at the previous release, removes stale workspace links and rewrites rendered files.", &["init"], &[
+    tool("init", "zb init: create or repair the store layout and workspace links. Managed links are re-rendered and stale managed links removed; unmanaged files are left alone. Replaces workspace symlinks and overwrites the workspace marker; rollback=true repoints configs/current at the previous release, removes stale workspace links and rewrites rendered files.", &["init"], &[
         str_pos("dir", false),
         bool_flag("rollback", "--rollback"),
     ], Ann::DestructiveWrite, false),
-    tool("zb_platform_add", "zb platform add: create a platform record.", &["platform", "add"], &[
+    tool("platform_add", "zb platform add: create a platform record.", &["platform", "add"], &[
         str_pos("id", true),
         str_opt("name", "--name", true),
         str_opt("url", "--url", false),
     ], Ann::Write, false),
-    tool("zb_vendor_add", "zb vendor add: create a vendor record; each domain entry repeats --domain.", &["vendor", "add"], &[
+    tool("vendor_add", "zb vendor add: create a vendor record; each domain entry repeats --domain.", &["vendor", "add"], &[
         str_pos("id", true),
         str_opt("name", "--name", true),
         str_multi("domain", "--domain"),
     ], Ann::Write, false),
-    tool("zb_vendor_set", "zb vendor set: set key=value fields on a vendor record.", &["vendor", "set"], &[
+    tool("vendor_set", "zb vendor set: set key=value fields on a vendor record.", &["vendor", "set"], &[
         str_pos("id", true),
         kv_field("kv", true),
     ], Ann::WriteIdempotent, false),
-    tool("zb_program_add", "zb program add: create a program record from a platform/handle ref.", &["program", "add"], &[
+    tool("program_add", "zb program add: create a program record from a platform/handle ref.", &["program", "add"], &[
         str_pos("ref", true),
         str_opt("name", "--name", false),
         str_opt("vendor", "--vendor", false),
@@ -389,12 +389,12 @@ static TOOLS: &[Tool] = &[
         str_opt("policyUrl", "--policy-url", false),
         str_opt("state", "--state", false),
     ], Ann::Write, false),
-    tool("zb_program_set", "zb program set: set key=value fields on a program record. The CLI requires reason when setting state=ineligible.", &["program", "set"], &[
+    tool("program_set", "zb program set: set key=value fields on a program record. The CLI requires reason when setting state=ineligible.", &["program", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
         str_opt("reason", "--reason", false),
     ], Ann::Write, false),
-    tool("zb_hunt_add", "zb hunt add: create a hunt for a program.", &["hunt", "add"], &[
+    tool("hunt_add", "zb hunt add: create a hunt for a program.", &["hunt", "add"], &[
         str_pos("slug", true),
         str_opt("program", "--program", true),
         str_opt("date", "--date", false),
@@ -403,53 +403,53 @@ static TOOLS: &[Tool] = &[
         str_opt("pin", "--pin", false),
         str_opt("state", "--state", false),
     ], Ann::Write, false),
-    tool("zb_hunt_set", "zb hunt set: set key=value fields on a hunt record.", &["hunt", "set"], &[
+    tool("hunt_set", "zb hunt set: set key=value fields on a hunt record.", &["hunt", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
-    tool("zb_hunt_link", "zb hunt link: link a finding into a hunt.", &["hunt", "link"], &[
+    tool("hunt_link", "zb hunt link: link a finding into a hunt.", &["hunt", "link"], &[
         str_pos("hunt", true),
         str_pos("finding", true),
     ], Ann::Write, false),
-    tool("zb_finding_new", "zb finding new: create a finding at a platform/handle/slug path.", &["finding", "new"], &[
+    tool("finding_new", "zb finding new: create a finding at a platform/handle/slug path.", &["finding", "new"], &[
         str_pos("path", true),
         str_opt("title", "--title", true),
         str_opt("hunt", "--hunt", false),
         str_opt("state", "--state", false),
         str_opt("asset", "--asset", false),
     ], Ann::Write, false),
-    tool("zb_finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md, finding.json and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
+    tool("finding_git_init", "zb finding git-init: create or repair the finding git repo tracking FORM.md, NOTES.md, finding.json and POC.mp4; safe to rerun.", &["finding", "git-init"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
-    tool("zb_finding_commit", "zb finding commit: stage the finding git whitelist and commit with fixed identity; title defaults from kind (--title overrides text after the enforced prefix), body is code-generated provenance (kind, finding ref, form-pin, staged files, round) plus optional note line.", &["finding", "commit"], &[
+    tool("finding_commit", "zb finding commit: stage the finding git whitelist and commit with fixed identity; title defaults from kind (--title overrides text after the enforced prefix), body is code-generated provenance (kind, finding ref, form-pin, staged files, round) plus optional note line.", &["finding", "commit"], &[
         str_pos("ref", true),
         str_opt("kind", "--kind", true),
         int_opt_nodefault("round", "--round"),
         str_opt("title", "--title", false),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("zb_finding_sync_setup", "zb finding sync-setup: clone or add the host git remote for a finding (ssh alias or --remote-url test seam), verify reachability via ls-remote, fetch, and print ahead/behind counts.", &["finding", "sync-setup"], &[
+    tool("finding_sync_setup", "zb finding sync-setup: clone or add the host git remote for a finding (ssh alias or --remote-url test seam), verify reachability via ls-remote, fetch, and print ahead/behind counts.", &["finding", "sync-setup"], &[
         str_pos("ref", true),
         str_opt("host", "--host", false),
         str_opt("serverDir", "--server-dir", false),
         str_opt("remoteName", "--remote-name", false),
         str_opt("remoteUrl", "--remote-url", false),
     ], Ann::Write, false),
-    tool("zb_finding_fetch_blobs", "zb finding fetch-blobs: rsync untracked blobs only (video target, .scratch/evidence/, evidence zips) from the server finding directory; tracked files are never copied and local extras are never deleted.", &["finding", "fetch-blobs"], &[
+    tool("finding_fetch_blobs", "zb finding fetch-blobs: rsync untracked blobs only (video target, .scratch/evidence/, evidence zips) from the server finding directory; tracked files are never copied and local extras are never deleted.", &["finding", "fetch-blobs"], &[
         str_pos("ref", true),
         str_opt("host", "--host", false),
         str_opt("serverDir", "--server-dir", false),
         str_opt("remoteUrl", "--remote-url", false),
     ], Ann::Write, false),
-    tool("zb_finding_attach", "zb finding attach: link files into the finding attachments/ directory as relative symlinks (gitignored); idempotent, never repoints an existing link.", &["finding", "attach"], &[
+    tool("finding_attach", "zb finding attach: link files into the finding attachments/ directory as relative symlinks (gitignored); idempotent, never repoints an existing link.", &["finding", "attach"], &[
         str_pos("ref", true),
         kv_field("files", true),
     ], Ann::WriteIdempotent, false),
-    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record. For CVSS findings set severity.type=cvss with severity.version and severity.vector (validated and canonicalized; score and level are derived, never hand-set), or the legacy severity_type=cvss-<version> with cvss_vector=<vector>.", &["finding", "set"], &[
+    tool("finding_set", "zb finding set: set key=value fields on a finding record. For CVSS findings set severity.type=cvss with severity.version and severity.vector (validated and canonicalized; score and level are derived, never hand-set), or the legacy severity_type=cvss-<version> with cvss_vector=<vector>.", &["finding", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
-    tool("zb_ledger_add", "zb ledger add: append a ledger entry for a target and verdict. json is a JSON object merged into the ledger record.", &["ledger", "add"], &[
+    tool("ledger_add", "zb ledger add: append a ledger entry for a target and verdict. json is a JSON object merged into the ledger record.", &["ledger", "add"], &[
         str_opt("target", "--target", true),
         str_opt("verdict", "--verdict", true),
         str_opt("component", "--component", false),
@@ -466,20 +466,20 @@ static TOOLS: &[Tool] = &[
         str_opt("source", "--source", false),
         json_field("json"),
     ], Ann::Write, false),
-    tool("zb_policy_fetch", "zb policy fetch: fetch a program policy snapshot over the network and update the program record.", &["policy", "fetch"], &[
+    tool("policy_fetch", "zb policy fetch: fetch a program policy snapshot over the network and update the program record.", &["policy", "fetch"], &[
         str_pos("program", true),
         str_opt("url", "--url", false),
     ], Ann::OpenWorldWrite, false),
-    gate_tool("zb_gate_check", "zb gate check: check a program, optionally bound to one asset, and record the verdict on the program (gate state and checked_at) plus a gate_check event, so this mutates despite the name. PASS, BLOCKED and RULED_OUT are successful tool results. maxAgeDays defaults to 30. assetFrom binds the check to the asset recorded on a finding or hunt, as 'finding:<ref>' or 'hunt:<ref>'; zb resolves it in code and fails before recording anything when the ref is missing, its asset is empty or null, or asset disagrees with it.", &["gate", "check"], &[
+    gate_tool("gate_check", "zb gate check: check a program, optionally bound to one asset, and record the verdict on the program (gate state and checked_at) plus a gate_check event, so this mutates despite the name. PASS, BLOCKED and RULED_OUT are successful tool results. maxAgeDays defaults to 30. assetFrom binds the check to the asset recorded on a finding or hunt, as 'finding:<ref>' or 'hunt:<ref>'; zb resolves it in code and fails before recording anything when the ref is missing, its asset is empty or null, or asset disagrees with it.", &["gate", "check"], &[
         str_pos("program", true),
         str_opt("asset", "--asset", false),
         str_opt("assetFrom", "--asset-from", false),
         int_opt("maxAgeDays", "--max-age-days", Def::I(30)),
     ]),
-    tool("zb_check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 plus stage-view drift B12/B13/B14/B18 and video B21 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
+    tool("check_finding", "zb check finding: lint a finding FORM.md (B1/B2/B5-B9 plus stage-view drift B12/B13/B14/B18 and video B21 warnings; a warning is justified by a '- B<n>: <reason>' bullet under '## Lint justifications' in NOTES.md). Clean or fully justified is a successful result; any unjustified warning is a tool error listing the warnings.", &["check", "finding"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_compliance_set", "zb compliance set: write one compliance row and/or the verdict (statuses PASS, PASS_NOTE, FLAG, NA; stored PASS_NOTE is the checklist PASS (note)). First write scaffolds version 1 with all 27 rows; re-renders 10_HUNTER_COMPLIANCE.md and updates compliance.view_sha256 in the same operation.", &["compliance", "set"], &[
+    tool("compliance_set", "zb compliance set: write one compliance row and/or the verdict (statuses PASS, PASS_NOTE, FLAG, NA; stored PASS_NOTE is the checklist PASS (note)). First write scaffolds version 1 with all 27 rows; re-renders 10_HUNTER_COMPLIANCE.md and updates compliance.view_sha256 in the same operation.", &["compliance", "set"], &[
         str_pos("ref", true),
         int_opt_nodefault("n", "--n"),
         str_opt("status", "--status", false),
@@ -488,7 +488,7 @@ static TOOLS: &[Tool] = &[
         str_opt("verdict", "--verdict", false),
         int_opt_nodefault("version", "--version"),
     ], Ann::Write, false),
-    tool("zb_report_set", "zb report set: write hunter report record fields; first write requires the complete 8-field fingerprint (target, component, entryPoint, sink, rootCause, cwe, impact, prerequisites). Re-renders 10_HUNTER_REPORT.md and updates report.view_sha256.", &["report", "set"], &[
+    tool("report_set", "zb report set: write hunter report record fields; first write requires the complete 8-field fingerprint (target, component, entryPoint, sink, rootCause, cwe, impact, prerequisites). Re-renders 10_HUNTER_REPORT.md and updates report.view_sha256.", &["report", "set"], &[
         str_pos("ref", true),
         str_opt("target", "--target", false),
         str_opt("component", "--component", false),
@@ -505,7 +505,7 @@ static TOOLS: &[Tool] = &[
         str_opt("negativeControls", "--negative-controls", false),
         str_opt("limitations", "--limitations", false),
     ], Ann::Write, false),
-    tool("zb_poc_set", "zb poc set: create or update the poc block. First write requires tier, verdict, versionDigest, sectionsFile (JSON object with the 9 section texts) and checklistFile (JSON array of 7 items). Asset is taken from the finding. Re-renders 30_POC.md/30_POC_RECEIPT.md and updates poc.view_sha256.", &["poc", "set"], &[
+    tool("poc_set", "zb poc set: create or update the poc block. First write requires tier, verdict, versionDigest, sectionsFile (JSON object with the 9 section texts) and checklistFile (JSON array of 7 items). Asset is taken from the finding. Re-renders 30_POC.md/30_POC_RECEIPT.md and updates poc.view_sha256.", &["poc", "set"], &[
         str_pos("ref", true),
         str_opt("tier", "--tier", false),
         str_opt("verdict", "--verdict", false),
@@ -515,99 +515,99 @@ static TOOLS: &[Tool] = &[
         str_multi("evidence", "--evidence"),
         str_multi("deviations", "--deviation"),
     ], Ann::Write, false),
-    tool("zb_poc_section", "zb poc section: replace one poc section text (--section NAME with exactly one of --text or --file). Requires an existing poc block. Re-renders the poc views and updates poc.view_sha256.", &["poc", "section"], &[
+    tool("poc_section", "zb poc section: replace one poc section text (--section NAME with exactly one of --text or --file). Requires an existing poc block. Re-renders the poc views and updates poc.view_sha256.", &["poc", "section"], &[
         str_pos("ref", true),
         str_opt("section", "--section", true),
         str_opt("text", "--text", false),
         str_opt("file", "--file", false),
     ], Ann::Write, false),
-    tool("zb_poc_checklist", "zb poc checklist: set one poc checklist item (--n 1-7, --status pass|NA|fail, optional --evidence). Re-renders the poc views and updates poc.view_sha256; PASS verdicts with a fail item are rejected.", &["poc", "checklist"], &[
+    tool("poc_checklist", "zb poc checklist: set one poc checklist item (--n 1-7, --status pass|NA|fail, optional --evidence). Re-renders the poc views and updates poc.view_sha256; PASS verdicts with a fail item are rejected.", &["poc", "checklist"], &[
         str_pos("ref", true),
         int_req("n", "--n"),
         str_opt("status", "--status", true),
         str_opt("evidence", "--evidence", false),
     ], Ann::Write, false),
-    tool("zb_poc_verdict", "zb poc verdict: set the poc verdict (and optionally tier/versionDigest). PASS is rejected with a fail checklist item or tier needs_validation. Re-renders the poc views and updates poc.view_sha256.", &["poc", "verdict"], &[
+    tool("poc_verdict", "zb poc verdict: set the poc verdict (and optionally tier/versionDigest). PASS is rejected with a fail checklist item or tier needs_validation. Re-renders the poc views and updates poc.view_sha256.", &["poc", "verdict"], &[
         str_pos("ref", true),
         str_opt("verdict", "--verdict", true),
         str_opt("tier", "--tier", false),
         str_opt("versionDigest", "--version-digest", false),
     ], Ann::Write, false),
-    tool("zb_receipt_set", "zb receipt set: write the draft receipt judgment fields (guidelineScore like 18/18, deviations, flags) and snapshot the FORM pin (commit when FORM is committed+clean, else sha256). Re-renders 60_DRAFTER_RECEIPT.md and updates draft_receipt.view_sha256.", &["receipt", "set"], &[
+    tool("receipt_set", "zb receipt set: write the draft receipt judgment fields (guidelineScore like 18/18, deviations, flags) and snapshot the FORM pin (commit when FORM is committed+clean, else sha256). Re-renders 60_DRAFTER_RECEIPT.md and updates draft_receipt.view_sha256.", &["receipt", "set"], &[
         str_pos("ref", true),
         str_opt("guidelineScore", "--guideline-score", false),
         str_multi("deviations", "--deviation"),
         str_multi("flags", "--flag"),
     ], Ann::Write, false),
-    tool("zb_stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/, plus .scratch/video/video-commands.txt for video) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
+    tool("stages_generate", "zb stages generate: re-render every generated stage view present on a finding (.scratch/stages/, plus .scratch/video/video-commands.txt for video) and update the stored view_sha256 fields. Does not refresh the draft receipt pin snapshot; re-run zb receipt set for that.", &["stages", "generate"], &[
         str_pos("ref", true),
     ], Ann::WriteIdempotent, false),
-    tool("zb_evidence_package", "zb evidence package: build the deterministic evidence zip for a finding from its .scratch/evidence directory (sorted entries, SHA256SUMS.txt, fixed 1980 mtimes, stored entries) plus a .sha256 sidecar.", &["evidence", "package"], &[
+    tool("evidence_package", "zb evidence package: build the deterministic evidence zip for a finding from its .scratch/evidence directory (sorted entries, SHA256SUMS.txt, fixed 1980 mtimes, stored entries) plus a .sha256 sidecar.", &["evidence", "package"], &[
         str_pos("ref", true),
     ], Ann::Write, false),
-    tool("zb_evidence_check", "zb evidence check: recompute the evidence zip hash against its sidecar and SHA256SUMS against the evidence directory; stale or mismatched bundles are tool errors naming the artifact.", &["evidence", "check"], &[
+    tool("evidence_check", "zb evidence check: recompute the evidence zip hash against its sidecar and SHA256SUMS against the evidence directory; stale or mismatched bundles are tool errors naming the artifact.", &["evidence", "check"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_video_set", "zb video set: create or replace the structured video block from a JSON file (fromFile, or '-' for stdin; form_pin is captured at write time) and/or update receipt duration/frame count on an existing block. Run/send commands are validated against FORM.md steps (scripted_exceptions cover vendor entrypoints, interpreter and -c/-e/-m inline forms, and env/sudo-prefixed script runs). Re-renders 40_VIDEO_SCRIPT.md, .scratch/video/video-commands.txt and 40_VIDEO_RECEIPT.md and updates video.view_sha256.", &["video", "set"], &[
+    tool("video_set", "zb video set: create or replace the structured video block from a JSON file (fromFile, or '-' for stdin; form_pin is captured at write time) and/or update receipt duration/frame count on an existing block. Run/send commands are validated against FORM.md steps (scripted_exceptions cover vendor entrypoints, interpreter and -c/-e/-m inline forms, and env/sudo-prefixed script runs). Re-renders 40_VIDEO_SCRIPT.md, .scratch/video/video-commands.txt and 40_VIDEO_RECEIPT.md and updates video.view_sha256.", &["video", "set"], &[
         str_pos("ref", true),
         str_opt("fromFile", "--from-file", false),
         int_opt_nodefault("durationS", "--duration-s"),
         int_opt_nodefault("frameCount", "--frame-count"),
     ], Ann::Write, false),
-    tool("zb_finding_video_check", "zb finding video-check: assert the recorded take at .scratch/video/final.mp4 (1920x1080, 15 fps, h264, yuv420p, no audio, 20-60s, under 10000000 bytes, frames == round(duration*15) tolerance 1, full ffmpeg decode clean, POC.mp4 symlink exactly .scratch/video/final.mp4) and compare duration/frame count to the video block when set. Missing ffprobe/ffmpeg is a tool error, never a pass.", &["finding", "video-check"], &[
+    tool("finding_video_check", "zb finding video-check: assert the recorded take at .scratch/video/final.mp4 (1920x1080, 15 fps, h264, yuv420p, no audio, 20-60s, under 10000000 bytes, frames == round(duration*15) tolerance 1, full ffmpeg decode clean, POC.mp4 symlink exactly .scratch/video/final.mp4) and compare duration/frame count to the video block when set. Missing ffprobe/ffmpeg is a tool error, never a pass.", &["finding", "video-check"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("zb_finding_notify_check", "zb finding notify-check: read-only notify eligibility gate. Passes only when the finding state is verified, the poc block verdict is PASS, the latest video-review round (highest numeric dir under .scratch/video/review/, REVIEW.md first non-empty line 'Verdict: ...') is PASS, and the program events.jsonl has no prior notify event for this finding+round (exact-round matching only; roundless legacy events never block). Prints PASS with the round; blockers are named. Optional round must equal the latest round.", &["finding", "notify-check"], &[
+    tool("finding_notify_check", "zb finding notify-check: read-only notify eligibility gate. Passes only when the finding state is verified, the poc block verdict is PASS, the latest video-review round (highest numeric dir under .scratch/video/review/, REVIEW.md first non-empty line 'Verdict: ...') is PASS, and the program events.jsonl has no prior notify event for this finding+round (exact-round matching only; roundless legacy events never block). Prints PASS with the round; blockers are named. Optional round must equal the latest round.", &["finding", "notify-check"], &[
         str_pos("ref", true),
         int_opt_nodefault("round", "--round"),
     ], Ann::Read, false),
-    tool("zb_finding_notify_record", "zb finding notify-record: re-runs the same eligibility gate as zb_finding_notify_check and, on pass, appends exactly one dedup notify event (data carries finding ref + round) to the program events.jsonl. Sequence: notify-check, send via the notify plugin (outside zb), then notify-record; a prior notify for the same round refuses and appends nothing.", &["finding", "notify-record"], &[
+    tool("finding_notify_record", "zb finding notify-record: re-runs the same eligibility gate as finding_notify_check and, on pass, appends exactly one dedup notify event (data carries finding ref + round) to the program events.jsonl. Sequence: notify-check, send via the notify plugin (outside zb), then notify-record; a prior notify for the same round refuses and appends nothing.", &["finding", "notify-record"], &[
         str_pos("ref", true),
         int_opt_nodefault("round", "--round"),
     ], Ann::Write, false),
-    tool("zb_import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
+    tool("import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
     ], Ann::Write, false),
-    tool("zb_import_records", "zb import records: migrate records from a JSONL file. Annotated destructive even for dryRun=true (annotations are static); conflicts abort the run unless update=true.", &["import", "records"], &[
+    tool("import_records", "zb import records: migrate records from a JSONL file. Annotated destructive even for dryRun=true (annotations are static); conflicts abort the run unless update=true.", &["import", "records"], &[
         str_pos("file", true),
         str_opt("srcRoot", "--src-root", false),
         bool_flag("update", "--update"),
         bool_flag("dryRun", "--dry-run"),
     ], Ann::DestructiveWrite, true),
-    tool("zb_config_set", "zb config set: set editable config keys from key=value pairs (workspace is managed by zb init and zb workspace move).", &["config", "set"], &[
+    tool("config_set", "zb config set: set editable config keys from key=value pairs (workspace is managed by zb init and zb workspace move).", &["config", "set"], &[
         kv_field("kv", true),
     ], Ann::WriteIdempotent, false),
-    tool("zb_workspace_move", "zb workspace move: re-render the installed release for a new workspace directory.", &["workspace", "move"], &[
+    tool("workspace_move", "zb workspace move: re-render the installed release for a new workspace directory.", &["workspace", "move"], &[
         str_pos("dir", true),
     ], Ann::Write, false),
-    tool("zb_wiki_status", "zb wiki status: report the external wiki clone (present, absolute path, commit, remote, dirty, markdown file count) as JSON. An absent clone reports present=false and succeeds; run zb_wiki_init to clone.", &["wiki", "status"], &[], Ann::Read, true),
-    tool("zb_wiki_init", "zb wiki init: clone the upstream vulnerability-class wiki into the cache if absent (network); idempotent — an existing clone only reports status. A failed clone leaves no partial directory.", &["wiki", "init"], &[], Ann::OpenWorldWrite, true),
-    tool("zb_wiki_pull", "zb wiki pull: fast-forward the wiki clone (git pull --ff-only over the network); refuses when the clone is absent or dirty, never forces.", &["wiki", "pull"], &[], Ann::OpenWorldWrite, true),
-    tool("zb_wiki_list", "zb wiki list: list clone markdown files as a JSON array of {slug, path, category} (root files have category class). An absent clone returns an empty array with a stderr hint to run zb_wiki_init.", &["wiki", "list"], &[], Ann::Read, true),
-    tool("zb_wiki_show", "zb wiki show: print one wiki file verbatim, addressed by slug (filename without .md, lowercased, spaces as '-') or by clone-relative path. Absolute paths, '..' segments and symlink escapes are refused.", &["wiki", "show"], &[
+    tool("wiki_status", "zb wiki status: report the external wiki clone (present, absolute path, commit, remote, dirty, markdown file count) as JSON. An absent clone reports present=false and succeeds; run wiki_init to clone.", &["wiki", "status"], &[], Ann::Read, true),
+    tool("wiki_init", "zb wiki init: clone the upstream vulnerability-class wiki into the cache if absent (network); idempotent — an existing clone only reports status. A failed clone leaves no partial directory.", &["wiki", "init"], &[], Ann::OpenWorldWrite, true),
+    tool("wiki_pull", "zb wiki pull: fast-forward the wiki clone (git pull --ff-only over the network); refuses when the clone is absent or dirty, never forces.", &["wiki", "pull"], &[], Ann::OpenWorldWrite, true),
+    tool("wiki_list", "zb wiki list: list clone markdown files as a JSON array of {slug, path, category} (root files have category class). An absent clone returns an empty array with a stderr hint to run wiki_init.", &["wiki", "list"], &[], Ann::Read, true),
+    tool("wiki_show", "zb wiki show: print one wiki file verbatim, addressed by slug (filename without .md, lowercased, spaces as '-') or by clone-relative path. Absolute paths, '..' segments and symlink escapes are refused.", &["wiki", "show"], &[
         str_pos("target", true),
     ], Ann::Read, false),
-    tool("zb_wiki_search", "zb wiki search: case-insensitive substring search over clone markdown; prints path:line:match lines (long lines truncated), capped at 100 matches with a total-count note.", &["wiki", "search"], &[
+    tool("wiki_search", "zb wiki search: case-insensitive substring search over clone markdown; prints path:line:match lines (long lines truncated), capped at 100 matches with a total-count note.", &["wiki", "search"], &[
         str_pos("query", true),
     ], Ann::Read, false),
-    tool("zb_wiki_note_add", "zb wiki note add: append a timestamped own-words bullet to <store>/wiki-notes/<slug>.md (created on demand).", &["wiki", "note", "add"], &[
+    tool("wiki_note_add", "zb wiki note add: append a timestamped own-words bullet to <store>/wiki-notes/<slug>.md (created on demand).", &["wiki", "note", "add"], &[
         str_pos("slug", true),
         str_opt("text", "--text", true),
     ], Ann::Write, true),
-    tool("zb_wiki_note_list", "zb wiki note list: list own-words wiki notes as a JSON array of {slug, path}.", &["wiki", "note", "list"], &[], Ann::Read, true),
-    tool("zb_wiki_note_show", "zb wiki note show: print one own-words wiki note verbatim.", &["wiki", "note", "show"], &[
+    tool("wiki_note_list", "zb wiki note list: list own-words wiki notes as a JSON array of {slug, path}.", &["wiki", "note", "list"], &[], Ann::Read, true),
+    tool("wiki_note_show", "zb wiki note show: print one own-words wiki note verbatim.", &["wiki", "note", "show"], &[
         str_pos("slug", true),
     ], Ann::Read, false),
-    tool("zb_wiki_note_remove", "zb wiki note remove: delete one own-words wiki note file; a missing note is an error.", &["wiki", "note", "remove"], &[
+    tool("wiki_note_remove", "zb wiki note remove: delete one own-words wiki note file; a missing note is an error.", &["wiki", "note", "remove"], &[
         str_pos("slug", true),
     ], Ann::DestructiveWrite, true),
-    tool("zb_mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Set remote (ssh destination) and remoteStore (store path on that host, both required together) to register an ssh-wrapped command against a store on another host instead. Set http (http://host:port of a zb serve endpoint) to register a stdio proxy instead: the entry runs zb mcp proxy --url <url>, reads the credential saved by zb auth login, and forwards to the HTTP MCP endpoint, so no token is written to the OpenCode config. Returns JSON {config, server, command, store or url, verified, verify}.", &["mcp", "connect"], &[
+    tool("mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Set remote (ssh destination) and remoteStore (store path on that host, both required together) to register an ssh-wrapped command against a store on another host instead. Set http (http://host:port of a zb serve endpoint) to register a stdio proxy instead: the entry runs zb mcp proxy --url <url>, reads the credential saved by zb auth login, and forwards to the HTTP MCP endpoint, so no token is written to the OpenCode config. Returns JSON {config, server, command, store or url, verified, verify}.", &["mcp", "connect"], &[
         str_opt("remote", "--remote", false),
         str_opt("remoteStore", "--remote-store", false),
         str_opt("http", "--http", false),
     ], Ann::WriteIdempotent, true),
-    tool("zb_auth_status", "zb auth status: report saved client credentials per server URL (never the token itself) as JSON {credentials_file, servers[{url, saved, saved_at}]}, optionally filtered to one --url. The credential lives at 0600 under the user config dir; zb auth login/logout are CLI-only operator commands with no MCP twin.", &["auth", "status"], &[
+    tool("auth_status", "zb auth status: report saved client credentials per server URL (never the token itself) as JSON {credentials_file, servers[{url, saved, saved_at}]}, optionally filtered to one --url. The credential lives at 0600 under the user config dir; zb auth login/logout are CLI-only operator commands with no MCP twin.", &["auth", "status"], &[
         str_opt("url", "--url", false),
     ], Ann::Read, true),
 ];
@@ -922,10 +922,10 @@ fn bound_blocking_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), (i6
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let unbounded = args.get("count").map(|v| v.is_null()).unwrap_or(true);
-    if tool.name == "zb_watch_events" && following && unbounded {
+    if tool.name == "watch_events" && following && unbounded {
         return Err((
             -32602,
-            "Invalid params: zb_watch_events follow=true needs count (the MCP server is synchronous)"
+            "Invalid params: watch_events follow=true needs count (the MCP server is synchronous)"
                 .to_string(),
         ));
     }
@@ -933,7 +933,7 @@ fn bound_blocking_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), (i6
 }
 
 fn bound_blocking_argv(tool: &Tool, argv: &mut Vec<String>) {
-    if tool.name == "zb_watch_lane" && !argv.iter().any(|token| token == "--timeout") {
+    if tool.name == "watch_lane" && !argv.iter().any(|token| token == "--timeout") {
         argv.push("--timeout".to_string());
         argv.push("60s".to_string());
     }
@@ -1051,7 +1051,7 @@ mod tests {
         // - mcp proxy: a long-running stdio bridge; a tool call would never return.
         // - auth login/logout: credential lifecycle reads a secret from a tty or
         //   stdin and rewrites the invoking user's credential file; auth status
-        //   is twinned as zb_auth_status so agents can see what is saved.
+        //   is twinned as auth_status so agents can see what is saved.
         let cli_only: Vec<Vec<String>> = vec![
             vec!["gc".to_string(), "dedup".to_string()],
             vec!["gc".to_string(), "sweep".to_string()],
@@ -1073,17 +1073,19 @@ mod tests {
         assert_eq!(cli_paths.len(), 94);
         assert_eq!(mcp_paths.len(), 87);
         for tool in TOOLS {
-            let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
+            let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);
+            assert!(
+                !tool.name.starts_with("zb_"),
+                "MCP clients namespace tools by server (zb.<tool>), so a tool name carries no zb_ prefix: {}",
+                tool.name
+            );
         }
     }
 
     #[test]
     fn blocking_watch_tools_are_bounded() {
-        let lane = TOOLS
-            .iter()
-            .find(|tool| tool.name == "zb_watch_lane")
-            .unwrap();
+        let lane = TOOLS.iter().find(|tool| tool.name == "watch_lane").unwrap();
         let mut argv = build_argv(lane, &Map::new(), None);
         bound_blocking_argv(lane, &mut argv);
         assert!(
@@ -1104,7 +1106,7 @@ mod tests {
         assert!(argv.windows(2).any(|pair| pair == ["--timeout", "5m"]));
         let events = TOOLS
             .iter()
-            .find(|tool| tool.name == "zb_watch_events")
+            .find(|tool| tool.name == "watch_events")
             .unwrap();
         let mut args = Map::new();
         args.insert("follow".to_string(), json!(true));

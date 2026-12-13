@@ -20,7 +20,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   doctor <run>           PASS/FAIL checks: binary, --help, init, doctor, MCP probe; nonzero exit on any FAIL
   zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 87 tools
-  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 87 tools, zb_path, one SSE event), SIGTERM exit 0
+  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 87 tools, path, one SSE event), SIGTERM exit 0
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   cleanup <run>          remove <run>/instance only; keep evidence/ (no server exists to kill)
 USAGE
@@ -154,7 +154,7 @@ probe_run() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zb_path","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"path","arguments":{}}}
 BATCH
   (
     CDPATH= cd -- "$run" || exit 127
@@ -197,7 +197,7 @@ with open(transcript_path, encoding="utf-8") as handle:
             if isinstance(listed, list):
                 tools = str(len(listed))
                 names = [t.get("name", "") for t in listed if isinstance(t, dict)]
-                tools_names = "ok" if len(names) == len(listed) and all(n.startswith("zb_") for n in names) else "fail"
+                tools_names = "ok" if len(names) == len(listed) and all(not n.startswith("zb_") for n in names) else "fail"
         elif mid == 3:
             ping = "ok" if result == {} else "fail"
         elif mid == 4:
@@ -357,7 +357,7 @@ cmd_doctor() {
     cat "$run/evidence/mcp-assertions.txt"
   } >>"$DOCTOR_LOG"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    dpass "mcp: protocolVersion 2025-11-25, 87 tools, ping ok, zb_path ok"
+    dpass "mcp: protocolVersion 2025-11-25, 87 tools, ping ok, path ok"
   else
     dfail "mcp: probe assertions failed (see evidence/mcp-assertions.txt)"
     fails=$((fails + 1))
@@ -440,7 +440,7 @@ cmd_mcp_probe() {
   probe_run "$run"
   cat "$run/evidence/mcp-assertions.txt"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    printf 'PASS mcp: protocolVersion 2025-11-25, 87 tools, ping ok, zb_path ok\n'
+    printf 'PASS mcp: protocolVersion 2025-11-25, 87 tools, ping ok, path ok\n'
     printf 'evidence: %s/evidence/mcp-transcript.jsonl\n' "$run"
     return 0
   fi
@@ -542,12 +542,12 @@ import sys
 
 tools = json.load(open(sys.argv[1]))["result"]["tools"]
 names = [tool.get("name", "") for tool in tools]
-ok = len(tools) == 87 and all(name.startswith("zb_") for name in names) and len(set(names)) == len(names)
+ok = len(tools) == 87 and all(not name.startswith("zb_") for name in names) and len(set(names)) == len(names)
 print("ok" if ok else "fail")
 PYEOF
 )
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zb_path","arguments":{}}}' "$out-call.json")
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}' "$out-call.json")
   if [ "$status" = 200 ]; then
     call=$(python3 - "$out-call.json" "$store" <<'PYEOF'
 import json
@@ -593,7 +593,7 @@ PYEOF
   cat "$assertions"
   if [ "$noauth" = ok ] && [ "$badtoken" = ok ] && [ "$init" = ok ] && [ "$list" = ok ] \
     && [ "$call" = ok ] && [ "$sse" = ok ] && [ "$shutdown" = ok ]; then
-    printf 'PASS serve: 401 without/bad token, initialize, 87 tools, zb_path call, one SSE lane event, SIGTERM exit 0\n'
+    printf 'PASS serve: 401 without/bad token, initialize, 87 tools, path call, one SSE lane event, SIGTERM exit 0\n'
     printf 'evidence: %s/evidence/serve-assertions.txt\n' "$run"
     return 0
   fi
