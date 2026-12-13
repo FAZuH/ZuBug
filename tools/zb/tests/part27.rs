@@ -128,7 +128,7 @@ fn typed_cvss_vector_version_mismatch_is_refused() {
 }
 
 #[test]
-fn typed_cvss_unsupported_version_is_unknown_with_a_warning() {
+fn typed_cvss40_derives_score_range_and_level() {
     let t = T::new();
     plant(&t);
     t.zb_ok(&[
@@ -138,6 +138,100 @@ fn typed_cvss_unsupported_version_is_unknown_with_a_warning() {
         "severity.type=cvss",
         "severity.version=\"4.0\"",
         "severity.vector=CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+    ]);
+    let shown = show(&t);
+    assert_eq!(shown["severity_derived"]["score"], json!(10.0));
+    assert_eq!(shown["severity_derived"]["level"], json!("critical"));
+    assert_eq!(shown["severity_derived"]["min_score"], json!(10.0));
+    assert_eq!(shown["severity_derived"]["max_score"], json!(10.0));
+    assert_eq!(shown["severity_score"], json!(10.0));
+    assert_eq!(shown["severity_band"], json!("critical"));
+}
+
+#[test]
+fn typed_cvss40_spec_examples() {
+    let t = T::new();
+    plant(&t);
+    let cases = [
+        (
+            "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+            7.3,
+            "high",
+        ),
+        (
+            "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N",
+            8.3,
+            "high",
+        ),
+        (
+            "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U",
+            5.2,
+            "medium",
+        ),
+        (
+            "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N",
+            0.0,
+            "none",
+        ),
+    ];
+    for (vector, score, level) in cases {
+        t.zb_ok(&[
+            "finding",
+            "set",
+            "x",
+            "severity.type=cvss",
+            "severity.version=\"4.0\"",
+            &format!("severity.vector={}", vector),
+        ]);
+        let shown = show(&t);
+        assert_eq!(
+            shown["severity_derived"]["score"],
+            json!(score),
+            "{}",
+            vector
+        );
+        assert_eq!(
+            shown["severity_derived"]["level"],
+            json!(level),
+            "{}",
+            vector
+        );
+    }
+}
+
+#[test]
+fn typed_cvss40_uncertain_bounds_only_differ_on_uncertain_metrics() {
+    let t = T::new();
+    plant(&t);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "x",
+        "severity.type=cvss",
+        "severity.version=\"4.0\"",
+        "severity.vector=CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+        "severity.uncertain={\"PR\":[\"N\",\"L\"]}",
+    ]);
+    let shown = show(&t);
+    let derived = &shown["severity_derived"];
+    assert_eq!(derived["score"], json!(9.3));
+    assert_eq!(derived["min_score"], json!(8.7));
+    assert_eq!(derived["max_score"], json!(9.3));
+    assert!(derived["min_vector"].as_str().unwrap().contains("PR:L"));
+    assert!(derived["max_vector"].as_str().unwrap().contains("PR:N"));
+}
+
+#[test]
+fn typed_cvss_unscored_version_is_unknown_with_a_warning() {
+    let t = T::new();
+    plant(&t);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "x",
+        "severity.type=cvss",
+        "severity.version=\"3.0\"",
+        "severity.vector=CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
     ]);
     let shown = show(&t);
     assert_eq!(shown["severity_derived"]["level"], json!("unknown"));

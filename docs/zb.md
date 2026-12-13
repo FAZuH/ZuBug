@@ -317,8 +317,8 @@ Scores are never stored. `score`, `min_score`, `max_score`, `level`,
 `min_vector` and `max_vector` are derived on read: `finding show` prints them
 under `severity_derived` (and keeps the flat `severity_score`/`severity_band`
 keys), while `finding list` text rows append the computed score and band for
-CVSS records. CVSS 3.1 is scored; 2.0, 3.0 and 4.0 vectors are accepted after
-validation but derive `level: unknown` plus a warning. `uncertain` maps a
+CVSS records. CVSS 3.1 and 4.0 are scored; 2.0 and 3.0 vectors are accepted
+after validation but derive `level: unknown` plus a warning. `uncertain` maps a
 metric to alternative values: the range enumerates the combinations (capped
 at 32, the center is always included) and the min/max vectors explain the
 bounds. Validation requires every vector to parse and share `version`,
