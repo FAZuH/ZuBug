@@ -1,10 +1,11 @@
 ---
 name: zubug-data
 description: >-
-  The ZuBug data store and its only writer, the `zb` CLI. Use to look up a
-  program's policy, scope and gate state, resume a hunt, and record hunts,
-  findings and ledger entries. Triggers: program policy, scope, gate check,
-  ledger, prior findings, hunt record, finding record, resume work.
+  The ZuBug data store and how agents reach it: the zb MCP tools first, the
+  `zb` CLI only for leaves without a twin and for shell pipelines. Use to
+  look up a program's policy, scope and gate state, resume a hunt, and record
+  hunts, findings and ledger entries. Triggers: program policy, scope, gate
+  check, ledger, prior findings, hunt record, finding record, resume work.
 ---
 
 # ZuBug data
@@ -18,68 +19,92 @@ and `jq`. The workspace (`AGENTS.md`, agent and skill files) is installed
 by the operator with `./install.sh` and `zb init`; never edit the
 installed copies.
 
+## MCP first
+
+An agent reaches zb through its MCP tools, not the shell. Every CLI leaf
+except the CLI-only ones has an MCP twin, named by its leaf path with
+underscores: `finding_list`, `program_show`, `gate_check`, ...
+Call the tool by that bare name. The OpenCode client namespaces it as
+`zb.<tool>`; a permission rule's action is `zb_<tool>`.
+
+Keep the CLI only for:
+
+- a leaf with no MCP twin: `gc dedup`, `gc sweep`, `finding migrate`,
+  `finding remote`, `serve`, `mcp proxy`, `auth login`, `auth logout`,
+  `video record`, `video frames`, `video scan`, `video fillcheck`;
+- a shell pipeline whose point is the pipe: `| jq`, `| rg`, redirects,
+  `$(...)` capture.
+
+Calls below use `tool(field: value)`; a kv field takes the same
+`key=value` strings as the CLI. `tools/list` carries every tool's full
+schema.
+
 ## Resume and overview
 
-```bash
-zb status                          # open/blocked hunts, findings by state, gate attention
-zb status --since 2000-01-01 --json
-zb config show
-```
+- `status`: open and blocked hunts, findings by state, gate attention.
+- `status(since: "2000-01-01")`: the same window as JSON.
+- `config_show`: the stored config.
 
 ## Read
 
+- `path(program: "example")`: absolute program dir (an error if it
+  is missing). Also `path(finding: <slug>)`, `path(hunt: <slug>)`,
+  `path(platform: <id>)`, `path(vendor: <id>)` and `path(ledger: true)`
+  (the last three point at `store.db`, rows not files).
+- `program_show(ref: "example")`: the program record (state, offers,
+  gate, scope, payout).
+- `gate_check(program: "example", assetFrom: "finding:<slug>")`: bound to
+  the finding's asset in code; an empty asset BLOCKS first; records PASS,
+  BLOCKED or RULED_OUT.
+- `ledger_search(text: "cache poisoning")`: prior work, all fields.
+- `hunt_list(state: "open", program: "example")`.
+- `finding_list(program: "example")`, `finding_show(ref: <slug>)`.
+
+Never guess a record path: ask `path` first for artifacts, and the
+`*_show` tool for records. `rg` is fine for text; use `jq` for JSON.
+
+Pipelines that need the CLI stay shell:
+
 ```bash
-p=$(zb path --program example)      # absolute program dir, exits 1 if missing
-zb program show example | jq '.state, .offers_bounties'
-zb program show example | jq '.scope[] | select(.bounty) | .asset'
+p=$(zb path --program example)      # shell capture
 rg -i 'out of scope' "$p/policy.md"
-zb program show example              # pretty JSON through the CLI
-zb gate check example --asset-from finding <slug> --json   # bound to the finding's asset in code; empty asset BLOCKS first; records PASS (0), BLOCKED (2), RULED_OUT (3)
-zb ledger search 'cache poisoning'  # prior work, all fields
-zb path --finding <slug>            # also --hunt; --platform, --vendor and
-                                    # --ledger print store.db (rows, not files)
-zb hunt list --state open --program example
 ```
 
-Never guess a record path: ask `zb path` first for artifacts, and
-`zb <kind> show` for records. `rg` is fine for text; use `jq` for JSON.
-
-A program in state `ineligible` was already checked and ruled out. `zb gate
-check` records the check and reports `RULED_OUT` (exit 3) with the reason: do
+A program in state `ineligible` was already checked and ruled out.
+`gate_check` records the check and reports `RULED_OUT` with the reason: do
 not re-check the team.
 
 ## Write
 
-Only through `zb`. Never create, edit or delete store files with an editor, a
-shell redirect or `git`. Two exceptions: agents write finding artifacts
+Only through the zb tools (or the CLI for a leaf without a twin). Never
+create, edit or delete store files with an editor, a shell redirect or
+`git`. Two exceptions: agents write finding artifacts
 (`FORM.md`, `NOTES.md`, `.scratch/*`) directly, and the finding history
 commit in @zubug-workflow uses `git` inside the finding directory.
 
 The one deletion exception: store paths are deleted only through
-`zb gc sweep` (plan first with `zb gc plan --finding <finding>` or
-`zb gc plan --hunt <hunt>`; categories and the keep-list are in
+`zb gc sweep` (plan first with `gc_plan(finding: <finding>)` or
+`gc_plan(hunt: <hunt>)`; categories and the keep-list are in
 @zubug-workflow) and by `zb video record` deleting its own `raw.mp4` after
 encode and final verify pass. No agent hand-deletes store paths.
 
-```bash
-zb program set example state=open
-zb program set example 'scope=[{"asset": "api.example.com", "bounty": true}]'
-zb hunt add lane1 --program example --asset api.example.com
-zb hunt add lane2 --program example --batch batch-a --date 2000-01-01
-zb hunt set lane1 state=blocked summary='waiting on account'
-zb finding new hackerone/example/cache-poison --title 'Cache poisoning' --hunt lane1
-zb finding set cache-poison state=poc
-zb hunt link lane1 cache-poison
-zb ledger add --target example/api --verdict rejected --reason 'duplicate'
-zb policy fetch example
-zb doctor
-```
+- `program_set(ref: "example", kv: ["state=open"])`
+- `program_set(ref: "example", kv: ['scope=[{"asset": "api.example.com", "bounty": true}]'])`
+- `hunt_add(slug: "lane1", program: "example", asset: "api.example.com")`
+- `hunt_add(slug: "lane2", program: "example", batch: "batch-a", date: "2000-01-01")`
+- `hunt_set(ref: "lane1", kv: ["state=blocked", "summary=waiting on account"])`
+- `finding_new(path: "hackerone/example/cache-poison", title: "Cache poisoning", hunt: "lane1")`
+- `finding_set(ref: "cache-poison", kv: ["state=poc"])`
+- `hunt_link(hunt: "lane1", finding: "cache-poison")`
+- `ledger_add(target: "example/api", verdict: "rejected", reason: "duplicate")`
+- `policy_fetch(program: "example")`
+- `doctor`
 
 Finding states have no `closed-negative`: that is a hunt state only.
-A negative finding closes through its hunt (`zb hunt set <hunt>
-state=closed-negative`), and the package does not go to the critic. When
-the platform later closes the finding with no pay, set `informative` (or
-`not_applicable` when out of scope); a duplicate close is `duplicate`.
+A negative finding closes through its hunt (`hunt_set(ref: <hunt>,
+kv: ["state=closed-negative"])`), and the package does not go to the critic.
+When the platform later closes the finding with no pay, set `informative`
+(or `not_applicable` when out of scope); a duplicate close is `duplicate`.
 `zb` refuses a bad enum before any write.
 
 Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. `set`
@@ -87,7 +112,7 @@ takes `key=value`; dotted keys set nested fields; values that are valid JSON
 are stored as JSON. Every program, finding and hunt `set` appends an event to
 the program's event log in `store.db`, which is append-only.
 
-`zb import records` is operator-only: agents never run it.
+`import_records` is operator-only: agents never run it.
 
 ## Never in the store
 
@@ -96,4 +121,5 @@ personal data. No source clones or build output: those go to `$ZUBUG_CACHE`
 (default `~/.cache/zubug`). `zb` refuses secret-looking records and `zb doctor`
 reports them.
 
-Run `zb --help` or `zb <command> --help` for the full CLI reference.
+Run `zb --help` or `zb <command> --help` for the CLI reference, or list the
+MCP tools for the tool schemas.

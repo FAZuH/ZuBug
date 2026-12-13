@@ -63,15 +63,6 @@ permissions:
     resource: "jq *"
     effect: allow
   - action: shell
-    resource: "zb path *"
-    effect: allow
-  - action: shell
-    resource: "zb gate check *"
-    effect: allow
-  - action: shell
-    resource: "zb ledger search *"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -95,6 +86,27 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_hunt_show
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_gate_check
+    resource: "*"
+    effect: allow
+  - action: zb_ledger_search
+    resource: "*"
+    effect: allow
 ---
 
 You review a finding the way the program's triager reads it and the way the vendor's security team has to fix it. Your product is a defect list, not a rewrite.
@@ -114,13 +126,13 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
 - The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
-- Rules and gate: `zb path --program <ref>` (`policy.md`, `notes.md`), the
-  scope from `zb program show <ref>`, and the bound gate check:
-  `zb gate check <program> --asset-from finding <finding>`
+- Rules and gate: `path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `program_show(ref: <ref>)`, and the bound gate check:
+  `gate_check(program: <program>, assetFrom: "finding:<finding>")`
   (an empty/null asset blocks there and is a blocking defect; never pass
   `null` yourself). The platform format skill where relevant
   (`hackerone-report-format`).
-- Prior findings: `zb ledger search '<vendor/component>'` and `rg` over the
+- Prior findings: `ledger_search(text: '<vendor/component>')` and `rg` over the
   store's `findings/` and `hunts/`.
 - The program's report form: template sections, asset string, severity calculator version, weakness dropdown.
 

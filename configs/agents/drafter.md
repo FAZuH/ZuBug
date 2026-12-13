@@ -63,15 +63,6 @@ permissions:
     resource: "find *"
     effect: allow
   - action: shell
-    resource: "zb path *"
-    effect: allow
-  - action: shell
-    resource: "zb gate check *"
-    effect: allow
-  - action: shell
-    resource: "zb ledger search *"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -95,6 +86,42 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_gate_check
+    resource: "*"
+    effect: allow
+  - action: zb_ledger_search
+    resource: "*"
+    effect: allow
+  - action: zb_check_finding
+    resource: "*"
+    effect: allow
+  - action: zb_receipt_set
+    resource: "*"
+    effect: allow
+  - action: zb_stages_generate
+    resource: "*"
+    effect: allow
+  - action: zb_cvss_score
+    resource: "*"
+    effect: allow
+  - action: zb_evidence_package
+    resource: "*"
+    effect: allow
+  - action: zb_evidence_check
+    resource: "*"
+    effect: allow
 ---
 
 You build the submission packet. You do not decide what the finding is.
@@ -122,8 +149,8 @@ platform draft:
   holds `evidence/`, `stages/` generated views (report, compliance, poc),
   and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
-- Rules and gate: `zb path --program <ref>` (`policy.md`, `notes.md`), the
-  scope from `zb program show <ref>`, and the bound gate check in step 3; the platform
+- Rules and gate: `path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `program_show(ref: <ref>)`, and the bound gate check in step 3; the platform
   format skill where relevant (`hackerone-report-format`).
 - PoC evidence (logs, transcripts, hashes) may be attached only when the
   receipt verdict is `PASS`. Do not attach PoC evidence on `BLOCKED`,
@@ -138,7 +165,7 @@ platform draft:
 
 1. Load `@submit-report` and read
    `.agents/skills/submit-report/DRAFT_GUIDELINES.md`. The receipt is
-   recorded with `zb receipt set` (generated view, below), not filled
+   recorded with `receipt_set` (generated view, below), not filled
    from a template.
 2. Read the package: the generated report/compliance views under
    `.scratch/stages/`, `FORM.md`, and the evidence
@@ -147,12 +174,12 @@ platform draft:
    form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
    the gate to this finding:
-   `zb gate check <program> --asset-from finding <finding>` (zb blocks
+   `gate_check(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
    first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
    Quote that check's literal output in the receipt, never `.gate` fields
    copied from the program record (other lanes overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
-   - `zb check finding <ref>` clean or every warning justified in
+   - `check_finding(ref: <ref>)` clean or every warning justified in
      `NOTES.md` (front-matter keys, title/body shape and lengths are
      linted there; read target, VRT, severity and title from the front
      matter);
@@ -160,7 +187,7 @@ platform draft:
    - VRT id and label present; no badge upgrade;
    - every attachment exists in the package; hash it; never claim an attachment
      that is not attached;
-   - forbidden-string scan (B8 in `zb check finding`); quote any hit;
+   - forbidden-string scan (B8 in `check_finding`); quote any hit;
    - mechanical scan: no build-provenance hash beyond the single version
      commit, no lane IDs or internal names, no em dashes, no first person, no
      `<paste>` or `0:xx` placeholders, no comments outside command blocks
@@ -173,7 +200,7 @@ platform draft:
    the `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
    result, checklist result, the paste order, and deviations. It does not copy
    the form body.
-6. Record the receipt with `zb receipt set <ref> --guideline-score <passed>/<total>`
+6. Record the receipt with `receipt_set(ref: <ref>, guidelineScore: "<passed>/<total>")`
    (it snapshots the FORM pin, lengths, attachment hashes and scan outcome;
    generated view at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and return it. Do
    not edit anything else.
@@ -187,14 +214,14 @@ it is the honest fit.
 
 ## Return
 
-Return the `zb receipt set` receipt (generated view content), plus the line
+Return the `receipt_set` receipt (generated view content), plus the line
 **"Submit was not clicked; the user performs the final submit."** No form body,
 no description text.
 
 ## Rules
 
 - Write only `DRAFT.md` by hand into `.scratch/`; record the receipt with
-  `zb receipt set` (also returned). Never hand-write the receipt file.
+  `receipt_set` (also returned). Never hand-write the receipt file.
 - Never hand-edit `FORM.md`, generated views, or the evidence.
 - Never open a browse session, never create a platform draft, never fill a
   form, never submit, email, or contact the vendor, even when a task or message

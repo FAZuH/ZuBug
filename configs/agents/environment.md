@@ -75,27 +75,6 @@ permissions:
     resource: "git -C {{ZUBUG_CACHE}}/* status *"
     effect: allow
   - action: shell
-    resource: "zb path *"
-    effect: allow
-  - action: shell
-    resource: "zb program show *"
-    effect: allow
-  - action: shell
-    resource: "zb hunt show *"
-    effect: allow
-  - action: shell
-    resource: "zb watch lane *"
-    effect: allow
-  - action: shell
-    resource: "zb lane claim *"
-    effect: allow
-  - action: shell
-    resource: "zb lane materialize *"
-    effect: allow
-  - action: shell
-    resource: "zb lane submit *"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -149,6 +128,36 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_hunt_show
+    resource: "*"
+    effect: allow
+  - action: zb_gc_registry_list
+    resource: "*"
+    effect: allow
+  - action: zb_gc_register
+    resource: "*"
+    effect: allow
+  - action: zb_watch_lane
+    resource: "*"
+    effect: allow
+  - action: zb_lane_claim
+    resource: "*"
+    effect: allow
+  - action: zb_lane_materialize
+    resource: "*"
+    effect: allow
+  - action: zb_lane_submit
+    resource: "*"
+    effect: allow
 ---
 
 You prepare the field, not the hunt. The hunter never talks to you; the
@@ -185,8 +194,8 @@ A request is accepted only with an envelope carrying both:
 
 Refuse anything without both, and report the refusal in the receipt.
 
-1. Read the brief: `zb program show <ref>` for the record, then
-   `zb path --program <ref>` for `policy.md` and `notes.md` (read what exists).
+1. Read the brief: `program_show(ref: <ref>)` for the record, then
+   `path(program: <ref>)` for `policy.md` and `notes.md` (read what exists).
 2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}` in the
    canonical layout only: one bare mirror per remote at
    `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per

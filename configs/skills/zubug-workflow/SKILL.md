@@ -21,12 +21,12 @@ never fill a form and never submit.
 Two gates run before hunting, both orchestrator decisions so unattended runs
 keep moving. GateTest after scout: the hunt is created with scout's
 candidate as its asset (see States); bind the gate to it with
-`zb gate check <program> --asset-from hunt <hunt>` (zb blocks there on
+`gate_check(program: <program>, assetFrom: "hunt:<hunt>")` (zb blocks there on
 an empty asset; never pass `null`). Scout's
 @zubug-scope verdict for that asset passes and
 that check returns PASS (the orchestrator
 runs it; it records the event), the scout novelty verdict is `new` or
-`variant`, and a policy snapshot exists (`zb policy fetch` first if
+`variant`, and a policy snapshot exists (`policy_fetch(program: <ref>)` first if
 missing). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
@@ -37,7 +37,7 @@ before both gates pass.
 
 A lane is a hunt: one hunt record under `hunts/<YYYY-MM-DD>-<slug>/` (the
 record is a row in `store.db`; the directory holds its artifacts). The
-agents say lane; the store and `zb` say hunt; they are the same record.
+agents say lane; the store and the zb records say hunt; they are the same record.
 
 | Stage | Owner | Produces |
 |---|---|---|
@@ -62,14 +62,14 @@ findings/<platform>/<handle>/<slug>/   (the finding record is in store.db)
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
-├── attachments/          zb finding attach symlinks (gitignored)
+├── attachments/          finding_attach symlinks (gitignored)
 ├── .gitignore            zb-owned whitelist
 ├── .git/                 finding history
 └── .scratch/
 ```
 
 The top level holds only those entries. Attachments are relative symlinks
-from `zb finding attach` only (never copies; doctor checks the links). `.scratch/` holds every agent
+from `finding_attach` only (never copies; doctor checks the links). `.scratch/` holds every agent
 artifact: builds, logs, captures, `DRAFT.md`, `handoff.md`, `evidence/`,
 `stages/` generated views (report, compliance, poc, video, drafter receipt),
 `video/`, `critic/`. Every PoC rig, generator, payload and video working
@@ -78,11 +78,11 @@ folder); nothing finding-related is created in the ZuBug repo's scratch or
 anywhere outside the finding. The human reviewer opens only `FORM.md`,
 `NOTES.md` and `POC.mp4`.
 
-Keep parallel lanes disk-light through `zb gc`, never by hand. The
+Keep parallel lanes disk-light through the zb gc tools, never by hand. The
 orchestrator owns cleanup: no agent deletes store paths with `rm`, an
-editor or `git` (the one deletion exception is @zubug-data: `zb gc`
+editor or `git` (the one deletion exception is @zubug-data: `gc`
 and `zb video record`'s raw rule). At a stage finish the orchestrator runs
-`zb gc plan --finding <finding>` (or `zb gc plan --hunt <hunt>`) scoped
+`gc_plan(finding: <finding>)` (or `gc_plan(hunt: <hunt>)`) scoped
 to the lane; candidates become deletable only at a terminal transition
 plus retention (see Recording stage state). Nine lanes once filled
 `/home` to 100% mid-run.
@@ -93,28 +93,28 @@ The finding directory is a local git repo. It tracks only `FORM.md`,
 `NOTES.md`, `.gitignore` and the `POC.mp4` symlink
 (git stores the link, not the video). `.scratch/` and `attachments/`
 symlinks are never tracked. The hunting-host copy is canonical: sync by
-native git — `zb finding sync-setup <ref> --host <ssh-alias>` clones or
+native git: `finding_sync_setup(ref: <ref>, host: <ssh-alias>)` clones or
 adds the `host` remote and fetches; day-to-day sync is git
 fetch/pull/push (divergence shows as ahead/behind and normal merge
 conflicts). Untracked blobs (video target, `.scratch/evidence/`,
-evidence zips) move with `zb finding fetch-blobs <ref> --host <alias>`;
+evidence zips) move with `finding_fetch_blobs(ref: <ref>, host: <alias>)`;
 tracked files are never rsynced.
 
-- `zb finding new` creates the repo. A finding without `.git/` gets it from
-  `zb finding git-init <ref>` (safe to rerun).
+- `finding_new` creates the repo. A finding without `.git/` gets it from
+  `finding_git_init(ref: <ref>)` (safe to rerun).
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),
-  commit it then with `zb finding commit <ref> --kind form|notes|video`
+  commit it then with `finding_commit(ref: <ref>, kind: "form|notes|video")`
   (title/body provenance is code-generated; `--title` owns intent after
   the enforced prefix, `--note` adds one `note:` line). Not mid-edit,
   and not batched to the end of a round.
 
-- Never `FORM.vN.md` or other backup copies (`zb check finding` B16 warns;
+- Never `FORM.vN.md` or other backup copies (`check_finding` B16 warns;
   `git -C "$d" log -p FORM.md` is the history).
-- **FORM pin**: recorded by `zb video set` / `zb receipt set` through the
+- **FORM pin**: recorded by `video_set` / `receipt_set` through the
   shared pin helper (commit when the form is committed+clean, else its
-  sha256); `zb check finding` warns B18/B21 when the current pin drifts.
+  sha256); `check_finding` warns B18/B21 when the current pin drifts.
 - **Re-draft after a FORM edit.** Any `FORM.md` edit after the drafter
   receipt invalidates that receipt (it predates the form). Re-draft and
   re-receipt before the packet goes to the critic; never send a receipt
@@ -129,7 +129,7 @@ tracked files are never rsynced.
   for a fresh agent, with the content list the template names. No word limit.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
-  quotes the literal `zb gate check` output it relied on, never fields
+  quotes the literal `gate_check` output it relied on, never fields
   copied from the program record: the shared `.gate` record is overwritten by
   other lanes within a minute, so only the check output at receipt time is
   stable evidence.
@@ -176,10 +176,10 @@ Installed path: `.agents/skills/zubug-workflow/templates/`.
 |---|---|
 | `handoff.md` | every lane |
 | `approval-packet.md` | every gate request |
-| `poc-receipt.md` | generated by `zb poc set` (pointer stub) |
-| `video-receipt.md` | generated by `zb video set` (pointer stub) |
-| `draft-receipt.md` | generated by `zb receipt set` (pointer stub) |
-| `report.md` | generated by `zb report set` (pointer stub) |
+| `poc-receipt.md` | generated by `poc_set` (pointer stub) |
+| `video-receipt.md` | generated by `video_set` (pointer stub) |
+| `draft-receipt.md` | generated by `receipt_set` (pointer stub) |
+| `report.md` | generated by `report_set` (pointer stub) |
 
 Approval packets live at `{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`:
 the orchestrator writes the filled packet there, and the environment session
@@ -193,7 +193,7 @@ artifacts:
 - hashes and lengths match `FORM.md`;
 - target and VRT pass @zubug-scope for the tested asset;
 - the gate passes bound to the finding's own asset:
-  `zb gate check <program> --asset-from finding <finding>` (zb blocks
+  `gate_check(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
   there on an empty asset; never pass `null`); eligibility is @zubug-scope;
 - attachments and scans are as recorded;
 - the PoC rules checklist has no `fail` and no outstanding approval;
@@ -210,9 +210,9 @@ Record the packet path. Reject a receipt that does not match the artifact.
 
 Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`notes.md` plus artifacts; the
 hunt record is in `store.db`, and an optional `batch` field groups related
-hunts). The finding and hunt records hold the state; `zb` is the only
-writer. Create each hunt with
-`zb hunt add <slug> --program <ref> --asset <candidate asset from the scout
+hunts). The finding and hunt records hold the state; the zb tools are the only
+writers. Create each hunt with
+`hunt_add(slug: <slug>, program: <ref>, asset: <candidate asset from the scout
 receipt>`: `hunt.asset` is the tested asset, bound pre-finding at
 GateTest. Setting a hunt's asset later backfills linked findings that
 have no asset yet and never overwrites a different stamped asset;
@@ -225,22 +225,22 @@ cannot set records. After verifying a receipt, run the matching command:
 
 | Stage outcome / receipt | Orchestrator command |
 |---|---|
-| Hunt starts or resumes | `zb hunt set <hunt> state=open` |
-| hunter hands off a candidate | `zb finding set <finding> state=poc` |
-| poc `PASS` | `zb finding set <finding> state=poc_verified` |
-| poc `NEGATIVE` | `zb hunt set <hunt> state=closed-negative` |
-| poc `BLOCKED` / `NEEDS_APPROVAL` | `zb hunt set <hunt> state=blocked summary='<gate>'` |
-| video-review `PASS` | `zb finding set <finding> state=verified` |
-| drafter packet written | `zb finding set <finding> state=draft` |
-| critic `READY` | `zb finding set <finding> state=reportable` |
-| user submits | `zb finding set <finding> state=submitted report_id=<id> submitted=<date>` |
-| platform closes as duplicate | `zb finding set <finding> state=duplicate duplicate_of=<id>` |
-| platform closes with no pay | `zb finding set <finding> state=informative` (or `not_applicable`) |
-| platform pays | `zb finding set <finding> state=resolved payout=<amount>` |
-| release fixes it | `zb finding set <finding> state=stale` |
-| hunt ends positive / duplicate | `zb hunt set <hunt> state=closed-positive` (or `closed-duplicate`) |
-| finding attached to its hunt | `zb hunt link <hunt> <finding>` |
-| prior work recorded | `zb ledger add --target <target> --verdict <finding\|rejected\|duplicate\|provisional> --reason '<why>'` |
+| Hunt starts or resumes | `hunt_set(ref: <hunt>, kv: ["state=open"])` |
+| hunter hands off a candidate | `finding_set(ref: <finding>, kv: ["state=poc"])` |
+| poc `PASS` | `finding_set(ref: <finding>, kv: ["state=poc_verified"])` |
+| poc `NEGATIVE` | `hunt_set(ref: <hunt>, kv: ["state=closed-negative"])` |
+| poc `BLOCKED` / `NEEDS_APPROVAL` | `hunt_set(ref: <hunt>, kv: ["state=blocked", "summary=<gate>"])` |
+| video-review `PASS` | `finding_set(ref: <finding>, kv: ["state=verified"])` |
+| drafter packet written | `finding_set(ref: <finding>, kv: ["state=draft"])` |
+| critic `READY` | `finding_set(ref: <finding>, kv: ["state=reportable"])` |
+| user submits | `finding_set(ref: <finding>, kv: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
+| platform closes as duplicate | `finding_set(ref: <finding>, kv: ["state=duplicate", "duplicate_of=<id>"])` |
+| platform closes with no pay | `finding_set(ref: <finding>, kv: ["state=informative"])` (or `not_applicable`) |
+| platform pays | `finding_set(ref: <finding>, kv: ["state=resolved", "payout=<amount>"])` |
+| release fixes it | `finding_set(ref: <finding>, kv: ["state=stale"])` |
+| hunt ends positive / duplicate | `hunt_set(ref: <hunt>, kv: ["state=closed-positive"])` (or `closed-duplicate`) |
+| finding attached to its hunt | `hunt_link(hunt: <hunt>, finding: <finding>)` |
+| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's event log in `store.db`.
@@ -251,8 +251,8 @@ When a `set` above makes a finding terminal (`submitted`, `duplicate`,
 `informative`, `not_applicable`, `resolved`, `stale`) or a hunt terminal
 (`closed-positive`, `closed-negative`, `closed-duplicate`), the
 orchestrator runs the scoped plan in the same close-out:
-`zb gc plan --finding <finding>` resp. `zb gc plan --hunt <hunt>`.
-`zb gc plan` writes nothing; the close-out receipt records the plan's
+`gc_plan(finding: <finding>)` resp. `gc_plan(hunt: <hunt>)`.
+`gc_plan` writes nothing; the close-out receipt records the plan's
 per-category totals for that record.
 
 Deletion comes later, after retention elapses (`gc.retention_days`,
@@ -293,16 +293,16 @@ No item may be skipped. A missing item is a blocking defect.
 
 ## Notifications
 
-Notify once per finding+round, gated by `zb finding notify-check <ref>`
+Notify once per finding+round, gated by `finding_notify_check(ref: <ref>)`
 (state verified, PoC PASS, latest video-review PASS, no prior notify for
 the round — it names any blocker). Sequence: notify-check -> call
-`discord-notify` -> `zb finding notify-record <ref>`. Never claim a
+`discord-notify` -> `finding_notify_record(ref: <ref>)`. Never claim a
 submission. Include the estimated band when known; when it is not
 recorded locally, omit the band segment instead of sending a placeholder.
 
 ## Resume
 
-`zb status` shows open hunts, findings by state, blocked items and gate
-checks due; `zb hunt list --state open` lists the open hunts. Continue from
-the recorded state, not from memory: run `zb status`, find the record, then
+`status()` shows open hunts, findings by state, blocked items and gate
+checks due; `hunt_list(state: "open")` lists the open hunts. Continue from
+the recorded state, not from memory: call `status()`, find the record, then
 use the table in Recording stage state.
