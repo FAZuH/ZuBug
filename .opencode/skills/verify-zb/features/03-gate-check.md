@@ -1,11 +1,11 @@
 # Gate check
 
-Before investing in a proof of concept, a user asks `zb gate check` whether a program is open, pays bounties, covers the target asset, and has a fresh policy snapshot. The gate answers `PASS` (exit 0), `BLOCKED` (exit 2) or `RULED_OUT` (exit 3), and records the verdict on the program either way.
+Before investing in a proof of concept, a user asks `zb gate check` whether a program is open, pays bounties, covers the target asset, and has a fresh policy snapshot. The gate answers `PASS` (exit 0), `BLOCKED` (exit 2) or `RULED_OUT` (exit 3), and, once bound-asset resolution succeeds, records the verdict on the program either way (bound-mode refusals record nothing; see Gotchas).
 
 ## Sub-features
 
 - `gate-blocked-pure-cli` returns `BLOCKED` exit 2 with reason `no policy snapshot` on the offline CLI seed.
-- `gate-records-verdict` writes the verdict (`gate.state`, `gate.checked_at`, a `gate_check` event) even when blocked.
+- `gate-records-verdict` writes the verdict (`gate.state`, `gate.checked_at`, a `gate_check` event) even when blocked, after bound-asset resolution succeeds.
 - `gate-pass-seeded` returns `PASS` exit 0 once a policy snapshot and matching `policy` metadata are seeded.
 
 ## How to get to it (user POV)
@@ -28,9 +28,12 @@ Preconditions:
 
 ## Gotchas
 
-- A pure-CLI seed can never `PASS`: the gate requires both `policy.md` under the program dir and `policy` metadata (`fetched_at` and `sha256`; `source` recorded only, see the next bullet) on the record. `policy fetch` is the network path that creates real snapshots and is excluded offline; seeding the two files by hand, as above, is the offline stand-in, and the snapshot shape matches what `tests/part1.rs` seeds.
+- A pure-CLI seed can never `PASS`: the gate requires both `policy.md` under the program dir and `policy` metadata (`fetched_at` and `sha256`; `source` recorded only, see the next bullet) on the record. Live `policy fetch` is excluded offline (the stubbed fake-`curl` journey in feature 02 is its offline stand-in); seeding the two files by hand, as above, is the other offline stand-in, and the snapshot shape matches what `tests/part1.rs` seeds.
+- Policy reasons partition: if `policy.md` is missing OR `policy.fetched_at` is falsy, the only policy reason is `no policy snapshot`: no hash or age reasons follow, even when a recorded `sha256` is present or mismatched. Hash reasons appear only after the file is present and `fetched_at` parses. An unparseable `fetched_at` blocks separately with `invalid policy fetched_at: ...` and still no hash reasons. A future `fetched_at` parses and passes the age check (its age is negative, so it never exceeds the max); hash checks still apply.
 - The recorded `sha256` must match the snapshot body after normalization (frontmatter `sha256:` lines, when present, must match too). A hash over the file bytes including the trailing newline mismatches and blocks with a hash reason, not a pass. `policy.source` is never read by the gate (recorded metadata only); `fetched_at` and `sha256` are the load-bearing fields.
-- A snapshot older than the max age (30 days by default) blocks. Use a fresh `FETCHED` timestamp in the seeded journey.
-- Despite the name, `gate check` mutates the program record and appends a `gate_check` event on every call, including `BLOCKED` calls. Assert the recorded state; do not expect the store to be unchanged.
-- An `ineligible` program short-circuits to `RULED_OUT` exit 3 with its recorded `--reason`, without checking policy or scope. That path needs its own seeded ineligible program; it is not part of the `acme` journey above.
-- Gate the asset that matters: with `--asset`, a scope row for that exact asset with `bounty: true` is required. The finding-bound recipe in `docs/zb.md` derives the asset from the finding so an empty asset blocks first.
+- A snapshot older than the max age (30 days by default) blocks; the age check runs only in the parses-ok branch above (a future `fetched_at` passes it). Use a fresh `FETCHED` timestamp in the seeded journey.
+- Despite the name, `gate check` mutates the program record and appends a `gate_check` event on every call that gets past bound-asset resolution, including `BLOCKED` calls. Bound-mode failures refuse BEFORE load/record: `--asset-from` resolution failures (missing ref, wrong program, empty/null asset, or an explicit `--asset` disagreeing with the bound asset) are command errors with no gate record and no `gate_check` event, not a recorded `BLOCKED`. `On every call` holds only after resolution succeeds. Assert the recorded state; do not expect the store to be unchanged.
+- An `ineligible` program short-circuits to `RULED_OUT` exit 3 without checking policy or scope, but only after `--asset-from` resolution (a bound-mode refusal on an ineligible program still errors before any record). The reason text comes from the latest `ruled_out` event in `events.jsonl` (newest first), falling back to the literal `(no reason recorded)` when no such event carries a reason; the `ruled_out` gate state and a `gate_check` event are still recorded. That path needs its own seeded ineligible program; it is not part of the `acme` journey above.
+- Derivation trap: the gate reads the stored `offers_bounties` directly and requires a `bounty: true` scope row separately: a scope-only seed (`scope=[{"asset":"api.acme.com","bounty":true}]` with `offers_bounties` unset/not true) BLOCKs with `offers_bounties is not true`. Deriving `offers_bounties` from scope happens at fetch/import time; the gate never reads `payout` (rows or source) to infer offers.
+- Non-open, non-ineligible states (e.g. `paused`, `closed`) BLOCK with reason `state is '<state>', not 'open'` but still record the verdict (`gate.state: blocked`, `checked_at`, a `gate_check` event) and exit 2. Only `ineligible` takes the `RULED_OUT` shortcut.
+- Gate the asset that matters: with `--asset`, a scope row for that exact asset with `bounty: true` is required. The finding-bound recipe in `docs/zb.md` derives the asset from the finding; a missing ref, wrong program, empty asset, or `--asset` mismatch there refuses before any record (see the recording bullet above), never a recorded `BLOCKED`.
