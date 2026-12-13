@@ -44,6 +44,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Store init and doctor](./01-store-init-doctor.md) covers bare store initialization, `zb path`, and a clean `doctor` on a fresh store.
 - [Program, hunt and finding](./02-program-hunt-finding.md) covers the offline seed: program add and set, hunt add, finding new, and reading every record back.
 - [Gate check](./03-gate-check.md) covers the honest pure-CLI `BLOCKED` outcome (exit 2) and the seeded-snapshot `PASS`.
-- [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (77 tools), ping, and a `zb_path` call.
+- [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (78 tools), ping, and a `zb_path` call.
+- [Serve: HTTP MCP endpoint](./07-serve-http-mcp.md) covers `zb serve` over loopback: bearer auth on every route, MCP over HTTP (the same 78 tools), the SSE event stream, clean SIGTERM, and the client credential commands.
 - [GC plan, dedup, and sweep](./06-gc.md) covers `zb gc plan` no-write proof, `zb gc dedup` inode/hash checks, and `zb gc sweep` dry-run vs approved-only keep-list behavior via `gc-probe`.
 - [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (UNVERIFIED: code-read only, not yet executed; see the banner in that file.)

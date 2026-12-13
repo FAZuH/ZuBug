@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -3038,6 +3038,642 @@ impl Test for ZbLaneTest {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServeAuth {
+    Good,
+    Missing,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServeAction {
+    Initialize { auth: ServeAuth },
+    ToolsList { auth: ServeAuth },
+    CallPath { auth: ServeAuth },
+    Notification { auth: ServeAuth },
+    Malformed { auth: ServeAuth },
+    ConcurrentPair,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServeReply {
+    pub status: Option<u16>,
+    pub protocol: Option<String>,
+    pub tool_count: Option<usize>,
+    pub path_contains_store: Option<bool>,
+    pub is_error: Option<bool>,
+    pub jsonrpc_error: Option<i64>,
+    pub empty_body: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ServeSnap {
+    pub alive: bool,
+    pub good: usize,
+    pub unauthorized: usize,
+    pub accepted: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ServeState {
+    pub initialized: bool,
+    pub tools_listed: bool,
+    pub path_called: bool,
+    pub good: u32,
+    pub unauthorized: u32,
+    pub accepted: u32,
+}
+
+struct HttpReply {
+    status: u16,
+    body: String,
+}
+
+fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Failure> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
+        Failure::assert("serve-http", format!("connect 127.0.0.1:{port}: {e}"))
+    })?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if let Some(value) = auth {
+        request.push_str(&format!("Authorization: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| Failure::assert("serve-http", format!("write: {e}")))?;
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .map_err(|e| Failure::assert("serve-http", format!("read status: {e}")))?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| {
+            Failure::assert(
+                "serve-http",
+                format!("malformed status line: {}", status_line.trim()),
+            )
+        })?;
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| Failure::assert("serve-http", format!("read header: {e}")))?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            content_length = rest.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body_bytes = vec![0u8; content_length];
+    reader
+        .read_exact(&mut body_bytes)
+        .map_err(|e| Failure::assert("serve-http", format!("read body: {e}")))?;
+    Ok(HttpReply {
+        status,
+        body: String::from_utf8_lossy(&body_bytes).into_owned(),
+    })
+}
+
+fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, &'static str) {
+    let auth = |auth: ServeAuth| match auth {
+        ServeAuth::Good => Some(format!("Bearer {token}")),
+        ServeAuth::Missing => None,
+        ServeAuth::Bad => Some("Bearer wrong-token".to_owned()),
+    };
+    match action {
+        ServeAction::Initialize { auth: a } => (
+            auth(*a),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ),
+        ServeAction::ToolsList { auth: a } => (
+            auth(*a),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        ),
+        ServeAction::CallPath { auth: a } => (
+            auth(*a),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zb_path","arguments":{}}}"#,
+        ),
+        ServeAction::Notification { auth: a } => (
+            auth(*a),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        ),
+        ServeAction::Malformed { auth: a } => (auth(*a), "{not json"),
+        ServeAction::ConcurrentPair => (None, "{}"),
+    }
+}
+
+fn classify_serve(action: &ServeAction, reply: &HttpReply, store: &Path) -> ServeReply {
+    let mut out = ServeReply {
+        status: Some(reply.status),
+        empty_body: Some(reply.body.is_empty()),
+        ..Default::default()
+    };
+    let parsed: Option<Value> = serde_json::from_str(&reply.body).ok();
+    match action {
+        ServeAction::Initialize {
+            auth: ServeAuth::Good,
+        } => {
+            if let Some(value) = &parsed {
+                out.protocol = value["result"]["protocolVersion"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+        }
+        ServeAction::ToolsList {
+            auth: ServeAuth::Good,
+        } => {
+            if let Some(value) = &parsed {
+                out.tool_count = value["result"]["tools"].as_array().map(Vec::len);
+            }
+        }
+        ServeAction::CallPath {
+            auth: ServeAuth::Good,
+        } => {
+            if let Some(value) = &parsed {
+                out.is_error = value["result"]["isError"].as_bool();
+                out.path_contains_store = value["result"]["content"][0]["text"]
+                    .as_str()
+                    .map(|text| text.contains(&store.display().to_string()));
+            }
+        }
+        ServeAction::Malformed {
+            auth: ServeAuth::Good,
+        } => {
+            if let Some(value) = &parsed {
+                out.jsonrpc_error = value["error"]["code"].as_i64();
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub struct ZbServeApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    token: String,
+    port: u16,
+    server: std::sync::Mutex<Option<Child>>,
+    alive: bool,
+    good: usize,
+    unauthorized: usize,
+    accepted: usize,
+    tools_seen: usize,
+    path_seen: bool,
+}
+
+impl ZbServeApp {
+    fn server_alive(&self) -> bool {
+        let Ok(mut guard) = self.server.lock() else {
+            return false;
+        };
+        match guard.as_mut() {
+            Some(child) => child.try_wait().ok().flatten().is_none(),
+            None => false,
+        }
+    }
+
+    fn request(&self, action: ServeAction) -> Result<ServeReply, Failure> {
+        let (auth, body) = serve_request(&action, &self.token);
+        let reply = serve_http(self.port, auth.as_deref(), body)?;
+        Ok(classify_serve(&action, &reply, &self.root))
+    }
+
+    fn record(&mut self, reply: &ServeReply) {
+        match reply.status {
+            Some(401) => self.unauthorized += 1,
+            Some(200) => self.good += 1,
+            Some(202) => self.accepted += 1,
+            _ => {}
+        }
+        if let Some(count) = reply.tool_count {
+            self.tools_seen = count;
+        }
+        if reply.path_contains_store == Some(true) {
+            self.path_seen = true;
+        }
+        self.alive = self.server_alive();
+    }
+}
+
+pub struct ZbServeHost;
+
+impl Host for ZbServeHost {
+    type App = ZbServeApp;
+    type Action = ServeAction;
+    type Reply = ServeReply;
+    type Snap = ServeSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbServeApp, Failure> {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        run_ok_zb(&zb, &root, &home, &trial, "zb-init", &["init"])?;
+        let token_path = trial.join("server-token");
+        let token = format!("serve-model-token-{}", std::process::id());
+        std::fs::write(&token_path, format!("{token}\n")).map_err(|e| {
+            Failure::assert("open", format!("write {}: {e}", token_path.display()))
+        })?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| Failure::assert("open", format!("chmod token: {e}")))?;
+        }
+        let log_path = trial.join("serve.log");
+        let log = std::fs::File::create(&log_path).map_err(|e| {
+            Failure::assert("open", format!("create {}: {e}", log_path.display()))
+        })?;
+        let mut child = Command::new(&zb)
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "serve",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--token-file",
+            ])
+            .arg(&token_path)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("ZUBUG_DATA", "")
+            .env("USER", "tester")
+            .current_dir(&trial)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log))
+            .spawn()
+            .map_err(|e| Failure::assert("open", format!("spawn zb serve: {e}")))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut port = None;
+        while Instant::now() < deadline {
+            if let Some(found) = std::fs::read_to_string(&log_path)
+                .ok()
+                .and_then(|text| {
+                    text.lines().find_map(|line| {
+                        line.split("listening on http://")
+                            .nth(1)
+                            .and_then(|rest| rest.trim().rsplit(':').next())
+                            .and_then(|p| p.parse::<u16>().ok())
+                    })
+                })
+            {
+                port = Some(found);
+                break;
+            }
+            if child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let Some(port) = port else {
+            let _ = child.kill();
+            let _ = child.wait();
+            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(Failure::assert(
+                "serve-start",
+                format!("zb serve did not report a listening port: {}", log_text.trim()),
+            ));
+        };
+        Ok(ZbServeApp {
+            zb,
+            root,
+            trial,
+            home,
+            token,
+            port,
+            server: std::sync::Mutex::new(Some(child)),
+            alive: true,
+            good: 0,
+            unauthorized: 0,
+            accepted: 0,
+            tools_seen: 0,
+            path_seen: false,
+        })
+    }
+
+    fn act(
+        &self,
+        app: &mut ZbServeApp,
+        action: ServeAction,
+        _ctx: &HostCtx,
+    ) -> Result<ServeReply, Failure> {
+        match action {
+            ServeAction::ConcurrentPair => Err(Failure::assert(
+                "round",
+                "ConcurrentPair expands to two sends and arrives as a round",
+            )),
+            action => {
+                let reply = app.request(action)?;
+                app.record(&reply);
+                Ok(reply)
+            }
+        }
+    }
+
+    fn round(
+        &self,
+        app: &mut ZbServeApp,
+        actions: Vec<ServeAction>,
+        _ctx: &HostCtx,
+    ) -> Result<Vec<ServeReply>, Failure> {
+        let replies = parallel_round(app, actions, |app, action| app.request(action))?;
+        for reply in &replies {
+            app.record(reply);
+        }
+        Ok(replies)
+    }
+
+    fn observe(&self, app: &ZbServeApp, _ctx: &HostCtx) -> Option<ServeSnap> {
+        Some(ServeSnap {
+            alive: app.alive,
+            good: app.good,
+            unauthorized: app.unauthorized,
+            accepted: app.accepted,
+        })
+    }
+
+    fn close(&self, app: ZbServeApp, _ctx: &HostCtx) {
+        if let Ok(mut guard) = app.server.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        let _ = &app.zb;
+        let _ = &app.home;
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+pub struct ZbServeTest;
+
+impl Test for ZbServeTest {
+    type State = ServeState;
+    type Action = ServeAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-serve-http".to_owned(),
+            description: Some(
+                "MCP over HTTP against zb serve: bearer auth, JSON-RPC replies, a concurrent round"
+                    .to_owned(),
+            ),
+            max_steps: Some(8),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: Some(2),
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbServeHost)
+    }
+
+    fn state(&self) -> ServeState {
+        ServeState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ServeState>) -> Vec<Choice<ServeAction>> {
+        if !w.state.initialized {
+            return vec![
+                Choice::exact(ServeAction::Initialize {
+                    auth: ServeAuth::Good,
+                })
+                .weight(3),
+                Choice::exact(ServeAction::Initialize {
+                    auth: ServeAuth::Missing,
+                }),
+                Choice::exact(ServeAction::Initialize {
+                    auth: ServeAuth::Bad,
+                }),
+            ];
+        }
+        vec![
+            Choice::exact(ServeAction::ToolsList {
+                auth: ServeAuth::Good,
+            }),
+            Choice::exact(ServeAction::CallPath {
+                auth: ServeAuth::Good,
+            })
+            .weight(2),
+            Choice::exact(ServeAction::CallPath {
+                auth: ServeAuth::Missing,
+            }),
+            Choice::exact(ServeAction::CallPath {
+                auth: ServeAuth::Bad,
+            }),
+            Choice::exact(ServeAction::Notification {
+                auth: ServeAuth::Good,
+            }),
+            Choice::exact(ServeAction::Malformed {
+                auth: ServeAuth::Good,
+            }),
+            Choice::exact(ServeAction::ConcurrentPair),
+        ]
+    }
+
+    fn act(
+        &self,
+        w: &mut World<'_, ServeState>,
+        action: ServeAction,
+    ) -> Result<(), Failure> {
+        match &action {
+            ServeAction::Initialize { auth } => {
+                if *auth == ServeAuth::Good {
+                    if w.state.initialized {
+                        return Ok(());
+                    }
+                    w.state.initialized = true;
+                    w.state.good += 1;
+                } else {
+                    w.state.unauthorized += 1;
+                }
+                w.send("zb", action);
+            }
+            ServeAction::ToolsList { auth } => {
+                if *auth == ServeAuth::Good {
+                    w.state.tools_listed = true;
+                    w.state.good += 1;
+                } else {
+                    w.state.unauthorized += 1;
+                }
+                w.send("zb", action);
+            }
+            ServeAction::CallPath { auth } => {
+                if *auth == ServeAuth::Good {
+                    w.state.path_called = true;
+                    w.state.good += 1;
+                } else {
+                    w.state.unauthorized += 1;
+                }
+                w.send("zb", action);
+            }
+            ServeAction::Notification { auth } => {
+                if *auth == ServeAuth::Good {
+                    w.state.accepted += 1;
+                } else {
+                    w.state.unauthorized += 1;
+                }
+                w.send("zb", action);
+            }
+            ServeAction::Malformed { auth } => {
+                if *auth == ServeAuth::Good {
+                    w.state.good += 1;
+                } else {
+                    w.state.unauthorized += 1;
+                }
+                w.send("zb", action);
+            }
+            ServeAction::ConcurrentPair => {
+                w.state.path_called = true;
+                w.state.good += 1;
+                w.state.unauthorized += 1;
+                w.send(
+                    "zb",
+                    ServeAction::CallPath {
+                        auth: ServeAuth::Good,
+                    },
+                );
+                w.send(
+                    "zb",
+                    ServeAction::CallPath {
+                        auth: ServeAuth::Missing,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        _w: &mut World<'_, ServeState>,
+        sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let action: ServeAction = serde_json::from_value(sent.action.clone()).map_err(|e| {
+            Failure::assert(
+                "reply-decode",
+                format!("sent action is not a ServeAction: {e}"),
+            )
+        })?;
+        let parsed: ServeReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert("serve-reply-decode", format!("reply is not a ServeReply: {e}"))
+        })?;
+        match action {
+            ServeAction::Initialize { auth } => {
+                if auth == ServeAuth::Good {
+                    expect_eq!("initialize-200", parsed.status, Some(200));
+                    expect_eq!(
+                        "initialize-protocol",
+                        parsed.protocol.as_deref(),
+                        Some("2025-11-25")
+                    );
+                } else {
+                    expect_eq!("initialize-unauthorized", parsed.status, Some(401));
+                    expect_eq!("initialize-unauthorized-empty", parsed.empty_body, Some(true));
+                }
+            }
+            ServeAction::ToolsList { auth } => {
+                if auth == ServeAuth::Good {
+                    expect_eq!("tools-200", parsed.status, Some(200));
+                    expect_eq!("tools-count", parsed.tool_count, Some(78usize));
+                } else {
+                    expect_eq!("tools-unauthorized", parsed.status, Some(401));
+                }
+            }
+            ServeAction::CallPath { auth } => {
+                if auth == ServeAuth::Good {
+                    expect_eq!("path-200", parsed.status, Some(200));
+                    expect_eq!("path-not-error", parsed.is_error, Some(false));
+                    expect_eq!(
+                        "path-contains-store",
+                        parsed.path_contains_store,
+                        Some(true)
+                    );
+                } else {
+                    expect_eq!("path-unauthorized", parsed.status, Some(401));
+                    expect_eq!("path-unauthorized-empty", parsed.empty_body, Some(true));
+                }
+            }
+            ServeAction::Notification { auth } => {
+                if auth == ServeAuth::Good {
+                    expect_eq!("notification-202", parsed.status, Some(202));
+                    expect_eq!("notification-empty", parsed.empty_body, Some(true));
+                } else {
+                    expect_eq!("notification-unauthorized", parsed.status, Some(401));
+                }
+            }
+            ServeAction::Malformed { auth } => {
+                if auth == ServeAuth::Good {
+                    expect_eq!("malformed-200", parsed.status, Some(200));
+                    expect_eq!("malformed-parse-error", parsed.jsonrpc_error, Some(-32700));
+                } else {
+                    expect_eq!("malformed-unauthorized", parsed.status, Some(401));
+                }
+            }
+            ServeAction::ConcurrentPair => {}
+        }
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ServeState>) -> Result<(), Failure> {
+        let app = w.app::<ZbServeApp>("zb");
+        expect_eq!("server-alive", app.alive, true);
+        expect_eq!("good-responses-match", app.good, w.state.good as usize);
+        expect_eq!(
+            "unauthorized-responses-match",
+            app.unauthorized,
+            w.state.unauthorized as usize
+        );
+        expect_eq!(
+            "accepted-notifications-match",
+            app.accepted,
+            w.state.accepted as usize
+        );
+        if w.state.tools_listed {
+            expect_eq!("tools-count-seen", app.tools_seen, 78);
+        }
+        if w.state.path_called {
+            expect_eq!("path-seen", app.path_seen, true);
+        }
+        Ok(())
+    }
+}
+
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
         Box::new(ZbTest),
@@ -3045,6 +3681,7 @@ fn main() {
         Box::new(ZbGateTest),
         Box::new(ZbGcTest),
         Box::new(ZbLaneTest),
+        Box::new(ZbServeTest),
     ];
     if let Err(err) = serve_tests(tests) {
         eprintln!("zb tear host error: {err}");
