@@ -241,7 +241,7 @@ static TOOLS: &[Tool] = &[
     tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
         str_pos("program", true),
     ], Ann::Read, false),
-    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings} report. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
+    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings, info} report. Unknown finding risk codes are info only. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
     tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),

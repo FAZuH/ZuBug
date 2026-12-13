@@ -120,9 +120,15 @@ fn dangling_refs(store: &Store, kind: &str, record: &Value) -> Vec<String> {
     problems
 }
 
-fn doctor_report(errors_orig: Vec<String>, warnings_orig: Vec<String>, as_json: bool) -> i32 {
+fn doctor_report(
+    errors_orig: Vec<String>,
+    warnings_orig: Vec<String>,
+    info_orig: Vec<String>,
+    as_json: bool,
+) -> i32 {
     let errors: Vec<String> = errors_orig.iter().map(|e| redact(e)).collect();
     let warnings: Vec<String> = warnings_orig.iter().map(|e| redact(e)).collect();
+    let info: Vec<String> = info_orig.iter().map(|e| redact(e)).collect();
     if as_json {
         print_json(&make_obj(vec![
             (
@@ -133,6 +139,10 @@ fn doctor_report(errors_orig: Vec<String>, warnings_orig: Vec<String>, as_json: 
                 "warnings",
                 Value::Array(warnings.iter().map(|e| Value::String(e.clone())).collect()),
             ),
+            (
+                "info",
+                Value::Array(info.iter().map(|e| Value::String(e.clone())).collect()),
+            ),
         ]));
     } else {
         for m in &errors {
@@ -140,6 +150,9 @@ fn doctor_report(errors_orig: Vec<String>, warnings_orig: Vec<String>, as_json: 
         }
         for m in &warnings {
             println!("WARN {}", m);
+        }
+        for m in &info {
+            println!("INFO {}", m);
         }
         println!(
             "doctor: {} errors, {} warnings",
@@ -230,9 +243,10 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let root = store.root.clone();
     let mut errors: Vec<String> = vec![];
     let mut warnings: Vec<String> = vec![];
+    let mut info: Vec<String> = vec![];
     if !root.exists() {
         errors.push(format!("store root does not exist: {}", root.display()));
-        return Ok(doctor_report(errors, warnings, as_json));
+        return Ok(doctor_report(errors, warnings, info, as_json));
     }
     let archive = root.join("archive");
     let marker_path = root.join(MARKER);
@@ -381,6 +395,25 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                     if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data)
                     {
                         errors.push(format!("{}: {}", rel(&root, &path), problem));
+                    }
+                    let mut unknown_codes: Vec<&String> = data
+                        .get("risk")
+                        .and_then(|risk| risk.get("reasons"))
+                        .and_then(|reasons| reasons.as_object())
+                        .map(|reasons| {
+                            reasons
+                                .keys()
+                                .filter(|code| !DEFAULT_RISK_CODES.contains(&code.as_str()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    unknown_codes.sort();
+                    for code in unknown_codes {
+                        info.push(format!(
+                            "{}: unknown risk code '{}' (custom codes are allowed; defaults are documented in docs/zb.md)",
+                            rel(&root, &path),
+                            name_text_str(code)
+                        ));
                     }
                 }
                 for problem in dangling_refs(store, kind, &data) {
@@ -906,7 +939,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let (lane_errors, lane_warnings) = crate::lane::lane_doctor_problems(&root);
     errors.extend(lane_errors);
     warnings.extend(lane_warnings);
-    Ok(doctor_report(errors, warnings, as_json))
+    Ok(doctor_report(errors, warnings, info, as_json))
 }
 
 #[cfg(test)]
