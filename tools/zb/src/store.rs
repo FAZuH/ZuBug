@@ -2479,84 +2479,11 @@ impl Store {
     /// Identity paths of every record of a kind, without parsing the stored
     /// JSON: callers that must tolerate a corrupt row can read each one.
     pub fn record_paths(&self, kind: &str) -> Res<Vec<PathBuf>> {
-        let conn = self.open_db()?;
-        let context = format!("{}: records", self.db_path().display());
-        let mut out: Vec<PathBuf> = vec![];
-        match kind {
-            "platform" => {
-                let mut stmt = conn
-                    .prepare("SELECT id FROM platforms ORDER BY id")
-                    .map_err(|e| sql_err(&context, e))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|e| sql_err(&context, e))?;
-                for row in rows {
-                    let id = row.map_err(|e| sql_err(&context, e))?;
-                    out.push(self.platform_file(&id)?);
-                }
-            }
-            "vendor" => {
-                let mut stmt = conn
-                    .prepare("SELECT id FROM vendors ORDER BY id")
-                    .map_err(|e| sql_err(&context, e))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|e| sql_err(&context, e))?;
-                for row in rows {
-                    let id = row.map_err(|e| sql_err(&context, e))?;
-                    out.push(self.vendor_file(&id)?);
-                }
-            }
-            "program" => {
-                let mut stmt = conn
-                    .prepare("SELECT platform, handle FROM programs ORDER BY platform, handle")
-                    .map_err(|e| sql_err(&context, e))?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|e| sql_err(&context, e))?;
-                for row in rows {
-                    let (platform, handle) = row.map_err(|e| sql_err(&context, e))?;
-                    out.push(self.program_file(&platform, &handle)?);
-                }
-            }
-            "hunt" => {
-                let mut stmt = conn
-                    .prepare("SELECT name FROM hunts ORDER BY name")
-                    .map_err(|e| sql_err(&context, e))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|e| sql_err(&context, e))?;
-                for row in rows {
-                    let name = check_component("hunt", &row.map_err(|e| sql_err(&context, e))?)?;
-                    out.push(self.root.join("hunts").join(name).join("hunt.json"));
-                }
-            }
-            "finding" => {
-                let mut stmt = conn
-                    .prepare("SELECT platform, handle, slug FROM findings ORDER BY platform, handle, slug")
-                    .map_err(|e| sql_err(&context, e))?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })
-                    .map_err(|e| sql_err(&context, e))?;
-                for row in rows {
-                    let (platform, handle, slug) = row.map_err(|e| sql_err(&context, e))?;
-                    out.push(
-                        self.finding_dir(&platform, &handle, &slug)?
-                            .join("finding.json"),
-                    );
-                }
-            }
-            other => return zb_err(format!("unknown record kind: {}", other)),
-        }
-        Ok(out)
+        Ok(self
+            .records_raw(kind)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
     }
 
     /// Every record in the store as (path, kind, value), for doctor and
