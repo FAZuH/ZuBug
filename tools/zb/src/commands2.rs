@@ -1974,12 +1974,14 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 records.retain(|r| derived_level(r) == *level);
             }
             if let Some(needle) = &asset_filter {
-                let needle = needle.to_lowercase();
-                records.retain(|r| {
-                    get_str(r, "asset")
-                        .map(|a| a.to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-                });
+                if !needle.is_empty() {
+                    let needle = needle.to_lowercase();
+                    records.retain(|r| {
+                        get_str(r, "asset")
+                            .map(|a| a.to_lowercase().contains(&needle))
+                            .unwrap_or(false)
+                    });
+                }
             }
             if ready {
                 records.retain(|r| {
@@ -2035,13 +2037,16 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         get_str_or_empty(r, "asset"),
                         get_str_or_empty(r, "program")
                     );
+                    let price = priced.get(&finding_key(r));
                     if !score.is_null() {
                         line.push('\t');
                         line.push_str(&python_str(&score));
                         line.push('\t');
                         line.push_str(&band.as_str().map(str::to_string).unwrap_or_default());
+                    } else if price.is_some() {
+                        line.push_str("\t\t");
                     }
-                    if let Some(price) = priced.get(&finding_key(r)) {
+                    if let Some(price) = price {
                         line.push('\t');
                         line.push_str(&crate::price::price_text(price));
                     }
@@ -2134,18 +2139,17 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
             "cwe": {"type": ["string", "null"]},
             "severity": severity,
             "severity_raw": {"type": ["string", "null"]},
-            "severity_type": {"enum": ["text", "cvss-2.0", "cvss-3.0", "cvss-3.1", "cvss-4.0"]},
+            "severity_type": {"enum": [null, "text", "cvss-2.0", "cvss-3.0", "cvss-3.1", "cvss-4.0"]},
             "cvss_vector": {"type": ["string", "null"]},
             "risk": {
                 "oneOf": [
                     {"type": "null"},
                     {
                         "type": "object",
-                        "required": ["level"],
                         "properties": {
-                            "level": {"enum": ["low", "medium", "high"]},
+                            "level": {"enum": ["low", "medium", "high", null]},
                             "reasons": {
-                                "type": "object",
+                                "type": ["object", "null"],
                                 "additionalProperties": {"type": "string"}
                             },
                             "note": {"type": ["string", "null"]}
