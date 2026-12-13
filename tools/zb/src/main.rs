@@ -383,6 +383,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "git-init"],
     &["finding", "commit"],
     &["finding", "sync-setup"],
+    &["finding", "remote"],
     &["finding", "fetch-blobs"],
     &["finding", "set"],
     &["finding", "attach"],
@@ -1215,6 +1216,24 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("remote-name"),
                 parsed.get("remote-url"),
             ))
+        }
+        ("finding", "remote") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--url URL]",
+                    "print the zb serve git URL for a finding (git remote add / sync-setup consume it)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_remote(store, &parsed.pos[0], parsed.get("url")))
         }
         ("finding", "fetch-blobs") => {
             let spec = Spec {
