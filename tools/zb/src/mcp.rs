@@ -251,6 +251,18 @@ static TOOLS: &[Tool] = &[
         str_opt("finding", "--finding", false),
         str_opt("hunt", "--hunt", false),
     ], Ann::Read, true),
+    tool("zb_gc_register", "zb gc register: upsert one cache-clone registry entry (mirror/worktree) in <cache>/registry.json (schema v1, atomic write); stores the remote as given plus its normalized remote_hash, head, owners, last_use=today, pinned/pin_reason. Re-registering by path updates head/last_use and preserves an existing pin unless unpin=true. Invalid registry files fail closed and are never overwritten.", &["gc", "register"], &[
+        str_opt("path", "--path", true),
+        str_opt("kind", "--kind", true),
+        str_opt("remote", "--remote", true),
+        str_opt("head", "--head", false),
+        str_opt("ownerHunt", "--owner-hunt", false),
+        str_opt("ownerProgram", "--owner-program", false),
+        bool_flag("pin", "--pin"),
+        bool_flag("unpin", "--unpin"),
+        str_opt("pinReason", "--pin-reason", false),
+    ], Ann::WriteIdempotent, true),
+    tool("zb_gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
     tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
         str_opt("vector", "--vector", true),
         str_opt("version", "--version", false),
@@ -917,8 +929,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only gc dedup/sweep leaves"
         );
-        assert_eq!(cli_paths.len(), 71);
-        assert_eq!(mcp_paths.len(), 69);
+        assert_eq!(cli_paths.len(), 73);
+        assert_eq!(mcp_paths.len(), 71);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
