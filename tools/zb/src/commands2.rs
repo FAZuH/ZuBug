@@ -204,6 +204,7 @@ pub struct FindingParams {
     pub search_text: Option<String>,
     pub in_scope: Option<String>,
     pub max_hits: Option<i64>,
+    pub apply: bool,
 }
 
 fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
@@ -1191,6 +1192,465 @@ fn cmd_finding_search(
     }
     Ok(0)
 }
+
+// ------------------------------------------------------- finding migrate
+
+/// Lock held while a migration writes. Agents writing the store do not take
+/// it, so the lane-claim guard below is the other half of "no other agent is
+/// writing".
+const MIGRATION_LOCK: &str = ".migrate.lock";
+
+struct MigrateEntry {
+    path: PathBuf,
+    reference: String,
+    legacy: String,
+    typed: String,
+    record: Value,
+}
+
+#[derive(Default)]
+struct MigratePlan {
+    scanned: usize,
+    already_typed: usize,
+    without_severity: usize,
+    entries: Vec<MigrateEntry>,
+}
+
+enum FindingMigration {
+    Change {
+        record: Value,
+        legacy: String,
+        typed: String,
+    },
+    AlreadyTyped,
+    NoSeverity,
+}
+
+/// Hidden maintenance command: parse every pre-migration severity into the
+/// typed union, keeping the original string in severity_raw. Dry run is the
+/// default; apply backs up the store root and then writes each record.
+fn finding_migrate(store: &Store, apply: bool) -> Res<i32> {
+    let mut lock = if apply {
+        Some(acquire_file_lock(
+            &store.root.join(MIGRATION_LOCK),
+            "finding migrate lock",
+            FILE_LOCK_STALE_SECS,
+        )?)
+    } else {
+        None
+    };
+    if apply {
+        refuse_active_lane_writers(store)?;
+    }
+    let plan = plan_finding_migration(store)?;
+    for entry in &plan.entries {
+        println!("{}: {} -> {}", entry.reference, entry.legacy, entry.typed);
+    }
+    if !apply {
+        println!(
+            "summary: {} findings, {} changed, {} already typed, {} without a legacy severity (dry run, nothing written)",
+            plan.scanned,
+            plan.entries.len(),
+            plan.already_typed,
+            plan.without_severity
+        );
+        return Ok(0);
+    }
+    if let Some(lock) = lock.as_mut() {
+        if !plan.entries.is_empty() {
+            let backup = migrate_backup(&store.root, lock)?;
+            println!("backup: {}", backup.display());
+        }
+    }
+    for entry in &plan.entries {
+        save_json(&entry.path, &entry.record)?;
+    }
+    println!(
+        "summary: {} findings, {} changed, {} already typed, {} without a legacy severity ({} written)",
+        plan.scanned,
+        plan.entries.len(),
+        plan.already_typed,
+        plan.without_severity,
+        plan.entries.len()
+    );
+    Ok(0)
+}
+
+fn plan_finding_migration(store: &Store) -> Res<MigratePlan> {
+    let mut plan = MigratePlan::default();
+    let mut paths = glob_rel(&store.root, "findings/*/*/*/finding.json");
+    paths.sort();
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        plan.scanned += 1;
+        let record = read_json(&path)?;
+        let planned = plan_finding_record(store, &record)
+            .map_err(|error| format!("{}: {}", path.display(), error))?;
+        match planned {
+            FindingMigration::Change {
+                record,
+                legacy,
+                typed,
+            } => {
+                let reference = finding_key(&record);
+                plan.entries.push(MigrateEntry {
+                    path,
+                    reference,
+                    legacy,
+                    typed,
+                    record,
+                });
+            }
+            FindingMigration::AlreadyTyped => plan.already_typed += 1,
+            FindingMigration::NoSeverity => plan.without_severity += 1,
+        }
+    }
+    Ok(plan)
+}
+
+/// Parse one record, or leave it alone. A typed object is already migrated
+/// (idempotency), and a record with no severity at all has nothing to keep.
+fn plan_finding_record(store: &Store, record: &Value) -> Res<FindingMigration> {
+    let obj = record
+        .as_object()
+        .ok_or_else(|| "finding record must be a JSON object".to_string())?;
+    let severity = obj.get("severity");
+    if severity.map(Value::is_object).unwrap_or(false) {
+        return Ok(FindingMigration::AlreadyTyped);
+    }
+    let raw: Option<String> = match severity {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(other) => Some(python_str(other)),
+    };
+    let pair = legacy_severity_pair(obj)?;
+    let (typed, legacy) = match (&raw, &pair) {
+        (Some(raw), _) => (
+            parse_legacy_severity(store, obj, raw),
+            serde_json::to_string(raw).unwrap_or_else(|_| format!("{:?}", raw)),
+        ),
+        (None, Some((version, vector))) => (
+            typed_from_legacy_pair(version, vector)?,
+            format!("legacy pair cvss-{}", version),
+        ),
+        (None, None) => return Ok(FindingMigration::NoSeverity),
+    };
+    let typed_summary = typed_severity_summary(&typed);
+    let mut planned = record.clone();
+    let planned_obj = planned
+        .as_object_mut()
+        .ok_or_else(|| "finding record must be a JSON object".to_string())?;
+    if let Some(raw) = &raw {
+        match planned_obj.get("severity_raw") {
+            Some(Value::String(existing)) if existing != raw => {
+                return zb_err(format!(
+                    "severity_raw already holds {}; refusing to overwrite it with {}",
+                    name_text_str(existing),
+                    name_text_str(raw)
+                ));
+            }
+            _ => {
+                planned_obj.insert("severity_raw".to_string(), Value::String(raw.clone()));
+            }
+        }
+    } else if let Some((_, vector)) = &pair {
+        if planned_obj
+            .get("severity_raw")
+            .map(Value::is_null)
+            .unwrap_or(true)
+        {
+            planned_obj.insert("severity_raw".to_string(), Value::String(vector.clone()));
+        }
+    }
+    planned_obj.insert("severity".to_string(), typed);
+    planned_obj.insert(
+        "severity_type".to_string(),
+        Value::String("text".to_string()),
+    );
+    planned_obj.insert("cvss_vector".to_string(), Value::Null);
+    validate_record("finding", &planned)?;
+    Ok(FindingMigration::Change {
+        record: planned,
+        legacy,
+        typed: typed_summary,
+    })
+}
+
+/// The pre-migration legacy pair, when the record still carries a CVSS one.
+fn legacy_severity_pair(obj: &Map<String, Value>) -> Res<Option<(String, String)>> {
+    let kind = match obj.get("severity_type") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.as_str(),
+        Some(other) => {
+            return zb_err(format!(
+                "severity_type must be a string or null, got {}",
+                mask_value(other)
+            ))
+        }
+    };
+    let Some(version) = kind.strip_prefix("cvss-") else {
+        return Ok(None);
+    };
+    match obj.get("cvss_vector") {
+        Some(Value::String(vector)) if !vector.trim().is_empty() => {
+            Ok(Some((version.to_string(), vector.clone())))
+        }
+        None | Some(Value::Null) => zb_err(format!(
+            "severity_type is {} but cvss_vector is empty",
+            name_text_str(kind)
+        )),
+        Some(other) => zb_err(format!(
+            "cvss_vector must be a string or null, got {}",
+            mask_value(other)
+        )),
+    }
+}
+
+fn typed_from_legacy_pair(version: &str, vector: &str) -> Res<Value> {
+    let canonical = crate::cvss::canonical_for_version(vector, version)?;
+    Ok(make_obj(vec![
+        ("type", Value::String("cvss".to_string())),
+        ("version", Value::String(version.to_string())),
+        ("vector", Value::String(canonical)),
+    ]))
+}
+
+/// The documented parse order: pure vector, label with an embedded vector,
+/// bare number, then text. uncertain is never invented.
+fn parse_legacy_severity(store: &Store, record: &Map<String, Value>, raw: &str) -> Value {
+    let text = raw.trim();
+    if let Ok((version, values)) = crate::cvss::parse_vector(text, None) {
+        return typed_cvss(&version, &crate::cvss::canonical_vector(&version, &values));
+    }
+    if let Some(index) = raw.find("CVSS:") {
+        let token = raw[index..].split_whitespace().next().unwrap_or("");
+        let token = token.trim_end_matches([',', ';', ')', ']', '.']);
+        if let Ok((version, values)) = crate::cvss::parse_vector(token, None) {
+            let vector = crate::cvss::canonical_vector(&version, &values);
+            let label = raw[..index]
+                .trim()
+                .trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '(' | '[' | '-' | ':' | ';' | ',')
+                })
+                .trim();
+            if label.is_empty() {
+                return typed_cvss(&version, &vector);
+            }
+            return make_obj(vec![
+                ("type", Value::String("vendor".to_string())),
+                ("vendor", Value::String(migrate_vendor(store, record))),
+                ("label", Value::String(label.to_string())),
+                ("note", Value::String(vector)),
+            ]);
+        }
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        if number.is_finite() && (0.0..=10.0).contains(&number) {
+            let level = crate::severity::level_for_tenths((number * 10.0).round() as i64);
+            if let Some(row) = program_band_row(store, record, level) {
+                return make_obj(vec![
+                    ("type", Value::String("vendor".to_string())),
+                    ("vendor", Value::String(migrate_vendor(store, record))),
+                    ("label", Value::String(band_label(level))),
+                    (
+                        "note",
+                        Value::String(format!(
+                            "legacy numeric severity {}; {} band named by program payout row {}",
+                            text,
+                            level,
+                            name_text_str(&row)
+                        )),
+                    ),
+                ]);
+            }
+        }
+    }
+    make_obj(vec![
+        ("type", Value::String("text".to_string())),
+        ("value", Value::String(raw.to_string())),
+    ])
+}
+
+fn typed_cvss(version: &str, vector: &str) -> Value {
+    make_obj(vec![
+        ("type", Value::String("cvss".to_string())),
+        ("version", Value::String(version.to_string())),
+        ("vector", Value::String(vector.to_string())),
+    ])
+}
+
+fn typed_severity_summary(severity: &Value) -> String {
+    match severity.get("type").and_then(Value::as_str) {
+        Some("cvss") => format!(
+            "cvss {}",
+            severity
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        ),
+        Some("vendor") => format!(
+            "vendor {}",
+            serde_json::to_string(severity.get("label").and_then(Value::as_str).unwrap_or(""))
+                .unwrap_or_default()
+        ),
+        _ => "text".to_string(),
+    }
+}
+
+fn migrate_vendor(store: &Store, record: &Map<String, Value>) -> String {
+    record
+        .get("program")
+        .and_then(Value::as_str)
+        .and_then(|program| store.load_program(program).ok())
+        .and_then(|(_, program)| {
+            program
+                .get("vendor")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|vendor| !vendor.trim().is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// A program payout row that names this severity band, if any.
+fn program_band_row(store: &Store, record: &Map<String, Value>, level: &str) -> Option<String> {
+    let program_ref = record.get("program").and_then(Value::as_str)?;
+    let (_, program) = store.load_program(program_ref).ok()?;
+    let rows = program.get("payout")?.get("rows")?.as_array()?;
+    rows.iter().find_map(|row| {
+        let named = row
+            .get(level)
+            .map(|amount| !amount.is_null())
+            .unwrap_or(false);
+        if named {
+            Some(
+                row.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(level)
+                    .to_string(),
+            )
+        } else {
+            None
+        }
+    })
+}
+
+fn band_label(level: &str) -> String {
+    let mut chars = level.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Refuse to rewrite the shared store while another agent holds a live lane
+/// claim. Expired claims do not block: the lane is up for grabs anyway.
+fn refuse_active_lane_writers(store: &Store) -> Res<()> {
+    let (records, _malformed) = crate::lane::lane_records(store);
+    let now = chrono::Utc::now();
+    let mut active: Vec<String> = records
+        .iter()
+        .filter_map(|(_, record)| {
+            let state = get_str(record, "state")?;
+            if matches!(state.as_str(), "done" | "cancelled") {
+                return None;
+            }
+            let claim = record.get("claim").filter(|claim| !claim.is_null())?;
+            if crate::lane::claim_expired(claim, now) {
+                return None;
+            }
+            get_str(record, "lane")
+        })
+        .collect();
+    active.sort();
+    if active.is_empty() {
+        return Ok(());
+    }
+    zb_err(format!(
+        "finding migrate: refusing to write while {} lane claim(s) are active: {} (release them with zb lane release, or retry after the lease expires)",
+        active.len(),
+        active.join(", ")
+    ))
+}
+
+/// Copy the whole store root next to itself before the first write, so a bad
+/// migration is one rename away from being undone. The lock is refreshed as
+/// the copy advances, so a multi-GiB backup never looks stale to a peer.
+fn migrate_backup(root: &Path, lock: &mut FileLock) -> Res<PathBuf> {
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "store".to_string());
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let mut candidate = root.with_file_name(format!("{}.migrate-backup-{}", name, stamp));
+    let mut counter = 2;
+    while candidate.exists() {
+        candidate = root.with_file_name(format!("{}.migrate-backup-{}-{}", name, stamp, counter));
+        counter += 1;
+    }
+    if let Err(error) = copy_store_tree(root, &candidate, lock) {
+        let _ = std::fs::remove_dir_all(&candidate);
+        return Err(error);
+    }
+    Ok(candidate)
+}
+
+fn copy_store_tree(src: &Path, dst: &Path, lock: &mut FileLock) -> Res<()> {
+    std::fs::create_dir_all(dst).map_err(|e| os_error_text(&e))?;
+    let entries = std::fs::read_dir(src).map_err(|e| os_error_text(&e))?;
+    for entry in entries {
+        lock.refresh()?;
+        let entry = entry.map_err(|e| os_error_text(&e))?;
+        if entry.file_name().to_string_lossy() == MIGRATION_LOCK {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let file_type = entry.file_type().map_err(|e| os_error_text(&e))?;
+        if file_type.is_symlink() {
+            let target = std::fs::read_link(&from).map_err(|e| os_error_text(&e))?;
+            std::os::unix::fs::symlink(&target, &to).map_err(|e| os_error_text(&e))?;
+        } else if file_type.is_dir() {
+            copy_store_tree(&from, &to, lock)?;
+        } else if file_type.is_file() {
+            copy_file_refreshing(&from, &to, lock)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy one file in chunks, refreshing the migration lock between chunks: a
+/// single huge blob must not outlive the stale window either.
+fn copy_file_refreshing(from: &Path, to: &Path, lock: &mut FileLock) -> Res<()> {
+    use std::io::{Read, Write};
+    let mut source = std::fs::File::open(from).map_err(|e| os_error_text(&e))?;
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| os_error_text(&e))?;
+    let mut buffer = vec![0u8; 8 * 1024 * 1024];
+    loop {
+        let read = source.read(&mut buffer).map_err(|e| os_error_text(&e))?;
+        if read == 0 {
+            break;
+        }
+        target
+            .write_all(&buffer[..read])
+            .map_err(|e| os_error_text(&e))?;
+        lock.refresh()?;
+    }
+    target.sync_all().map_err(|e| os_error_text(&e))?;
+    drop(target);
+    let permissions = std::fs::metadata(from)
+        .map_err(|e| os_error_text(&e))?
+        .permissions();
+    std::fs::set_permissions(to, permissions).map_err(|e| os_error_text(&e))?;
+    Ok(())
+}
+
 pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> {
     let FindingParams {
         path_arg,
@@ -1215,6 +1675,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         search_text,
         in_scope,
         max_hits,
+        apply,
     } = params;
     match sub {
         "new" => {
@@ -1353,6 +1814,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 }
             }
         }
+        "migrate" => return finding_migrate(store, apply),
         "set" => {
             let (path, mut record) = store.load_finding(&reference.unwrap())?;
             let assignments = parse_assignments(&kv)?;
