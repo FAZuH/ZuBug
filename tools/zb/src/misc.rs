@@ -161,6 +161,7 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             }
         }
     }
+    problems.extend(crate::hooks::hook_config_problems(config));
     problems
 }
 
