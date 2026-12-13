@@ -60,20 +60,106 @@ fn severity_kind(record: &Value) -> &str {
     }
 }
 
-fn derived_severity(record: &Value) -> Res<(Value, Value)> {
-    let kind = severity_kind(record);
-    if kind == "text" {
-        return Ok((Value::Null, Value::Null));
+fn canonicalize_typed_severity(record: &mut Value) -> Res<()> {
+    let Some(obj) = record
+        .get_mut("severity")
+        .and_then(|value| value.as_object_mut())
+    else {
+        return Ok(());
+    };
+    let kind = obj
+        .get("type")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let keep: &[&str] = match kind.as_str() {
+        "cvss" => &["type", "version", "vector", "uncertain", "note"],
+        "vendor" => &[
+            "type",
+            "vendor",
+            "label",
+            "min_label",
+            "max_label",
+            "source",
+            "note",
+        ],
+        "text" => &["type", "value", "note"],
+        _ => return Ok(()),
+    };
+    // Drop fields that belong to another severity type, but keep unknown
+    // keys so validation can refuse them (a stored score must never be
+    // silently pruned away).
+    for key in [
+        "version",
+        "vector",
+        "uncertain",
+        "vendor",
+        "label",
+        "min_label",
+        "max_label",
+        "source",
+        "value",
+    ] {
+        if !keep.contains(&key) {
+            obj.remove(key);
+        }
     }
-    let version = &kind["cvss-".len()..];
-    let vector = record
-        .get("cvss_vector")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let payload = crate::cvss::score_cvss_vector(vector, Some(version))?;
-    Ok((payload["score"].clone(), payload["severity"].clone()))
+    if kind != "cvss" {
+        return Ok(());
+    }
+    let version = match obj.get("version") {
+        Some(Value::String(version)) => version.clone(),
+        _ => return Ok(()),
+    };
+    if let Some(Value::String(vector)) = obj.get("vector").cloned() {
+        let canonical = crate::cvss::canonical_for_version(&vector, &version)?;
+        obj.insert("vector".to_string(), Value::String(canonical));
+    }
+    let Some(Value::Object(uncertain)) = obj.get("uncertain").cloned() else {
+        return Ok(());
+    };
+    let mut sorted: Vec<(String, Value)> = uncertain.into_iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut canonical_map = Map::new();
+    for (name, value) in sorted {
+        let metric = crate::cvss::canonical_metric(&version, &name).ok_or_else(|| {
+            format!(
+                "finding: severity.uncertain.{} is not a CVSS {} metric",
+                name_text_str(&name),
+                version
+            )
+        })?;
+        let allowed = crate::cvss::metric_values(&version, metric).unwrap_or(&[]);
+        let Some(items) = value.as_array() else {
+            return zb_err(format!(
+                "finding: severity.uncertain.{} must be a list of values",
+                metric
+            ));
+        };
+        let mut values: Vec<Value> = vec![];
+        for item in items {
+            let Some(text) = item.as_str() else {
+                return zb_err(format!(
+                    "finding: severity.uncertain.{} values must be strings",
+                    metric
+                ));
+            };
+            let canonical = crate::cvss::canonical_metric_value(&version, metric, text)
+                .ok_or_else(|| {
+                    format!(
+                        "finding: severity.uncertain.{}: {} is not one of {}",
+                        metric,
+                        name_text_str(text),
+                        allowed.join(", ")
+                    )
+                })?;
+            values.push(Value::String(canonical.to_string()));
+        }
+        canonical_map.insert(metric.to_string(), Value::Array(values));
+    }
+    obj.insert("uncertain".to_string(), Value::Object(canonical_map));
+    Ok(())
 }
-
 fn relative_link_target(from_dir: &Path, target: &Path) -> PathBuf {
     let from: Vec<_> = from_dir.components().collect();
     let to: Vec<_> = target.components().collect();
@@ -753,6 +839,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 ("asset", opt_str(&asset_val)),
                 ("cwe", Value::Null),
                 ("severity", Value::Null),
+                ("severity_raw", Value::Null),
                 ("severity_type", Value::String("text".to_string())),
                 ("cvss_vector", Value::Null),
                 ("report_id", Value::Null),
@@ -795,11 +882,18 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         }
         "show" => {
             let (_, record) = store.load_finding(&reference.unwrap())?;
-            let (score, band) = derived_severity(&record)?;
+            let view = crate::severity::view(&record)?;
             let mut shown = record.clone();
             let obj = obj_mut(&mut shown)?;
-            obj.insert("severity_score".to_string(), score);
-            obj.insert("severity_band".to_string(), band);
+            obj.insert("severity_score".to_string(), view.score.clone());
+            obj.insert("severity_band".to_string(), view.band.clone());
+            if record
+                .get("severity")
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+            {
+                obj.insert("severity_derived".to_string(), view.derived_json());
+            }
             print_json(&shown);
         }
         "git-init" => {
@@ -867,6 +961,21 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                     ));
                 }
             }
+            for key in amap.keys() {
+                if let Some(rest) = key.strip_prefix("severity.") {
+                    let leaf = rest.split('.').next().unwrap_or(rest);
+                    if crate::severity::DERIVED_KEYS.contains(&leaf) {
+                        return zb_err(format!(
+                            "finding: severity.{} is a derived read-only field (expected: absent; it is computed from the vector)",
+                            leaf
+                        ));
+                    }
+                }
+            }
+            let old_severity = record.get("severity").cloned().unwrap_or(Value::Null);
+            let touches_typed_severity = amap
+                .keys()
+                .any(|key| key == "severity" || key.starts_with("severity."));
             let old_kind = severity_kind(&record).to_string();
             let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             let old_state_str = old_state.as_str().map(|s| s.to_string());
@@ -877,6 +986,34 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 old_state_str.as_deref(),
                 amap.contains_key("closed"),
             )?;
+            if touches_typed_severity
+                && record
+                    .get("severity")
+                    .map(|value| value.is_object())
+                    .unwrap_or(false)
+            {
+                let raw_is_null = record
+                    .get("severity_raw")
+                    .map(|value| value.is_null())
+                    .unwrap_or(true);
+                if let (Value::String(raw), true) = (&old_severity, raw_is_null) {
+                    if !amap.contains_key("severity_raw") {
+                        if let Some(obj) = record.as_object_mut() {
+                            obj.insert("severity_raw".to_string(), Value::String(raw.clone()));
+                        }
+                    }
+                }
+                if !amap.contains_key("severity_type") && !amap.contains_key("cvss_vector") {
+                    if let Some(obj) = record.as_object_mut() {
+                        obj.insert(
+                            "severity_type".to_string(),
+                            Value::String("text".to_string()),
+                        );
+                        obj.insert("cvss_vector".to_string(), Value::Null);
+                    }
+                }
+                canonicalize_typed_severity(&mut record)?;
+            }
             let switched_to_text = amap.get("severity_type").and_then(|v| v.as_str())
                 == Some("text")
                 && old_kind != "text";
@@ -907,6 +1044,13 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 &skip_hash_blocks,
             )?;
             validate_record("finding", &record)?;
+            if let Some(value) = record.get("severity") {
+                if value.is_object() {
+                    for warning in crate::severity::warnings(value) {
+                        eprintln!("warning: {}", warning);
+                    }
+                }
+            }
             if skip_hash_blocks.contains(&"report") {
                 if let Some(Value::Object(report_block)) = record.get("report") {
                     if let Some(Value::String(given)) = report_block.get("view_sha256") {
@@ -1044,17 +1188,23 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 std::collections::HashMap::new();
             if !as_json {
                 for r in &records {
-                    if severity_kind(r) != "text" {
-                        let (score, band) = derived_severity(r)?;
-                        derived_lines.insert(
-                            format!(
-                                "{}/{}",
-                                get_str_or_empty(r, "program"),
-                                get_str_or_empty(r, "id")
-                            ),
-                            format!("{}\t{}", score, band.as_str().unwrap_or("")),
-                        );
+                    let view = crate::severity::view(r)?;
+                    if view.score.is_null() {
+                        continue;
                     }
+                    let band = view
+                        .band
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| view.level.clone());
+                    derived_lines.insert(
+                        format!(
+                            "{}/{}",
+                            get_str_or_empty(r, "program"),
+                            get_str_or_empty(r, "id")
+                        ),
+                        format!("{}\t{}", python_str(&view.score), band),
+                    );
                 }
             }
             print_records(&records, as_json, |r| {

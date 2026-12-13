@@ -72,7 +72,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; absent reads as `text`), `cvss_vector`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent reads as `text`), `cvss_vector` (legacy pair), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
@@ -289,15 +289,37 @@ canonical `vector`, the numeric `score` and the `severity` band. CVSS
 3.x uses the FIRST round-up; 4.0 uses the official macro-vector tables.
 Unknown or malformed metrics exit non-zero naming the metric.
 
-Finding severity: `severity_type` is `text` (the template default; legacy
-records without the field read as `text` and need no migration) or
-`cvss-<version>`. A CVSS finding stores only `cvss_vector` (canonical;
-`finding set` validates it against the type, rejects a hand-set `severity`,
-and switching back to `text` clears the vector to null). Scores are never
-stored: `finding show` derives `severity_score`/`severity_band`, and
-`finding list` text rows append the computed score and band for CVSS
-findings. Optional upgrade for an existing record:
-`zb finding set <ref> severity_type=cvss-3.1 cvss_vector=<vector> severity=null`.
+Finding severity: `severity` is a typed object, `null`, or a pre-migration
+free string:
+
+```json
+{"type": "cvss", "version": "3.1", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H", "uncertain": {"PR": ["N", "L"]}, "note": "PR assumed"}
+{"type": "vendor", "vendor": "acme", "label": "Low", "min_label": "Low", "max_label": "Medium", "source": "https://acme.example/severity", "note": "vendor calculator"}
+{"type": "text", "value": "5.9", "note": "unparsed legacy value"}
+```
+
+Scores are never stored. `score`, `min_score`, `max_score`, `level`,
+`min_vector` and `max_vector` are derived on read: `finding show` prints them
+under `severity_derived` (and keeps the flat `severity_score`/`severity_band`
+keys), while `finding list` text rows append the computed score and band for
+CVSS records. CVSS 3.1 is scored; 2.0, 3.0 and 4.0 vectors are accepted after
+validation but derive `level: unknown` plus a warning. `uncertain` maps a
+metric to alternative values: the range enumerates the combinations (capped
+at 32, the center is always included) and the min/max vectors explain the
+bounds. Validation requires every vector to parse and share `version`,
+`uncertain` keys to be metrics of that version and each alternative to be a
+valid value; a vector value missing from its alternatives is a warning, not
+an error. `level` is `critical|high|medium|low|informational|none|unknown`,
+from score bands for `cvss`, label mapping for `vendor`, and `unknown` for
+`text`. `finding set severity.score=...` (and the other derived keys) is
+refused. Numeric-looking strings keep their JSON quotes, e.g.
+`severity.version='"3.1"'` (an unquoted `3.1` is a number and is refused).
+
+The legacy pair `severity_type`/`cvss_vector` still validates and derives
+for records without a typed severity, until `finding migrate` moves them;
+`finding set severity.*` clears the pair (a legacy string `severity` is kept
+as `severity_raw`), and a record carrying both is refused. `zb doctor` reports a `severity_raw`
+value whose embedded CVSS vector does not parse.
 
 ## MCP server
 

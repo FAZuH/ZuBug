@@ -224,7 +224,7 @@ static TOOLS: &[Tool] = &[
         str_opt("program", "--program", false),
         str_opt("batch", "--batch", false),
     ], Ann::Read, true),
-    tool("zb_finding_show", "zb finding show: print one finding record as JSON, with derived severity_score/severity_band for CVSS findings (severity_type cvss-<version> with a stored cvss_vector).", &["finding", "show"], &[
+    tool("zb_finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair).", &["finding", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
     tool("zb_finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state or report_id presence (withReportId and withoutReportId are mutually exclusive).", &["finding", "list"], &[
@@ -408,7 +408,7 @@ static TOOLS: &[Tool] = &[
         str_pos("ref", true),
         kv_field("files", true),
     ], Ann::WriteIdempotent, false),
-    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record. For CVSS findings set severity_type=cvss-<version> together with cvss_vector=<vector> (validated and canonicalized; severity is derived, never hand-set).", &["finding", "set"], &[
+    tool("zb_finding_set", "zb finding set: set key=value fields on a finding record. For CVSS findings set severity.type=cvss with severity.version and severity.vector (validated and canonicalized; score and level are derived, never hand-set), or the legacy severity_type=cvss-<version> with cvss_vector=<vector>.", &["finding", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
