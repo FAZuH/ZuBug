@@ -769,15 +769,7 @@ pub fn cmd_finding_fetch_blobs(
     Ok(0)
 }
 
-const SEVERITY_LEVELS: &[&str] = &[
-    "critical",
-    "high",
-    "medium",
-    "low",
-    "informational",
-    "none",
-    "unknown",
-];
+const SEVERITY_LEVELS: &[&str] = crate::severity::LEVELS;
 const SORT_KEYS: &[&str] = &["ref", "severity", "state", "program"];
 const READY_STATES: &[&str] = &["reportable", "verified", "poc_verified"];
 const STATS_GROUPS: &[&str] = &["severity", "state", "program", "program,severity"];
@@ -864,165 +856,38 @@ fn sort_findings(records: &mut [Value], order: &str) {
     });
 }
 
-fn row_asset(row: &Value) -> String {
-    row.get("asset")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-/// Simple anchored glob for scope assets: `*` matches any run, every other
-/// character is literal. Matching is case-insensitive at the call site.
-fn asset_glob_match(pattern: &str, asset: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == asset;
-    }
-    let mut rest = asset;
-    if let Some(first) = parts.first() {
-        if !first.is_empty() {
-            let Some(stripped) = rest.strip_prefix(first) else {
-                return false;
-            };
-            rest = stripped;
+/// `finding price`: resolve one or more findings with the same resolver as
+/// `list --with-price`. JSON is the bare resolution for one ref and an array
+/// with `ref` added for several; text is `ref<TAB>price`.
+pub fn cmd_finding_price(store: &Store, refs: &[String], as_json: bool) -> Res<i32> {
+    let mut resolutions: Vec<Value> = Vec::new();
+    for reference in refs {
+        let (_, record) = store.load_finding(reference)?;
+        let mut price = crate::price::resolve_price(store, &record);
+        if as_json && refs.len() > 1 {
+            let mut with_ref = Map::new();
+            with_ref.insert("ref".to_string(), Value::String(reference.clone()));
+            if let Some(obj) = price.as_object() {
+                for (key, value) in obj {
+                    with_ref.insert(key.clone(), value.clone());
+                }
+            }
+            price = Value::Object(with_ref);
         }
+        resolutions.push(price);
     }
-    for part in &parts[1..parts.len() - 1] {
-        if part.is_empty() {
-            continue;
+    if as_json {
+        if resolutions.len() == 1 {
+            print_json(&resolutions[0]);
+        } else {
+            print_json(&Value::Array(resolutions));
         }
-        let Some(pos) = rest.find(part) else {
-            return false;
-        };
-        rest = &rest[pos + part.len()..];
-    }
-    match parts.last() {
-        Some(last) if !last.is_empty() => rest.ends_with(last),
-        _ => true,
-    }
-}
-
-/// Minimal scope-row match behind `list --with-price`. #100 replaces this
-/// with the single resolver that applies payout tables, severity caps and
-/// signals; here a matched eligible row stays `unresolved`, never a guessed
-/// number.
-fn price_view(store: &Store, record: &Value) -> Value {
-    let asset = get_str(record, "asset").unwrap_or_default();
-    let program_ref = get_str(record, "program").unwrap_or_default();
-    let mut warnings: Vec<String> = vec![];
-    let mut asset_match = "none";
-    let mut row: Option<Value> = None;
-    if asset.trim().is_empty() {
-        warnings.push("finding has no asset".to_string());
-    } else if program_ref.is_empty() {
-        warnings.push("finding has no program".to_string());
     } else {
-        match store.load_program(&program_ref) {
-            Err(_) => warnings.push(format!("no program record for {}", program_ref)),
-            Ok((_, program)) => {
-                let rows: Vec<Value> = program
-                    .get("scope")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let asset_lower = asset.to_lowercase();
-                row = rows
-                    .iter()
-                    .find(|r| row_asset(r).eq_ignore_ascii_case(&asset))
-                    .cloned();
-                if row.is_some() {
-                    asset_match = "exact";
-                } else {
-                    row = rows
-                        .iter()
-                        .find(|r| {
-                            let pattern = row_asset(r).to_lowercase();
-                            !pattern.is_empty()
-                                && pattern != "*"
-                                && pattern.contains('*')
-                                && asset_glob_match(&pattern, &asset_lower)
-                        })
-                        .cloned();
-                    if row.is_some() {
-                        asset_match = "wildcard";
-                    }
-                }
-                if row.is_none() {
-                    row = rows
-                        .iter()
-                        .find(|r| {
-                            let pattern = row_asset(r);
-                            pattern == "*" || pattern.is_empty()
-                        })
-                        .cloned();
-                    if row.is_some() {
-                        asset_match = "org";
-                    }
-                }
-            }
+        for (reference, price) in refs.iter().zip(resolutions.iter()) {
+            println!("{}\t{}", reference, crate::price::price_text(price));
         }
     }
-    let in_scope = row.is_some();
-    let mut bounty_eligible = false;
-    let mut tier = Value::Null;
-    let mut cap = Value::Null;
-    let mut status = "not-eligible";
-    let mut band_low = Value::from(0);
-    let mut band_high = Value::from(0);
-    match &row {
-        Some(r) => {
-            let bounty = r.get("bounty").cloned().unwrap_or(Value::Null);
-            let submission = r.get("submission").cloned().unwrap_or(Value::Null);
-            bounty_eligible = bounty != Value::Bool(false) && submission != Value::Bool(false);
-            tier = r.get("payout_row").cloned().unwrap_or(Value::Null);
-            cap = r.get("max_severity").cloned().unwrap_or(Value::Null);
-            if bounty.is_null() || submission.is_null() {
-                warnings.push(
-                    "scope row does not state bounty/submission; treated as eligible".to_string(),
-                );
-            }
-            if !bounty_eligible {
-                warnings.push("scope row is not eligible for a bounty submission".to_string());
-            } else {
-                status = "unresolved";
-                band_low = Value::Null;
-                band_high = Value::Null;
-                warnings.push("payout band resolution lands with the price resolver".to_string());
-            }
-        }
-        None => {
-            if !warnings.iter().any(|w| w.contains("program record")) {
-                warnings.push("no scope row matches the finding asset".to_string());
-            }
-        }
-    }
-    make_obj(vec![
-        ("asset_match", Value::String(asset_match.to_string())),
-        ("in_scope", Value::Bool(in_scope)),
-        ("bounty_eligible", Value::Bool(bounty_eligible)),
-        ("tier", tier),
-        ("cap", cap),
-        (
-            "band",
-            make_obj(vec![
-                ("low", band_low),
-                ("high", band_high),
-                ("currency", Value::String("USD".to_string())),
-            ]),
-        ),
-        ("status", Value::String(status.to_string())),
-        (
-            "warnings",
-            Value::Array(warnings.into_iter().map(Value::String).collect()),
-        ),
-    ])
-}
-
-fn price_text(price: &Value) -> String {
-    match price.get("status").and_then(|v| v.as_str()) {
-        Some("unresolved") => "unresolved".to_string(),
-        _ => "0".to_string(),
-    }
+    Ok(0)
 }
 
 fn cmd_finding_stats(store: &Store, group_by: &str, as_json: bool) -> Res<i32> {
@@ -1882,6 +1747,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             let old_kind = severity_kind(&record).to_string();
             let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
             let old_state_str = old_state.as_str().map(|s| s.to_string());
+            let old_submitted = record.get("submitted").cloned().unwrap_or(Value::Null);
             apply_assignments(&mut record, &assignments)?;
             apply_terminal_stamp(
                 &mut record,
@@ -1938,6 +1804,14 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         obj.insert("cvss_vector".to_string(), Value::String(canonical));
                     }
                 }
+            }
+            let new_submitted = record.get("submitted").cloned().unwrap_or(Value::Null);
+            if new_submitted != old_submitted && value_is_truthy(Some(&new_submitted)) {
+                let mut snapshot = crate::price::resolve_price(store, &record);
+                if let Some(obj) = snapshot.as_object_mut() {
+                    obj.insert("resolved_at".to_string(), Value::String(utc_now()));
+                }
+                obj_mut(&mut record)?.insert("price_resolution".to_string(), snapshot);
             }
             let stage_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let skip_hash_blocks = explicit_stage_hash_blocks(&amap);
@@ -2125,7 +1999,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 std::collections::HashMap::new();
             if with_price {
                 for r in &records {
-                    priced.insert(finding_key(r), price_view(store, r));
+                    priced.insert(finding_key(r), crate::price::resolve_price(store, r));
                 }
             }
             if as_json {
@@ -2169,7 +2043,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                     }
                     if let Some(price) = priced.get(&finding_key(r)) {
                         line.push('\t');
-                        line.push_str(&price_text(price));
+                        line.push_str(&crate::price::price_text(price));
                     }
                     println!("{}", line);
                 }
@@ -2292,7 +2166,8 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
             "report": {"type": ["object", "null"]},
             "poc": {"type": ["object", "null"]},
             "draft_receipt": {"type": ["object", "null"]},
-            "video": {"type": ["object", "null"]}
+            "video": {"type": ["object", "null"]},
+            "price_resolution": {"type": ["object", "null"]}
         },
         "additionalProperties": true
     });
@@ -2366,15 +2241,26 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "zb:price-resolution",
         "title": "zb finding price resolution",
-        "description": "The price object added by finding list --with-price. Until the full resolver (#100) lands, a matched eligible row is status unresolved with null band bounds, never a guessed number.",
+        "description": "One resolution of a finding to a program payout band: the scope-row match (exact, wildcard, org), the severity cap and the payout-table lookup, computed at read time by finding list --with-price and finding price. A submission snapshot stores a copy with resolved_at added.",
         "type": "object",
-        "required": ["asset_match", "in_scope", "bounty_eligible", "tier", "cap", "band", "status", "warnings"],
+        "required": ["asset_match", "in_scope", "bounty_eligible", "severity", "effective_severity", "cap", "tier", "band", "source", "confidence", "signals", "status", "warnings"],
         "properties": {
+            "ref": {"type": "string"},
             "asset_match": {"enum": ["exact", "wildcard", "org", "none"]},
             "in_scope": {"type": "boolean"},
             "bounty_eligible": {"type": "boolean"},
-            "tier": {"type": ["string", "null"]},
+            "severity": {
+                "type": "object",
+                "required": ["level", "score"],
+                "properties": {
+                    "level": {"enum": SEVERITY_LEVELS},
+                    "score": {"type": ["number", "null"]}
+                },
+                "additionalProperties": false
+            },
+            "effective_severity": {"enum": ["critical", "high", "medium", "low", "informational", "none", null]},
             "cap": {"enum": ["critical", "high", "medium", "low", "informational", "none", null]},
+            "tier": {"type": ["string", "null"]},
             "band": {
                 "type": "object",
                 "required": ["low", "high", "currency"],
@@ -2385,8 +2271,20 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
                 },
                 "additionalProperties": false
             },
+            "source": {"enum": ["program-table", "unresolved", "not-eligible", "out-of-scope", "no-program"]},
+            "confidence": {"enum": ["high", "medium", "low", "none"]},
+            "signals": {
+                "type": "object",
+                "required": ["offers_bounties", "paid_90d"],
+                "properties": {
+                    "offers_bounties": {"type": ["boolean", "null"]},
+                    "paid_90d": {"type": ["number", "null"]}
+                },
+                "additionalProperties": false
+            },
             "status": {"enum": ["not-eligible", "unresolved", "resolved"]},
-            "warnings": {"type": "array", "items": {"type": "string"}}
+            "warnings": {"type": "array", "items": {"type": "string"}},
+            "resolved_at": {"type": ["string", "null"]}
         },
         "additionalProperties": false
     });
@@ -3401,24 +3299,15 @@ pub fn cmd_gate(
         .cloned()
         .unwrap_or_default();
     if let Some(tested) = &asset {
-        let rows: Vec<&Value> = scope
-            .iter()
-            .filter(|r| {
-                r.as_object()
-                    .map(|o| o.get("asset").and_then(|v| v.as_str()) == Some(tested.as_str()))
-                    .unwrap_or(false)
-            })
-            .collect();
-        if rows.is_empty() {
-            reasons.push(format!("no scope row with asset \'{}\'", tested));
-        } else if !rows
-            .iter()
-            .any(|r| r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true)))
-        {
-            reasons.push(format!(
-                "scope row for asset \'{}\' does not have bounty true",
+        // Same scope precedence as the price resolver: exact, then wildcard,
+        // then the org-level row (case-insensitive).
+        match crate::price::match_scope_row(&scope, tested).0 {
+            None => reasons.push(format!("no scope row with asset '{}'", tested)),
+            Some(row) if row.get("bounty") != Some(&Value::Bool(true)) => reasons.push(format!(
+                "scope row for asset '{}' does not have bounty true",
                 tested
-            ));
+            )),
+            Some(_) => {}
         }
     } else if !scope
         .iter()
