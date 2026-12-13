@@ -785,6 +785,15 @@ fn bugcrowd_band_value(band: &BugcrowdBand, use_range: bool) -> Value {
     }
 }
 
+fn bugcrowd_row_bands(bands: &[BugcrowdBand; 5]) -> [BugcrowdBand; 4] {
+    let low = if bands[3].0.is_none() && bands[3].1.is_none() {
+        bands[4].clone()
+    } else {
+        bands[3].clone()
+    };
+    [bands[0].clone(), bands[1].clone(), bands[2].clone(), low]
+}
+
 fn bugcrowd_row(name: Value, bands: [BugcrowdBand; 4]) -> Option<Value> {
     if bands.iter().all(|b| b.0.is_none() && b.1.is_none()) {
         return None;
@@ -862,15 +871,7 @@ pub fn map_bugcrowd_brief(brief: &Value) -> (Vec<Value>, Vec<Value>, bool) {
         if any_end {
             offers = true;
         }
-        let row = bugcrowd_row(
-            bugcrowd_name_value(&name),
-            [
-                bands[0].clone(),
-                bands[1].clone(),
-                bands[2].clone(),
-                bands[3].clone(),
-            ],
-        );
+        let row = bugcrowd_row(bugcrowd_name_value(&name), bugcrowd_row_bands(&bands));
         let produced = row.is_some();
         if let Some(r) = row {
             rows.push(r);
@@ -1009,15 +1010,7 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     let mut produced: Vec<bool> = vec![];
     for (idx, gname) in group_order.iter().enumerate() {
         let bands = &group_bands[idx];
-        match bugcrowd_row(
-            bugcrowd_name_value(gname),
-            [
-                bands[0].clone(),
-                bands[1].clone(),
-                bands[2].clone(),
-                bands[3].clone(),
-            ],
-        ) {
+        match bugcrowd_row(bugcrowd_name_value(gname), bugcrowd_row_bands(bands)) {
             Some(r) => {
                 rows.push(r);
                 produced.push(true);
@@ -1041,12 +1034,7 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     if rows.is_empty() {
         if let Some(r) = bugcrowd_row(
             Value::String("Bugcrowd rewards".to_string()),
-            [
-                brief_bands[0].clone(),
-                brief_bands[1].clone(),
-                brief_bands[2].clone(),
-                brief_bands[3].clone(),
-            ],
+            bugcrowd_row_bands(&brief_bands),
         ) {
             rows.push(r);
         } else if let Some(max) = program_max {
@@ -2041,12 +2029,9 @@ mod tests {
                 let any_end = groups
                     .iter()
                     .any(|(_, (_, min, max))| min.is_some() || max.is_some());
-                let any_row_band = groups
-                    .iter()
-                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
                 prop_assert_eq!(offers, any_end);
-                prop_assert_eq!(!rows.is_empty(), any_row_band);
-                if offers && any_row_band {
+                prop_assert_eq!(!rows.is_empty(), any_end);
+                if offers {
                     prop_assert_eq!(!rows.is_empty(), true);
                 }
                 for scope in scopes.iter() {
@@ -2073,13 +2058,10 @@ mod tests {
                 let any_end = groups
                     .iter()
                     .any(|(_, (_, min, max))| min.is_some() || max.is_some());
-                let any_row_band = groups
-                    .iter()
-                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
                 let expected_offers = any_end || program_max.is_some();
                 prop_assert_eq!(offers, expected_offers);
-                prop_assert_eq!(!rows.is_empty(), any_row_band || program_max.is_some());
-                if offers && (any_row_band || program_max.is_some()) {
+                prop_assert_eq!(!rows.is_empty(), expected_offers);
+                if offers {
                     prop_assert_eq!(!rows.is_empty(), true);
                 }
                 for scope in scopes.iter() {
@@ -2094,28 +2076,177 @@ mod tests {
     }
 
     #[test]
-    fn bugcrowd_p5_only_offers_true_but_no_row_known_mismatch() {
+    fn bugcrowd_p5_only_offers_true_with_low_fallback_row() {
         let brief = brief_payload_from_groups(&[(true, (5, Some(10), Some(50)))]);
         let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
         assert!(
             offers,
             "p5 band end counts toward offers in map_bugcrowd_brief"
         );
-        assert!(
-            rows.is_empty(),
-            "known mismatch: p5-only brief offers=true but row schema has no p5 slot, so no row is produced"
-        );
+        assert_eq!(rows.len(), 1, "p5-only brief maps p5 into the low slot");
+        assert_eq!(rows[0]["name"], "G0");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert!(rows[0]["critical"].is_null());
+        assert!(rows[0]["high"].is_null());
+        assert!(rows[0]["medium"].is_null());
         assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "G0");
 
         let (scope_json, brief_json) =
             official_payloads_from_groups(&[(true, (5, Some(1000), None))], None);
         let (rows, scopes, offers) = map_official(&scope_json, &brief_json);
         assert!(offers, "p5 band end counts toward offers in map_official");
-        assert!(
-            rows.is_empty(),
-            "known mismatch: p5-only official offers=true but no row is produced"
-        );
+        assert_eq!(rows.len(), 1, "p5-only official maps p5 into the low slot");
+        assert_eq!(rows[0]["name"], "G0");
+        assert_eq!(rows[0]["low"], 10);
+        assert_eq!(rows[0]["use_range"], false);
+        assert!(rows[0]["critical"].is_null());
         assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "G0");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p5_only_maps_to_low_row() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "InfoOnly",
+                "inScope": true,
+                "rewardRangeData": {"5": {"min": 10, "max": 50}},
+                "rewardRange": {},
+                "targets": [{"name": "info.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "InfoOnly");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "InfoOnly");
+    }
+
+    #[test]
+    fn map_official_p5_only_maps_to_low_row() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "info.example.com", "type": "Domain", "target_group_name": "InfoOnly",
+                 "reward_range": {"p5": {"min_cents": 1000, "max_cents": 5000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "InfoOnly");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "InfoOnly");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p4_plus_p5_drops_p5_low_is_p4() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "Core",
+                "inScope": true,
+                "rewardRangeData": {
+                    "4": {"min": 50, "max": 250},
+                    "5": {"min": 10, "max": 50}
+                },
+                "rewardRange": {},
+                "targets": [{"name": "core.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], json!([50, 250]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn map_official_p4_plus_p5_drops_p5_low_is_p4() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "core.example.com", "type": "Domain", "target_group_name": "Core",
+                 "reward_range": {
+                     "p4": {"min_cents": 5000, "max_cents": 20000},
+                     "p5": {"min_cents": 1000, "max_cents": 5000}
+                 }}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], json!([50, 200]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p5_max_only_maps_to_low_scalar() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "MaxInfo",
+                "inScope": true,
+                "rewardRangeData": {"5": {"min": null, "max": 75}},
+                "rewardRange": {},
+                "targets": [{"name": "maxinfo.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], 75);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(scopes[0]["payout_row"], "MaxInfo");
+    }
+
+    #[test]
+    fn map_official_p5_max_only_maps_to_low_scalar() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "maxinfo.example.com", "type": "Domain", "target_group_name": "MaxInfo",
+                 "reward_range": {"p5": {"min_cents": null, "max_cents": 5000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], 50);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(scopes[0]["payout_row"], "MaxInfo");
+    }
+
+    #[test]
+    fn map_official_brief_aggregate_p5_only_maps_to_low_row() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "only.example.com", "type": "Domain", "target_group_name": "Core", "reward_range": null}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({
+            "reward_range": {
+                "p5": {"min_cents": 1000, "max_cents": 5000},
+                "program_max_cents": null
+            }
+        });
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Bugcrowd rewards");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["bounty"], true);
+        assert!(scopes[0]["payout_row"].is_null());
     }
 
     #[test]
