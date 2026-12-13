@@ -1063,6 +1063,81 @@ fn bugcrowd_resolve_url(base: &str, link: Option<&str>, fallback: &str) -> Strin
     }
 }
 
+pub fn bugcrowd_token_file_path_from(
+    token_file_env: Option<String>,
+    xdg_config_home: Option<String>,
+    home: Option<String>,
+) -> std::path::PathBuf {
+    if let Some(p) = token_file_env {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            if trimmed == "~" {
+                if let Some(h) = &home {
+                    if !h.is_empty() {
+                        return std::path::PathBuf::from(h);
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("~/") {
+                if let Some(h) = &home {
+                    if !h.is_empty() {
+                        return std::path::PathBuf::from(h).join(rest);
+                    }
+                }
+            }
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    if let Some(xdg) = xdg_config_home {
+        if !xdg.is_empty() {
+            return std::path::PathBuf::from(xdg)
+                .join("zubug")
+                .join("bugcrowd-token");
+        }
+    }
+    let home = home
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "~".to_string());
+    std::path::PathBuf::from(home)
+        .join(".config")
+        .join("zubug")
+        .join("bugcrowd-token")
+}
+
+pub fn bugcrowd_token_file_path() -> std::path::PathBuf {
+    bugcrowd_token_file_path_from(
+        std::env::var("ZB_BUGCROWD_TOKEN_FILE").ok(),
+        std::env::var("XDG_CONFIG_HOME").ok(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+pub fn resolve_bugcrowd_token_from(
+    env_value: Option<String>,
+    file_path: Option<std::path::PathBuf>,
+) -> Option<String> {
+    if let Some(v) = env_value {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let path = file_path?;
+    let content = std::fs::read_to_string(path).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn resolve_bugcrowd_token() -> Option<String> {
+    resolve_bugcrowd_token_from(
+        std::env::var("ZB_BUGCROWD_API_TOKEN").ok(),
+        Some(bugcrowd_token_file_path()),
+    )
+}
+
 pub fn fetch_bugcrowd_official(handle: &str, token: &str, base: &str) -> Res<BugcrowdFetch> {
     let base = base.trim_end_matches('/');
     let headers: [(&str, &str); 2] = [("Authorization", token), ("Accept", "application/json")];
@@ -1696,5 +1771,289 @@ mod tests {
         assert!(!offers);
         assert!(rows.is_empty());
         assert_eq!(scopes[0]["bounty"], false);
+    }
+
+    type BandSpec = (u8, Option<i64>, Option<i64>);
+    type GroupSpec = (bool, BandSpec);
+
+    fn amount_value(v: Option<i64>) -> Value {
+        match v {
+            Some(n) => json!(n),
+            None => Value::Null,
+        }
+    }
+
+    fn brief_payload_from_groups(groups: &[GroupSpec]) -> Value {
+        let scope: Vec<Value> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, (in_scope, (priority, min, max)))| {
+                json!({
+                    "name": format!("G{}", i),
+                    "inScope": in_scope,
+                    "rewardRangeData": {
+                        priority.to_string(): {"min": amount_value(*min), "max": amount_value(*max)}
+                    },
+                    "rewardRange": {},
+                    "targets": [{"name": format!("asset{}.example.com", i), "uri": ""}]
+                })
+            })
+            .collect();
+        json!({"data": {"scope": scope}})
+    }
+
+    fn official_payloads_from_groups(
+        groups: &[GroupSpec],
+        program_max: Option<i64>,
+    ) -> (Value, Value) {
+        let in_scope: Vec<Value> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, (_in_scope, (priority, min, max)))| {
+                let mut rr = serde_json::Map::new();
+                rr.insert(
+                    format!("p{}", priority),
+                    json!({"min_cents": amount_value(*min), "max_cents": amount_value(*max)}),
+                );
+                json!({
+                    "value": format!("asset{}.example.com", i),
+                    "target_group_name": format!("G{}", i),
+                    "reward_range": Value::Object(rr),
+                })
+            })
+            .collect();
+        let mut brief_rr = serde_json::Map::new();
+        brief_rr.insert(
+            "p1".to_string(),
+            json!({"min_cents": null, "max_cents": null}),
+        );
+        if let Some(pm) = program_max {
+            brief_rr.insert("program_max_cents".to_string(), json!(pm));
+        }
+        (
+            json!({"in_scope": in_scope, "out_of_scope": []}),
+            json!({"reward_range": Value::Object(brief_rr)}),
+        )
+    }
+
+    fn band_gen() -> tear_pbt::prelude::Gen<BandSpec> {
+        use tear_pbt::prelude::*;
+        gens::tuple((
+            gens::u8_range(1..=5),
+            gens::constant_from([None, Some(0), Some(100), Some(5000), Some(120000)]),
+            gens::constant_from([None, Some(0), Some(100), Some(5000), Some(120000)]),
+        ))
+    }
+
+    fn group_gen() -> tear_pbt::prelude::Gen<GroupSpec> {
+        use tear_pbt::prelude::*;
+        gens::tuple((gens::bool(), band_gen()))
+    }
+
+    #[tear_pbt::test]
+    fn bugcrowd_brief_parser_invariants_property() {
+        use tear_pbt::prelude::*;
+        property(
+            gens::vec(group_gen(), 0..=3),
+            |_cx, groups: Vec<GroupSpec>| {
+                let brief = brief_payload_from_groups(&groups);
+                let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+                let any_end = groups
+                    .iter()
+                    .any(|(_, (_, min, max))| min.is_some() || max.is_some());
+                let any_row_band = groups
+                    .iter()
+                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
+                prop_assert_eq!(offers, any_end);
+                prop_assert_eq!(!rows.is_empty(), any_row_band);
+                if offers && any_row_band {
+                    prop_assert_eq!(!rows.is_empty(), true);
+                }
+                for scope in scopes.iter() {
+                    prop_assert_eq!(scope["bounty"] != Value::Bool(true) || offers, true);
+                }
+            },
+        )
+        .example(vec![(true, (2, None, Some(1000)))])
+        .example(vec![(true, (5, Some(10), Some(50)))])
+        .example(vec![(false, (1, None, None))])
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn bugcrowd_official_parser_invariants_property() {
+        use tear_pbt::prelude::*;
+        let program_max_gen =
+            gens::constant_from([None, Some(0), Some(100), Some(5000), Some(120000)]);
+        property(
+            gens::tuple((gens::vec(group_gen(), 0..=3), program_max_gen)),
+            |_cx, (groups, program_max): (Vec<GroupSpec>, Option<i64>)| {
+                let (scope_json, brief_json) = official_payloads_from_groups(&groups, program_max);
+                let (rows, scopes, offers) = map_official(&scope_json, &brief_json);
+                let any_end = groups
+                    .iter()
+                    .any(|(_, (_, min, max))| min.is_some() || max.is_some());
+                let any_row_band = groups
+                    .iter()
+                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
+                let expected_offers = any_end || program_max.is_some();
+                prop_assert_eq!(offers, expected_offers);
+                prop_assert_eq!(!rows.is_empty(), any_row_band || program_max.is_some());
+                if offers && (any_row_band || program_max.is_some()) {
+                    prop_assert_eq!(!rows.is_empty(), true);
+                }
+                for scope in scopes.iter() {
+                    prop_assert_eq!(scope["bounty"] != Value::Bool(true) || offers, true);
+                }
+            },
+        )
+        .example((vec![(true, (5, Some(1000), None))], None))
+        .example((vec![(true, (3, None, Some(50000)))], None))
+        .example((vec![(true, (5, None, None))], Some(120000)))
+        .check();
+    }
+
+    #[test]
+    fn bugcrowd_p5_only_offers_true_but_no_row_known_mismatch() {
+        let brief = brief_payload_from_groups(&[(true, (5, Some(10), Some(50)))]);
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(
+            offers,
+            "p5 band end counts toward offers in map_bugcrowd_brief"
+        );
+        assert!(
+            rows.is_empty(),
+            "known mismatch: p5-only brief offers=true but row schema has no p5 slot, so no row is produced"
+        );
+        assert_eq!(scopes[0]["bounty"], true);
+
+        let (scope_json, brief_json) =
+            official_payloads_from_groups(&[(true, (5, Some(1000), None))], None);
+        let (rows, scopes, offers) = map_official(&scope_json, &brief_json);
+        assert!(offers, "p5 band end counts toward offers in map_official");
+        assert!(
+            rows.is_empty(),
+            "known mismatch: p5-only official offers=true but no row is produced"
+        );
+        assert_eq!(scopes[0]["bounty"], true);
+    }
+
+    #[test]
+    fn bugcrowd_missing_containers_fail_shape_guards_and_map_empty() {
+        for payload in [
+            json!({}),
+            json!({"data": {}}),
+            json!({"data": {"scope": null}}),
+            json!({"data": {"scope": {}}}),
+        ] {
+            assert!(!bugcrowd_brief_shape_ok(&payload), "{}", payload);
+            let (rows, scopes, offers) = map_bugcrowd_brief(&payload);
+            assert!(
+                rows.is_empty() && scopes.is_empty() && !offers,
+                "{}",
+                payload
+            );
+        }
+        for payload in [
+            json!({}),
+            json!({"in_scope": null}),
+            json!({"in_scope": {}}),
+            json!({"data": {}}),
+        ] {
+            assert!(!official_scope_shape_ok(&payload), "{}", payload);
+            let (rows, scopes, offers) = map_official(&payload, &json!({"reward_range": null}));
+            assert!(
+                rows.is_empty() && scopes.is_empty() && !offers,
+                "{}",
+                payload
+            );
+        }
+    }
+
+    fn bugcrowd_token_test_file(name: &str, content: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/bugcrowd-token")
+            .join(format!("{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bugcrowd-token");
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn bugcrowd_token_env_wins_over_file_and_trims_ends() {
+        let path = bugcrowd_token_test_file("env-wins", "Token file-id:file-secret\n");
+        let resolved = resolve_bugcrowd_token_from(
+            Some("  Token env-id:env-secret  ".to_string()),
+            Some(path),
+        );
+        assert_eq!(resolved.as_deref(), Some("Token env-id:env-secret"));
+    }
+
+    #[test]
+    fn bugcrowd_token_file_fallback_trims_surrounding_whitespace() {
+        let path = bugcrowd_token_test_file("file-fallback", "\n\t Token file-id:file-secret \r\n");
+        let resolved = resolve_bugcrowd_token_from(None, Some(path));
+        assert_eq!(resolved.as_deref(), Some("Token file-id:file-secret"));
+    }
+
+    #[test]
+    fn bugcrowd_token_whitespace_only_env_falls_through_to_file() {
+        let path = bugcrowd_token_test_file("ws-env", "Token file-id:file-secret\n");
+        let resolved = resolve_bugcrowd_token_from(Some("   \n".to_string()), Some(path));
+        assert_eq!(resolved.as_deref(), Some("Token file-id:file-secret"));
+    }
+
+    #[test]
+    fn bugcrowd_token_missing_both_is_none() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/bugcrowd-token")
+            .join(format!("missing-{}", std::process::id()));
+        let resolved = resolve_bugcrowd_token_from(None, Some(dir.join("does-not-exist")));
+        assert_eq!(resolved, None);
+        assert_eq!(resolve_bugcrowd_token_from(None, None), None);
+    }
+
+    #[test]
+    fn bugcrowd_token_empty_or_whitespace_file_is_none() {
+        let empty = bugcrowd_token_test_file("empty-file", "");
+        assert_eq!(resolve_bugcrowd_token_from(None, Some(empty)), None);
+        let ws = bugcrowd_token_test_file("ws-file", "  \n\t ");
+        assert_eq!(
+            resolve_bugcrowd_token_from(Some(" ".to_string()), Some(ws)),
+            None
+        );
+    }
+
+    #[test]
+    fn bugcrowd_token_file_path_precedence() {
+        assert_eq!(
+            bugcrowd_token_file_path_from(
+                Some("/tmp/custom-token".to_string()),
+                Some("/xdg".to_string()),
+                Some("/home/u".to_string()),
+            ),
+            std::path::PathBuf::from("/tmp/custom-token")
+        );
+        assert_eq!(
+            bugcrowd_token_file_path_from(
+                None,
+                Some("/xdg".to_string()),
+                Some("/home/u".to_string())
+            ),
+            std::path::PathBuf::from("/xdg/zubug/bugcrowd-token")
+        );
+        assert_eq!(
+            bugcrowd_token_file_path_from(None, None, Some("/home/u".to_string())),
+            std::path::PathBuf::from("/home/u/.config/zubug/bugcrowd-token")
+        );
+        assert_eq!(
+            bugcrowd_token_file_path_from(
+                Some("  ".to_string()),
+                Some("/xdg".to_string()),
+                Some("/home/u".to_string())
+            ),
+            std::path::PathBuf::from("/xdg/zubug/bugcrowd-token")
+        );
     }
 }

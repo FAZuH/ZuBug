@@ -206,6 +206,25 @@ fn load_scan_exemptions(root: &Path) -> HashMap<PathBuf, String> {
     exemptions
 }
 
+pub fn payout_band_not_recorded(
+    state: Option<&str>,
+    offers: Option<&Value>,
+    payout: Option<&Value>,
+) -> bool {
+    let rows_recorded = matches!(
+        payout.and_then(|p| p.get("rows")),
+        Some(Value::Array(rows)) if !rows.is_empty()
+    );
+    let fetched_recorded = payout
+        .and_then(|p| p.get("fetched_at"))
+        .map(|v| value_is_truthy(Some(v)))
+        .unwrap_or(false);
+    state == Some("open")
+        && offers == Some(&Value::Bool(true))
+        && !rows_recorded
+        && !fetched_recorded
+}
+
 pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let root = store.root.clone();
     let mut errors: Vec<String> = vec![];
@@ -238,19 +257,11 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             continue;
         };
         let payout = obj_get(&program, "payout");
-        let rows_recorded = matches!(
-            payout.and_then(|p| p.get("rows")),
-            Some(Value::Array(rows)) if !rows.is_empty()
-        );
-        let fetched_recorded = payout
-            .and_then(|p| p.get("fetched_at"))
-            .map(|v| value_is_truthy(Some(v)))
-            .unwrap_or(false);
-        if get_str(&program, "state").as_deref() == Some("open")
-            && obj_get(&program, "offers_bounties") == Some(&Value::Bool(true))
-            && !rows_recorded
-            && !fetched_recorded
-        {
+        if payout_band_not_recorded(
+            get_str(&program, "state").as_deref(),
+            obj_get(&program, "offers_bounties"),
+            payout,
+        ) {
             warnings.push(format!(
                 "{}: payout band not recorded; refresh the snapshot (zb policy fetch)",
                 rel(&root, &program_path)
@@ -869,6 +880,82 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let _ = WORKSPACE_LINKS;
     let _ = load_config;
     Ok(doctor_report(errors, warnings, as_json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::value_is_truthy;
+    use serde_json::json;
+    use tear_pbt::prelude::*;
+
+    fn payout_shapes() -> Vec<Value> {
+        let fetched_truthy = [json!("2026-01-01T00:00:00Z"), json!(5), json!(true)];
+        let fetched_falsy = [json!(null), json!("")];
+        let mut shapes = vec![
+            json!({}),
+            json!({"rows": []}),
+            json!({"rows": [{"name": "x"}]}),
+            json!({"rows": "x"}),
+        ];
+        for f in fetched_falsy.iter().chain(fetched_truthy.iter()) {
+            shapes.push(json!({"rows": [], "fetched_at": f.clone()}));
+            shapes.push(json!({"fetched_at": f.clone()}));
+        }
+        shapes
+    }
+
+    fn payout_oracle(state: &str, offers: &Value, payout: &Value) -> bool {
+        let rows_nonempty = matches!(payout.get("rows"), Some(Value::Array(r)) if !r.is_empty());
+        let fetched_truthy = payout
+            .get("fetched_at")
+            .map(|v| value_is_truthy(Some(v)))
+            .unwrap_or(false);
+        state == "open" && *offers == Value::Bool(true) && !rows_nonempty && !fetched_truthy
+    }
+
+    #[test]
+    fn payout_band_not_recorded_exhaustive_domain() {
+        for state in ["open", "paused", "closed", "unknown", "ineligible"] {
+            for offers in [Value::Bool(true), Value::Bool(false), Value::Null] {
+                for payout in payout_shapes() {
+                    let expected = payout_oracle(state, &offers, &payout);
+                    assert_eq!(
+                        payout_band_not_recorded(Some(state), Some(&offers), Some(&payout)),
+                        expected,
+                        "state={state} offers={offers} payout={payout}"
+                    );
+                }
+                assert_eq!(
+                    payout_band_not_recorded(Some(state), Some(&offers), None),
+                    state == "open" && offers == Value::Bool(true)
+                );
+            }
+        }
+    }
+
+    #[tear_pbt::test]
+    fn payout_band_not_recorded_property() {
+        let state_gen = gens::constant_from(["open", "paused", "closed", "unknown", "ineligible"]);
+        let offers_gen = gens::constant_from([Value::Bool(true), Value::Bool(false), Value::Null]);
+        let payout_gen = gens::constant_from(payout_shapes());
+        property(
+            gens::tuple((state_gen, offers_gen, payout_gen)),
+            |_cx, (state, offers, payout): (&str, Value, Value)| {
+                let expected = payout_oracle(state, &offers, &payout);
+                prop_assert_eq!(
+                    payout_band_not_recorded(Some(state), Some(&offers), Some(&payout)),
+                    expected
+                );
+            },
+        )
+        .example((
+            "open",
+            Value::Bool(true),
+            json!({"rows": [], "fetched_at": "2026-01-01T00:00:00Z"}),
+        ))
+        .check();
+    }
 }
 
 fn path_is_under(path: &Path, dir: &Path) -> bool {
