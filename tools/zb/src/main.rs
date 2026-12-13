@@ -24,6 +24,7 @@ mod severity;
 mod stages;
 mod store;
 mod util;
+mod video;
 mod watch;
 mod wiki;
 
@@ -383,6 +384,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "git-init"],
     &["finding", "commit"],
     &["finding", "sync-setup"],
+    &["finding", "remote"],
     &["finding", "fetch-blobs"],
     &["finding", "set"],
     &["finding", "attach"],
@@ -390,6 +392,10 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "notify-check"],
     &["finding", "notify-record"],
     &["video", "set"],
+    &["video", "record"],
+    &["video", "frames"],
+    &["video", "scan"],
+    &["video", "fillcheck"],
     &["finding", "list"],
     &["finding", "stats"],
     &["finding", "search"],
@@ -1216,6 +1222,24 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("remote-url"),
             ))
         }
+        ("finding", "remote") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--url URL]",
+                    "print the zb serve git URL for a finding (git remote add / sync-setup consume it)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_remote(store, &parsed.pos[0], parsed.get("url")))
+        }
         ("finding", "fetch-blobs") => {
             let spec = Spec {
                 values: &["host", "server-dir", "remote-url"],
@@ -1878,6 +1902,113 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     from_file: parsed.get("from-file"),
                     duration_s: parse_i64_opt(&parsed, "duration-s")?,
                     frame_count: parse_i64_opt(&parsed, "frame-count")?,
+                },
+            ))
+        }
+        ("video", "record") => {
+            let spec = Spec {
+                values: &["display", "pre", "post", "timeout", "max", "tail"],
+                bools: &["check", "dry-run", "keep"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--check|--dry-run] [--display :N] [--pre S] [--post S] [--timeout S] [--max S] [--tail S] [--keep] <plan.txt> [<out-dir>]",
+                    "drive an isolated X display from a generated video-commands plan: --check parses and prints panes, coverage and steps; --dry-run runs every step without recording and saves still-start.png and still-end.png; the default records raw.mp4, trims it to final.mp4, verifies it and only then deletes raw.mp4, writing capture.log and one takes.log line\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(2), &["plan.txt"])?;
+            if parsed.flag("check") && parsed.flag("dry-run") {
+                return Err(ParseErr::Error(
+                    "--check and --dry-run are mutually exclusive".to_string(),
+                ));
+            }
+            zb(crate::video::cmd_video_record(crate::video::RecordParams {
+                plan: parsed.pos[0].clone(),
+                out_dir: parsed.pos.get(1).cloned(),
+                check: parsed.flag("check"),
+                dry_run: parsed.flag("dry-run"),
+                display: parsed.get("display"),
+                pre: parsed.get("pre"),
+                post: parsed.get("post"),
+                timeout: parsed.get("timeout"),
+                max: parsed.get("max"),
+                tail: parsed.get("tail"),
+                keep: parsed.flag("keep"),
+            }))
+        }
+        ("video", "frames") => {
+            let spec = Spec {
+                values: &["sheet"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video> <out-dir> [--sheet N] [<seconds>...]",
+                    "write f_<seconds>.png for each timestamp and sheet.png with N frames spaced evenly over the video (default 6, 0 for none); sheet.txt lists each tile's time\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, None, &["video", "out-dir"])?;
+            zb(crate::video::cmd_video_frames(crate::video::FramesParams {
+                video: parsed.pos[0].clone(),
+                out_dir: parsed.pos[1].clone(),
+                sheet: parsed.get("sheet"),
+                timestamps: parsed.pos[2..].to_vec(),
+            }))
+        }
+        ("video", "scan") => {
+            let spec = Spec {
+                values: &["patterns", "every"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video> <out-dir> [--patterns <file>] [--every S]",
+                    "check the file name, container and stream metadata and the OCR text of one frame every S seconds (default 2) against forbidden patterns: built-ins (home paths, session IDs, tailnet and LAN addresses, hostname, user name) plus one extended regex per line of <file>; writes ocr/<n>.png, ocr/<n>.txt and hits.txt; exit 0 clean, 1 hits, 2 OCR skipped (tesseract missing), 3 error\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["video", "out-dir"])?;
+            zb(crate::video::cmd_video_scan(crate::video::ScanParams {
+                video: parsed.pos[0].clone(),
+                out_dir: parsed.pos[1].clone(),
+                patterns: parsed.get("patterns"),
+                every: parsed.get("every"),
+            }))
+        }
+        ("video", "fillcheck") => {
+            let spec = Spec {
+                values: &["samples", "color", "tolerance"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video-or-image> <out-dir> [--samples N] [--color RRGGBB] [--tolerance T]",
+                    "sample N frames (default 5) and fail when any full-height column or full-width row, or any 4 px edge strip, is mostly the root colour (default 000000, per-channel tolerance 6): the root window is painted pure black and the panes are not, so an uncovered area shows as a black strip; writes fill_<n>.png and fillcheck.txt; exit 0 pass, 1 fail, 2 error\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["video-or-image", "out-dir"])?;
+            zb(crate::video::cmd_video_fillcheck(
+                crate::video::FillcheckParams {
+                    input: parsed.pos[0].clone(),
+                    out_dir: parsed.pos[1].clone(),
+                    samples: parsed.get("samples"),
+                    color: parsed.get("color"),
+                    tolerance: parsed.get("tolerance"),
                 },
             ))
         }

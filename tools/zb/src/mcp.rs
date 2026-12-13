@@ -1049,14 +1049,26 @@ mod tests {
         // - auth login/logout: credential lifecycle reads a secret from a tty or
         //   stdin and rewrites the invoking user's credential file; auth status
         //   is twinned as auth_status so agents can see what is saved.
+        // - finding remote: prints the git URL for the serve endpoint; git
+        //   clients consume it outside MCP, and the endpoint is not a tool.
+        // - video record: drives an X display and can capture for minutes; a
+        //   request/response tool call would not return in time.
+        // - video frames/scan/fillcheck: file utilities that shell out to
+        //   ffmpeg/ffprobe/tesseract and write frames into a caller-given
+        //   directory, outside the store.
         let cli_only: Vec<Vec<String>> = vec![
             vec!["gc".to_string(), "dedup".to_string()],
             vec!["gc".to_string(), "sweep".to_string()],
             vec!["finding".to_string(), "migrate".to_string()],
+            vec!["finding".to_string(), "remote".to_string()],
             vec!["serve".to_string()],
             vec!["mcp".to_string(), "proxy".to_string()],
             vec!["auth".to_string(), "login".to_string()],
             vec!["auth".to_string(), "logout".to_string()],
+            vec!["video".to_string(), "record".to_string()],
+            vec!["video".to_string(), "frames".to_string()],
+            vec!["video".to_string(), "scan".to_string()],
+            vec!["video".to_string(), "fillcheck".to_string()],
         ];
         let expected_mcp: Vec<Vec<String>> = cli_paths
             .iter()
@@ -1065,9 +1077,9 @@ mod tests {
             .collect();
         assert_eq!(
             mcp_paths, expected_mcp,
-            "MCP tool prefixes must match CLI_LEAVES except the seven CLI-only leaves (gc dedup, gc sweep, finding migrate, serve, mcp proxy, auth login, auth logout)"
+            "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 94);
+        assert_eq!(cli_paths.len(), 99);
         assert_eq!(mcp_paths.len(), 87);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");

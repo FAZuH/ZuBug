@@ -58,7 +58,7 @@ commit in @zubug-workflow uses `git` inside the finding directory.
 The one deletion exception: store paths are deleted only through
 `zb gc sweep` (plan first with `zb gc plan --finding <finding>` or
 `zb gc plan --hunt <hunt>`; categories and the keep-list are in
-@zubug-workflow) and by `record.sh` deleting its own `raw.mp4` after
+@zubug-workflow) and by `zb video record` deleting its own `raw.mp4` after
 encode and final verify pass. No agent hand-deletes store paths.
 
 ```bash

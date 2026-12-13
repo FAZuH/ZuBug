@@ -5,9 +5,11 @@ results in `CAPTURE-NOTES.md`; `video-review` runs it again and marks each item
 pass, fail or NA with evidence (a timestamp or a frame path). Any fail blocks
 `PASS`. NA needs a reason.
 
-Run each script from the workspace, with the path written out: a shell
-variable in its place does not match the permission rule. `<v>` is the
-finding's `.scratch/video` directory as an absolute path.
+Run each engine from the workspace with the subcommand written out: a
+shell variable in its place does not match the permission rule. `<v>` is
+the finding's `.scratch/video` directory as an absolute path. An item
+tagged `(poc-video)` runs a command only poc-video is allowed to run;
+video-review checks the artifacts it left instead.
 
 ## Pre-record
 
@@ -16,12 +18,12 @@ finding's `.scratch/video` directory as an absolute path.
       in a readback.
 - [ ] FORM pin captured in the video record (script header; `zb check
       finding` B21 warns when it drifts).
-- [ ] `bash .agents/skills/poc-video-production/scripts/record.sh --check <v>/video-commands.txt` passes; panes and roles match
+- [ ] (poc-video) `zb video record --check <v>/video-commands.txt` passes; panes and roles match
       the script.
-- [ ] Host load acceptable: `record.sh --check` warns when the 1-minute load
+- [ ] (poc-video) Host load acceptable: `zb video record --check` warns when the 1-minute load
       exceeds the CPU count. Wall time tracks load, not the plan, so record
       when load settles; a take that blows the 20-60 s budget is discarded.
-- [ ] Dry run done; both stills read (frame 0 and the end).
+- [ ] (poc-video) Dry run done; both stills read (frame 0 and the end).
 - [ ] In a user review round: the user accepted the dry-run still.
 - [ ] Synthetic values only; neutral job and file names.
 - [ ] Minimal default configuration: vendor code at the pin unmodified,
@@ -32,12 +34,12 @@ finding's `.scratch/video` directory as an absolute path.
 
 - [ ] `zb finding video-check <ref>` passes (ffprobe specs, full decode,
       receipt/trim compares, POC.mp4 symlink target — B20 lives there).
-- [ ] `bash .agents/skills/poc-video-production/scripts/frames.sh <v>/final.mp4 <out> --sheet 6 <t>...`: the contact
+- [ ] `zb video frames <v>/final.mp4 <out> --sheet 6 <t>...`: the contact
       sheet and an exact frame at each case readback, each one read.
-- [ ] `bash .agents/skills/poc-video-production/scripts/scan.sh <v>/final.mp4 <out> --patterns <file>`:
+- [ ] `zb video scan <v>/final.mp4 <out> --patterns <file>`:
       no hit. On `OCR: skipped`, mark NA with that reason, never pass, and
       read the sheet and readback frames for identifiers.
-- [ ] `bash .agents/skills/poc-video-production/scripts/fillcheck.sh <v>/final.mp4 <out>`: pass.
+- [ ] `zb video fillcheck <v>/final.mp4 <out>`: pass.
 - [ ] Duration/frame/trim match the receipt (asserted by video-check).
 - [ ] Thumbnail: the frame that shows the whole chain.
 - [ ] Cleanup checks recorded off camera (capture-recipe "Cleanup (off camera)");

@@ -2,7 +2,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -144,6 +145,92 @@ struct ServerState {
     events: Arc<Mutex<EventBus>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GitService {
+    UploadPack,
+    ReceivePack,
+}
+
+impl GitService {
+    fn command(self) -> &'static str {
+        match self {
+            GitService::UploadPack => "upload-pack",
+            GitService::ReceivePack => "receive-pack",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            GitService::UploadPack => "git-upload-pack",
+            GitService::ReceivePack => "git-receive-pack",
+        }
+    }
+
+    fn advertisement_type(self) -> &'static str {
+        match self {
+            GitService::UploadPack => "application/x-git-upload-pack-advertisement",
+            GitService::ReceivePack => "application/x-git-receive-pack-advertisement",
+        }
+    }
+
+    fn result_type(self) -> &'static str {
+        match self {
+            GitService::UploadPack => "application/x-git-upload-pack-result",
+            GitService::ReceivePack => "application/x-git-receive-pack-result",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GitAction {
+    InfoRefs(GitService),
+    Rpc(GitService),
+}
+
+struct GitRoute {
+    reference: String,
+    action: GitAction,
+}
+
+fn query_param(target: &str, name: &str) -> Option<String> {
+    let query = target.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == name {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// Smart HTTP routes: /git/<ref>/info/refs?service=..., /git/<ref>/git-upload-pack
+/// and /git/<ref>/git-receive-pack. <ref> is a finding ref (slug or
+/// platform/handle/slug) resolved against the served store.
+fn parse_git_route(request: &httpd::Request) -> Option<GitRoute> {
+    let rest = request.path().strip_prefix("/git/")?;
+    let (reference, action) = if let Some(reference) = rest.strip_suffix("/info/refs") {
+        let service = match query_param(&request.target, "service")?.as_str() {
+            "git-upload-pack" => GitService::UploadPack,
+            "git-receive-pack" => GitService::ReceivePack,
+            _ => return None,
+        };
+        (reference, GitAction::InfoRefs(service))
+    } else if let Some(reference) = rest.strip_suffix("/git-upload-pack") {
+        (reference, GitAction::Rpc(GitService::UploadPack))
+    } else if let Some(reference) = rest.strip_suffix("/git-receive-pack") {
+        (reference, GitAction::Rpc(GitService::ReceivePack))
+    } else {
+        return None;
+    };
+    if reference.is_empty() {
+        return None;
+    }
+    Some(GitRoute {
+        reference: reference.to_string(),
+        action,
+    })
+}
+
 struct DeadlineReader {
     stream: TcpStream,
     deadline: Instant,
@@ -279,8 +366,20 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
                 return;
             }
         };
-    if !auth::token_matches(&state.token_hash, request.bearer_token()) {
-        let _ = httpd::write_response(&mut writer, &httpd::Response::empty(401));
+    let git_route = parse_git_route(&request);
+    let presented: Option<String> = match request.bearer_token() {
+        Some(token) => Some(token.to_string()),
+        // Git clients speak Basic auth; the password is the same token.
+        None if git_route.is_some() => request.basic_password(),
+        None => None,
+    };
+    if !auth::token_matches(&state.token_hash, presented.as_deref()) {
+        let response = if git_route.is_some() {
+            httpd::Response::empty(401).with_header("WWW-Authenticate", "Basic realm=\"zb\"")
+        } else {
+            httpd::Response::empty(401)
+        };
+        let _ = httpd::write_response(&mut writer, &response);
         return;
     }
     if request.has_origin() {
@@ -294,9 +393,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
             let response = httpd::Response::empty(405).with_header("Allow", "GET, POST");
             let _ = httpd::write_response(&mut writer, &response);
         }
-        _ => {
-            let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
-        }
+        _ => match git_route {
+            Some(route) => handle_git(&mut writer, &request, &state, route),
+            None => {
+                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+            }
+        },
     }
 }
 
@@ -412,6 +514,157 @@ fn stream_sse(
     }
 }
 
+fn git_error(stream: &mut TcpStream, status: u16) {
+    let _ = httpd::write_response(stream, &httpd::Response::empty(status));
+}
+
+fn handle_git(
+    stream: &mut TcpStream,
+    request: &httpd::Request,
+    state: &ServerState,
+    route: GitRoute,
+) {
+    let method_ok = match route.action {
+        GitAction::InfoRefs(_) => request.method == "GET",
+        GitAction::Rpc(_) => request.method == "POST",
+    };
+    if !method_ok {
+        let allow = match route.action {
+            GitAction::InfoRefs(_) => "GET",
+            GitAction::Rpc(_) => "POST",
+        };
+        let response = httpd::Response::empty(405).with_header("Allow", allow);
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    let Some(root) = state.root.as_deref() else {
+        git_error(stream, 500);
+        return;
+    };
+    let store = crate::store::Store::new(PathBuf::from(root));
+    let repo = match store.resolve_finding(&route.reference) {
+        Ok(path) => match path.parent() {
+            Some(dir) => dir.to_path_buf(),
+            None => {
+                git_error(stream, 404);
+                return;
+            }
+        },
+        Err(_) => {
+            git_error(stream, 404);
+            return;
+        }
+    };
+    if !repo.join(".git").exists() {
+        git_error(stream, 404);
+        return;
+    }
+    match route.action {
+        GitAction::InfoRefs(service) => advertise_refs(stream, &repo, service),
+        GitAction::Rpc(service) => git_rpc(stream, request, &repo, service),
+    }
+}
+
+fn advertise_refs(stream: &mut TcpStream, repo: &Path, service: GitService) {
+    let output = Command::new("git")
+        .arg(service.command())
+        .arg("--stateless-rpc")
+        .arg("--advertise-refs")
+        .arg(repo)
+        .stdin(Stdio::null())
+        .output();
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        _ => {
+            git_error(stream, 500);
+            return;
+        }
+    };
+    let service_line = format!("# service={}\n", service.name());
+    let mut body = format!("{:04x}{}", service_line.len() + 4, service_line).into_bytes();
+    body.extend_from_slice(b"0000");
+    body.extend_from_slice(&output.stdout);
+    let response = httpd::Response {
+        status: 200,
+        content_type: Some(service.advertisement_type()),
+        extra_headers: vec![],
+        body,
+    };
+    let _ = httpd::write_response(stream, &response);
+}
+
+fn git_rpc(stream: &mut TcpStream, request: &httpd::Request, repo: &Path, service: GitService) {
+    if service == GitService::ReceivePack {
+        // A finding directory is a checkout, so a push must update the
+        // working tree the same way finding git-init configures it.
+        let configured = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["config", "receive.denyCurrentBranch", "updateInstead"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !matches!(configured, Ok(status) if status.success()) {
+            eprintln!(
+                "zb serve: warning: could not set receive.denyCurrentBranch=updateInstead in {}; a push may be refused",
+                repo.display()
+            );
+        }
+    }
+    let mut child = match Command::new("git")
+        .arg(service.command())
+        .arg("--stateless-rpc")
+        .arg(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => {
+            git_error(stream, 500);
+            return;
+        }
+    };
+    let body = request.body.clone();
+    let mut stdin = match child.stdin.take() {
+        Some(stdin) => stdin,
+        None => {
+            let _ = child.kill();
+            git_error(stream, 500);
+            return;
+        }
+    };
+    let feeder = std::thread::spawn(move || {
+        let _ = stdin.write_all(&body);
+    });
+    let mut stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill();
+            let _ = feeder.join();
+            git_error(stream, 500);
+            return;
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        service.result_type()
+    );
+    if stream.write_all(head.as_bytes()).is_ok() {
+        if std::io::copy(&mut stdout, stream).is_err() {
+            let _ = child.kill();
+        }
+        let _ = stream.flush();
+    } else {
+        let _ = child.kill();
+    }
+    drop(stdout);
+    let _ = feeder.join();
+    let _ = child.wait();
+}
+
 fn watch_events(root: &Path, bus: Arc<Mutex<EventBus>>, stop: Arc<AtomicBool>) {
     let store = crate::store::Store::new(root.to_path_buf());
     let mut offsets: HashMap<String, i64> = store
@@ -475,6 +728,59 @@ mod tests {
         drop(receiver);
         bus.push("four".to_string());
         assert_eq!(bus.subscribers.len(), 1, "closed subscribers are dropped");
+    }
+
+    #[test]
+    fn git_routes_parse_smart_http_paths() {
+        let make = |target: &str| httpd::Request {
+            method: "GET".to_string(),
+            target: target.to_string(),
+            version: "HTTP/1.1".to_string(),
+            headers: vec![],
+            body: vec![],
+        };
+        let route = parse_git_route(&make(
+            "/git/hackerone/acme/x/info/refs?service=git-upload-pack",
+        ))
+        .expect("clone advertisement");
+        assert_eq!(route.reference, "hackerone/acme/x");
+        assert!(matches!(
+            route.action,
+            GitAction::InfoRefs(GitService::UploadPack)
+        ));
+        let route = parse_git_route(&make(
+            "/git/hackerone/acme/x/info/refs?service=git-receive-pack",
+        ))
+        .expect("push advertisement");
+        assert!(matches!(
+            route.action,
+            GitAction::InfoRefs(GitService::ReceivePack)
+        ));
+        let route = parse_git_route(&make("/git/x/git-upload-pack")).expect("fetch rpc");
+        assert_eq!(route.reference, "x");
+        assert!(matches!(
+            route.action,
+            GitAction::Rpc(GitService::UploadPack)
+        ));
+        assert!(matches!(
+            parse_git_route(&make("/git/x/git-receive-pack"))
+                .unwrap()
+                .action,
+            GitAction::Rpc(GitService::ReceivePack)
+        ));
+        for target in [
+            "/mcp",
+            "/git/x/info/refs",
+            "/git/x/info/refs?service=git-dumb",
+            "/git//info/refs?service=git-upload-pack",
+            "/git/x/other",
+        ] {
+            assert!(parse_git_route(&make(target)).is_none(), "{}", target);
+        }
+        assert_eq!(
+            query_param("/p?a=1&service=git-upload-pack&b=2", "service").as_deref(),
+            Some("git-upload-pack")
+        );
     }
 
     #[test]

@@ -42,8 +42,8 @@ impl Request {
             .any(|(key, _)| key.eq_ignore_ascii_case("origin"))
     }
 
-    /// Exactly one Authorization header carrying a non-empty Bearer token.
-    pub fn bearer_token(&self) -> Option<&str> {
+    /// Exactly one Authorization header, if any.
+    fn authorization(&self) -> Option<&str> {
         let mut found = None;
         let mut count = 0;
         for value in self.headers_named("authorization") {
@@ -53,7 +53,12 @@ impl Request {
             }
             found = Some(value);
         }
-        let value = found?;
+        found
+    }
+
+    /// Exactly one Authorization header carrying a non-empty Bearer token.
+    pub fn bearer_token(&self) -> Option<&str> {
+        let value = self.authorization()?;
         let (scheme, rest) = value.split_once(' ')?;
         if !scheme.eq_ignore_ascii_case("bearer") {
             return None;
@@ -65,6 +70,65 @@ impl Request {
             Some(token)
         }
     }
+
+    /// The password of a Basic credential (user:password), for git clients
+    /// that only know how to send Basic auth. The password is the same
+    /// bearer token the MCP endpoint takes.
+    pub fn basic_password(&self) -> Option<String> {
+        let value = self.authorization()?;
+        let (scheme, rest) = value.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("basic") {
+            return None;
+        }
+        let decoded = base64_decode(rest.trim())?;
+        let text = String::from_utf8(decoded).ok()?;
+        let (_, password) = text.split_once(':')?;
+        if password.is_empty() {
+            None
+        } else {
+            Some(password.to_string())
+        }
+    }
+}
+
+/// Strict standard-alphabet base64 (padded). None on any malformed input.
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut padding = 0usize;
+    for &byte in bytes {
+        let value = match byte {
+            b'A'..=b'Z' => (byte - b'A') as u32,
+            b'a'..=b'z' => (byte - b'a' + 26) as u32,
+            b'0'..=b'9' => (byte - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    if padding > 2 {
+        return None;
+    }
+    Some(out)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -673,6 +737,44 @@ mod tests {
         assert_eq!(make(&["abc"]).bearer_token(), None);
         assert_eq!(make(&["Bearer a", "Bearer b"]).bearer_token(), None);
         assert_eq!(make(&[]).bearer_token(), None);
+    }
+
+    #[test]
+    fn basic_auth_password_parsing() {
+        let make = |values: &[&str]| Request {
+            method: "GET".to_string(),
+            target: "/git/x".to_string(),
+            version: "HTTP/1.1".to_string(),
+            headers: values
+                .iter()
+                .map(|v| ("Authorization".to_string(), v.to_string()))
+                .collect(),
+            body: vec![],
+        };
+        // base64("user:token") = dXNlcjp0b2tlbg==
+        assert_eq!(
+            make(&["Basic dXNlcjp0b2tlbg=="]).basic_password(),
+            Some("token".to_string())
+        );
+        // The password keeps everything after the first colon.
+        // base64("user:a:b") = dXNlcjphOmI=
+        assert_eq!(
+            make(&["basic dXNlcjphOmI="]).basic_password(),
+            Some("a:b".to_string())
+        );
+        assert_eq!(make(&["Bearer abc"]).basic_password(), None);
+        assert_eq!(make(&["Basic not-base64!"]).basic_password(), None);
+        assert_eq!(make(&["Basic dXNlcg=="]).basic_password(), None);
+        assert_eq!(make(&["Basic "]).basic_password(), None);
+        assert_eq!(
+            make(&["Basic dXNlcjp0b2tlbg==", "Basic dXNlcjp0b2tlbg=="]).basic_password(),
+            None
+        );
+        assert!(base64_decode("YQ==").is_some());
+        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
+        for bad in ["", "YQ=", "YQ===", "=YQ=", "Y Q ==", "!!!!"] {
+            assert_eq!(base64_decode(bad), None, "{:?}", bad);
+        }
     }
 
     #[test]
