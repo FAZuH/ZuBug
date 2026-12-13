@@ -1,4 +1,6 @@
+mod auth;
 mod check;
+mod client;
 mod commands;
 mod commands2;
 mod cvss;
@@ -7,6 +9,7 @@ mod evidence;
 mod gc;
 mod git;
 mod hooks;
+mod httpd;
 mod import_records;
 mod install_init;
 mod lane;
@@ -15,6 +18,7 @@ mod mcp_connect;
 mod misc;
 mod net;
 mod secrets;
+mod serve;
 mod stages;
 mod store;
 mod util;
@@ -327,7 +331,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,serve,auth,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -421,6 +425,11 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["wiki", "note", "show"],
     &["wiki", "note", "remove"],
     &["mcp", "connect"],
+    &["mcp", "proxy"],
+    &["serve"],
+    &["auth", "login"],
+    &["auth", "status"],
+    &["auth", "logout"],
     &["gc", "plan"],
     &["gc", "dedup"],
     &["gc", "sweep"],
@@ -568,17 +577,59 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             zb(cmd_status(&store, parsed.get("since"), parsed.flag("json")))
         }
         "wiki" => crate::wiki::cmd_wiki(&store, &rest),
+        "serve" => {
+            let spec = Spec {
+                values: &["bind", "port", "token-file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &rest,
+                spec,
+                leaf_help(
+                    "serve",
+                    "[--bind ADDR] [--port N] [--token-file PATH]",
+                    "  --bind ADDR          address to listen on (default: server.bind or 127.0.0.1)\n  --port N             port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH    file holding the bearer token, mode 0600 (default: server.token_file); required\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let port = parse_i64_opt(&parsed, "port")?;
+            zb(crate::serve::cmd_serve(
+                &store,
+                parsed.get("bind"),
+                port,
+                parsed.get("token-file"),
+            ))
+        }
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
                 return Err(ParseErr::Help(help_text(
-                    "mcp [-h] [--root PATH] [connect]",
+                    "mcp [-h] [--root PATH] [connect] [proxy]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  connect             Register this zb binary as the zb MCP server in the global OpenCode config (idempotent) and verify with opencode mcp list.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  connect             Register this zb binary as the zb MCP server in the global OpenCode config (idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP endpoint using the saved client credential.\n",
                 )));
+            }
+            if rest.first().map(|s| s == "proxy").unwrap_or(false) {
+                let spec = Spec {
+                    values: &["url"],
+                    bools: &[],
+                    multis: &[],
+                };
+                let parsed = parse_leaf(
+                    &rest[1..],
+                    spec,
+                    leaf_help(
+                        "mcp proxy",
+                        "--url URL",
+                        "  Bridge stdio MCP to a remote zb serve endpoint: reads the credential saved by zb auth login for the URL origin and forwards each JSON-RPC message over HTTP, streaming server notifications back to stdout.\n",
+                    ),
+                )?;
+                check_pos_count(&parsed, 0, Some(0), &[])?;
+                return zb(crate::client::cmd_mcp_proxy(parsed.get("url").as_deref()));
             }
             if rest.first().map(|s| s == "connect").unwrap_or(false) {
                 let spec = Spec {
-                    values: &["remote", "remote-store"],
+                    values: &["remote", "remote-store", "http"],
                     bools: &["json"],
                     multis: &[],
                 };
@@ -587,8 +638,8 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
                     spec,
                     leaf_help(
                         "mcp connect",
-                        "[--json] [--remote DEST --remote-store PATH]",
-                        "  Register this zb binary as the zb local MCP server in the global OpenCode config (merge, idempotent), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
+                        "[--json] [--http URL] [--remote DEST --remote-store PATH]",
+                        "  Register this zb binary as the zb local MCP server in the global OpenCode config (merge, idempotent), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL, register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -597,6 +648,7 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
                     parsed.flag("json"),
                     parsed.get("remote").as_deref(),
                     parsed.get("remote-store").as_deref(),
+                    parsed.get("http").as_deref(),
                 ));
             }
             if !rest.is_empty() {
@@ -2147,6 +2199,55 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             )?;
             check_pos_count(&parsed, 1, None, &["kv"])?;
             zb(cmd_config(store, "set", parsed.pos.clone()))
+        }
+        ("auth", "login") => {
+            let spec = Spec {
+                values: &["url", "token-file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--url URL [--token-file PATH]",
+                    "  --url URL            server origin, for example http://127.0.0.1:8765\n  --token-file PATH    read the bearer token from a 0600 file instead of stdin\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let url = req_opt(&parsed, "url")?;
+            zb(crate::auth::cmd_login(
+                &url,
+                parsed.get("token-file").as_deref(),
+            ))
+        }
+        ("auth", "status") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--url URL] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::auth::cmd_status(
+                parsed.get("url").as_deref(),
+                parsed.flag("json"),
+            ))
+        }
+        ("auth", "logout") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--url URL]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::auth::cmd_logout(parsed.get("url").as_deref()))
         }
         ("workspace", "show") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
