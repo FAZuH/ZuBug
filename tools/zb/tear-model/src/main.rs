@@ -120,6 +120,17 @@ pub enum ZbAction {
     GcSweepBuild,
     GcSweepNoCategory,
     GcRegistryRoundtrip,
+    LaneOpen,
+    LaneClaim {
+        agent: String,
+    },
+    LaneHeartbeat {
+        nonce: String,
+    },
+    LaneExpire,
+    LaneRelease {
+        nonce: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +157,16 @@ pub struct ZbReply {
     pub gc_registry_hash_equal: Option<bool>,
     pub gc_registry_pinned_not_eligible: Option<bool>,
     pub gc_registry_head_updated: Option<bool>,
+    pub lane_exists: Option<bool>,
+    pub lane_claim_ok: Option<bool>,
+    pub lane_attempt: Option<i64>,
+    pub lane_nonce: Option<String>,
+    pub lane_holder: Option<String>,
+    pub lane_state: Option<String>,
+    pub lane_fenced: Option<bool>,
+    pub lane_claimed_by: Option<bool>,
+    pub lane_event_claims: Option<i64>,
+    pub lane_event_expires: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -337,7 +358,12 @@ impl Host for ZbHost {
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
             | ZbAction::GcSweepNoCategory
-            | ZbAction::GcRegistryRoundtrip => {
+            | ZbAction::GcRegistryRoundtrip
+            | ZbAction::LaneOpen
+            | ZbAction::LaneClaim { .. }
+            | ZbAction::LaneHeartbeat { .. }
+            | ZbAction::LaneExpire
+            | ZbAction::LaneRelease { .. } => {
                 let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
                 app.refresh()?;
                 return Ok(reply);
@@ -748,7 +774,12 @@ impl Test for ZbConcurrentTest {
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
             | ZbAction::GcSweepNoCategory
-            | ZbAction::GcRegistryRoundtrip => {
+            | ZbAction::GcRegistryRoundtrip
+            | ZbAction::LaneOpen
+            | ZbAction::LaneClaim { .. }
+            | ZbAction::LaneHeartbeat { .. }
+            | ZbAction::LaneExpire
+            | ZbAction::LaneRelease { .. } => {
                 w.send("zb", action);
             }
         }
@@ -1655,6 +1686,13 @@ fn apply_action(
         | ZbAction::GcRegistryRoundtrip => {
             return apply_gc(zb, root, home, trial, action);
         }
+        ZbAction::LaneOpen
+        | ZbAction::LaneClaim { .. }
+        | ZbAction::LaneHeartbeat { .. }
+        | ZbAction::LaneExpire
+        | ZbAction::LaneRelease { .. } => {
+            return apply_lane(zb, root, home, trial, action);
+        }
     }
     Ok(ZbReply::default())
 }
@@ -2415,6 +2453,591 @@ impl Test for ZbGcTest {
     }
 }
 
+// ---------------------------------------------------------------- lane claims
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum LaneExpect {
+    #[default]
+    None,
+    ClaimOk,
+    ClaimRefused,
+    HeartbeatOk,
+    HeartbeatFenced,
+    ReleaseOk,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbLaneState {
+    pub opened: bool,
+    pub holder: Option<String>,
+    pub expired: bool,
+    pub attempt: u32,
+    pub nonce: Option<String>,
+    pub stale_nonce: Option<String>,
+    pub claims: u32,
+    pub expire_events: u32,
+    pub fences: u32,
+    pub expect: LaneExpect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZbLaneSnap {
+    pub doctor_errors: usize,
+    pub lane_exists: bool,
+    pub holder: Option<String>,
+    pub attempt: Option<i64>,
+    pub nonce: Option<String>,
+    pub state: Option<String>,
+    pub event_claims: i64,
+    pub event_expires: i64,
+}
+
+pub struct ZbLaneApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    hunt: String,
+    doctor_errors: usize,
+    lane_exists: bool,
+    holder: Option<String>,
+    attempt: Option<i64>,
+    nonce: Option<String>,
+    state: Option<String>,
+    event_claims: i64,
+    event_expires: i64,
+}
+
+impl ZbLaneApp {
+    fn record_path(&self) -> PathBuf {
+        self.root.join("lanes").join(&self.hunt).join("video.json")
+    }
+
+    fn refresh(&mut self) -> Result<(), Failure> {
+        let text = run_ok_zb(
+            &self.zb,
+            &self.root,
+            &self.home,
+            &self.trial,
+            "doctor",
+            &["doctor", "--json"],
+        )?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            Failure::assert("doctor-json", format!("doctor --json is not JSON: {e}"))
+        })?;
+        self.doctor_errors = value
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .map(|e| e.len())
+            .unwrap_or(usize::MAX);
+        let record = read_record(&self.record_path());
+        self.lane_exists = self.record_path().is_file();
+        let claim = record
+            .as_ref()
+            .and_then(|r| r.get("claim"))
+            .filter(|c| !c.is_null());
+        self.holder = claim
+            .and_then(|c| c.get("agent"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        self.attempt = claim
+            .and_then(|c| c.get("attempt"))
+            .and_then(|v| v.as_i64());
+        self.nonce = claim
+            .and_then(|c| c.get("nonce"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        self.state = record
+            .as_ref()
+            .and_then(|r| r.get("state"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        self.event_claims = 0;
+        self.event_expires = 0;
+        let events =
+            std::fs::read_to_string(self.root.join("lanes/events.jsonl")).unwrap_or_default();
+        for line in events.lines() {
+            let Ok(event) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            match event.get("action").and_then(|a| a.as_str()) {
+                Some("claim") => self.event_claims += 1,
+                Some("expire") => self.event_expires += 1,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn hunt_component(root: &Path) -> Result<String, Failure> {
+    let entries = std::fs::read_dir(root.join("hunts"))
+        .map_err(|e| Failure::assert("hunt-component", format!("read hunts: {e}")))?;
+    let mut hunts: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    hunts.sort();
+    hunts
+        .first()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| Failure::assert("hunt-component", "hunt directory missing"))
+}
+
+fn apply_lane(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    action: &ZbAction,
+) -> Result<ZbReply, Failure> {
+    let hunt = hunt_component(root)?;
+    let record_path = root.join("lanes").join(&hunt).join("video.json");
+    let record = read_record(&record_path);
+    let claim = record
+        .as_ref()
+        .and_then(|r| r.get("claim"))
+        .filter(|c| !c.is_null());
+    let mut reply = ZbReply {
+        lane_exists: Some(record_path.is_file()),
+        lane_holder: claim
+            .and_then(|c| c.get("agent"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        lane_attempt: claim
+            .and_then(|c| c.get("attempt"))
+            .and_then(|v| v.as_i64()),
+        lane_nonce: claim
+            .and_then(|c| c.get("nonce"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        lane_state: record
+            .as_ref()
+            .and_then(|r| r.get("state"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        ..Default::default()
+    };
+    let lane_id = format!("{}/video", hunt);
+    match action {
+        ZbAction::LaneOpen => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "lane-open",
+                &["lane", "open", "lane1", "--kind", "video"],
+            )?;
+        }
+        ZbAction::LaneClaim { agent } => {
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &[
+                    "lane", "claim", &lane_id, "--agent", agent, "--ttl", "1h", "--json",
+                ],
+            )?;
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            reply.lane_claim_ok = Some(out.status.success());
+            reply.lane_claimed_by = Some(!out.status.success() && stderr.contains("claimed by"));
+            if out.status.success() {
+                let value: Value = serde_json::from_str(&stdout).map_err(|e| {
+                    Failure::assert(
+                        "lane-claim-json",
+                        format!("lane claim --json is not JSON: {e}"),
+                    )
+                })?;
+                reply.lane_attempt = value.get("attempt").and_then(|v| v.as_i64());
+                reply.lane_nonce = value
+                    .get("nonce")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                reply.lane_holder = value
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+            }
+        }
+        ZbAction::LaneHeartbeat { nonce } => {
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &["lane", "heartbeat", &lane_id, "--nonce", nonce],
+            )?;
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            reply.lane_claim_ok = Some(out.status.success());
+            reply.lane_fenced =
+                Some(!out.status.success() && stderr.contains("claim lost (fenced)"));
+        }
+        ZbAction::LaneExpire => {
+            if let Some(mut value) = record {
+                let lease = stdout_of(
+                    "date",
+                    &["-u", "-d", "-5 seconds", "+%Y-%m-%dT%H:%M:%SZ"],
+                    "",
+                )?;
+                if let Some(claim) = value.get_mut("claim").and_then(|c| c.as_object_mut()) {
+                    claim.insert(
+                        "lease_until".to_string(),
+                        Value::String(lease.trim().to_string()),
+                    );
+                }
+                if let Some(parent) = record_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        Failure::assert("lane-expire", format!("create {}: {e}", parent.display()))
+                    })?;
+                }
+                std::fs::write(
+                    &record_path,
+                    serde_json::to_vec_pretty(&value).unwrap_or_default(),
+                )
+                .map_err(|e| {
+                    Failure::assert(
+                        "lane-expire",
+                        format!("write {}: {e}", record_path.display()),
+                    )
+                })?;
+            }
+        }
+        ZbAction::LaneRelease { nonce } => {
+            let out = run_zb(
+                zb,
+                root,
+                home,
+                trial,
+                &["lane", "release", &lane_id, "--nonce", nonce],
+            )?;
+            reply.lane_claim_ok = Some(out.status.success());
+        }
+        _ => {}
+    }
+    Ok(reply)
+}
+
+pub struct ZbLaneHost;
+
+impl Host for ZbLaneHost {
+    type App = ZbLaneApp;
+    type Action = ZbAction;
+    type Reply = ZbReply;
+    type Snap = ZbLaneSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbLaneApp, Failure> {
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        let mut app = ZbLaneApp {
+            zb,
+            root,
+            trial,
+            home,
+            hunt: String::new(),
+            doctor_errors: 0,
+            lane_exists: false,
+            holder: None,
+            attempt: None,
+            nonce: None,
+            state: None,
+            event_claims: 0,
+            event_expires: 0,
+        };
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "zb-init",
+            &["init"],
+        )?;
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "program-add",
+            &["program", "add", "hackerone/acme", "--name", "Acme"],
+        )?;
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "hunt-add",
+            &["hunt", "add", "lane1", "--program", "acme"],
+        )?;
+        let entries = std::fs::read_dir(app.root.join("hunts"))
+            .map_err(|e| Failure::assert("open", format!("read hunts: {e}")))?;
+        let mut hunts: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        hunts.sort();
+        app.hunt = hunts
+            .first()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| Failure::assert("open", "hunt directory missing"))?;
+        app.refresh()?;
+        Ok(app)
+    }
+
+    fn act(
+        &self,
+        app: &mut ZbLaneApp,
+        action: ZbAction,
+        _ctx: &HostCtx,
+    ) -> Result<ZbReply, Failure> {
+        let reply = apply_lane(&app.zb, &app.root, &app.home, &app.trial, &action)?;
+        app.refresh()?;
+        Ok(reply)
+    }
+
+    fn observe(&self, app: &ZbLaneApp, _ctx: &HostCtx) -> Option<ZbLaneSnap> {
+        Some(ZbLaneSnap {
+            doctor_errors: app.doctor_errors,
+            lane_exists: app.lane_exists,
+            holder: app.holder.clone(),
+            attempt: app.attempt,
+            nonce: app.nonce.clone(),
+            state: app.state.clone(),
+            event_claims: app.event_claims,
+            event_expires: app.event_expires,
+        })
+    }
+
+    fn close(&self, app: ZbLaneApp, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+/// Lane claim invariants against the real zb binary: one holder at a time,
+/// an attempt that increases on every takeover, a nonce that fences the old
+/// holder after an expired lease is taken over, and an event log where every
+/// claim and expire is written exactly once. Plant proof: returning success
+/// from a contended claim, or accepting the old nonce after takeover, fails
+/// the reply expectations.
+pub struct ZbLaneTest;
+
+impl Test for ZbLaneTest {
+    type State = ZbLaneState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-lane-claims".to_owned(),
+            description: Some(
+                "Claim exclusivity, attempt monotonicity and nonce fencing on lanes".to_owned(),
+            ),
+            max_steps: Some(12),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbLaneHost)
+    }
+
+    fn state(&self) -> ZbLaneState {
+        ZbLaneState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbLaneState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.opened {
+            return vec![Choice::exact(ZbAction::LaneOpen)];
+        }
+        let mut choices = vec![];
+        match &w.state.holder {
+            None => {
+                choices.push(Choice::exact(ZbAction::LaneClaim {
+                    agent: "a/video".to_owned(),
+                }));
+                choices.push(Choice::exact(ZbAction::LaneClaim {
+                    agent: "b/video".to_owned(),
+                }));
+            }
+            Some(_) if w.state.expired => {
+                choices.push(Choice::exact(ZbAction::LaneClaim {
+                    agent: "b/video".to_owned(),
+                }));
+                choices.push(Choice::exact(ZbAction::LaneRelease {
+                    nonce: w.state.nonce.clone().unwrap_or_default(),
+                }));
+            }
+            Some(_) => {
+                choices.push(Choice::exact(ZbAction::LaneClaim {
+                    agent: "b/video".to_owned(),
+                }));
+                choices.push(Choice::exact(ZbAction::LaneHeartbeat {
+                    nonce: w.state.nonce.clone().unwrap_or_default(),
+                }));
+                choices.push(Choice::exact(ZbAction::LaneExpire));
+                choices.push(Choice::exact(ZbAction::LaneRelease {
+                    nonce: w.state.nonce.clone().unwrap_or_default(),
+                }));
+            }
+        }
+        if w.state.stale_nonce.is_some() {
+            choices.push(Choice::exact(ZbAction::LaneHeartbeat {
+                nonce: w.state.stale_nonce.clone().unwrap_or_default(),
+            }));
+        }
+        choices
+    }
+
+    fn act(&self, w: &mut World<'_, ZbLaneState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::LaneOpen => w.state.opened = true,
+            ZbAction::LaneClaim { agent } => {
+                if w.state.holder.is_some() && !w.state.expired {
+                    w.state.expect = LaneExpect::ClaimRefused;
+                } else {
+                    w.state.expect = LaneExpect::ClaimOk;
+                    if w.state.holder.is_some() {
+                        w.state.expire_events += 1;
+                    }
+                    w.state.holder = Some(agent.clone());
+                    w.state.attempt += 1;
+                    w.state.claims += 1;
+                    w.state.stale_nonce = w.state.nonce.take();
+                    w.state.expired = false;
+                }
+            }
+            ZbAction::LaneHeartbeat { nonce } => {
+                w.state.expect = if w.state.holder.is_some()
+                    && w.state.nonce.as_deref() == Some(nonce.as_str())
+                {
+                    LaneExpect::HeartbeatOk
+                } else {
+                    LaneExpect::HeartbeatFenced
+                };
+            }
+            ZbAction::LaneExpire => w.state.expired = true,
+            ZbAction::LaneRelease { .. } => {
+                w.state.expect = LaneExpect::ReleaseOk;
+                w.state.stale_nonce = w.state.nonce.take();
+                w.state.holder = None;
+            }
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, ZbLaneState>,
+        sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let _action: ZbAction = serde_json::from_value(sent.action.clone()).map_err(|e| {
+            Failure::assert(
+                "reply-decode",
+                format!("sent action is not a ZbAction: {e}"),
+            )
+        })?;
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert(
+                "lane-reply-decode",
+                format!("lane reply is not a ZbReply: {e}"),
+            )
+        })?;
+        match w.state.expect {
+            LaneExpect::ClaimOk => {
+                expect_eq!("claim-succeeds-when-free", parsed.lane_claim_ok, Some(true));
+                expect_eq!(
+                    "claim-attempt-increases",
+                    parsed.lane_attempt,
+                    Some(w.state.attempt as i64)
+                );
+                let nonce = parsed.lane_nonce.clone().ok_or_else(|| {
+                    Failure::assert("claim-nonce", "a successful claim returns its nonce")
+                })?;
+                expect_eq!(
+                    "claim-nonce-fresh",
+                    w.state.stale_nonce.as_deref() != Some(nonce.as_str()),
+                    true
+                );
+                w.state.nonce = Some(nonce);
+            }
+            LaneExpect::ClaimRefused => {
+                expect_eq!("held-claim-refused", parsed.lane_claim_ok, Some(false));
+                expect_eq!(
+                    "held-claim-names-holder",
+                    parsed.lane_claimed_by,
+                    Some(true)
+                );
+            }
+            LaneExpect::HeartbeatOk => {
+                expect_eq!("current-nonce-heartbeats", parsed.lane_claim_ok, Some(true));
+                expect_eq!("current-nonce-not-fenced", parsed.lane_fenced, Some(false));
+            }
+            LaneExpect::HeartbeatFenced => {
+                expect_eq!("stale-nonce-refused", parsed.lane_claim_ok, Some(false));
+                expect_eq!("stale-nonce-fenced", parsed.lane_fenced, Some(true));
+                w.state.fences += 1;
+            }
+            LaneExpect::ReleaseOk => {
+                expect_eq!("release-succeeds", parsed.lane_claim_ok, Some(true));
+            }
+            LaneExpect::None => {}
+        }
+        w.state.expect = LaneExpect::None;
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbLaneState>) -> Result<(), Failure> {
+        let app = w.app::<ZbLaneApp>("zb");
+        expect_eq!("lane-doctor-clean", app.doctor_errors, 0);
+        expect_eq!("lane-record-presence", app.lane_exists, w.state.opened);
+        if !w.state.opened {
+            return Ok(());
+        }
+        match &w.state.holder {
+            Some(holder) => {
+                expect_eq!("one-holder", app.holder.clone(), Some(holder.clone()));
+                expect_eq!("holder-attempt", app.attempt, Some(w.state.attempt as i64));
+                expect_eq!("holder-nonce", app.nonce.clone(), w.state.nonce.clone());
+                expect_eq!(
+                    "holder-working-state",
+                    matches!(app.state.as_deref(), Some("claimed") | Some("working")),
+                    true
+                );
+            }
+            None => {
+                expect_eq!("free-lane-no-claim", app.holder.clone(), None::<String>);
+                expect_eq!("free-lane-open", app.state.as_deref(), Some("open"));
+            }
+        }
+        expect_eq!(
+            "claim-events-match",
+            app.event_claims,
+            w.state.claims as i64
+        );
+        expect_eq!(
+            "expire-events-match",
+            app.event_expires,
+            w.state.expire_events as i64
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServeAuth {
     Good,
@@ -2987,7 +3610,7 @@ impl Test for ZbServeTest {
             ServeAction::ToolsList { auth } => {
                 if auth == ServeAuth::Good {
                     expect_eq!("tools-200", parsed.status, Some(200));
-                    expect_eq!("tools-count", parsed.tool_count, Some(72usize));
+                    expect_eq!("tools-count", parsed.tool_count, Some(78usize));
                 } else {
                     expect_eq!("tools-unauthorized", parsed.status, Some(401));
                 }
@@ -3042,7 +3665,7 @@ impl Test for ZbServeTest {
             w.state.accepted as usize
         );
         if w.state.tools_listed {
-            expect_eq!("tools-count-seen", app.tools_seen, 72);
+            expect_eq!("tools-count-seen", app.tools_seen, 78);
         }
         if w.state.path_called {
             expect_eq!("path-seen", app.path_seen, true);
@@ -3050,12 +3673,14 @@ impl Test for ZbServeTest {
         Ok(())
     }
 }
+
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
         Box::new(ZbTest),
         Box::new(ZbConcurrentTest),
         Box::new(ZbGateTest),
         Box::new(ZbGcTest),
+        Box::new(ZbLaneTest),
         Box::new(ZbServeTest),
     ];
     if let Err(err) = serve_tests(tests) {
