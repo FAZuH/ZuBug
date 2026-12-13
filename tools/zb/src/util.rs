@@ -475,48 +475,6 @@ pub fn read_json(path: &Path) -> Res<Value> {
     }
 }
 
-#[allow(dead_code)]
-pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return zb_err(format!("{}: {}", path.display(), os_error_text(&e))),
-    };
-    read_jsonl_text(path, &text)
-}
-
-#[allow(dead_code)]
-pub fn read_jsonl_text(path: &Path, text: &str) -> Res<Vec<Value>> {
-    let mut records = vec![];
-    for (idx, line) in text.lines().enumerate() {
-        let number = idx + 1;
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Value>(line) {
-            Ok(v) => {
-                if !v.is_object() {
-                    return zb_err(format!(
-                        "{}:{}: JSONL line is not an object",
-                        path.display(),
-                        number
-                    ));
-                }
-                records.push(v);
-            }
-            Err(e) => {
-                return zb_err(format!(
-                    "{}:{}: invalid JSONL line: {}",
-                    path.display(),
-                    number,
-                    e
-                ))
-            }
-        }
-    }
-    Ok(records)
-}
-
 pub fn obj_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.as_object().and_then(|m| m.get(key))
 }
