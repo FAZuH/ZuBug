@@ -44,6 +44,7 @@ fn test_import_change_appends_event() {
     let mut payload: Value =
         serde_json::from_str(&fs::read_to_string(fixture.join("acme.json")).unwrap()).unwrap();
     payload["data"]["team"]["offers_bounties"] = json!(false);
+    payload["data"]["team"]["formatted_bounties_paid_last_90_days"] = json!(2000);
     t.write_text(&fixture.join("acme.json"), &payload.to_string());
     let out = t.zb_ok(&["import", "policies", fixture.to_str().unwrap()]);
     assert!(out.contains("acme.json: updated"), "{}", out);
@@ -52,7 +53,10 @@ fn test_import_change_appends_event() {
         count + 1
     );
     let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
-    assert_eq!(record["offers_bounties"], false);
+    assert_eq!(record["paid_90d"], 2000);
+    // Scope rows carry a bounty:true row, so offers_bounties is derived
+    // from the scope and the team flag's false does not stick.
+    assert_eq!(record["offers_bounties"], true);
 }
 
 #[test]
