@@ -14,8 +14,9 @@ Modes:
   --check        parse the plan, print panes, coverage and steps; no display
   --dry-run      run every step without recording; save still-start.png
                  (frame 0) and still-end.png in <out-dir>
-  (default)      record raw.mp4, trim it to final.mp4, write capture.log,
-                 append one line to takes.log
+  (default)      record raw.mp4, trim it to final.mp4, verify final.mp4,
+                 delete raw.mp4 only after encode and verify pass,
+                 write capture.log, append one line to takes.log
 
 Options:
   --display :N   use an existing display; it is not started or stopped
@@ -213,7 +214,7 @@ print_check >/dev/null
 [[ -d $OUT ]] || die "output directory not found: $OUT"
 OUT=$(cd "$OUT" && pwd)
 missing=()
-for c in Xvfb xterm xdotool xsetroot ffmpeg; do
+for c in Xvfb xterm xdotool xsetroot ffmpeg ffprobe; do
   command -v "$c" >/dev/null || missing+=("$c")
 done
 [[ ${#missing[@]} -eq 0 ]] || die "missing tools: ${missing[*]}"
@@ -391,13 +392,20 @@ kill -INT "$FF_PID" 2>/dev/null || true
 wait "$FF_PID" || true
 FF_PID=''
 DUR=$(awk -v a="$START" -v b="$END" 'BEGIN { printf "%.2f", b - a }')
-ffmpeg -nostdin -loglevel error -y -i "$OUT/raw.mp4" -t "$DUR" -map_metadata -1 -an \
+if ! ffmpeg -nostdin -loglevel error -y -i "$OUT/raw.mp4" -t "$DUR" -map_metadata -1 -an \
   -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p -r 15 -fps_mode cfr \
-  -movflags +faststart "$OUT/final.mp4"
+  -movflags +faststart "$OUT/final.mp4"; then
+  die "encode failed: keeping raw capture at $OUT/raw.mp4"
+fi
+[[ -s $OUT/final.mp4 ]] || die "final verify failed: $OUT/final.mp4 is empty; keeping raw capture at $OUT/raw.mp4"
+FINAL_DUR=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$OUT/final.mp4" 2>/dev/null) || die "final verify failed: ffprobe could not read $OUT/final.mp4; keeping raw capture at $OUT/raw.mp4"
+[[ $FINAL_DUR =~ $num_re ]] && awk -v d="$FINAL_DUR" 'BEGIN { exit !(d > 0) }' || die "final verify failed: $OUT/final.mp4 has no positive duration; keeping raw capture at $OUT/raw.mp4"
+rm -f "$OUT/raw.mp4" || die "removing raw capture failed: $OUT/raw.mp4"
+[[ ! -e $OUT/raw.mp4 ]] || die "removing raw capture failed: $OUT/raw.mp4"
 LOGDIR=$OUT
 case $(basename "$OUT") in round-*) LOGDIR=$(dirname "$OUT") ;; esac
 TAKE=1
 if [[ -f $LOGDIR/takes.log ]]; then TAKE=$(($(wc -l <"$LOGDIR/takes.log") + 1)); fi
-printf '%s take %d duration %ss\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAKE" "$DUR" >>"$LOGDIR/takes.log"
-log "trim 0 $DUR take $TAKE"
-echo "take $TAKE: $OUT/final.mp4 (${DUR}s); log $LOG"
+printf '%s take %d duration %ss raw.mp4 removed\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TAKE" "$DUR" >>"$LOGDIR/takes.log"
+log "trim 0 $DUR take $TAKE raw.mp4 removed"
+echo "take $TAKE: $OUT/final.mp4 (${DUR}s); raw.mp4 removed; log $LOG"

@@ -190,9 +190,14 @@ place from `.agents/skills/poc-video-production/scripts/`.
 ## Outputs
 
 In `.scratch/video/`: `video-commands.txt` (generated plan `record.sh`
-executes), `final.mp4`, the raw capture, `capture.log`, `takes.log` and
+executes), `final.mp4`, `capture.log`, `takes.log` and
 `CAPTURE-NOTES.md`; the script and receipt are generated views under
 `.scratch/stages/` (`40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`).
+`raw.mp4` is not a retained output: `record.sh` deletes it in the same
+run only after the trim encode exits 0 and the final verify passes,
+and logs `raw.mp4 removed` in the take line. On either failure it
+keeps `raw.mp4` as a working capture, exits nonzero and writes no
+take line; fix the plan and record again.
 
 At the finding top level: `POC.mp4 -> .scratch/video/final.mp4`, a relative
 symlink.
