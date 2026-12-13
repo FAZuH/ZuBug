@@ -411,8 +411,8 @@ fn gc_plan_cache_registry_pin_seam() {
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     t.zb_ok(&["hunt", "set", "lane1", "state=closed-positive"]);
     let cache = t.tmp.join("cache");
-    let w1 = cache.join("clones/worktrees/w1");
-    let w2 = cache.join("clones/worktrees/w2");
+    let w1 = cache.join("clones/worktrees/lane1/w1");
+    let w2 = cache.join("clones/worktrees/lane1/w2");
     for w in [&w1, &w2] {
         fs::create_dir_all(w).unwrap();
         fs::write(w.join("file.txt"), b"worktree\n").unwrap();
@@ -423,8 +423,8 @@ fn gc_plan_cache_registry_pin_seam() {
     }
     fs::write(&legacy, b"legacy build\n").unwrap();
     t.write_json(&cache.join("registry.json"), &json!({"entries": [
-        {"path": "clones/worktrees/w1", "kind": "worktree", "pinned": true, "owner_hunt": "lane1"},
-        {"path": "clones/worktrees/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
+        {"path": "clones/worktrees/lane1/w1", "kind": "worktree", "pinned": true, "owner_hunt": "lane1"},
+        {"path": "clones/worktrees/lane1/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
     ]}));
 
     let out = t.zb_ok_env(
@@ -510,7 +510,7 @@ fn gc_registry_traversal_entries_never_candidates() {
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     t.zb_ok(&["hunt", "set", "lane1", "state=closed-positive"]);
     let cache = t.tmp.join("cache");
-    let w2 = cache.join("clones/worktrees/w2");
+    let w2 = cache.join("clones/worktrees/lane1/w2");
     fs::create_dir_all(&w2).unwrap();
     fs::write(w2.join("file.txt"), b"worktree\n").unwrap();
     fs::write(cache.join("keepme.txt"), b"cache root file\n").unwrap();
@@ -526,7 +526,7 @@ fn gc_registry_traversal_entries_never_candidates() {
             {"path": "", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"},
             {"path": "../evil-outside", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"},
             {"path": abs_target.display().to_string(), "kind": "worktree", "pinned": false, "owner_hunt": "lane1"},
-            {"path": "clones/worktrees/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
+            {"path": "clones/worktrees/lane1/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
         ]}),
     );
     let out = t.zb_ok_env(
@@ -686,7 +686,7 @@ fn gc_sweep_overlap_counts_unique_bytes_once() {
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     t.zb_ok(&["hunt", "set", "lane1", "state=closed-positive"]);
     let cache = t.tmp.join("cache");
-    let w2 = cache.join("clones/worktrees/w2");
+    let w2 = cache.join("clones/worktrees/lane1/w2");
     let index = w2.join("node_modules/pkg/index.js");
     if let Some(p) = index.parent() {
         fs::create_dir_all(p).unwrap();
@@ -696,7 +696,7 @@ fn gc_sweep_overlap_counts_unique_bytes_once() {
     t.write_json(
         &cache.join("registry.json"),
         &json!({"entries": [
-            {"path": "clones/worktrees/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
+            {"path": "clones/worktrees/lane1/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
         ]}),
     );
     let out = t.zb_ok_env(
@@ -862,7 +862,7 @@ fn gc_sweep_cache_build_category() {
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     t.zb_ok(&["hunt", "set", "lane1", "state=closed-positive"]);
     let cache = t.tmp.join("cache");
-    let w2 = cache.join("clones/worktrees/w2");
+    let w2 = cache.join("clones/worktrees/lane1/w2");
     let index = w2.join("node_modules/pkg/index.js");
     let sentinel = w2.join("node_modules/REPORT.md");
     let src = w2.join("src.txt");
@@ -875,7 +875,7 @@ fn gc_sweep_cache_build_category() {
     t.write_json(
         &cache.join("registry.json"),
         &json!({"entries": [
-            {"path": "clones/worktrees/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
+            {"path": "clones/worktrees/lane1/w2", "kind": "worktree", "pinned": false, "owner_hunt": "lane1"}
         ]}),
     );
     let hunt_dir_name = fs::read_dir(t.root.join("hunts"))
@@ -967,13 +967,13 @@ fn gc_pinned_basis_says_pinned_when_unelapsed() {
     t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
     t.zb_ok(&["hunt", "set", "lane1", "state=closed-positive"]);
     let cache = t.tmp.join("cache");
-    let w1 = cache.join("clones/worktrees/w1");
+    let w1 = cache.join("clones/worktrees/lane1/w1");
     fs::create_dir_all(&w1).unwrap();
     fs::write(w1.join("file.txt"), b"worktree\n").unwrap();
     t.write_json(
         &cache.join("registry.json"),
         &json!({"entries": [
-            {"path": "clones/worktrees/w1", "kind": "worktree", "pinned": true, "owner_hunt": "lane1"}
+            {"path": "clones/worktrees/lane1/w1", "kind": "worktree", "pinned": true, "owner_hunt": "lane1"}
         ]}),
     );
     let out = t.zb_ok_env(

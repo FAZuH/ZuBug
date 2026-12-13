@@ -119,6 +119,7 @@ pub enum ZbAction {
     GcSweepDryRun,
     GcSweepBuild,
     GcSweepNoCategory,
+    GcRegistryRoundtrip,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +142,10 @@ pub struct ZbReply {
     pub gc_sentinel_exists: Option<bool>,
     pub gc_evidence_exists: Option<bool>,
     pub gc_refused: Option<bool>,
+    pub gc_registry_entries: Option<i64>,
+    pub gc_registry_hash_equal: Option<bool>,
+    pub gc_registry_pinned_not_eligible: Option<bool>,
+    pub gc_registry_head_updated: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -331,7 +336,8 @@ impl Host for ZbHost {
             | ZbAction::GcDedup
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
-            | ZbAction::GcSweepNoCategory => {
+            | ZbAction::GcSweepNoCategory
+            | ZbAction::GcRegistryRoundtrip => {
                 let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
                 app.refresh()?;
                 return Ok(reply);
@@ -741,7 +747,8 @@ impl Test for ZbConcurrentTest {
             | ZbAction::GcDedup
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
-            | ZbAction::GcSweepNoCategory => {
+            | ZbAction::GcSweepNoCategory
+            | ZbAction::GcRegistryRoundtrip => {
                 w.send("zb", action);
             }
         }
@@ -1206,6 +1213,213 @@ fn apply_gc(
             reply.gc_refused = Some(!out.status.success() && stderr.contains("build"));
             Ok(reply)
         }
+        ZbAction::GcRegistryRoundtrip => {
+            // Registry transitions against the real binary: register a
+            // mirror plus pinned/open worktrees (URL spelling variants of
+            // one synthetic file:// remote), re-register the pinned
+            // worktree (head must update, pin must survive), then read
+            // back via registry list and plan eligibility.
+            let cache = trial.join("cache");
+            if !root.join("hunts/lane1/hunt.json").is_file() {
+                gc_ok(
+                    zb,
+                    root,
+                    home,
+                    trial,
+                    "hunt-add",
+                    &["hunt", "add", "lane1", "--program", "acme"],
+                )?;
+                gc_ok(
+                    zb,
+                    root,
+                    home,
+                    trial,
+                    "hunt-close",
+                    &["hunt", "set", "lane1", "state=closed-positive"],
+                )?;
+            }
+            gc_plant(
+                &cache.join("clones/mirrors/m.git/HEAD"),
+                b"ref: refs/heads/main\n",
+            )?;
+            gc_plant(
+                &cache.join("clones/worktrees/lane1/wt-pinned/file.txt"),
+                b"pinned\n",
+            )?;
+            gc_plant(
+                &cache.join("clones/worktrees/lane1/wt-open/file.txt"),
+                b"open\n",
+            )?;
+            let remote_a = "https://Example.COM/Owner/Repo.git/";
+            let remote_b = "https://example.com/Owner/Repo/";
+            let remote_c = "https://EXAMPLE.com/Owner/Repo";
+            let reg = |name: &str, args: &[&str]| -> Result<Value, Failure> {
+                let text = gc_ok(zb, root, home, trial, name, args)?;
+                serde_json::from_str(&text).map_err(|e| {
+                    Failure::assert(
+                        "gc-register-json",
+                        format!("gc register output is not JSON: {e}"),
+                    )
+                })
+            };
+            let mirror = reg(
+                "gc-register-mirror",
+                &[
+                    "gc",
+                    "register",
+                    "--path",
+                    "clones/mirrors/m.git",
+                    "--kind",
+                    "mirror",
+                    "--remote",
+                    remote_a,
+                    "--head",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "--json",
+                ],
+            )?;
+            reg(
+                "gc-register-pinned",
+                &[
+                    "gc",
+                    "register",
+                    "--path",
+                    "clones/worktrees/lane1/wt-pinned",
+                    "--kind",
+                    "worktree",
+                    "--remote",
+                    remote_b,
+                    "--owner-hunt",
+                    "lane1",
+                    "--head",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "--pin",
+                    "--pin-reason",
+                    "tear pin",
+                    "--json",
+                ],
+            )?;
+            reg(
+                "gc-register-open",
+                &[
+                    "gc",
+                    "register",
+                    "--path",
+                    "clones/worktrees/lane1/wt-open",
+                    "--kind",
+                    "worktree",
+                    "--remote",
+                    remote_c,
+                    "--owner-hunt",
+                    "lane1",
+                    "--head",
+                    "cccccccccccccccccccccccccccccccccccccccc",
+                    "--json",
+                ],
+            )?;
+            let pinned = reg(
+                "gc-reregister-pinned",
+                &[
+                    "gc",
+                    "register",
+                    "--path",
+                    "clones/worktrees/lane1/wt-pinned",
+                    "--kind",
+                    "worktree",
+                    "--remote",
+                    remote_a,
+                    "--head",
+                    "dddddddddddddddddddddddddddddddddddddddd",
+                    "--json",
+                ],
+            )?;
+            let list_text = gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "gc-registry-list",
+                &["gc", "registry", "list", "--json"],
+            )?;
+            let list: Value = serde_json::from_str(&list_text).map_err(|e| {
+                Failure::assert(
+                    "gc-registry-list-json",
+                    format!("registry list is not JSON: {e}"),
+                )
+            })?;
+            let entries = list
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let by_path = |p: &str| {
+                entries
+                    .iter()
+                    .find(|e| e.get("path").and_then(|v| v.as_str()) == Some(p))
+                    .cloned()
+            };
+            let entry_hash = |p: &str| {
+                by_path(p).and_then(|e| {
+                    e.get("remote_hash")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                })
+            };
+            // Three spellings (host case, trailing slash, .git) of one remote
+            // must all land on the mirror's single hash.
+            let hash_equal = mirror.get("remote_hash").and_then(|v| v.as_str()).is_some()
+                && entry_hash("clones/mirrors/m.git")
+                    == mirror
+                        .get("remote_hash")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                && entry_hash("clones/worktrees/lane1/wt-pinned")
+                    == mirror
+                        .get("remote_hash")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned)
+                && entry_hash("clones/worktrees/lane1/wt-open")
+                    == mirror
+                        .get("remote_hash")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+            let head_updated = pinned.get("head").and_then(|v| v.as_str())
+                == Some("dddddddddddddddddddddddddddddddddddddddd")
+                && pinned.get("pinned").and_then(|v| v.as_bool()) == Some(true);
+            let plan_text = gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "gc-plan-registry",
+                &["gc", "plan", "--json", "--retention-days", "0"],
+            )?;
+            let plan: Value = serde_json::from_str(&plan_text).map_err(|e| {
+                Failure::assert("gc-plan-registry-json", format!("gc plan is not JSON: {e}"))
+            })?;
+            let cands = plan
+                .get("sweep_candidates")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let pinned_not_eligible = cands.iter().any(|c| {
+                c.get("category").and_then(|v| v.as_str()) == Some("clone-worktree")
+                    && c.get("record").and_then(|v| v.as_str())
+                        == Some("clones/worktrees/lane1/wt-pinned")
+                    && c.get("eligible").and_then(|v| v.as_bool()) == Some(false)
+            }) && cands.iter().all(|c| {
+                !c.get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .contains("clones/mirrors/")
+            });
+            let mut reply = gc_reply_fields(root);
+            reply.gc_registry_entries = Some(entries.len() as i64);
+            reply.gc_registry_hash_equal = Some(hash_equal);
+            reply.gc_registry_pinned_not_eligible = Some(pinned_not_eligible);
+            reply.gc_registry_head_updated = Some(head_updated);
+            Ok(reply)
+        }
         _ => Ok(ZbReply::default()),
     }
 }
@@ -1437,7 +1651,8 @@ fn apply_action(
         | ZbAction::GcDedup
         | ZbAction::GcSweepDryRun
         | ZbAction::GcSweepBuild
-        | ZbAction::GcSweepNoCategory => {
+        | ZbAction::GcSweepNoCategory
+        | ZbAction::GcRegistryRoundtrip => {
             return apply_gc(zb, root, home, trial, action);
         }
     }
@@ -1855,6 +2070,7 @@ pub struct ZbGcSnap {
     pub sentinel_exists: bool,
     pub evidence_exists: bool,
     pub inode_equal: bool,
+    pub registry_entries: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -1865,6 +2081,7 @@ pub struct ZbGcState {
     pub terminated: bool,
     pub dedup_done: bool,
     pub swept: bool,
+    pub registry_done: bool,
 }
 
 pub struct ZbGcApp {
@@ -1877,6 +2094,7 @@ pub struct ZbGcApp {
     sentinel_exists: bool,
     evidence_exists: bool,
     inode_equal: bool,
+    registry_entries: usize,
 }
 
 impl ZbGcApp {
@@ -1905,6 +2123,11 @@ impl ZbGcApp {
             &dir.join(".scratch/payload/dup-a.bin"),
             &dir.join(".scratch/captures/dup-b.bin"),
         );
+        self.registry_entries = std::fs::read_to_string(self.trial.join("cache/registry.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|v| v.get("entries").and_then(|e| e.as_array()).map(|a| a.len()))
+            .unwrap_or(0);
         Ok(())
     }
 }
@@ -1941,6 +2164,7 @@ impl Host for ZbGcHost {
             sentinel_exists: false,
             evidence_exists: false,
             inode_equal: false,
+            registry_entries: 0,
         };
         run_ok_zb(
             &app.zb,
@@ -1967,6 +2191,7 @@ impl Host for ZbGcHost {
             sentinel_exists: app.sentinel_exists,
             evidence_exists: app.evidence_exists,
             inode_equal: app.inode_equal,
+            registry_entries: app.registry_entries,
         })
     }
 
@@ -2023,6 +2248,9 @@ impl Test for ZbGcTest {
             return vec![Choice::exact(ZbAction::GcSetupFinding)];
         }
         let mut choices = vec![Choice::exact(ZbAction::GcPlan).weight(2)];
+        if !w.state.registry_done {
+            choices.push(Choice::exact(ZbAction::GcRegistryRoundtrip).weight(2));
+        }
         if !w.state.terminated {
             choices.push(Choice::exact(ZbAction::GcTerminateFinding).weight(2));
         } else {
@@ -2046,6 +2274,7 @@ impl Test for ZbGcTest {
             ZbAction::GcTerminateFinding => w.state.terminated = true,
             ZbAction::GcDedup => w.state.dedup_done = true,
             ZbAction::GcSweepBuild => w.state.swept = true,
+            ZbAction::GcRegistryRoundtrip => w.state.registry_done = true,
             _ => {}
         }
         w.send("zb", action);
@@ -2123,6 +2352,28 @@ impl Test for ZbGcTest {
                     Some(true)
                 );
             }
+            ZbAction::GcRegistryRoundtrip => {
+                expect_eq!(
+                    "gc-registry-three-entries",
+                    parsed.gc_registry_entries,
+                    Some(3)
+                );
+                expect_eq!(
+                    "gc-registry-url-variants-one-hash",
+                    parsed.gc_registry_hash_equal,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-registry-pinned-never-eligible",
+                    parsed.gc_registry_pinned_not_eligible,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-registry-upsert-head-pin-preserved",
+                    parsed.gc_registry_head_updated,
+                    Some(true)
+                );
+            }
             ZbAction::GcSweepNoCategory => {
                 expect_eq!(
                     "gc-sweep-no-category-refused",
@@ -2155,6 +2406,11 @@ impl Test for ZbGcTest {
         if w.state.dedup_done {
             expect_eq!("gc-dedup-inode-in-check", app.inode_equal, true);
         }
+        expect_eq!(
+            "gc-registry-entries-match-model",
+            app.registry_entries,
+            if w.state.registry_done { 3 } else { 0 }
+        );
         Ok(())
     }
 }
