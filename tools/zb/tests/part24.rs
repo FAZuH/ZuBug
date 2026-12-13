@@ -300,7 +300,6 @@ fn run_with_stdin(
         .env("ZUBUG_DATA", "")
         .env("ZUBUG_CACHE", "")
         .env("USER", "tester")
-        .env_remove("ZB_PROFILE")
         .env_remove("ZUBUG_INSTALL_REEXEC")
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
