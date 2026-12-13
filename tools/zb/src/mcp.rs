@@ -245,6 +245,12 @@ static TOOLS: &[Tool] = &[
     tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),
+    tool("zb_gc_plan", "zb gc plan: read-only garbage-collection plan (duplicate groups, terminal sweep candidates, clone groups, regenerable cache dirs) as JSON; writes nothing. gc dedup and gc sweep are CLI-only operator commands with no MCP twin.", &["gc", "plan"], &[
+        int_opt_nodefault("minBytes", "--min-bytes"),
+        int_opt_nodefault("retentionDays", "--retention-days"),
+        str_opt("finding", "--finding", false),
+        str_opt("hunt", "--hunt", false),
+    ], Ann::Read, true),
     tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
         str_opt("vector", "--vector", true),
         str_opt("version", "--version", false),
@@ -898,11 +904,21 @@ mod tests {
             .collect();
         mcp_paths.sort();
         cli_paths.sort();
+        let cli_only: Vec<Vec<String>> = vec![
+            vec!["gc".to_string(), "dedup".to_string()],
+            vec!["gc".to_string(), "sweep".to_string()],
+        ];
+        let expected_mcp: Vec<Vec<String>> = cli_paths
+            .iter()
+            .filter(|p| !cli_only.contains(p))
+            .cloned()
+            .collect();
         assert_eq!(
-            mcp_paths, cli_paths,
-            "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
+            mcp_paths, expected_mcp,
+            "MCP tool prefixes must match CLI_LEAVES except the CLI-only gc dedup/sweep leaves"
         );
-        assert_eq!(cli_paths.len(), 68);
+        assert_eq!(cli_paths.len(), 71);
+        assert_eq!(mcp_paths.len(), 69);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
