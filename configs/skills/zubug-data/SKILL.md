@@ -50,6 +50,12 @@ shell redirect or `git`. Two exceptions: agents write finding artifacts
 (`FORM.md`, `NOTES.md`, `.scratch/*`) directly, and the finding history
 commit in @zubug-workflow uses `git` inside the finding directory.
 
+The one deletion exception: store paths are deleted only through
+`zb gc sweep` (plan first with `zb gc plan --finding <finding>` or
+`zb gc plan --hunt <hunt>`; categories and the keep-list are in
+@zubug-workflow) and by `record.sh` deleting its own `raw.mp4` after
+encode and final verify pass. No agent hand-deletes store paths.
+
 ```bash
 zb program set example state=open
 zb program set example 'scope=[{"asset": "api.example.com", "bounty": true}]'
