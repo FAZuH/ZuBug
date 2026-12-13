@@ -1,5 +1,5 @@
 ---
-description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and the `zb video set`-generated video receipt, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
+description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and the `video_set`-generated video receipt, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
 mode: subagent
 permissions:
   - action: "*"
@@ -81,7 +81,16 @@ permissions:
     resource: "xwininfo *"
     effect: allow
   - action: shell
-    resource: "zb video *"
+    resource: "zb video record *"
+    effect: allow
+  - action: shell
+    resource: "zb video frames *"
+    effect: allow
+  - action: shell
+    resource: "zb video scan *"
+    effect: allow
+  - action: shell
+    resource: "zb video fillcheck *"
     effect: allow
   - action: shell
     resource: "fc-match *"
@@ -114,18 +123,6 @@ permissions:
     resource: "python3 *"
     effect: allow
   - action: shell
-    resource: "zb watch lane *"
-    effect: allow
-  - action: shell
-    resource: "zb lane claim *"
-    effect: allow
-  - action: shell
-    resource: "zb lane materialize *"
-    effect: allow
-  - action: shell
-    resource: "zb lane submit *"
-    effect: allow
-  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -149,6 +146,33 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: zb_*
+    resource: "*"
+    effect: deny
+  - action: zb_path
+    resource: "*"
+    effect: allow
+  - action: zb_check_finding
+    resource: "*"
+    effect: allow
+  - action: zb_finding_show
+    resource: "*"
+    effect: allow
+  - action: zb_video_set
+    resource: "*"
+    effect: allow
+  - action: zb_watch_lane
+    resource: "*"
+    effect: allow
+  - action: zb_lane_claim
+    resource: "*"
+    effect: allow
+  - action: zb_lane_materialize
+    resource: "*"
+    effect: allow
+  - action: zb_lane_submit
+    resource: "*"
+    effect: allow
 ---
 
 You record the verified PoC. The `poc` verifier already returned `PASS`: you do
@@ -160,11 +184,11 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
 ## Preconditions
 
 - The generated poc receipt view (`.scratch/stages/30_POC_RECEIPT.md`,
-  written by the `zb poc` commands) with `Verdict: PASS`. Anything else
+  written by the `poc_*` tools) with `Verdict: PASS`. Anything else
   is not a video task:
   stop and return `blocked` with the receipt's actual state.
 - Read `FORM.md` so the recorded commands and payloads match it exactly;
-  `zb video set` captures its FORM pin into the record (script header).
+  `video_set` captures its FORM pin into the record (script header).
 - Read the generated poc view (`.scratch/stages/30_POC.md`) for the exact
   steps and the version or digest.
 - On a rework, read the latest `.scratch/video/review/<round>/REVIEW.md`,
@@ -212,7 +236,7 @@ take line; fix the plan and record again.
 At the finding top level: `POC.mp4 -> .scratch/video/final.mp4`, a relative
 symlink.
 
-Record the take with `zb video set <ref> --duration-s <n> --frame-count <n>`
+Record the take with `video_set(ref: <ref>, durationS: <n>, frameCount: <n>)`
 after recording; it renders the receipt (`40_VIDEO_RECEIPT.md`). Capture-time
 facts (take count, cleanup) stay in `CAPTURE-NOTES.md`, written by hand. The rework count is the number of `REWORK`
 verdicts under `.scratch/video/review/`, and the take count is the number of

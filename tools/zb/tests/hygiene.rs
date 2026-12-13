@@ -467,9 +467,8 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-13 (348 entries, 9 agents including
-// review-desk.md with no permissions block). Hunter's `zb finding *` allow
-// is a known deferred hole (spec ticket 07 / B24); this snapshot encodes
+// captured from the tree on 2026-12-14 (407 entries, 9 agents including
+// review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
@@ -493,9 +492,6 @@ shell | unzip -l * | allow
 shell | wc * | allow
 shell | rg * | allow
 shell | jq * | allow
-shell | zb path * | allow
-shell | zb gate check * | allow
-shell | zb ledger search * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -504,6 +500,13 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_program_show | * | allow
+zb_hunt_show | * | allow
+zb_finding_show | * | allow
+zb_gate_check | * | allow
+zb_ledger_search | * | allow
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -525,9 +528,6 @@ shell | rg * | allow
 shell | curl * | allow
 shell | jq * | allow
 shell | find * | allow
-shell | zb path * | allow
-shell | zb gate check * | allow
-shell | zb ledger search * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -536,6 +536,18 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_program_show | * | allow
+zb_finding_show | * | allow
+zb_gate_check | * | allow
+zb_ledger_search | * | allow
+zb_check_finding | * | allow
+zb_receipt_set | * | allow
+zb_stages_generate | * | allow
+zb_cvss_score | * | allow
+zb_evidence_package | * | allow
+zb_evidence_check | * | allow
 # environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -561,13 +573,6 @@ shell | git -C {{ZUBUG_CACHE}}/* log | allow
 shell | git -C {{ZUBUG_CACHE}}/* log * | allow
 shell | git -C {{ZUBUG_CACHE}}/* status | allow
 shell | git -C {{ZUBUG_CACHE}}/* status * | allow
-shell | zb path * | allow
-shell | zb program show * | allow
-shell | zb hunt show * | allow
-shell | zb watch lane * | allow
-shell | zb lane claim * | allow
-shell | zb lane materialize * | allow
-shell | zb lane submit * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -586,6 +591,16 @@ shell | zb vendor set * | deny
 shell | zb program add * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_program_show | * | allow
+zb_hunt_show | * | allow
+zb_gc_registry_list | * | allow
+zb_gc_register | * | allow
+zb_watch_lane | * | allow
+zb_lane_claim | * | allow
+zb_lane_materialize | * | allow
+zb_lane_submit | * | allow
 # hunter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -624,18 +639,6 @@ shell | npm * | allow
 shell | docker * | allow
 shell | file * | allow
 shell | strings * | allow
-shell | zb path * | allow
-shell | zb gate check * | allow
-shell | zb ledger * | allow
-shell | zb finding * | allow
-shell | zb hunt * | allow
-shell | zb wiki status* | allow
-shell | zb wiki list* | allow
-shell | zb wiki show* | allow
-shell | zb wiki search* | allow
-shell | zb wiki note add* | allow
-shell | zb wiki note list* | allow
-shell | zb wiki note show* | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
@@ -647,6 +650,40 @@ write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
 write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_program_show | * | allow
+zb_gate_check | * | allow
+zb_hunt_show | * | allow
+zb_hunt_list | * | allow
+zb_finding_show | * | allow
+zb_finding_list | * | allow
+zb_finding_search | * | allow
+zb_finding_price | * | allow
+zb_finding_new | * | allow
+zb_finding_set | * | allow
+zb_finding_attach | * | allow
+zb_finding_commit | * | allow
+zb_finding_git_init | * | allow
+zb_finding_sync_setup | * | allow
+zb_finding_fetch_blobs | * | allow
+zb_ledger_search | * | allow
+zb_ledger_add | * | allow
+zb_report_set | * | allow
+zb_compliance_set | * | allow
+zb_stages_generate | * | allow
+zb_check_finding | * | allow
+zb_cvss_score | * | allow
+zb_evidence_package | * | allow
+zb_evidence_check | * | allow
+zb_schema | * | allow
+zb_wiki_status | * | allow
+zb_wiki_list | * | allow
+zb_wiki_show | * | allow
+zb_wiki_search | * | allow
+zb_wiki_note_add | * | allow
+zb_wiki_note_list | * | allow
+zb_wiki_note_show | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -674,7 +711,10 @@ shell | Xvfb * | allow
 shell | xterm * | allow
 shell | xsetroot * | allow
 shell | xwininfo * | allow
-shell | zb video * | allow
+shell | zb video record * | allow
+shell | zb video frames * | allow
+shell | zb video scan * | allow
+shell | zb video fillcheck * | allow
 shell | fc-match * | allow
 shell | docker * | allow
 shell | sha256sum * | allow
@@ -685,10 +725,6 @@ shell | wc * | allow
 shell | rg * | allow
 shell | find * | allow
 shell | python3 * | allow
-shell | zb watch lane * | allow
-shell | zb lane claim * | allow
-shell | zb lane materialize * | allow
-shell | zb lane submit * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -697,6 +733,15 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_check_finding | * | allow
+zb_finding_show | * | allow
+zb_video_set | * | allow
+zb_watch_lane | * | allow
+zb_lane_claim | * | allow
+zb_lane_materialize | * | allow
+zb_lane_submit | * | allow
 # poc.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -731,9 +776,6 @@ shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | diff * | allow
-shell | zb path * | allow
-shell | zb gate check * | allow
-shell | zb ledger search * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -742,6 +784,18 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_program_show | * | allow
+zb_finding_show | * | allow
+zb_gate_check | * | allow
+zb_ledger_search | * | allow
+zb_check_finding | * | allow
+zb_poc_set | * | allow
+zb_poc_section | * | allow
+zb_poc_checklist | * | allow
+zb_poc_verdict | * | allow
+zb_stages_generate | * | allow
 # review-desk.md
 # scout.md
 * | * | ask
@@ -760,23 +814,22 @@ shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | sort * | allow
-shell | zb path | allow
-shell | zb path * | allow
-shell | zb status | allow
-shell | zb status * | allow
-shell | zb platform list * | allow
-shell | zb platform show * | allow
-shell | zb program show * | allow
-shell | zb program list * | allow
-shell | zb hunt show * | allow
-shell | zb hunt list * | allow
-shell | zb finding show * | allow
-shell | zb finding list * | allow
-shell | zb vendor list * | allow
-shell | zb vendor show * | allow
-shell | zb policy show * | allow
-shell | zb policy fetch * | allow
-shell | zb ledger search * | allow
+zb_* | * | deny
+zb_path | * | allow
+zb_status | * | allow
+zb_platform_list | * | allow
+zb_platform_show | * | allow
+zb_program_show | * | allow
+zb_program_list | * | allow
+zb_hunt_show | * | allow
+zb_hunt_list | * | allow
+zb_finding_show | * | allow
+zb_finding_list | * | allow
+zb_vendor_list | * | allow
+zb_vendor_show | * | allow
+zb_policy_show | * | allow
+zb_policy_fetch | * | allow
+zb_ledger_search | * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -829,6 +882,11 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
+zb_* | * | deny
+zb_path | * | allow
+zb_check_finding | * | allow
+zb_finding_show | * | allow
+zb_finding_video_check | * | allow
 "##;
 
 struct FixtureDir {
