@@ -170,6 +170,8 @@ zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>
 zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
 zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
 zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
+zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
+zb watch events [--since OFFSET] [--count N] [--follow] [--json]
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
@@ -479,7 +481,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 78
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 80
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
 `zb_gc_registry_list` cover the registry side); `zb serve` and
@@ -761,7 +763,7 @@ refuses it.
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
   "gc": {"retention_days": 14, "sweep_categories": []},
-  "lanes": {"default_ttl_seconds": 7200, "heartbeat_seconds": 300, "stale_lock_seconds": 60}
+  "lanes": {"default_ttl_seconds": 7200, "heartbeat_seconds": 300, "stale_lock_seconds": 60, "watch_poll_seconds": 2}
 }
 ```
 
@@ -1226,6 +1228,48 @@ Every mutation appends one line to `lanes/events.jsonl`
 Clock rule: lane mutations normally run on the store host, so one clock
 decides expiry; if the store is shared over a mount, clocks must be
 NTP-synced (documented, not compensated).
+
+### Watching (`zb watch`)
+
+```bash
+zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
+zb watch events [--since OFFSET] [--count N] [--follow] [--json]
+```
+
+`zb watch lane` blocks until a claimable lane appears - state `open` or
+`parked` with no claim, or any claim whose lease expired - and prints the
+lane record (summary, or the JSON record with `--json`). `--kind` and
+`--hunt` filter candidates. With `--claim --agent ID` it claims the lane
+atomically on wake through the same lock, nonce and attempt protocol as
+`zb lane claim` (so the printed record carries the nonce to heartbeat
+with); losing the race to another watcher just keeps watching. Malformed
+lanes are skipped and named once on stderr; lanes that are not claimable are
+skipped silently. `--timeout` (default 10m) bounds the wait: on timeout it
+prints nothing to stdout and exits with status 8, distinct from a command
+failure (1) or a parse error (2).
+
+Wake-up uses inotify on the lanes tree (the lanes root plus each hunt
+directory) with no extra dependency; when the filesystem does not support it
+(network mounts), the kernel refuses it, or `ZB_WATCH_FORCE_POLL` is set, it
+falls back to polling every `lanes.watch_poll_seconds` (default 2). The store
+is scanned again after the watch is armed, so a lane created between the
+first scan and the watch setup is still seen.
+
+`zb watch events` tails `lanes/events.jsonl` from a byte offset: without
+`--since` it starts at the end of the log, with `--since OFFSET` at that
+offset (which must be a line boundary, or it errors). It prints the new
+lines and exits; `--follow` keeps streaming until interrupted, and
+`--count N` stops after N events (`0` prints none). `--json` collects the
+selected events into one JSON array when not following; while following the
+output stays JSONL. An incomplete last line is held back until its newline
+arrives, so a cursor never prints half an event; a log that shrank
+(truncation) resets the cursor to 0 with a note on stderr.
+
+Over MCP the two watchers are bounded because the server is synchronous:
+`zb_watch_lane` defaults `timeout` to 60s (the CLI defaults to 10m; pass a
+larger value to wait longer) and `zb_watch_events` requires `count` when
+`follow` is true. `zb_watch_lane` is annotated as a write tool since
+`claim=true` writes a claim; without it the call only reads and waits.
 
 ## Install and workspace
 

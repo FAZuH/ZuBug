@@ -33,6 +33,7 @@ pub const LANE_EVENT_ACTIONS: &[&str] = &[
 pub const LANE_DEFAULT_TTL_SECONDS: i64 = 7200;
 pub const LANE_DEFAULT_HEARTBEAT_SECONDS: i64 = 300;
 pub const LANE_DEFAULT_STALE_LOCK_SECONDS: i64 = 60;
+pub const LANE_DEFAULT_WATCH_POLL_SECONDS: i64 = 2;
 pub const LANE_EXPIRY_WINDOW_CAP_SECONDS: i64 = 900;
 /// Upper bound for any lease: 30 days. Keeps chrono arithmetic in range and
 /// turns absurd TTLs into a clean error instead of a panic.
@@ -45,6 +46,7 @@ pub struct LaneSettings {
     pub default_ttl_seconds: i64,
     pub heartbeat_seconds: i64,
     pub stale_lock_seconds: i64,
+    pub watch_poll_seconds: i64,
 }
 
 pub fn lane_settings(config: &Value) -> Res<LaneSettings> {
@@ -52,6 +54,7 @@ pub fn lane_settings(config: &Value) -> Res<LaneSettings> {
         default_ttl_seconds: LANE_DEFAULT_TTL_SECONDS,
         heartbeat_seconds: LANE_DEFAULT_HEARTBEAT_SECONDS,
         stale_lock_seconds: LANE_DEFAULT_STALE_LOCK_SECONDS,
+        watch_poll_seconds: LANE_DEFAULT_WATCH_POLL_SECONDS,
     };
     let Some(lanes) = config.get("lanes") else {
         return Ok(settings);
@@ -74,6 +77,7 @@ pub fn lane_settings(config: &Value) -> Res<LaneSettings> {
     settings.default_ttl_seconds = positive("default_ttl_seconds", settings.default_ttl_seconds)?;
     settings.heartbeat_seconds = positive("heartbeat_seconds", settings.heartbeat_seconds)?;
     settings.stale_lock_seconds = positive("stale_lock_seconds", settings.stale_lock_seconds)?;
+    settings.watch_poll_seconds = positive("watch_poll_seconds", settings.watch_poll_seconds)?;
     if settings.default_ttl_seconds > LANE_MAX_TTL_SECONDS {
         return zb_err(format!(
             "lanes.default_ttl_seconds must be at most {} (30d)",
@@ -925,13 +929,15 @@ pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
 
 // ---------------------------------------------------------------- show
 
-pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
-    let id = canonical_lane_id(store, lane)?;
-    let (_, record) = load_lane_record(store, &id)?;
-    let now = now_utc();
+pub fn print_lane_record(
+    id: &LaneId,
+    record: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+    as_json: bool,
+) {
     if as_json {
-        print_json(&with_expiry(&record, now));
-        return Ok(0);
+        print_json(&with_expiry(record, now));
+        return;
     }
     println!("lane: {}", id.as_string());
     println!("hunt: {}", get_str(&record, "hunt").unwrap_or_default());
@@ -978,6 +984,12 @@ pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
             get_str(result, "note").unwrap_or_default()
         );
     }
+}
+
+pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
+    let id = canonical_lane_id(store, lane)?;
+    let (_, record) = load_lane_record(store, &id)?;
+    print_lane_record(&id, &record, now_utc(), as_json);
     Ok(0)
 }
 
@@ -991,57 +1003,96 @@ pub struct ClaimOpts {
     pub as_json: bool,
 }
 
-pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
+#[derive(Clone, Debug)]
+pub struct ClaimOutcome {
+    pub lane: String,
+    pub agent: String,
+    pub machine: String,
+    pub nonce: String,
+    pub attempt: i64,
+    pub lease_until: String,
+    pub ttl_seconds: i64,
+}
+
+pub enum ClaimAttempt {
+    Claimed(ClaimOutcome),
+    Held {
+        agent: String,
+        attempt: i64,
+        lease_until: String,
+    },
+    NotClaimable {
+        state: String,
+    },
+    /// The record changed under the lock holder into something unreadable:
+    /// a race for watch, an error for claim.
+    Unreadable {
+        reason: String,
+    },
+}
+
+pub fn claim_json(outcome: &ClaimOutcome) -> Value {
+    make_obj(vec![
+        ("lane", Value::String(outcome.lane.clone())),
+        ("agent", Value::String(outcome.agent.clone())),
+        ("machine", Value::String(outcome.machine.clone())),
+        ("nonce", Value::String(outcome.nonce.clone())),
+        ("attempt", Value::from(outcome.attempt)),
+        ("lease_until", Value::String(outcome.lease_until.clone())),
+        ("ttl_seconds", Value::from(outcome.ttl_seconds)),
+    ])
+}
+
+/// The claim protocol under the per-lane lock: exactly one process wins the
+/// O_EXCL lock and writes the claim; everyone else re-reads and is told who
+/// holds it. Expired leases are claimable, and the new attempt fences the old
+/// holder. Watch and claim share this so racing watchers behave like racing
+/// claimers.
+pub fn attempt_claim(
+    store: &Store,
+    id: &LaneId,
+    agent: &str,
+    ttl: i64,
+    session: Option<String>,
+) -> Res<ClaimAttempt> {
     let settings = load_lane_settings(store)?;
-    let id = canonical_lane_id(store, &opts.lane)?;
-    let agent = opts.agent.trim().to_string();
-    if agent.is_empty() {
-        return zb_err("lane claim --agent must not be empty");
-    }
-    let ttl = match opts.ttl {
-        Some(t) => parse_ttl(&t)?,
-        None => settings.default_ttl_seconds,
+    let (path, _) = load_lane_record(store, id)?;
+    let _lock = lock_lane(store, id, &settings)?;
+    let mut record = match read_json(&path) {
+        Ok(record) => record,
+        Err(reason) => return Ok(ClaimAttempt::Unreadable { reason }),
     };
-    let (path, _) = load_lane_record(store, &id)?;
-    let _lock = lock_lane(store, &id, &settings)?;
-    let mut record = read_json(&path)?;
-    validate_lane_record(&record)?;
+    if let Err(reason) = validate_lane_record(&record) {
+        return Ok(ClaimAttempt::Unreadable { reason });
+    }
     let now = now_utc();
     let previous = record.get("claim").filter(|c| !c.is_null()).cloned();
     if !claim_eligible(&record, now) {
-        if let Some(claim) = &previous {
-            return zb_err(format!(
-                "lane claimed by {} (attempt {}, lease until {})",
-                get_str(claim, "agent").unwrap_or_default(),
-                claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0),
-                get_str(claim, "lease_until").unwrap_or_default()
-            ));
-        }
-        return zb_err(format!(
-            "lane not claimable in state {}",
-            mask_value_str(&get_str(&record, "state").unwrap_or_default())
-        ));
+        return Ok(match &previous {
+            Some(claim) => ClaimAttempt::Held {
+                agent: get_str(claim, "agent").unwrap_or_default(),
+                attempt: claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0),
+                lease_until: get_str(claim, "lease_until").unwrap_or_default(),
+            },
+            None => ClaimAttempt::NotClaimable {
+                state: get_str(&record, "state").unwrap_or_default(),
+            },
+        });
     }
     let previous_attempt = previous
         .as_ref()
         .and_then(|c| c.get("attempt"))
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let attempt = previous_attempt.max(last_claim_attempt(store, &id)?) + 1;
+    let attempt = previous_attempt.max(last_claim_attempt(store, id)?) + 1;
     let nonce = rand_hex(16);
     let lease = lease_deadline(now, ttl)?;
     let machine = hostname();
     let now_s = fmt_ts(&now);
     let claim = make_obj(vec![
-        ("agent", Value::String(agent.clone())),
+        ("agent", Value::String(agent.to_string())),
         ("machine", Value::String(machine.clone())),
-        (
-            "session",
-            opts.session
-                .clone()
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-        ),
+        ("session", session.map(Value::String).unwrap_or(Value::Null)),
         ("user", Value::String(actor_name())),
         ("nonce", Value::String(nonce.clone())),
         ("attempt", Value::from(attempt)),
@@ -1059,7 +1110,7 @@ pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
     if let Some(old) = &previous {
         append_lane_event(
             store,
-            &id,
+            id,
             "expire",
             get_str(old, "agent").as_deref(),
             get_str(old, "machine").as_deref(),
@@ -1070,15 +1121,15 @@ pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
                     "lease_until",
                     Value::String(get_str(old, "lease_until").unwrap_or_default()),
                 ),
-                ("expired_by", Value::String(agent.clone())),
+                ("expired_by", Value::String(agent.to_string())),
             ]),
         )?;
     }
     append_lane_event(
         store,
-        &id,
+        id,
         "claim",
-        Some(&agent),
+        Some(agent),
         Some(&machine),
         Some(&nonce),
         Some(attempt),
@@ -1095,27 +1146,81 @@ pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
             ),
         ]),
     )?;
-    if opts.as_json {
-        print_json(&make_obj(vec![
-            ("lane", Value::String(id.as_string())),
-            ("agent", Value::String(agent)),
-            ("machine", Value::String(machine)),
-            ("nonce", Value::String(nonce)),
-            ("attempt", Value::from(attempt)),
-            ("lease_until", Value::String(lease)),
-            ("ttl_seconds", Value::from(ttl)),
-        ]));
-    } else {
-        println!(
-            "claimed {} by {} attempt={} nonce={} expires_at={}",
-            id.as_string(),
+    Ok(ClaimAttempt::Claimed(ClaimOutcome {
+        lane: id.as_string(),
+        agent: agent.to_string(),
+        machine,
+        nonce,
+        attempt,
+        lease_until: lease,
+        ttl_seconds: ttl,
+    }))
+}
+
+pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
+    let settings = load_lane_settings(store)?;
+    let id = canonical_lane_id(store, &opts.lane)?;
+    let agent = opts.agent.trim().to_string();
+    if agent.is_empty() {
+        return zb_err("lane claim --agent must not be empty");
+    }
+    let ttl = match opts.ttl {
+        Some(t) => parse_ttl(&t)?,
+        None => settings.default_ttl_seconds,
+    };
+    match attempt_claim(store, &id, &agent, ttl, opts.session)? {
+        ClaimAttempt::Claimed(outcome) => {
+            if opts.as_json {
+                print_json(&claim_json(&outcome));
+            } else {
+                println!(
+                    "claimed {} by {} attempt={} nonce={} expires_at={}",
+                    outcome.lane,
+                    outcome.agent,
+                    outcome.attempt,
+                    outcome.nonce,
+                    outcome.lease_until
+                );
+            }
+            Ok(0)
+        }
+        ClaimAttempt::Held {
             agent,
             attempt,
-            nonce,
-            lease
-        );
+            lease_until,
+        } => zb_err(format!(
+            "lane claimed by {} (attempt {}, lease until {})",
+            agent, attempt, lease_until
+        )),
+        ClaimAttempt::NotClaimable { state } => zb_err(format!(
+            "lane not claimable in state {}",
+            mask_value_str(&state)
+        )),
+        ClaimAttempt::Unreadable { reason } => zb_err(reason),
     }
-    Ok(0)
+}
+
+/// A lane record only if it is still claimable right now, checked under the
+/// per-lane lock: watch must not print a lane that another agent claimed
+/// between its scan and this read. A lane that vanished or went bad is None.
+pub fn load_claimable_lane(store: &Store, id: &LaneId) -> Res<Option<Value>> {
+    let settings = load_lane_settings(store)?;
+    let path = lane_record_path(store, id)?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let _lock = lock_lane(store, id, &settings)?;
+    let record = match read_json(&path) {
+        Ok(record) => record,
+        Err(_) => return Ok(None),
+    };
+    if validate_lane_record(&record).is_err() {
+        return Ok(None);
+    }
+    if !claim_eligible(&record, now_utc()) {
+        return Ok(None);
+    }
+    Ok(Some(record))
 }
 
 // ---------------------------------------------------------------- heartbeat
@@ -1520,14 +1625,17 @@ mod tests {
         assert_eq!(defaults.default_ttl_seconds, 7200);
         assert_eq!(defaults.heartbeat_seconds, 300);
         assert_eq!(defaults.stale_lock_seconds, 60);
+        assert_eq!(defaults.watch_poll_seconds, 2);
         let configured = lane_settings(&serde_json::json!({
-            "lanes": {"default_ttl_seconds": 90, "stale_lock_seconds": 5}
+            "lanes": {"default_ttl_seconds": 90, "stale_lock_seconds": 5, "watch_poll_seconds": 1}
         }))
         .unwrap();
         assert_eq!(configured.default_ttl_seconds, 90);
         assert_eq!(configured.heartbeat_seconds, 300);
         assert_eq!(configured.stale_lock_seconds, 5);
+        assert_eq!(configured.watch_poll_seconds, 1);
         assert!(lane_settings(&serde_json::json!({"lanes": {"default_ttl_seconds": 0}})).is_err());
+        assert!(lane_settings(&serde_json::json!({"lanes": {"watch_poll_seconds": 0}})).is_err());
         assert!(lane_settings(&serde_json::json!({"lanes": []})).is_err());
         let max = lane_settings(&serde_json::json!({
             "lanes": {"default_ttl_seconds": LANE_MAX_TTL_SECONDS}
