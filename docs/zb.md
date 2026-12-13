@@ -375,10 +375,12 @@ without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
 
 ### Tools, annotations, errors
 
-Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 68 tools in all, always listed.
-The only command without a tool is `zb mcp` itself (the server); its
-`connect` subcommand has the twin `zb_mcp_connect`. There is no server-side
+Parity is full with two CLI-only exceptions: every `zb` command leaf is
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 69
+tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
+operator commands with no MCP twin (only the read-only `zb_gc_plan`
+exists), and the only other command without a tool is `zb mcp` itself
+(the server); its `connect` subcommand has the twin `zb_mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
@@ -648,7 +650,8 @@ refuses it.
   "workspace": "<abs path or null>",
   "payout_gate": "<string or null>",
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
-  "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}]
+  "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
+  "gc": {"retention_days": 14, "sweep_categories": []}
 }
 ```
 
@@ -677,6 +680,79 @@ any event is written, naming both values. Without `--asset-from`,
 `zb_gate_check` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
 
+## Garbage collection (`zb gc`)
+
+```bash
+zb gc plan [--min-bytes N] [--retention-days N] [--finding REF] [--hunt REF] [--json]
+zb gc dedup [--min-bytes N] [--dry-run] [--json]
+zb gc sweep --category NAME [--category NAME ...] [--dry-run] [--retention-days N] [--finding REF] [--hunt REF] [--json]
+zb gc sweep --approved-only [--retention-days N] [--json]
+zb config set gc.retention_days=14
+zb config set gc.sweep_categories=build,raw-video
+```
+
+`zb gc plan` is the dry run: it writes nothing (no registry, no CAS
+object, no log) and prints four sections, in text or `--json`:
+
+1. Exact-duplicate groups: regular files grouped by size, then SHA-256,
+   at or above `--min-bytes` (default 5,000,000). Reclaimable bytes per
+   group are `(path count - 1) * size`. Symlinks are skipped.
+2. Terminal sweep candidates by category: one row per candidate path
+   (a record may yield several paths in one category), naming the
+   record state, the terminal date and its source, the retention
+   eligibility date, the category, and the bytes.
+3. Clone groups by remote: copies per remote and wasted bytes (all
+   copies minus the largest, per remote) for git copies under the cache.
+4. Regenerable cache directories: build outputs in registered clones
+   and worktrees, plus the same paths in legacy unregistered areas in a
+   separate plan-only block.
+
+`zb gc dedup` hardlinks exact duplicates to one inode through a
+content-addressed objects directory at
+`<store>/objects/sha256/<first-two-hex>/<full-sha256>`. Each link is
+verified by SHA-256 and inode before its bytes count as reclaimed; a
+cross-device result or a hash mismatch skips the path and keeps its
+bytes. A rerun finds one inode per group and reclaims 0 new bytes.
+Caution: hardlinked paths share one inode, so an in-place rewrite of
+one path changes every path. Writers must replace a file by rename, not
+rewrite it in place (`zb` record writes already do).
+
+`zb gc sweep` deletes only selected categories for eligible records. A
+call with no category selection refuses and lists the categories;
+`--dry-run` prints the exact paths and bytes and deletes nothing;
+`--approved-only` reads `gc.sweep_categories` from `config.json` (empty
+by default, so it deletes nothing) and is what an unattended timer
+runs. Sweep counts only bytes it actually removed (a candidate
+contained in another selected candidate is not counted twice);
+removal failures are reported per path and make the command exit
+nonzero after every candidate was attempted. Categories: `build` (`node_modules/`, `target/`, `dist/`,
+`build/`, `__pycache__/`, and virtualenv dirs (`.venv/`, `venv/`,
+`virtualenv/`) under a finding `.scratch/`), `payload-work`
+(`payload/`, `payloads/`, `rigs/`, `generators/`, `work/` under
+`.scratch/`),
+`raw-video` (`raw.mp4`), `review-media` (media under review rounds;
+text rounds stay), `scratch-temp` (captures, logs, transient downloads
+under `.scratch/`), `clone-worktree` (a registered per-hunt worktree;
+never a bare mirror), and `cache-build` (build dirs in registered
+clones). Sweep never touches keep-list paths: `REPORT.md`, `POC.md`,
+`NOTES.md`, `FORM.md`, `finding.json`, `hunt.json`, `CRITIQUE.md`,
+`REVIEW.md`, `takes.log`, `final.mp4`, the evidence zip and its
+`.sha256` sidecar, and payloads under `evidence/`.
+
+Eligibility needs a terminal record plus elapsed retention, never age
+alone. Finding terminal states are `submitted`, `duplicate`,
+`informative`, `not_applicable`, `resolved`, and `stale`; hunt terminal
+states are `closed-positive`, `closed-negative`, and
+`closed-duplicate`. `zb finding set` and `zb hunt set` stamp the
+record's `closed` date at the transition into a terminal state (and
+clear it on reopen); a terminal record with no measurable stamped date
+is plan-only. Retention is `gc.retention_days` in `config.json`
+(integer, default 14), overridable per run with `--retention-days`
+(`0` is valid; the status, category, keep-list, and pin gates still
+apply). Cache entries follow the registry: a pinned entry is never
+eligible, and with no registry (or an unregistered legacy entry) cache
+paths stay plan-only. `zb_gc_plan` is the only MCP twin and is
+read-only; dedup and sweep are CLI-only operator commands.
 ## Install and workspace
 
 ```bash
