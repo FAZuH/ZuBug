@@ -90,11 +90,11 @@ fn test_import_records_happy_path_every_kind_with_files() {
     assert!(out.contains("program: 1 created"), "{}", out);
     assert!(out.contains("files: 5 copied"), "{}", out);
     assert!(out.contains("events: 1 appended"), "{}", out);
-    assert!(t.root.join("platforms/hackerone.json").is_file());
-    assert!(t.root.join("vendors/acme.json").is_file());
+    assert!(t.record_exists(&t.root.join("platforms/hackerone.json")));
+    assert!(t.record_exists(&t.root.join("vendors/acme.json")));
     let program_dir = t.root.join("programs/hackerone/acme");
     assert!(program_dir.join("policy.md").is_file());
-    let events_text = fs::read_to_string(program_dir.join("events.jsonl")).unwrap();
+    let events_text = t.events_text("hackerone/acme");
     let names: Vec<String> = events_text
         .lines()
         .map(|l| {
@@ -128,13 +128,7 @@ fn test_import_records_happy_path_every_kind_with_files() {
         fs::read_to_string(t.root.join("archive/old/report.md")).unwrap(),
         "old report\n"
     );
-    assert_eq!(
-        fs::read_to_string(t.root.join("ledger.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(t.ledger_text().lines().count(), 1);
     let (code, out, _e) = t.run(&["doctor"]);
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("doctor: 0 errors"), "{}", out);
@@ -245,7 +239,7 @@ fn test_import_records_forward_ref_within_file() {
     assert!(err.contains("line 1: hunt.program not found"), "{}", err);
     let (code, _o, err) = import_records(&t, &[program, hunt], &[]);
     assert_eq!(code, 0, "{}", err);
-    assert!(t.root.join("hunts/2025-01-02-lane1/hunt.json").is_file());
+    assert!(t.record_exists(&t.root.join("hunts/2025-01-02-lane1/hunt.json")));
 }
 
 #[test]
@@ -321,13 +315,7 @@ fn test_import_records_ledger_dedup_on_fingerprint_and_ref() {
     t.init();
     let row = json!({"ts": "2025-01-04T00:00:00Z", "target": "acme/api", "verdict": "finding", "fingerprint": "TGT|COMP", "ref": "hackerone/acme/x"});
     import_records(&t, &[json!({"kind": "ledger", "record": row.clone()})], &[]);
-    assert_eq!(
-        fs::read_to_string(t.root.join("ledger.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(t.ledger_text().lines().count(), 1);
     let (code, out, err) =
         import_records(&t, &[json!({"kind": "ledger", "record": row.clone()})], &[]);
     assert_eq!(code, 0, "{}", err);
@@ -351,13 +339,7 @@ fn test_import_records_ledger_dedup_on_fingerprint_and_ref() {
         &["--update"],
     );
     assert_eq!(code, 0, "{}", err);
-    assert_eq!(
-        fs::read_to_string(t.root.join("ledger.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    assert_eq!(t.ledger_text().lines().count(), 2);
     let (code, out, err) = import_records(&t, &[json!({"kind": "ledger", "record": changed})], &[]);
     assert_eq!(code, 0, "{}", err);
     assert!(
@@ -376,7 +358,7 @@ fn test_import_records_program_events_are_deduped() {
     let (code, out, err) = import_records(&t, &[entry], &[]);
     assert_eq!(code, 0, "{}", err);
     assert!(out.contains("events: 0 appended, 1 unchanged"), "{}", out);
-    let events = fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl")).unwrap();
+    let events = t.events_text("hackerone/acme");
     assert_eq!(events.lines().count(), 1);
 }
 

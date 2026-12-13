@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -412,88 +412,29 @@ fn stream_sse(
     }
 }
 
-fn event_files(root: &Path) -> Vec<PathBuf> {
-    let mut out = vec![];
-    let Ok(platforms) = std::fs::read_dir(root.join("programs")) else {
-        return out;
-    };
-    for platform in platforms.flatten() {
-        if !platform.path().is_dir() {
-            continue;
-        }
-        let Ok(handles) = std::fs::read_dir(platform.path()) else {
-            continue;
-        };
-        for handle in handles.flatten() {
-            let path = handle.path().join("events.jsonl");
-            if path.is_file() {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-fn program_ref(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    let parts: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_string())
-        .collect();
-    if parts.len() >= 4 && parts[0] == "programs" {
-        format!("{}/{}", parts[1], parts[2])
-    } else {
-        rel.display().to_string()
-    }
-}
-
 fn watch_events(root: &Path, bus: Arc<Mutex<EventBus>>, stop: Arc<AtomicBool>) {
-    let mut offsets: HashMap<PathBuf, u64> = HashMap::new();
-    for path in event_files(root) {
-        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        offsets.insert(path, len);
-    }
+    let store = crate::store::Store::new(root.to_path_buf());
+    let mut offsets: HashMap<String, i64> = store
+        .event_max_seqs()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     while !stop.load(Ordering::SeqCst) {
-        for path in event_files(root) {
-            let offset = offsets.entry(path.clone()).or_insert(0);
-            let len = match std::fs::metadata(&path) {
-                Ok(meta) => meta.len(),
-                Err(_) => continue,
-            };
-            if len < *offset {
+        for (program, max_seq) in store.event_max_seqs().unwrap_or_default() {
+            // Programs seen at startup start at the end of their log (only new
+            // events stream); a program that appears later starts at 0.
+            let offset = offsets.entry(program.clone()).or_insert(0);
+            if max_seq < *offset {
                 *offset = 0;
             }
-            if len == *offset {
+            if max_seq == *offset {
                 continue;
             }
-            let mut data: Vec<u8> = Vec::new();
-            if let Ok(mut file) = std::fs::File::open(&path) {
-                if file.seek(SeekFrom::Start(*offset)).is_err() {
-                    continue;
-                }
-                let mut limited = file.take(len - *offset);
-                if limited.read_to_end(&mut data).is_err() {
-                    continue;
-                }
-            }
-            let consumed = match data.iter().rposition(|&byte| byte == b'\n') {
-                Some(index) => index + 1,
-                None => 0,
+            let Ok(events) = store.events_after(&program, *offset) else {
+                continue;
             };
-            *offset += consumed as u64;
-            if consumed == 0 {
-                continue;
-            }
-            let program = program_ref(root, &path);
-            for line in String::from_utf8_lossy(&data[..consumed]).lines() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                let Ok(event) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
+            for (seq, event) in events {
+                *offset = seq;
                 let notification = json!({
                     "jsonrpc": "2.0",
                     "method": "notifications/zb_event",
@@ -574,21 +515,5 @@ mod tests {
         assert_eq!(result, Err(httpd::ReadError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(10));
         writer.join().unwrap();
-    }
-
-    #[test]
-    fn program_ref_reads_the_store_layout() {
-        let root = Path::new("/store");
-        assert_eq!(
-            program_ref(
-                root,
-                Path::new("/store/programs/hackerone/acme/events.jsonl")
-            ),
-            "hackerone/acme"
-        );
-        assert_eq!(
-            program_ref(root, Path::new("/other/events.jsonl")),
-            "/other/events.jsonl"
-        );
     }
 }

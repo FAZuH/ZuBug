@@ -181,24 +181,25 @@ candidate only when its tested asset matches a bounty scope row (exact,
 then wildcard, then org).
 
 For each shortlisted program, `zb path --program <ref>` prints its directory.
-Read `program.json` (state, offers_bounties, recorded gate, scope), `policy.md`
+Read the program record (state, offers_bounties, recorded gate, scope) with
+`zb program show <ref>`, and `policy.md`
 and `notes.md` there with `jq` and `rg`:
 
 ```bash
-jq '{state, offers_bounties, gate, scope}' <dir>/program.json
+zb program show <ref> | jq '{state, offers_bounties, gate, scope}'
 rg -i 'out of scope|prohibited|rate limit|disclosure' <dir>/policy.md <dir>/notes.md
 ```
 
 `policy.md` may be absent (and `notes.md` often is), and the stored snapshot
 can also be stale or incomplete: no payout band, no scope rows, or a
 `policy.fetched_at` older than 30 days. In any of those cases run
-`zb policy fetch <ref>` yourself and re-read `program.json` and `policy.md` —
+`zb policy fetch <ref>` yourself and re-read the program record and `policy.md` —
 this is the one store write you may run, and the way a program with no
 findings yet gets its payout table and scope populated on demand. If the
 fetch fails, quote no rules from the stale snapshot and put the failure in
 `Needs:`. When `policy.md` is absent and the fetch cannot run (no
 `policy_url`), read the `policy` metadata and `policy_url` from
-`program.json`, quote no rules, and add `Needs: policy fetch (<policy_url or
+program record, quote no rules, and add `Needs: policy fetch (<policy_url or
 none>)` to the receipt.
 
 Do not run `zb gate check`: it writes the gate event, and only the orchestrator

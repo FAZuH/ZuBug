@@ -80,7 +80,7 @@ fn server_finding(t: &T) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn test_finding_git_init_tracks_finding_json_and_updateinstead() {
+fn test_finding_git_init_tracks_user_facing_files_and_updateinstead() {
     let t = T::new();
     let dir = local_finding(&t);
     t.zb_ok(&["finding", "git-init", REF]);
@@ -88,13 +88,11 @@ fn test_finding_git_init_tracks_finding_json_and_updateinstead() {
         git_out(&dir, &["config", "--get", "receive.denyCurrentBranch"]),
         "updateInstead"
     );
-    let ignored = git_status(&dir, &["check-ignore", "finding.json"]);
-    assert!(
-        !ignored.status.success(),
-        "finding.json must not be ignored"
-    );
+    let ignored = git_status(&dir, &["check-ignore", "FORM.md"]);
+    assert!(!ignored.status.success(), "FORM.md must not be ignored");
     let status = git_out(&dir, &["status", "--porcelain"]);
-    assert!(status.contains("finding.json"), "status: {}", status);
+    assert!(status.contains("FORM.md"), "status: {}", status);
+    assert!(!status.contains("finding.json"), "status: {}", status);
 }
 
 #[test]
@@ -333,7 +331,7 @@ fn test_finding_git_init_migrates_old_gitignore() {
         "finding.json trackable after migration"
     );
     let status = git_out(&dir, &["status", "--porcelain"]);
-    assert!(status.contains("finding.json"), "{}", status);
+    assert!(status.contains("FORM.md"), "{}", status);
 }
 
 #[test]

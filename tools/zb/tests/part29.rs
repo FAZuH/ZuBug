@@ -840,6 +840,7 @@ fn list_with_price_covers_row_precedence_null_eligibility_and_missing_program() 
         "--asset",
         "api.ghost.com",
     ]);
+    t.remove_record(&t.root.join("programs/hackerone/ghost/program.json"));
     std::fs::remove_dir_all(t.root.join("programs/hackerone/ghost")).unwrap();
 
     let records = list_json(&t, &["--with-price"]);

@@ -638,10 +638,13 @@ fn mcp_root_token_values_rejected_and_pinned_store_wins() {
         responses[3]
     );
     assert!(
-        t.root.join("platforms/goodplat.json").exists(),
+        t.record_exists(&t.root.join("platforms/goodplat.json")),
         "benign call writes to the pinned store"
     );
-    assert!(!evil.exists(), "injected --root store must not be created");
+    assert!(
+        !evil.join("store.db").exists(),
+        "injected --root store must not be created"
+    );
 }
 
 #[test]
@@ -808,7 +811,7 @@ fn mcp_live_session_flushes_before_eof() {
     drop(stdin);
     let status = child.wait().expect("wait live zb mcp");
     assert!(status.success(), "live server exit {:?}", status.code());
-    assert!(t.root.join("platforms/liveone.json").exists());
+    assert!(t.record_exists(&t.root.join("platforms/liveone.json")));
 }
 
 fn call_text(response: &Value) -> String {
@@ -1058,16 +1061,11 @@ fn mcp_stage_tools_drive_writes_and_check_clean() {
             json!({"ref": "x", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
         ),
         call(4, "stages_generate", json!({"ref": "x"})),
-        call(
-            5,
-            "finding_commit",
-            json!({"ref": "x", "kind": "notes", "title": "stage records"}),
-        ),
-        call(6, "check_finding", json!({"ref": "x"})),
+        call(5, "check_finding", json!({"ref": "x"})),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
-    assert_eq!(responses.len(), 6);
+    assert_eq!(responses.len(), 5);
     for (i, response) in responses.iter().enumerate() {
         assert_eq!(
             response["result"]["isError"],

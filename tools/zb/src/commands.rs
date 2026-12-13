@@ -22,7 +22,7 @@ pub fn cmd_platform(
         "add" => {
             let id = id.unwrap();
             let path = store.platform_file(&id)?;
-            if path.exists() {
+            if store.record_exists(&path) {
                 return zb_err(format!("platform already exists: {}", id));
             }
             let mut record = make_obj(vec![
@@ -33,23 +33,19 @@ pub fn cmd_platform(
                 obj_mut(&mut record)?.insert("url".to_string(), Value::String(u));
             }
             validate_record("platform", &record)?;
-            save_json(&path, &record)?;
-            println!("{}", path.display());
+            store.write_record(&path, &record)?;
+            println!("{}", store.db_path().display());
         }
         "show" => {
             let id = id.unwrap();
             let path = store.platform_file(&id)?;
-            if !path.is_file() {
+            if !store.record_exists(&path) {
                 return zb_err(format!("platform not found: {}", id));
             }
-            print_json(&read_json(&path)?);
+            print_json(&store.read_record(&path)?);
         }
         "list" => {
-            let mut records: Vec<Value> = glob_rel(&store.root, "platforms/*.json")
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| read_json(p))
-                .collect::<Res<Vec<_>>>()?;
+            let mut records: Vec<Value> = store.list_records("platform")?;
             records.sort_by(|a, b| get_str_or_empty(a, "id").cmp(&get_str_or_empty(b, "id")));
             print_records(&records, as_json, |r| {
                 format!(
@@ -77,7 +73,7 @@ pub fn cmd_vendor(
         "add" => {
             let id = id.unwrap();
             let path = store.vendor_file(&id)?;
-            if path.exists() {
+            if store.record_exists(&path) {
                 return zb_err(format!("vendor already exists: {}", id));
             }
             let record = make_obj(vec![
@@ -90,24 +86,24 @@ pub fn cmd_vendor(
                 ("programs", Value::Array(vec![])),
             ]);
             validate_record("vendor", &record)?;
-            save_json(&path, &record)?;
-            println!("{}", path.display());
+            store.write_record(&path, &record)?;
+            println!("{}", store.db_path().display());
         }
         "show" => {
             let id = id.unwrap();
             let path = store.vendor_file(&id)?;
-            if !path.is_file() {
+            if !store.record_exists(&path) {
                 return zb_err(format!("vendor not found: {}", id));
             }
-            print_json(&read_json(&path)?);
+            print_json(&store.read_record(&path)?);
         }
         "set" => {
             let id = id.unwrap();
             let path = store.vendor_file(&id)?;
-            if !path.is_file() {
+            if !store.record_exists(&path) {
                 return zb_err(format!("vendor not found: {}", id));
             }
-            let mut record = read_json(&path)?;
+            let mut record = store.read_record(&path)?;
             ensure_object(&record, &path, "vendor")?;
             let assignments = parse_assignments(&kv)?;
             if assignments
@@ -119,14 +115,10 @@ pub fn cmd_vendor(
             }
             apply_assignments(&mut record, &assignments)?;
             validate_record("vendor", &record)?;
-            save_json(&path, &record)?;
+            store.write_record(&path, &record)?;
         }
         "list" => {
-            let mut records: Vec<Value> = glob_rel(&store.root, "vendors/*.json")
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| read_json(p))
-                .collect::<Res<Vec<_>>>()?;
+            let mut records: Vec<Value> = store.list_records("vendor")?;
             records.sort_by(|a, b| get_str_or_empty(a, "id").cmp(&get_str_or_empty(b, "id")));
             print_records(&records, as_json, |r| {
                 let domains = r
@@ -173,7 +165,7 @@ pub fn cmd_program(
             let reference = reference.unwrap();
             let (platform, handle) = split_program_ref(&reference)?;
             let path = store.program_file(&platform, &handle)?;
-            if path.exists() {
+            if store.record_exists(&path) {
                 return zb_err(format!("program already exists: {}/{}", platform, handle));
             }
             let mut fields: Vec<(&str, Value)> = vec![(
@@ -194,7 +186,9 @@ pub fn cmd_program(
             }
             let record = new_program(&platform, &handle, fields);
             validate_record("program", &record)?;
-            save_json(&path, &record)?;
+            std::fs::create_dir_all(store.program_dir(&platform, &handle)?)
+                .map_err(|e| os_error_text(&e))?;
+            store.write_record(&path, &record)?;
             println!("{}", path.display());
         }
         "show" => {
@@ -237,7 +231,7 @@ pub fn cmd_program(
             } else if reason.is_some() {
                 return zb_err("--reason is only valid with state=ineligible");
             }
-            save_json(&path, &record)?;
+            store.write_record(&path, &record)?;
             let mut data_map = Map::new();
             data_map.insert("fields".to_string(), assignments.clone());
             if new_state != old_state {
@@ -269,11 +263,7 @@ pub fn cmd_program(
             }
         }
         "list" => {
-            let mut records: Vec<Value> = glob_rel(&store.root, "programs/*/*/program.json")
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| read_json(p))
-                .collect::<Res<Vec<_>>>()?;
+            let mut records: Vec<Value> = store.list_records("program")?;
             if let Some(pf) = &platform_filter {
                 records.retain(|r| {
                     obj_get(r, "platform").and_then(|v| v.as_str()) == Some(pf.as_str())
@@ -344,7 +334,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
             if !a.iter().any(|x| x.as_str() == Some(full_ref.as_str())) {
                 a.push(Value::String(full_ref.clone()));
                 validate_record("hunt", &hunt)?;
-                save_json(&hunt_path, &hunt)?;
+                store.write_record(&hunt_path, &hunt)?;
                 changed = true;
             }
         }
@@ -362,7 +352,7 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
                     if let Some(Value::Array(a)) = previous_hunt.get_mut("findings") {
                         a.retain(|x| x.as_str() != Some(full_ref.as_str()));
                     }
-                    save_json(&previous_path, &previous_hunt)?;
+                    store.write_record(&previous_path, &previous_hunt)?;
                     changed = true;
                 }
             }
@@ -385,11 +375,11 @@ pub fn link_finding(store: &Store, hunt_ref: &str, finding_ref: &str, strict: bo
     if previous.as_deref() != Some(hunt_name.as_str()) {
         obj_mut(&mut finding)?.insert("hunt".to_string(), Value::String(hunt_name.clone()));
         validate_record("finding", &finding)?;
-        save_json(&finding_path, &finding)?;
+        store.write_record(&finding_path, &finding)?;
         changed = true;
     } else if stamped {
         validate_record("finding", &finding)?;
-        save_json(&finding_path, &finding)?;
+        store.write_record(&finding_path, &finding)?;
         changed = true;
     }
     if changed {
@@ -442,7 +432,7 @@ pub fn cmd_hunt(
                 .join("hunts")
                 .join(format!("{}-{}", hunt_date, slug));
             let path = directory.join("hunt.json");
-            if path.exists() {
+            if store.record_exists(&path) {
                 let nm = directory
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -481,7 +471,8 @@ pub fn cmd_hunt(
                 ("summary", Value::Null),
             ]);
             validate_record("hunt", &record)?;
-            save_json(&path, &record)?;
+            std::fs::create_dir_all(&directory).map_err(|e| os_error_text(&e))?;
+            store.write_record(&path, &record)?;
             println!("{}", directory.display());
         }
         "show" => {
@@ -523,7 +514,7 @@ pub fn cmd_hunt(
                     .unwrap_or(false),
             )?;
             validate_record("hunt", &record)?;
-            save_json(&path, &record)?;
+            store.write_record(&path, &record)?;
             if value_is_truthy(assignments.as_object().and_then(|m| m.get("asset"))) {
                 let hunt_name = path
                     .parent()
@@ -559,7 +550,7 @@ pub fn cmd_hunt(
                     let asset_v = obj_get(&record, "asset").cloned().unwrap_or(Value::Null);
                     obj_mut(&mut finding)?.insert("asset".to_string(), asset_v);
                     validate_record("finding", &finding)?;
-                    save_json(&finding_path, &finding)?;
+                    store.write_record(&finding_path, &finding)?;
                 }
             }
             let hunt_name = path
@@ -589,11 +580,7 @@ pub fn cmd_hunt(
             link_finding(store, &link_hunt.unwrap(), &link_finding_ref.unwrap(), true)?;
         }
         "list" => {
-            let mut records: Vec<Value> = glob_rel(&store.root, "hunts/*/hunt.json")
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| read_json(p))
-                .collect::<Res<Vec<_>>>()?;
+            let mut records: Vec<Value> = store.list_records("hunt")?;
             if let Some(sf) = &state_filter {
                 records
                     .retain(|r| obj_get(r, "state").and_then(|v| v.as_str()) == Some(sf.as_str()));

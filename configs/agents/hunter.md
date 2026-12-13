@@ -169,10 +169,11 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
 ## Start
 
 1. Read `AGENTS.md`, @zubug-workflow, and the live program brief from
-   `zb path --program <ref>` (`program.json`, `policy.md`, `notes.md`). The
+   `zb program show <ref>` plus `zb path --program <ref>` (`policy.md`, `notes.md`). The
    brief overrides any seed in your task.
 2. Run the prior-findings gate: `zb ledger search '<vendor/component>'` and `rg` over the store's
-   `findings/` and `hunts/` for the vendor and component. State the closest
+   `zb finding search '<vendor/component>'`, and `rg` over the store's `findings/` and
+   `hunts/` artifacts for the vendor and component. State the closest
    fingerprint and why yours differs.
 3. Work one surface deeply, not five shallowly.
 

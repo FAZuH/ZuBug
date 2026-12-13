@@ -161,7 +161,7 @@ HackerOne-specific additions:
 
 Eligibility rule: @zubug-scope. HackerOne mechanics only:
 
-- `structured_scopes` (saved as `scope[]` in `program.json`) is the scope
+- `structured_scopes` (saved as `scope[]` in the program record) is the scope
   source; do not use the policy page's CSV export, which can be incomplete
   or stale.
 - The live `policy_scopes` page is the submission-day source for the

@@ -48,7 +48,7 @@ fn test_nearest_marker_ancestor() {
     let (code, out, err) = t.run_cwd(&["init"], &project.join("a/b"), false);
     assert_eq!(code, 0, "{}", err);
     assert_eq!(Path::new(out.trim()), project.as_path());
-    assert!(project.join("platforms").is_dir());
+    assert!(project.join("store.db").is_file());
 }
 
 #[test]
@@ -129,20 +129,54 @@ fn test_init_creates_layout_and_is_idempotent() {
     let marker = t.root.join(".zubug");
     let data: Value = serde_json::from_str(&fs::read_to_string(&marker).unwrap()).unwrap();
     assert_eq!(data, json!({"version": 1, "role": "store"}));
+    for name in ["programs", "hunts", "findings", "archive"] {
+        assert!(t.root.join(name).is_dir(), "{}", name);
+    }
+    assert!(t.root.join("store.db").is_file());
+    let tables: Vec<String> = t
+        .db()
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
     for name in [
+        "schema_version",
         "platforms",
         "vendors",
         "programs",
         "hunts",
         "findings",
-        "archive",
+        "events",
+        "ledger",
     ] {
-        assert!(t.root.join(name).is_dir(), "{}", name);
+        assert!(tables.iter().any(|t| t == name), "{}: {:?}", name, tables);
     }
-    assert!(t.root.join("ledger.jsonl").is_file());
     let mtime = fs::metadata(&marker).unwrap().modified().unwrap();
     t.init();
     assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), mtime);
+}
+
+#[test]
+fn test_doctor_reports_schema_version_drift() {
+    let t = T::new();
+    t.init();
+    t.db()
+        .execute("UPDATE schema_version SET version = 99", [])
+        .unwrap();
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("schema version 99"), "{}", out);
+    let (code, _o, err) = t.run(&["init"]);
+    assert_ne!(code, 0, "a newer schema is never downgraded");
+    assert!(err.contains("newer than this zb supports"), "{}", err);
+    t.db()
+        .execute("UPDATE schema_version SET version = 0", [])
+        .unwrap();
+    let (code, _o, err) = t.run(&["init"]);
+    assert_ne!(code, 0, "a version without a migration step is not bumped");
+    assert!(err.contains("no migration step"), "{}", err);
 }
 
 #[test]
@@ -183,7 +217,7 @@ fn test_program_add_show_set_list() {
     assert!(t.zb_ok(&["program", "list"]).contains("hackerone/example"));
     let as_json: Value = serde_json::from_str(&t.zb_ok(&["program", "list", "--json"])).unwrap();
     assert_eq!(as_json.as_array().unwrap().len(), 1);
-    let events = fs::read_to_string(path.parent().unwrap().join("events.jsonl")).unwrap();
+    let events = t.events_text("hackerone/example");
     let names: Vec<Value> = events
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
@@ -257,19 +291,18 @@ fn test_gate_checks_append_and_preserve_history() {
     t.init();
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["program", "set", "acme", "state=paused"]);
-    let events = t.root.join("programs/hackerone/acme/events.jsonl");
-    let before = fs::read(&events).unwrap();
+    let before = t.events_text("hackerone/acme");
     assert_eq!(t.run(&["gate", "check", "acme"]).0, 2);
     assert_eq!(t.run(&["gate", "check", "acme"]).0, 2);
-    let after = fs::read(&events).unwrap();
+    let after = t.events_text("hackerone/acme");
     assert!(after.starts_with(&before));
-    let new_lines: Vec<&[u8]> = after[before.len()..]
-        .split(|b| *b == b'\n')
+    let new_lines: Vec<&str> = after[before.len()..]
+        .lines()
         .filter(|l| !l.is_empty())
         .collect();
     assert_eq!(new_lines.len(), 2);
     for line in new_lines {
-        let record: Value = serde_json::from_slice(line).unwrap();
+        let record: Value = serde_json::from_str(line).unwrap();
         assert_eq!(record["event"], "gate_check");
         assert_eq!(record["data"]["result"], "BLOCKED");
     }

@@ -87,7 +87,8 @@ zb finding list --with-price --json \
 
 ```bash
 ref=<ref>
-d=$(zb path --finding "$ref"); jq '{state, severity, payout, report_id, submitted}' "$d/finding.json"
+d=$(zb path --finding "$ref")
+zb finding show "$ref" | jq '{state, severity, payout, report_id, submitted}'
 ls -l "$d"/FORM.md "$d"/NOTES.md "$d"/POC.mp4 2>/dev/null; readlink "$d/POC.mp4"
 grep -H -i -m1 'verdict' "$d/.scratch/critic"/*/CRITIQUE.md "$d/.scratch/video/review"/*/REVIEW.md "$d/.scratch/video/RECEIPT.md" 2>/dev/null
 ```
@@ -96,7 +97,8 @@ grep -H -i -m1 'verdict' "$d/.scratch/critic"/*/CRITIQUE.md "$d/.scratch/video/r
 
 ```bash
 ref=<ref>
-d=$(zb path --finding "$ref"); jq -r '"state=\(.state) severity=\(.severity // "-") payout=\(.payout // "-") report_id=\(.report_id // "-")"' "$d/finding.json"; for f in FORM.md NOTES.md POC.mp4 .scratch/video/final.mp4 .scratch/stages/40_VIDEO_RECEIPT.md; do [ -e "$d/$f" ] && echo "ok      $f" || echo "MISSING $f"; done; for r in $(ls "$d/.scratch/video/review" 2>/dev/null); do echo "video/$r: $(grep -i -m1 'verdict' "$d/.scratch/video/review/$r/REVIEW.md" 2>/dev/null || echo no-verdict)"; done; for r in $(ls "$d/.scratch/critic" 2>/dev/null); do echo "critic/$r: $(grep -i -m1 'VERDICT' "$d/.scratch/critic/$r/CRITIQUE.md" 2>/dev/null || echo no-verdict)"; done
+d=$(zb path --finding "$ref")
+zb finding show "$ref" | jq -r '"state=\(.state) severity=\(.severity // "-") payout=\(.payout // "-") report_id=\(.report_id // "-") submitted=\(.submitted // "-")"'; for f in FORM.md NOTES.md POC.mp4 .scratch/video/final.mp4 .scratch/stages/40_VIDEO_RECEIPT.md; do [ -e "$d/$f" ] && echo "ok      $f" || echo "MISSING $f"; done; for r in $(ls "$d/.scratch/video/review" 2>/dev/null); do echo "video/$r: $(grep -i -m1 'verdict' "$d/.scratch/video/review/$r/REVIEW.md" 2>/dev/null || echo no-verdict)"; done; for r in $(ls "$d/.scratch/critic" 2>/dev/null); do echo "critic/$r: $(grep -i -m1 'VERDICT' "$d/.scratch/critic/$r/CRITIQUE.md" 2>/dev/null || echo no-verdict)"; done
 ```
 
 The first line that is `MISSING`, or the latest round's verdict when it is
@@ -109,7 +111,7 @@ zb status --since <YYYY-MM-DD> --json | jq -r '(.submitted[] | "submitted \(.pro
 ```
 
 For one program, the event log is append-only:
-`p=$(zb path --program <ref>); tail -n 20 "$p/events.jsonl" | jq -c '{ts, event, data}'`.
+`db=$(zb path --platform <platform>); sqlite3 "$db" "SELECT data FROM events WHERE program = '<platform>/<handle>' ORDER BY seq DESC LIMIT 20" | jq -c '{ts, event, data}'`.
 
 ## The facts
 
@@ -141,7 +143,7 @@ ask `zb path`.
 `d=$(zb path --finding <ref>)`, then:
 
 ```text
-$d/finding.json       record: state, severity, payout, report_id, submitted, closed, fingerprint
+`zb finding show <ref>`  record: state, severity, payout, report_id, submitted, closed, fingerprint
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
@@ -156,7 +158,7 @@ $d/.scratch/stages/40_VIDEO_RECEIPT.md  generated video receipt view
 $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```
 
-The finding top level holds only `finding.json`, `FORM.md`, `NOTES.md`,
+The finding top level holds only `FORM.md`, `NOTES.md`,
 `POC.mp4`, `attachments/` (relative symlinks only, gitignored), `.gitignore`,
 `.git/` and `.scratch/`. Anything else there is a
 review defect. `git -C "$d" log --oneline` lists the review rounds;
@@ -203,19 +205,19 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
 
 ### Band and payout
 
-- `finding.json` has `severity` (critical, high, medium, low), `payout` (the
+- the finding record has `severity` (critical, high, medium, low), `payout` (the
   agent's subjective estimate: `band_low`, `band_high`, `currency`, `source`,
   `note` - never the resolved price), `report_id`, `submitted` and `closed`.
   A resolved number is `zb finding price <ref> --json` (or `finding list
   --with-price`), never `payout`.
-- There is no band field on `finding.json`. The payout band is prose in
+- There is no band field on the finding record. The payout band is prose in
   `NOTES.md`, usually under a "Payout band" heading or a "Band:" line. Quote
   it; never invent one. When `NOTES.md` has none, fall back to the program
   record's payout table (below). When that is also empty, report the band
   as "not recorded locally" — never as a statement that the program
   published no band — and say the only other signal is severity.
 - The program record carries the published payout table when fetched:
-  `p=$(zb path --program <ref>); jq '.payout.rows // empty' "$p/program.json"`
+  `zb program show <ref> | jq '.payout.rows // empty'`
   (rows of {name, low, medium, high, critical}, fixed amounts or [min, max]).
   An empty payout means not recorded locally yet (snapshot stale or never
   fetched); scout refreshes it on demand with `zb policy fetch`.

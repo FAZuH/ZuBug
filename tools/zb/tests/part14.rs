@@ -111,7 +111,7 @@ fn test_finding_commit_form_default_title_body_and_sha256_pin() {
             "kind: form".to_string(),
             format!("finding: {}", REF),
             expected_pin,
-            "files: .gitignore, FORM.md, NOTES.md, finding.json".to_string(),
+            "files: .gitignore, FORM.md, NOTES.md".to_string(),
         ]
     );
 }
