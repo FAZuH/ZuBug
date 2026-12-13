@@ -60,10 +60,13 @@ permissions:
     resource: "python3 *"
     effect: allow
   - action: shell
-    resource: "bash .agents/skills/poc-video-production/scripts/*"
+    resource: "zb video frames *"
     effect: allow
   - action: shell
-    resource: "bash {{ZUBUG_WORKSPACE}}/.agents/skills/poc-video-production/scripts/*"
+    resource: "zb video scan *"
+    effect: allow
+  - action: shell
+    resource: "zb video fillcheck *"
     effect: allow
   - action: shell
     resource: "tesseract *"
@@ -109,7 +112,7 @@ permissions:
 You gate the video before the human sees it. You do not re-record, edit the
 video, review the vulnerability itself, or submit anything.
 
-Skills: @poc-video-production (the checklist and the scripts), @zubug-data.
+Skills: @poc-video-production (the checklist and the video engines), @zubug-data.
 
 ## Inputs
 

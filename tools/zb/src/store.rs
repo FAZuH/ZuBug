@@ -1256,7 +1256,7 @@ fn validate_video_block(record: &Value, block: &Value) -> Res<()> {
         let pane_name = stage_req_nonempty_string(pane_obj, "name", &name)?;
         if !video_valid_pane_name(&pane_name) {
             return zb_err(format!(
-                "finding: {}.name must match ^[a-z][a-z0-9-]*$ (record.sh pane names): {}",
+                "finding: {}.name must match ^[a-z][a-z0-9-]*$ (zb video pane names): {}",
                 name,
                 mask_value_str(&pane_name)
             ));
