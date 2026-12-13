@@ -263,6 +263,46 @@ static TOOLS: &[Tool] = &[
         str_opt("pinReason", "--pin-reason", false),
     ], Ann::WriteIdempotent, true),
     tool("zb_gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
+    tool("zb_lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane; only parts=1 (a single lane) is supported until L4. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable). Prints the record path.", &["lane", "open"], &[
+        str_pos("hunt", true),
+        str_opt("kind", "--kind", true),
+        int_opt_nodefault("parts", "--parts"),
+        str_opt("sourceEvent", "--source-event", false),
+        str_opt("priority", "--priority", false),
+        str_multi("requires", "--requires"),
+    ], Ann::Write, false),
+    tool("zb_lane_list", "zb lane list: list lane records as a JSON array, optionally filtered by kind, hunt or state. available keeps only lanes a claim could take now (free, or lease expired); mine keeps only lanes claimed by $ZB_AGENT_ID and adds expires_in_seconds/expiring. available and mine are mutually exclusive.", &["lane", "list"], &[
+        str_opt("kind", "--kind", false),
+        str_opt("hunt", "--hunt", false),
+        str_opt("state", "--state", false),
+        bool_flag("available", "--available"),
+        bool_flag("mine", "--mine"),
+    ], Ann::Read, true),
+    tool("zb_lane_show", "zb lane show: print one lane record; json=true prints the full record with expires_in_seconds/expiring when claimed.", &["lane", "show"], &[
+        str_pos("lane", true),
+        bool_flag("json", "--json"),
+    ], Ann::Read, false),
+    tool("zb_lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
+        str_pos("lane", true),
+        str_opt("agent", "--agent", true),
+        str_opt("ttl", "--ttl", false),
+        str_opt("session", "--session", false),
+        bool_flag("json", "--json"),
+    ], Ann::Write, false),
+    tool("zb_lane_heartbeat", "zb lane heartbeat: renew the claim lease for nonce (stale nonce is refused with claim lost (fenced)), optionally recording progress phase/percent/note. Prints expires_in_seconds and expiring; inside the warning window min(ttl/4, 900s) it warns and appends one expiring event per attempt.", &["lane", "heartbeat"], &[
+        str_pos("lane", true),
+        str_opt("nonce", "--nonce", true),
+        str_opt("ttl", "--ttl", false),
+        str_opt("phase", "--phase", false),
+        int_opt_nodefault("percent", "--percent"),
+        str_opt("note", "--note", false),
+    ], Ann::Write, false),
+    tool("zb_lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted; the note is stored with the result.", &["lane", "release"], &[
+        str_pos("lane", true),
+        str_opt("nonce", "--nonce", true),
+        str_opt("outcome", "--outcome", false),
+        str_opt("note", "--note", false),
+    ], Ann::Write, false),
     tool("zb_cvss_score", "zb cvss score: score a CVSS 2.0/3.0/3.1/4.0 vector and print JSON {version, vector, score, severity}; version comes from the vector prefix unless --version is given (it must match).", &["cvss", "score"], &[
         str_opt("vector", "--vector", true),
         str_opt("version", "--version", false),
@@ -948,8 +988,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the six CLI-only leaves (gc dedup, gc sweep, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 78);
-        assert_eq!(mcp_paths.len(), 72);
+        assert_eq!(cli_paths.len(), 84);
+        assert_eq!(mcp_paths.len(), 78);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

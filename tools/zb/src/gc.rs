@@ -897,71 +897,14 @@ fn repo_head(dir: &Path) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
-struct RegistryLock {
-    path: PathBuf,
-    ino: u64,
-}
-
-impl Drop for RegistryLock {
-    fn drop(&mut self) {
-        // Only remove the lock this holder created: a lock stolen as stale
-        // and replaced by another writer must survive our Drop.
-        let own = std::fs::metadata(&self.path)
-            .map(|md| md.ino() == self.ino)
-            .unwrap_or(false);
-        if own {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-const REGISTRY_LOCK_RETRIES: u32 = 50;
-const REGISTRY_LOCK_SLEEP_MS: u64 = 20;
-const REGISTRY_LOCK_STALE_SECS: u64 = 60;
-
 /// Dependency-free exclusive lock: create_new lockfile under the cache
 /// root, bounded retry with backoff, stale lock (older than 60s) removed.
-fn acquire_registry_lock(cache: &Path) -> Res<RegistryLock> {
-    let path = cache.join(".registry.lock");
-    std::fs::create_dir_all(cache).map_err(|e| os_error_text(&e))?;
-    for _ in 0..REGISTRY_LOCK_RETRIES {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                let _ = writeln!(f, "{}", std::process::id());
-                let ino = f.metadata().map(|md| md.ino()).unwrap_or(0);
-                return Ok(RegistryLock { path, ino });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&path)
-                    .and_then(|md| md.modified())
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .map(|age| age.as_secs() > REGISTRY_LOCK_STALE_SECS)
-                    .unwrap_or(false);
-                if stale {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(REGISTRY_LOCK_SLEEP_MS));
-            }
-            Err(e) => {
-                return zb_err(format!(
-                    "gc registry lock {}: {}",
-                    path.display(),
-                    os_error_text(&e)
-                ))
-            }
-        }
-    }
-    zb_err(format!(
-        "gc registry lock {}: another writer holds it; retry later",
-        path.display()
-    ))
+fn acquire_registry_lock(cache: &Path) -> Res<FileLock> {
+    acquire_file_lock(
+        &cache.join(".registry.lock"),
+        "gc registry lock",
+        FILE_LOCK_STALE_SECS,
+    )
 }
 
 pub struct RegisterOpts {
