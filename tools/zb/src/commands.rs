@@ -419,7 +419,14 @@ pub fn cmd_hunt(
 ) -> Res<i32> {
     match sub {
         "add" => {
-            let slug = check_component("hunt", &slug_or_ref.unwrap())?;
+            let raw_slug = slug_or_ref.unwrap();
+            let stripped = hunt_slug_of(&raw_slug).unwrap_or_else(|| raw_slug.clone());
+            let slug = check_component("hunt", &stripped).map_err(|_| {
+                format!(
+                    "invalid hunt: {} (allowed: letters, digits, '.', '_', '-')",
+                    name_text_str(&raw_slug)
+                )
+            })?;
             let hunt_date = date.unwrap_or_else(utc_today);
             if !is_valid_date(&hunt_date) {
                 return zb_err(format!(

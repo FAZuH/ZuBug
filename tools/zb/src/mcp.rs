@@ -391,7 +391,7 @@ static TOOLS: &[Tool] = &[
         kv_field("kv", true),
         str_opt("reason", "--reason", false),
     ], Ann::Write, false),
-    tool("hunt_add", "zb hunt add: create a hunt for a program.", &["hunt", "add"], &[
+    tool("hunt_add", "zb hunt add: create a hunt for a program. A leading YYYY-MM-DD- in the slug is stripped once before the hunt date is prefixed.", &["hunt", "add"], &[
         str_pos("slug", true),
         str_opt("program", "--program", true),
         str_opt("date", "--date", false),
