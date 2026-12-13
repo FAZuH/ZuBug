@@ -84,6 +84,18 @@ permissions:
     resource: "zb hunt show *"
     effect: allow
   - action: shell
+    resource: "zb watch lane *"
+    effect: allow
+  - action: shell
+    resource: "zb lane claim *"
+    effect: allow
+  - action: shell
+    resource: "zb lane materialize *"
+    effect: allow
+  - action: shell
+    resource: "zb lane submit *"
+    effect: allow
+  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell

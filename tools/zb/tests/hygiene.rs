@@ -564,6 +564,10 @@ shell | git -C {{ZUBUG_CACHE}}/* status * | allow
 shell | zb path * | allow
 shell | zb program show * | allow
 shell | zb hunt show * | allow
+shell | zb watch lane * | allow
+shell | zb lane claim * | allow
+shell | zb lane materialize * | allow
+shell | zb lane submit * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -674,6 +678,10 @@ shell | wc * | allow
 shell | rg * | allow
 shell | find * | allow
 shell | python3 * | allow
+shell | zb watch lane * | allow
+shell | zb lane claim * | allow
+shell | zb lane materialize * | allow
+shell | zb lane submit * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
