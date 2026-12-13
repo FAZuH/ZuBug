@@ -365,6 +365,7 @@ impl T {
             .env("ZUBUG_CACHE", "")
             .env("USER", "tester")
             .env("ZB_BINARY_PATH", zb_bin())
+            .env("ZB_SKIP_WIKI_INIT", "1")
             .env("FAZUH_AGENT_HOME", &agent)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")

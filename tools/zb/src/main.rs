@@ -15,6 +15,7 @@ mod secrets;
 mod stages;
 mod store;
 mod util;
+mod wiki;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -321,7 +322,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -404,6 +405,16 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["workspace", "check"],
     &["workspace", "move"],
     &["cvss", "score"],
+    &["wiki", "status"],
+    &["wiki", "init"],
+    &["wiki", "pull"],
+    &["wiki", "list"],
+    &["wiki", "show"],
+    &["wiki", "search"],
+    &["wiki", "note", "add"],
+    &["wiki", "note", "list"],
+    &["wiki", "note", "show"],
+    &["wiki", "note", "remove"],
     &["mcp", "connect"],
 ];
 
@@ -537,6 +548,7 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_status(&store, parsed.get("since"), parsed.flag("json")))
         }
+        "wiki" => crate::wiki::cmd_wiki(&store, &rest),
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
                 return Err(ParseErr::Help(help_text(
