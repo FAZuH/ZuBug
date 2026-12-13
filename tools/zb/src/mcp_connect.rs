@@ -63,6 +63,7 @@ pub fn fallback_config_file(dir: &Path) -> PathBuf {
 pub enum ConnectTarget {
     Local { exe: String, store: PathBuf },
     Remote { dest: String, remote_store: String },
+    Http { exe: String, url: String },
 }
 
 impl ConnectTarget {
@@ -70,6 +71,13 @@ impl ConnectTarget {
         match self {
             ConnectTarget::Local { exe, .. } => vec![exe.clone(), "mcp".to_string()],
             ConnectTarget::Remote { dest, remote_store } => remote_command(dest, remote_store),
+            ConnectTarget::Http { exe, url } => vec![
+                exe.clone(),
+                "mcp".to_string(),
+                "proxy".to_string(),
+                "--url".to_string(),
+                url.clone(),
+            ],
         }
     }
 
@@ -77,6 +85,7 @@ impl ConnectTarget {
         match self {
             ConnectTarget::Local { store, .. } => store.display().to_string(),
             ConnectTarget::Remote { remote_store, .. } => remote_store.clone(),
+            ConnectTarget::Http { url, .. } => url.clone(),
         }
     }
 
@@ -92,6 +101,9 @@ impl ConnectTarget {
                 dest,
                 remote_command_string(remote_store)
             ),
+            ConnectTarget::Http { exe, url } => {
+                format!("type local, command [{}, mcp, proxy, --url, {}]", exe, url)
+            }
         }
     }
 }
@@ -170,7 +182,18 @@ pub fn connect_target_for(
     store: &Path,
     remote: Option<&str>,
     remote_store: Option<&str>,
+    http: Option<&str>,
 ) -> Res<ConnectTarget> {
+    if let Some(http) = http {
+        if remote.is_some() || remote_store.is_some() {
+            return zb_err("--http cannot be combined with --remote/--remote-store".to_string());
+        }
+        let parsed = crate::client::parse_url(http)?;
+        return Ok(ConnectTarget::Http {
+            exe: exe.to_string(),
+            url: format!("http://{}{}", parsed.authority(), parsed.path),
+        });
+    }
     match (remote, remote_store) {
         (None, None) => Ok(ConnectTarget::Local {
             exe: exe.to_string(),
@@ -191,7 +214,7 @@ pub fn expected_entry_for(target: &ConnectTarget) -> Value {
             "command": [exe, "mcp"],
             "environment": {"ZUBUG_DATA": store.display().to_string()},
         }),
-        ConnectTarget::Remote { .. } => json!({
+        ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => json!({
             "type": "local",
             "command": target.command_argv(),
         }),
@@ -212,7 +235,7 @@ fn entry_shape_ok_for(entry: &Value, target: &ConnectTarget) -> bool {
                 && entry.get("environment")
                     == Some(&json!({"ZUBUG_DATA": store.display().to_string()}))
         }
-        ConnectTarget::Remote { .. } => {
+        ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => {
             entry.get("command") == Some(&json!(target.command_argv()))
                 && entry.get("environment").is_none()
         }
@@ -362,7 +385,7 @@ pub fn delegation_argv_for(target: &ConnectTarget) -> Vec<String> {
                 "mcp".to_string(),
             ]
         }
-        ConnectTarget::Remote { .. } => {
+        ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => {
             let mut argv = vec![
                 "mcp".to_string(),
                 "add".to_string(),
@@ -759,12 +782,13 @@ pub fn cmd_mcp_connect(
     as_json: bool,
     remote: Option<&str>,
     remote_store: Option<&str>,
+    http: Option<&str>,
 ) -> Res<i32> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate current zb executable: {}", os_error_text(&e)))?;
     let exe_str = exe.display().to_string();
     let store = resolve_root(root_arg);
-    let target = connect_target_for(&exe_str, &store, remote, remote_store)?;
+    let target = connect_target_for(&exe_str, &store, remote, remote_store, http)?;
     let (path, registration): (PathBuf, &str) = match find_on_path("opencode") {
         Some(bin) => {
             let edited = register_via_opencode(&bin, &target)?;
@@ -788,7 +812,14 @@ pub fn cmd_mcp_connect(
         obj.insert("config".to_string(), json!(path.display().to_string()));
         obj.insert("server".to_string(), json!(SERVER_NAME));
         obj.insert("command".to_string(), json!(target.command_argv()));
-        obj.insert("store".to_string(), json!(target.store_label()));
+        match &target {
+            ConnectTarget::Http { url, .. } => {
+                obj.insert("url".to_string(), json!(url));
+            }
+            _ => {
+                obj.insert("store".to_string(), json!(target.store_label()));
+            }
+        }
         if let ConnectTarget::Remote { dest, .. } = &target {
             obj.insert("remote".to_string(), json!(dest));
         }
@@ -828,6 +859,11 @@ pub fn cmd_mcp_connect(
                     remote_command_string(remote_store)
                 );
                 println!("  remote: {} (store {})", dest, remote_store);
+            }
+            ConnectTarget::Http { exe, url } => {
+                println!("  server zb: {} mcp proxy --url {}", exe, url);
+                println!("  url: {}", url);
+                println!("  credential: zb auth login --url {}", url);
             }
         }
         println!("  registration: {}", registration);
@@ -1397,6 +1433,70 @@ mod tests {
     }
 
     #[test]
+    fn http_target_registers_the_stdio_proxy_without_a_token() {
+        let target = connect_target_for(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            Some("http://127.0.0.1:8765"),
+        )
+        .unwrap();
+        assert_eq!(
+            target.command_argv(),
+            vec![
+                "/opt/zb/bin/zb",
+                "mcp",
+                "proxy",
+                "--url",
+                "http://127.0.0.1:8765/mcp"
+            ]
+        );
+        assert_eq!(
+            expected_entry_for(&target),
+            json!({
+                "type": "local",
+                "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp"],
+            })
+        );
+        let entry = expected_entry_for(&target);
+        assert!(entry_shape_ok_for(&entry, &target));
+        assert!(entry.to_string().find("token").is_none());
+        assert_eq!(
+            delegation_argv_for(&target),
+            vec![
+                "mcp",
+                "add",
+                "--global",
+                "zb",
+                "--",
+                "/opt/zb/bin/zb",
+                "mcp",
+                "proxy",
+                "--url",
+                "http://127.0.0.1:8765/mcp"
+            ]
+        );
+        let err = connect_target_for(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            Some("hunt-host"),
+            Some("/srv/zubug-store"),
+            Some("http://127.0.0.1:8765"),
+        )
+        .unwrap_err();
+        assert!(err.contains("--http"), "{}", err);
+        assert!(connect_target_for(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            Some("https://127.0.0.1:8765"),
+        )
+        .is_err());
+    }
+
+    #[test]
     fn remote_expected_entry_is_local_ssh_without_environment() {
         assert_eq!(
             expected_entry_for(&remote_target_here()),
@@ -1424,7 +1524,7 @@ mod tests {
 
     #[test]
     fn remote_target_validation_rejects_unsafe_forms() {
-        let err = connect_target_for("/opt/zb/bin/zb", Path::new("/data"), Some("h"), None)
+        let err = connect_target_for("/opt/zb/bin/zb", Path::new("/data"), Some("h"), None, None)
             .expect_err("remote without store must fail");
         assert!(err.contains("--remote-store"), "{}", err);
         let err = connect_target_for(
@@ -1432,6 +1532,7 @@ mod tests {
             Path::new("/data"),
             None,
             Some("/srv/zubug-store"),
+            None,
         )
         .expect_err("store without remote must fail");
         assert!(err.contains("--remote"), "{}", err);

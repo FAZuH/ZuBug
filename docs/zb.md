@@ -164,6 +164,11 @@ zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
 zb mcp connect [--json]                   # register zb with the global OpenCode config + verify (idempotent)
 zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
+zb mcp proxy --url <url>                  # bridge stdio MCP to a zb serve HTTP endpoint (saved credential)
+zb serve [--bind ADDR] [--port N] [--token-file PATH]     # HTTP MCP server (see HTTP endpoint)
+zb auth login --url <url> [--token-file PATH]             # save the client credential at 0600 (token from stdin)
+zb auth status [--url <url>] [--json]                     # which server URLs have a saved credential
+zb auth logout [--url <url>]                              # remove one or all saved credentials
 
 zb wiki status                             # clone present? path, commit, remote, dirty, file count (JSON)
 zb wiki init                               # clone the upstream wiki into the cache if absent (idempotent)
@@ -291,9 +296,10 @@ zb mcp                      # store from $ZUBUG_DATA or the nearest .zubug marke
 zb --root <store> mcp       # store fixed for every tool call
 ```
 
-Transport is stdio only: one compact JSON-RPC 2.0 message per line on
-stdout, flushed per response. Nothing non-MCP ever goes to stdout (logs go
-to stderr), and the server exits 0 on stdin EOF. It answers protocol version
+Transport is stdio for this command (Streamable HTTP is available from
+zb serve, see HTTP endpoint below): one compact JSON-RPC 2.0 message per
+line on stdout, flushed per response. Nothing non-MCP ever goes to stdout
+(logs go to stderr), and the server exits 0 on stdin EOF. It answers protocol version
 `2025-11-25` to every `initialize`, plus `ping`, `tools/list` and
 `tools/call`; notifications (`notifications/initialized`, unknown ones too)
 get no response, and requests may arrive in any order. Each tool call runs
@@ -400,14 +406,78 @@ the same helper best-effort for the installing user's OpenCode config
 after `zb init` — a missing `opencode` binary or a helper failure warns
 without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
 
+### HTTP endpoint (zb serve)
+
+`zb serve` runs a long-lived server that owns the store and exposes the
+same MCP tool set over HTTP, so several machines or agents can drive one
+store without each opening it.
+
+```bash
+zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token
+zb serve                      # server.bind / server.port / server.token_file from config.json
+zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token
+```
+
+Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
+JSON-RPC message and answers `application/json` (or `202` for a
+notification), and a `GET` with `Accept: text/event-stream` is the
+server-initiated event stream. Tool names, schemas and annotations are
+exactly the stdio set; both transports share one dispatch path. The SSE
+stream carries `notifications/zb_event` messages for new lines in a
+program's `events.jsonl` (keepalive comments between events), with a
+bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
+the server process (`--root` or the usual resolution), and each tool call
+still runs the real `zb` CLI as a child.
+
+Every route requires the same bearer token, including loopback and MCP;
+there is no unauthenticated endpoint and no separate MCP OAuth layer. The
+token is read only from `--token-file` / `server.token_file` (never argv,
+never a config value), that file must be mode `0600` (group/other bits are
+refused), and it is never logged. Rotate by replacing the file and
+restarting. A missing or wrong token is a `401` with an empty body.
+Requests carrying a browser `Origin` header are refused (`403`): there is
+no CORS surface. The server is plain HTTP, so keep it on loopback, a
+tailnet, or behind a TLS terminator; `https` URLs are refused by the
+client.
+
+Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
+64 concurrent connections (`503` beyond), 15 s SSE keepalive, and
+`SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
+are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
+HTTP `413`.
+
+The client credential is separate from the server token. `zb auth login
+--url http://127.0.0.1:8765` reads the token from stdin (a hidden prompt on
+a terminal, or `--token-file`), never from argv, and saves it at mode
+`0600` under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`, one
+entry per server origin. `zb auth status` reports the saved origins
+(never the token) and `zb auth logout` removes one or all. The credential
+file's directory is `0700`; the file is refused if it is group/other
+readable.
+
+`zb mcp connect --http http://127.0.0.1:8765` registers the stdio proxy
+with OpenCode instead of a direct server: the entry is
+`{"type": "local", "command": [<this zb>, "mcp", "proxy", "--url",
+"http://127.0.0.1:8765/mcp"]}`, and `zb mcp proxy --url <url>` reads the
+saved credential and forwards each stdio message to the HTTP endpoint,
+streaming server notifications back. The OpenCode config therefore never
+contains the token. The existing local and `--remote` registration paths
+are unchanged. Deployment-specific bind addresses belong in the
+deployment's own store config, never in this repo.
+
 ### Tools, annotations, errors
 
-Parity is full with two CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 71
+Parity is full with a few CLI-only exceptions: every `zb` command leaf is
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 72
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
-`zb_gc_registry_list` cover the registry side), and the only other command without a tool is `zb mcp` itself
-(the server); its `connect` subcommand has the twin `zb_mcp_connect`. There is no server-side
+`zb_gc_registry_list` cover the registry side); `zb serve` and
+`zb mcp proxy` are long-running processes a request/response tool call
+could never return from; `zb auth login` and `zb auth logout` handle the
+client credential (a secret read from a tty/stdin, and its lifecycle), while
+`zb auth status` is twinned as `zb_auth_status`. `zb mcp` itself (the
+stdio server) has no tool; its `connect` subcommand has the twin
+`zb_mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
