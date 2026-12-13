@@ -135,6 +135,13 @@ zb finding list --program example --state poc
 zb finding list --with-report-id       # only findings with a report_id
 zb finding list --without-report-id    # only findings without one (mutually exclusive)
 zb finding attach cache-poison .scratch/evidence/run.txt   # relative symlink into attachments/
+zb finding list --severity critical --asset acme --sort severity   # derived level, asset substring, sort
+zb finding list --ready                # reportable|verified|poc_verified and no report_id
+zb finding list --with-price           # scope-row price object (see Finding queries)
+zb finding stats --group-by program,severity
+zb finding stats --group-by severity --json
+zb finding search "cache poison"       # metadata; --in reports also scans NOTES.md and 10_HUNTER_REPORT.md
+zb finding search idor --in reports --max-hits 20 --json
 
 zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # version from the prefix; --version must match
 
@@ -180,6 +187,8 @@ zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10
 zb watch events [--since OFFSET] [--count N] [--follow] [--json]
 zb doctor                                 # exit 1 on errors
 zb doctor --json
+zb schema                                 # JSON Schema for finding, program and price-resolution
+zb schema finding                         # one record type (also program, price-resolution)
 zb mcp                                    # MCP server over stdio (see MCP server)
 zb mcp connect [--json]                   # register zb with the global OpenCode config + verify (idempotent)
 zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
@@ -339,8 +348,159 @@ not enforced, so an agent may add a slug. Unknown codes are listed by
 (`level`, `reasons`, `note` only) and `finding set` round-trips it
 with dotted keys or a JSON value:
 `zb finding set <ref> risk.level=high 'risk.reasons={"archived-repo":"last commit 2019"}'`.
-`finding list --json` prints the stored object unchanged.
+`finding list --json` prints the stored risk object unchanged.
 
+### Finding queries
+
+`finding list` filters compose: `--program`, `--state`, `--severity LEVEL`
+(the derived severity `level`, never a stored string), `--asset TEXT`
+(case-insensitive substring of the finding asset), `--ready` (state is one
+of `reportable`, `verified`, `poc_verified` and `report_id` is empty),
+`--with-report-id` / `--without-report-id` (mutually exclusive) and
+`--json`. `--sort ref|severity|state|program` orders the rows; `severity`
+is highest first (critical, high, medium, low, informational, none,
+unknown) and every sort breaks ties on the full ref, so output is
+deterministic. Without `--sort` the store path order is kept.
+
+Text rows are tab-separated: `ref`, `state`, `title`, `severity level`,
+`asset`, `program`, then the CVSS `score` and `band` when one is derived,
+then the price column with `--with-price`. `--json` prints the record
+array with `severity_score`, `severity_band` and (for a typed severity
+object) `severity_derived` added to each record, plus `price` with
+`--with-price`; the stored record on disk is never changed.
+
+`--with-price` appends a minimal price object:
+
+```json
+{"asset_match": "exact", "in_scope": true, "bounty_eligible": true,
+ "tier": "Core", "cap": "critical",
+ "band": {"low": null, "high": null, "currency": "USD"},
+ "status": "unresolved", "warnings": ["payout band resolution lands with the price resolver"]}
+```
+
+The asset is matched against the program's scope rows: exact asset, then a
+wildcard row (`*` glob, e.g. `*.example.com`), then an org-level row (`*`
+or an empty asset). A row with `bounty` or `submission` false is not
+eligible, with band 0; a matched eligible row is `unresolved` with null
+band bounds until the full price resolver lands, never a guessed number.
+Text rows print `0` or `unresolved`.
+
+`finding stats [--group-by severity|state|program|program,severity]`
+counts every finding into exactly one bucket (`severity` derived level by
+default). JSON is `{"group_by": "...", "total": N, "buckets": [{...,
+"count": N}]}`; the text form prints a header, the buckets and a `total`
+line. An unknown severity is its own bucket, so the counts always sum to
+`total`.
+
+`finding search <text>` is a case-insensitive substring search over the
+finding metadata fields (`id`, `program`, `title`, `state`, `hunt`,
+`asset`, `cwe`, `severity`, `severity_raw`, `severity_type`, `cvss_vector`,
+`risk`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`,
+`fingerprint`, `flags`). `--in reports` also scans `NOTES.md` and the
+generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
+`fields`. Hits are sorted by ref and capped at 100 by default
+(`--max-hits N`, N >= 1); a truncated result prints a note on stderr.
+`--json` returns `[{kind, ref, path, fields, record}]`, the same hit shape
+as `ledger search --findings`.
+
+### Record schemas (`zb schema`)
+
+`zb schema [finding|program|price-resolution]` prints JSON Schema (draft
+2020-12) for the record shapes, so an agent can build queries without
+reading Rust or this file. With no argument it prints
+`{"finding": ..., "program": ..., "price-resolution": ...}`; an unknown
+type is an error. The schemas describe the stable surface and tolerate
+fields the reader keeps but does not require. The examples below are
+validated against the command output by the test suite.
+
+```json schema-example:finding
+{
+  "id": "cache-poison",
+  "program": "hackerone/example",
+  "title": "Cache poisoning on the edge",
+  "state": "reportable",
+  "hunt": "lane1",
+  "asset": "api.example.com",
+  "cwe": "CWE-349",
+  "severity": {
+    "type": "cvss",
+    "version": "3.1",
+    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
+    "uncertain": {"PR": ["N", "L"]},
+    "note": "PR assumed"
+  },
+  "severity_raw": null,
+  "severity_type": "text",
+  "cvss_vector": null,
+  "risk": {
+    "level": "medium",
+    "reasons": {"duplicate-likely": "same sink as report 1234"},
+    "note": "Likely paid at Medium."
+  },
+  "report_id": null,
+  "duplicate_of": null,
+  "submitted": null,
+  "closed": null,
+  "payout": null,
+  "fingerprint": null,
+  "flags": ["needs-live-target"],
+  "legacy": null
+}
+```
+
+```json schema-example:program
+{
+  "platform": "hackerone",
+  "handle": "example",
+  "name": "Example",
+  "vendor": "example",
+  "url": "https://hackerone.com/example",
+  "policy_url": "https://hackerone.com/example/policy",
+  "state": "open",
+  "offers_bounties": true,
+  "idv_required": false,
+  "paid_90d": 12000,
+  "scope": [
+    {
+      "asset": "api.example.com",
+      "type": "URL",
+      "bounty": true,
+      "submission": true,
+      "max_severity": "critical",
+      "payout_row": "Core",
+      "instruction": ""
+    }
+  ],
+  "payout": {
+    "rows": [
+      {"name": "Core", "use_range": false, "low": 100, "medium": 500, "high": 2000, "critical": 5000}
+    ],
+    "source": "https://hackerone.com/example",
+    "fetched_at": "2026-01-01T00:00:00Z"
+  },
+  "gate": {"state": "pass", "checked_at": "2026-01-02T00:00:00Z"},
+  "policy": {
+    "fetched_at": "2026-01-01T00:00:00Z",
+    "source": "https://hackerone.com/example/policy",
+    "sha256": "0123456789abcdef"
+  },
+  "tags": ["web"],
+  "legacy": null
+}
+```
+
+```json schema-example:price-resolution
+{
+  "asset_match": "exact",
+  "in_scope": true,
+  "bounty_eligible": true,
+  "tier": "Core",
+  "cap": "critical",
+  "band": {"low": null, "high": null, "currency": "USD"},
+  "status": "unresolved",
+  "warnings": ["payout band resolution lands with the price resolver"]
+}
+```
 ## MCP server
 
 `zb mcp` runs an MCP server over stdio so MCP clients (agents, editors) can
@@ -523,7 +683,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 80
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 86
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
 `zb_gc_registry_list` cover the registry side); `zb serve` and
