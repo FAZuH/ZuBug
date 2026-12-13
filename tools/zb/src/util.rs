@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -84,7 +84,7 @@ pub fn policy_text_sha256(text: &str) -> String {
     sha256_hex(normalized.as_bytes())
 }
 
-fn rand_hex(bytes: usize) -> String {
+pub fn rand_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     if let Ok(mut f) = File::open("/dev/urandom") {
         let _ = f.read_exact(&mut buf);
@@ -210,6 +210,135 @@ pub fn append_jsonl(path: &Path, record: &Value) -> Res<()> {
     let r = f.write_all(line.as_bytes()).map_err(|e| os_error_text(&e));
     let _ = f.unlock();
     r
+}
+
+/// Host name for claim and event attribution: $HOSTNAME, then
+/// /proc/sys/kernel/hostname, then the kernel nodename file, else "unknown".
+pub fn hostname() -> String {
+    if let Ok(name) = std::env::var("HOSTNAME") {
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    if let Ok(name) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    "unknown".to_string()
+}
+
+pub const FILE_LOCK_RETRIES: u32 = 50;
+pub const FILE_LOCK_SLEEP_MS: u64 = 20;
+pub const FILE_LOCK_STALE_SECS: u64 = 60;
+
+/// Exclusive lock over a lockfile: O_EXCL create, bounded retry with sleep,
+/// stale lock (older than stale_secs) removed only while it is still the
+/// exact file that was judged stale, inode-and-mtime-checked release so a
+/// lock stolen as stale and replaced by another writer survives our Drop.
+pub struct FileLock {
+    path: PathBuf,
+    ino: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let own = lock_snapshot(&self.path)
+            .map(|current| current.ino == self.ino && current.modified == self.modified)
+            .unwrap_or(false);
+        if own {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The identity of one lock file: inode plus mtime. A replacement lock gets
+/// a new inode (and almost always a new mtime), so comparing snapshots tells
+/// "the same file I judged" from "someone else's fresh lock".
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LockSnapshot {
+    ino: u64,
+    modified: Option<SystemTime>,
+}
+
+fn lock_snapshot(path: &Path) -> Option<LockSnapshot> {
+    let md = std::fs::metadata(path).ok()?;
+    Some(LockSnapshot {
+        ino: md.ino(),
+        modified: md.modified().ok(),
+    })
+}
+
+/// Snapshot of the lock when it is older than stale_secs.
+fn stale_snapshot(path: &Path, stale_secs: u64) -> Option<LockSnapshot> {
+    let snapshot = lock_snapshot(path)?;
+    let age = snapshot.modified?.elapsed().ok()?;
+    if age.as_secs() > stale_secs {
+        Some(snapshot)
+    } else {
+        None
+    }
+}
+
+/// Remove the lock only if it is still the exact file that was judged stale.
+/// Re-statting right before the remove keeps a peer's fresh lock safe: two
+/// breakers can no longer each delete the other's replacement.
+fn remove_if_same(path: &Path, judged: &LockSnapshot) -> bool {
+    match lock_snapshot(path) {
+        Some(current) if current == *judged => std::fs::remove_file(path).is_ok(),
+        _ => false,
+    }
+}
+
+pub fn acquire_file_lock(path: &Path, label: &str, stale_secs: u64) -> Res<FileLock> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
+        }
+    }
+    for _ in 0..FILE_LOCK_RETRIES {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(mut f) => {
+                let _ = writeln!(f, "{}", std::process::id());
+                let md = f.metadata().ok();
+                let ino = md.as_ref().map(|md| md.ino()).unwrap_or(0);
+                return Ok(FileLock {
+                    path: path.to_path_buf(),
+                    ino,
+                    modified: md.and_then(|md| md.modified().ok()),
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Some(judged) = stale_snapshot(path, stale_secs) {
+                    remove_if_same(path, &judged);
+                    continue;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(FILE_LOCK_SLEEP_MS));
+            }
+            Err(e) => {
+                return zb_err(format!(
+                    "{} {}: {}",
+                    label,
+                    path.display(),
+                    os_error_text(&e)
+                ))
+            }
+        }
+    }
+    zb_err(format!(
+        "{} {}: another writer holds it; retry later",
+        label,
+        path.display()
+    ))
 }
 
 pub fn json_dumps(data: &Value) -> String {
@@ -694,6 +823,127 @@ mod tear_tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/zb-tests/tear-pbt");
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn lock_dir(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests")
+            .join(format!("file-lock-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn file_lock_excludes_then_releases_on_drop() {
+        let dir = lock_dir("exclude");
+        let path = dir.join("x.lock");
+        let first = acquire_file_lock(&path, "test lock", 60).unwrap();
+        assert!(path.is_file(), "lock file exists while held");
+        let second = acquire_file_lock(&path, "test lock", 60);
+        assert!(second.is_err(), "a held lock must exclude another writer");
+        assert!(
+            second.err().unwrap().contains("another writer holds it"),
+            "error names the contention"
+        );
+        drop(first);
+        assert!(!path.exists(), "drop removes our lock file");
+        let third = acquire_file_lock(&path, "test lock", 60).unwrap();
+        drop(third);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_release_is_inode_checked() {
+        let dir = lock_dir("inode");
+        let path = dir.join("x.lock");
+        let first = acquire_file_lock(&path, "test lock", 60).unwrap();
+        // Steal the lock the way a stale-age break does, then take it again.
+        std::fs::remove_file(&path).unwrap();
+        let second = acquire_file_lock(&path, "test lock", 60).unwrap();
+        drop(first);
+        assert!(
+            path.is_file(),
+            "dropping the old holder must not remove the new holder's lock"
+        );
+        drop(second);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_breaks_a_stale_lock() {
+        let dir = lock_dir("stale");
+        let path = dir.join("x.lock");
+        std::fs::write(&path, "1\n").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let lock = acquire_file_lock(&path, "test lock", 60).unwrap();
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_does_not_break_a_replaced_lock() {
+        let dir = lock_dir("replace");
+        let path = dir.join("x.lock");
+        std::fs::write(&path, "1\n").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let judged = stale_snapshot(&path, 60).expect("aged lock is stale");
+        // Another writer breaks the stale lock and takes it before we remove.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "2\n").unwrap();
+        assert!(
+            !remove_if_same(&path, &judged),
+            "a replaced lock must not be removed"
+        );
+        assert!(path.is_file(), "the replacement lock survives");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_lock_double_break_keeps_one_holder() {
+        let dir = lock_dir("double-break");
+        let path = dir.join("x.lock");
+        std::fs::write(&path, "1\n").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let path = std::sync::Arc::new(path);
+        let inside = std::sync::Arc::new(AtomicU64::new(0));
+        let max = std::sync::Arc::new(AtomicU64::new(0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let inside = inside.clone();
+                let max = max.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..5 {
+                        let lock = acquire_file_lock(&path, "test lock", 60).unwrap();
+                        let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                        max.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(lock);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(
+            max.load(Ordering::SeqCst),
+            1,
+            "breaking a stale lock must never admit two holders"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tear_pbt::test]
