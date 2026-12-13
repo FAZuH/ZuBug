@@ -421,6 +421,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "plan"],
     &["gc", "dedup"],
     &["gc", "sweep"],
+    &["gc", "register"],
+    &["gc", "registry", "list"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -1835,6 +1837,77 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("hunt"),
                 parsed.flag("json"),
             ))
+        }
+        ("gc", "register") => {
+            let spec = Spec {
+                values: &[
+                    "path",
+                    "kind",
+                    "remote",
+                    "head",
+                    "owner-hunt",
+                    "owner-program",
+                    "pin-reason",
+                ],
+                bools: &["pin", "unpin", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "--path REL --kind mirror|worktree --remote URL [--head SHA] [--owner-hunt REF] [--owner-program REF] [--pin] [--unpin] [--pin-reason TEXT] [--json]", "  --path REL            cache-relative clone path (required)\n  --kind KIND           mirror or worktree (required)\n  --remote URL          clone remote URL (required); stored as given, hashed normalized\n  --head SHA            commit at registration/fetch; derived from the clone when omitted\n  --owner-hunt REF      owning hunt ref for a worktree\n  --owner-program REF   owning program ref\n  --pin                 never sweep this entry (preserved on re-register)\n  --unpin               clear an existing pin\n  --pin-reason TEXT     why pinned (requires --pin)\n  --json                print the registry entry as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_register(
+                RegisterOpts {
+                    path: req_opt(&parsed, "path")?,
+                    kind: req_opt(&parsed, "kind")?,
+                    remote: req_opt(&parsed, "remote")?,
+                    head: parsed.get("head"),
+                    owner_hunt: parsed.get("owner-hunt"),
+                    owner_program: parsed.get("owner-program"),
+                    pin: parsed.flag("pin"),
+                    unpin: parsed.flag("unpin"),
+                    pin_reason: parsed.get("pin-reason"),
+                },
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "registry") => {
+            if sub_rest.is_empty() {
+                return Err(ParseErr::Error(
+                    "the following arguments are required: subcommand".to_string(),
+                ));
+            }
+            if sub_rest[0] == "-h" || sub_rest[0] == "--help" {
+                return Err(ParseErr::Help(leaf_help(
+                    "gc registry list",
+                    "[--json]",
+                    "  --json                print the cache registry as JSON\n",
+                )));
+            }
+            if sub_rest[0] != "list" {
+                return Err(ParseErr::Error(format!(
+                    "argument registry_command: invalid choice: {}",
+                    echo_mask(&sub_rest[0])
+                )));
+            }
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest[1..],
+                spec,
+                leaf_help(
+                    "gc registry list",
+                    "[--json]",
+                    "  --json                print the cache registry as JSON\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_registry_list(parsed.flag("json")))
         }
         ("evidence", "package") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;

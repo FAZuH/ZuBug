@@ -22,8 +22,10 @@ executes it. One environment session per bounty, reused for every request.
 
 1. Read the program brief: `zb path --program <ref>` (`policy.md`,
    `program.json` scope, `notes.md`).
-2. Reuse what is ready: an existing clone, container, tool or tenant is not
-   recreated.
+2. Reuse what is ready: an existing container, tool or tenant is not
+   recreated. Clones are the exception: never reuse a clone from memory.
+   Look it up in the cache registry (`zb_gc_registry_list`) by remote and
+   owner; only a registered path is reusable.
 3. Decide the gate. Installing software, using sudo, creating an account or
    touching a vendor needs orchestrator approval first; the orchestrator asks
    the user for those exceptions.
@@ -62,6 +64,15 @@ environment session.
 
 - Cache only: clones, images, logs, builds, archives and downloads go to
   `{{ZUBUG_CACHE}}`, never the workspace or the store.
+- Clones use the canonical layout only: one bare mirror per remote at
+  `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per
+  remote at `clones/worktrees/<owner-key>/<remote-hash>/`, both recorded
+  in `{{ZUBUG_CACHE}}/registry.json`. The remote hash is the first 16 hex
+  chars of the SHA-256 of the normalized remote URL (scheme/host case and
+  trailing slash/`.git` ignored). Register through `zb_gc_register` on
+  clone, fetch and worktree create; never edit `registry.json` directly.
+  Hunter and poc lanes never clone fresh copies; they use the registered
+  worktree path from the environment receipt.
 - Never write to `/tmp`.
 
 ## Installs and network
