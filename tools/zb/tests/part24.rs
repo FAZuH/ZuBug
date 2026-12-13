@@ -380,7 +380,7 @@ fn serve_http_mcp_initialize_list_and_call() {
     assert_eq!(tools.len(), 87, "full parity over HTTP");
     assert!(tools
         .iter()
-        .any(|tool| tool["name"] == json!("zb_auth_status")));
+        .any(|tool| tool["name"] == json!("auth_status")));
 
     let call = mcp_request(
         port,
@@ -388,7 +388,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(3),
             "tools/call",
-            json!({"name": "zb_path", "arguments": {}}),
+            json!({"name": "path", "arguments": {}}),
         ),
     );
     let call = call.json();
@@ -405,7 +405,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(5),
             "tools/call",
-            json!({"name": "zb_platform_add", "arguments": {"id": "hackerone", "name": "HackerOne"}}),
+            json!({"name": "platform_add", "arguments": {"id": "hackerone", "name": "HackerOne"}}),
         ),
     );
     let write = write.json();
@@ -417,7 +417,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(6),
             "tools/call",
-            json!({"name": "zb_path", "arguments": {"platform": "hackerone"}}),
+            json!({"name": "path", "arguments": {"platform": "hackerone"}}),
         ),
     );
     let readback = readback.json();
@@ -436,7 +436,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(4),
             "tools/call",
-            json!({"name": "zb_no_such_tool", "arguments": {}}),
+            json!({"name": "no_such_tool", "arguments": {}}),
         ),
     );
     assert_eq!(bad.json()["error"]["code"], json!(-32602));
