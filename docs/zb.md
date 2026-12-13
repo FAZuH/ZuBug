@@ -72,7 +72,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; absent reads as `text`), `cvss_vector`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; absent reads as `text`), `cvss_vector`, `risk{level, reasons{}, note}` (`level` `low\|medium\|high`; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
@@ -128,6 +128,9 @@ zb finding commit cache-poison --kind form   # stage whitelist, commit with code
 zb finding sync-setup cache-poison --host <ssh-alias>   # native git: clone or add host remote + fetch
 zb finding fetch-blobs cache-poison --host <ssh-alias>  # rsync untracked blobs only (video target, evidence, evidence zips)
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
+zb finding set cache-poison risk.level=medium \
+  'risk.reasons={"duplicate-likely":"same sink as #1234","custom-code":"agent-named factor"}' \
+  risk.note="Overall: likely paid at Medium."
 zb finding list --program example --state poc
 zb finding list --with-report-id       # only findings with a report_id
 zb finding list --without-report-id    # only findings without one (mutually exclusive)
@@ -301,6 +304,20 @@ stored: `finding show` derives `severity_score`/`severity_band`, and
 `finding list` text rows append the computed score and band for CVSS
 findings. Optional upgrade for an existing record:
 `zb finding set <ref> severity_type=cvss-3.1 cvss_vector=<vector> severity=null`.
+
+Submission risk: `risk` is an optional object `{level, reasons, note}`.
+`level` is `low | medium | high`; `reasons` maps a code slug to that
+code's own non-empty note (one note per code, keys dedupe); `note` is
+overall prose. The documented default vocabulary is
+`duplicate-likely`, `out-of-scope-likely`, `archived-repo`,
+`misconfig-precondition`, `intended-behavior`, `severity-inflated`,
+`complex-chain`, `needs-live-target`, `public-novelty-unknown`; it is
+not enforced, so an agent may add a slug. Unknown codes are listed by
+`zb doctor` as info, never as errors. `risk` rejects unknown keys
+(`level`, `reasons`, `note` only) and `finding set` round-trips it
+with dotted keys or a JSON value:
+`zb finding set <ref> risk.level=high 'risk.reasons={"archived-repo":"last commit 2019"}'`.
+`finding list --json` prints the stored object unchanged.
 
 ## MCP server
 
@@ -1389,11 +1406,11 @@ user's OpenCode config (see Connecting OpenCode above);
 only that profile's configs. Profiles are defined in
 `configs/profiles/<name>.json` (`files`, `agents`, `commands`, `plugins`,
 `skills` lists). The release is still rendered whole; only the workspace links
-are scoped. The shipped `reviewer` profile links the review-desk, critic and
-video-review agents, the finding review commands, the `discord-notify` plugin
-(the shipped agent rules instruct calling it) and the skills those agents
-load. An unknown profile fails before anything is rendered. No profile flag
-means the full profile, unchanged.
+are scoped. The shipped `reviewer` profile links the review-desk, critic,
+video-review and poc-video agents, the finding review commands, the
+`discord-notify` plugin (the shipped agent rules instruct calling it) and the
+skills those agents load. An unknown profile fails before anything is
+rendered. No profile flag means the full profile, unchanged.
 
 `zb init --profile NAME` re-renders a workspace for a profile (also
 `ZB_PROFILE`): managed links no longer selected are removed, unmanaged files
@@ -1535,3 +1552,10 @@ parent is missing or done, an open bounty program with no payout band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
 `payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
+
+Info (reported, never affecting the exit code): a finding `risk.reasons`
+code outside the default vocabulary. Custom codes are allowed; this is only
+a hint that the agent named a factor of its own.
+
+`doctor --json` prints `{errors, warnings, info}`; text output prints
+`ERROR`, `WARN` and `INFO` lines.
