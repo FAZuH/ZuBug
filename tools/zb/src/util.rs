@@ -241,43 +241,49 @@ pub const FILE_LOCK_SLEEP_MS: u64 = 20;
 pub const FILE_LOCK_STALE_SECS: u64 = 60;
 
 /// Exclusive lock over a lockfile: O_EXCL create, bounded retry with sleep,
-/// stale lock (older than stale_secs) removed only while it is still the
-/// exact file that was judged stale, inode-and-mtime-checked release so a
-/// lock stolen as stale and replaced by another writer survives our Drop.
+/// and a stale lock (older than stale_secs) broken only under a non-blocking
+/// flock. The flock is what makes the break safe: a live holder keeps it, the
+/// kernel drops it when its holder dies, and the breaker holds it across the
+/// judgement and the remove, so no peer can replace the file in between.
+/// Inode-and-mtime-checked release so a lock stolen as stale and replaced by
+/// another writer survives our Drop.
 pub struct FileLock {
     path: PathBuf,
     ino: u64,
     modified: Option<SystemTime>,
+    /// The flocked lock file: dropped last, releasing the flock that marks
+    /// this lock live.
+    file: File,
 }
 
 impl FileLock {
-    /// Extend a long-held lock: rewrite the mtime so a peer does not judge it
-    /// stale, and adopt the new snapshot so Drop still removes this lock.
-    /// Errors when the lock disappeared or was replaced: the caller must stop
-    /// writing, it no longer owns the store.
+    /// Extend a long-held lock: rewrite the mtime and adopt the new snapshot
+    /// so Drop still removes this lock. A live holder keeps its flock, so a
+    /// peer never breaks it; the mtime only bounds how soon a dead holder's
+    /// lock is reclaimed (and keeps older zb builds, which have no flock,
+    /// from judging it stale). Errors when the lock disappeared or was
+    /// replaced: the caller must stop writing, it no longer owns the store.
     pub fn refresh(&mut self) -> Res<()> {
-        let file = match OpenOptions::new().write(true).open(&self.path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        match lock_snapshot(&self.path) {
+            Some(snapshot) if snapshot.ino == self.ino => {}
+            Some(_) => {
+                return zb_err(format!(
+                    "lock {} was replaced while it was held",
+                    self.path.display()
+                ))
+            }
+            None => {
                 return zb_err(format!(
                     "lock {} disappeared while it was held",
                     self.path.display()
                 ))
             }
-            Err(e) => return zb_err(os_error_text(&e)),
-        };
-        // Judge the opened file, not the path: a replacement between the
-        // open and this check must never be adopted (Drop would remove it).
-        let opened = file.metadata().map_err(|e| os_error_text(&e))?;
-        if opened.ino() != self.ino {
-            return zb_err(format!(
-                "lock {} was replaced while it was held",
-                self.path.display()
-            ));
         }
-        file.set_modified(SystemTime::now())
+        // Touch the fd we hold, never the path: a replacement can never be
+        // given our mtime.
+        self.file
+            .set_modified(SystemTime::now())
             .map_err(|e| os_error_text(&e))?;
-        drop(file);
         match lock_snapshot(&self.path) {
             Some(snapshot) if snapshot.ino == self.ino => {
                 self.modified = snapshot.modified;
@@ -330,13 +336,59 @@ fn stale_snapshot(path: &Path, stale_secs: u64) -> Option<LockSnapshot> {
     }
 }
 
-/// Remove the lock only if it is still the exact file that was judged stale.
-/// Re-statting right before the remove keeps a peer's fresh lock safe: two
-/// breakers can no longer each delete the other's replacement.
-fn remove_if_same(path: &Path, judged: &LockSnapshot) -> bool {
-    match lock_snapshot(path) {
-        Some(current) if current == *judged => std::fs::remove_file(path).is_ok(),
+fn fd_snapshot(file: &File) -> Option<LockSnapshot> {
+    let md = file.metadata().ok()?;
+    Some(LockSnapshot {
+        ino: md.ino(),
+        modified: md.modified().ok(),
+    })
+}
+
+/// Whether `path` still names the file `file` has open. A creator stopped
+/// (debugger, VM pause, SIGSTOP) between create and flock can have its lock
+/// broken as stale and replaced; on resume it must notice that instead of
+/// owning an unlinked inode while a peer owns the path.
+fn path_names_file(path: &Path, file: &File) -> bool {
+    match (fd_snapshot(file), lock_snapshot(path)) {
+        (Some(held), Some(current)) => held.ino == current.ino,
         _ => false,
+    }
+}
+
+/// Remove the lock at `path` if it is older than stale_secs and still the exact
+/// file `file` names. The caller holds a flock on `file`, which keeps every
+/// peer out of both the judgement and the remove: a breaker needs the same
+/// flock to unlink, and a creator cannot create over a file that still exists.
+fn remove_if_stale(path: &Path, file: &File, stale_secs: u64) -> bool {
+    let Some(judged) = stale_snapshot(path, stale_secs) else {
+        return false;
+    };
+    if fd_snapshot(file) != Some(judged) {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
+/// Try to break the lock at `path` when no live holder has it. A live holder
+/// keeps a flock on the file, so try_lock succeeds only for a dead one (or one
+/// left by an older zb that never took it); the removal then happens under that
+/// flock, so two breakers can no longer each delete the other's replacement.
+fn break_stale_lock(path: &Path, stale_secs: u64) -> Res<bool> {
+    // Read-only is enough: flock works on any fd, and the remove only needs
+    // write access to the directory.
+    let file = match OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return zb_err(os_error_text(&e)),
+    };
+    match file.try_lock_exclusive() {
+        Ok(()) => {
+            let removed = remove_if_stale(path, &file, stale_secs);
+            let _ = file.unlock();
+            Ok(removed)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => zb_err(os_error_text(&e)),
     }
 }
 
@@ -349,6 +401,21 @@ pub fn acquire_file_lock(path: &Path, label: &str, stale_secs: u64) -> Res<FileL
     for _ in 0..FILE_LOCK_RETRIES {
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut f) => {
+                // Hold the flock for the lock's whole life: a peer can only
+                // judge it stale once this process is gone.
+                if let Err(e) = f.lock_exclusive() {
+                    // The file may have been broken as stale and replaced
+                    // while we were stopped: only remove what is still ours.
+                    if path_names_file(path, &f) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return zb_err(os_error_text(&e));
+                }
+                // The flock is held now, but the file we created before
+                // taking it may have been broken as stale in the meantime.
+                if !path_names_file(path, &f) {
+                    continue;
+                }
                 let _ = writeln!(f, "{}", std::process::id());
                 let md = f.metadata().ok();
                 let ino = md.as_ref().map(|md| md.ino()).unwrap_or(0);
@@ -356,11 +423,11 @@ pub fn acquire_file_lock(path: &Path, label: &str, stale_secs: u64) -> Res<FileL
                     path: path.to_path_buf(),
                     ino,
                     modified: md.and_then(|md| md.modified().ok()),
+                    file: f,
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Some(judged) = stale_snapshot(path, stale_secs) {
-                    remove_if_same(path, &judged);
+                if break_stale_lock(path, stale_secs)? {
                     continue;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(FILE_LOCK_SLEEP_MS));
@@ -931,18 +998,53 @@ mod tear_tests {
         let f = OpenOptions::new().write(true).open(&path).unwrap();
         f.set_modified(old).unwrap();
         drop(f);
-        let judged = stale_snapshot(&path, 60).expect("aged lock is stale");
-        // Another writer breaks the stale lock and takes it before we remove.
+        // The breaker holds its flock on the aged file...
+        let held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        held.try_lock_exclusive().unwrap();
+        // ...while another writer replaces the path, aged just the same.
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "2\n").unwrap();
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
         assert!(
-            !remove_if_same(&path, &judged),
+            !remove_if_stale(&path, &held, 60),
             "a replaced lock must not be removed"
         );
         assert!(path.is_file(), "the replacement lock survives");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A live holder must never be broken as stale, however old its mtime:
+    /// the break path takes a flock first, and the holder keeps it until drop.
+    #[test]
+    fn file_lock_never_breaks_a_live_holder_even_when_aged() {
+        let dir = lock_dir("live-aged");
+        let path = dir.join("x.lock");
+        let held = acquire_file_lock(&path, "test lock", 60).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        let f = OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let peer = acquire_file_lock(&path, "test lock", 60);
+        assert!(
+            peer.as_ref()
+                .err()
+                .is_some_and(|e| e.contains("another writer holds it")),
+            "a live holder must not be broken, even with an aged mtime: {:?}",
+            peer.err()
+        );
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eight threads break one stale lock and then contend. The break holds a
+    /// flock, so under the lock protocol the counter cannot observe two
+    /// holders, however the threads interleave.
     #[test]
     fn file_lock_double_break_keeps_one_holder() {
         let dir = lock_dir("double-break");
