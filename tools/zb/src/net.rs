@@ -875,8 +875,12 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     if brief_any_end {
         offers = true;
     }
-    let program_max =
-        official_lookup(brief_json, "program_max_cents").and_then(|v| bugcrowd_cents(Some(v)));
+    let program_max = official_lookup(brief_json, "reward_range")
+        .and_then(|rr| rr.get("program_max_cents"))
+        .and_then(|v| bugcrowd_cents(Some(v)))
+        .or_else(|| {
+            official_lookup(brief_json, "program_max_cents").and_then(|v| bugcrowd_cents(Some(v)))
+        });
     if program_max.is_some() {
         offers = true;
     }
@@ -1490,8 +1494,14 @@ mod tests {
             ]
         });
         let brief = json!({
-            "reward_range": {"p1": {"min_cents": 50000, "max_cents": 200000}},
-            "program_max_cents": 200000
+            "reward_range": {
+                "p1": {"min_cents": 50000, "max_cents": 200000},
+                "p2": {"min_cents": null, "max_cents": null},
+                "p3": {"min_cents": null, "max_cents": null},
+                "p4": {"min_cents": null, "max_cents": null},
+                "p5": {"min_cents": null, "max_cents": null},
+                "program_max_cents": 200000
+            }
         });
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(offers);
@@ -1522,8 +1532,14 @@ mod tests {
             "out_of_scope": []
         });
         let brief = json!({
-            "reward_range": {"p1": {"min_cents": 10000, "max_cents": 50000}, "p2": {"min_cents": null, "max_cents": null}},
-            "program_max_cents": 50000
+            "reward_range": {
+                "p1": {"min_cents": 10000, "max_cents": 50000},
+                "p2": {"min_cents": null, "max_cents": null},
+                "p3": {"min_cents": null, "max_cents": null},
+                "p4": {"min_cents": null, "max_cents": null},
+                "p5": {"min_cents": null, "max_cents": null},
+                "program_max_cents": 50000
+            }
         });
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(offers);
@@ -1537,7 +1553,7 @@ mod tests {
     #[test]
     fn map_official_all_null_ranges_gives_offers_false() {
         let scope = json!({"in_scope": [{"value": "x.example.com", "target_group_name": "G", "reward_range": null}], "out_of_scope": []});
-        let brief = json!({"reward_range": null, "program_max_cents": null});
+        let brief = json!({"reward_range": null});
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(!offers);
         assert!(rows.is_empty());
@@ -1629,7 +1645,7 @@ mod tests {
             ],
             "out_of_scope": []
         });
-        let brief = json!({"reward_range": null, "program_max_cents": null});
+        let brief = json!({"reward_range": null});
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(offers);
         assert_eq!(rows.len(), 1);
@@ -1646,7 +1662,16 @@ mod tests {
             ],
             "out_of_scope": []
         });
-        let brief = json!({"reward_range": null, "program_max_cents": 50000});
+        let brief = json!({
+            "reward_range": {
+                "p1": {"min_cents": null, "max_cents": null},
+                "p2": {"min_cents": null, "max_cents": null},
+                "p3": {"min_cents": null, "max_cents": null},
+                "p4": {"min_cents": null, "max_cents": null},
+                "p5": {"min_cents": null, "max_cents": null},
+                "program_max_cents": 50000
+            }
+        });
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(offers);
         assert_eq!(rows.len(), 1);
@@ -1665,8 +1690,7 @@ mod tests {
             "out_of_scope": []
         });
         let brief = json!({
-            "reward_range": {"p1": {"min": 50000, "max": 200000}},
-            "program_max_cents": null
+            "reward_range": {"p1": {"min": 50000, "max": 200000}, "program_max_cents": null}
         });
         let (rows, scopes, offers) = map_official(&scope, &brief);
         assert!(!offers);
