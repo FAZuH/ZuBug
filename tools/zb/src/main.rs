@@ -527,17 +527,16 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
     match command.as_str() {
         "init" => {
             let spec = Spec {
-                values: &["repo", "profile"],
+                values: &["repo"],
                 bools: &["rollback"],
                 multis: &[],
             };
-            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n  --profile NAME        install only profile NAME (or 'full'); default $ZB_PROFILE, else the stored profile\n"))?;
+            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n"))?;
             check_pos_count(&parsed, 0, Some(1), &["dir"])?;
             zb(cmd_init(
                 &store,
                 parsed.pos.first().cloned(),
                 parsed.flag("rollback"),
-                parsed.get("profile").map(|s| s.to_string()),
             ))
         }
         "path" => {

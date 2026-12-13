@@ -359,14 +359,13 @@ static TOOLS: &[Tool] = &[
         str_opt("version", "--version", false),
     ], Ann::Read, false),
     tool("zb_config_show", "zb config show: print the stored config.json as JSON.", &["config", "show"], &[], Ann::Read, false),
-    tool("zb_workspace_show", "zb workspace show: print the workspace pointer, store root and installed release, plus the profile line when a non-full profile is installed.", &["workspace", "show"], &[], Ann::Read, false),
+    tool("zb_workspace_show", "zb workspace show: print the workspace pointer, store root and installed release.", &["workspace", "show"], &[], Ann::Read, false),
     tool("zb_workspace_check", "zb workspace check: validate workspace links, marker and installed release against the repo. Read-only; problems are reported in the text.", &["workspace", "check"], &[
         str_opt("repo", "--repo", false),
     ], Ann::Read, false),
-    tool("zb_init", "zb init: create or repair the store layout and workspace links. profile selects a named install profile (for example reviewer; full is the default and removes any stored profile): managed links are re-rendered for that profile and stale managed links removed, unmanaged files are left alone. Replaces workspace symlinks and overwrites the workspace marker; rollback=true repoints configs/current at the previous release, removes stale workspace links and rewrites rendered files.", &["init"], &[
+    tool("zb_init", "zb init: create or repair the store layout and workspace links. Managed links are re-rendered and stale managed links removed; unmanaged files are left alone. Replaces workspace symlinks and overwrites the workspace marker; rollback=true repoints configs/current at the previous release, removes stale workspace links and rewrites rendered files.", &["init"], &[
         str_pos("dir", false),
         bool_flag("rollback", "--rollback"),
-        str_opt("profile", "--profile", false),
     ], Ann::DestructiveWrite, false),
     tool("zb_platform_add", "zb platform add: create a platform record.", &["platform", "add"], &[
         str_pos("id", true),
