@@ -1,6 +1,9 @@
 use serde_json::{Map, Value};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::util::*;
 
@@ -121,6 +124,157 @@ pub fn http_get_with_headers(
     user_agent: Option<&str>,
 ) -> Res<String> {
     http_request_full(url, None, None, headers, user_agent.unwrap_or(USER_AGENT))
+}
+
+fn validated_https_url(url: &str) -> Res<String> {
+    let trimmed = url.trim();
+    let invalid = || "discord webhook URL is invalid".to_string();
+    if trimmed.len() < 9
+        || trimmed
+            .get(..8)
+            .map_or(true, |p| !p.eq_ignore_ascii_case("https://"))
+    {
+        return zb_err(invalid());
+    }
+    let after_scheme = &trimmed[8..];
+    let host = after_scheme
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    if host.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')
+    {
+        return zb_err(invalid());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn escape_curl_config_value(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+static HOOK_CURL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_post_curl_config(dir: &Path, url: &str, timeout_secs: u64) -> Res<PathBuf> {
+    let content = format!(
+        "url = \"{}\"\nheader = \"Content-Type: application/json\"\nmax-time = {}\n",
+        escape_curl_config_value(url),
+        timeout_secs
+    );
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!(
+            ".zb-hook-curl-{}-{}-{}.cfg",
+            std::process::id(),
+            HOOK_CURL_COUNTER.fetch_add(1, Ordering::Relaxed),
+            nanos
+        );
+        let path = dir.join(name);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return zb_err(format!(
+                    "discord webhook request failed: {}",
+                    os_error_text(&e)
+                ));
+            }
+        };
+        if let Err(e) = file.write_all(content.as_bytes()) {
+            let _ = std::fs::remove_file(&path);
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+        return Ok(path);
+    }
+    zb_err("discord webhook request failed: cannot create curl config")
+}
+pub fn http_post_json(store_root: &Path, url: &str, body: &[u8], timeout_secs: u64) -> Res<String> {
+    let validated = validated_https_url(url)?;
+    let config_path = write_post_curl_config(store_root, &validated, timeout_secs)?;
+    let result = run_post_curl(&config_path, body);
+    let _ = std::fs::remove_file(&config_path);
+    result
+}
+
+fn run_post_curl(config_path: &Path, body: &[u8]) -> Res<String> {
+    let mut cmd = Command::new("curl");
+    // The webhook URL travels only in the 0600 -K config file, never in argv
+    // (/proc/<pid>/cmdline is world-readable); the body stays on stdin.
+    cmd.arg("-sS")
+        .arg("-A")
+        .arg(USER_AGENT)
+        .arg("-K")
+        .arg(config_path)
+        .arg("-X")
+        .arg("POST")
+        .arg("--data-binary")
+        .arg("@-")
+        .arg("-w")
+        .arg("\n__ZB_HTTP_CODE__:%{http_code}")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zb_err("discord webhook request failed: curl is not installed");
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+    };
+    if let Some(stdin) = child.stdin.as_mut() {
+        let _ = stdin.write_all(body);
+    }
+    let output = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => {
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let marker = "\n__ZB_HTTP_CODE__:";
+    let (response_body, code_str) = match stdout.rfind(marker) {
+        Some(idx) => (
+            stdout[..idx].to_string(),
+            stdout[idx + marker.len()..].trim().to_string(),
+        ),
+        None => (stdout.clone(), "000".to_string()),
+    };
+    let code: i64 = code_str.parse().unwrap_or(0);
+    let exit_code = output.status.code().unwrap_or(-1);
+    if (200..300).contains(&code) && output.status.success() {
+        return Ok(response_body);
+    }
+    if code != 0 {
+        return zb_err(format!(
+            "discord webhook HTTP {} (curl exit {})",
+            code, exit_code
+        ));
+    }
+    zb_err(format!(
+        "discord webhook request failed (curl exit {})",
+        exit_code
+    ))
 }
 
 const BLOCK_TAGS: &[&str] = &[
@@ -1228,6 +1382,32 @@ mod tests {
     use crate::store::{new_program, validate_record};
     use serde_json::json;
 
+    #[test]
+    fn validated_https_url_accepts_webhook_and_rejects_breakout() {
+        assert_eq!(
+            validated_https_url("https://discord.example.invalid/webhook/1/abc").unwrap(),
+            "https://discord.example.invalid/webhook/1/abc"
+        );
+        for bad in [
+            "http://discord.example.invalid/webhook/1/abc",
+            "https://discord.example.invalid/webhook/1/abc\nurl = \"https://evil.example/\"",
+            "https://discord.example.invalid/web hook",
+            "https://discord.example.invalid/web\"hook",
+            "https://discord.example.invalid/web\\hook",
+            "https:///webhook/1/abc",
+            "€€€https://discord.example.invalid/webhook/1/abc",
+            "",
+        ] {
+            let err = validated_https_url(bad).unwrap_err();
+            assert_eq!(err, "discord webhook URL is invalid", "input {:?}", bad);
+            assert!(!err.contains("discord.example"), "error echoes URL");
+        }
+    }
+
+    #[test]
+    fn escape_curl_config_value_escapes_backslash_and_quote() {
+        assert_eq!(escape_curl_config_value("a\\b\"c"), "a\\\\b\\\"c");
+    }
     fn edge(node: Value) -> Value {
         json!({"node": node})
     }

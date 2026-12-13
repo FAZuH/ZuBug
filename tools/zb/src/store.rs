@@ -1985,7 +1985,9 @@ pub fn append_event(
     append_jsonl(
         &store.program_dir(&platform, &handle)?.join("events.jsonl"),
         &record,
-    )
+    )?;
+    crate::hooks::dispatch_hooks(store, program_ref, &record);
+    Ok(())
 }
 
 pub fn new_program(platform: &str, handle: &str, fields: Vec<(&str, Value)>) -> Value {
