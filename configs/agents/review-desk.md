@@ -147,7 +147,7 @@ $d/.scratch/stages/  generated views: 10_HUNTER_REPORT.md, 10_HUNTER_COMPLIANCE.
                      30_POC.md, 30_POC_RECEIPT.md, 40_VIDEO_SCRIPT.md,
                      40_VIDEO_RECEIPT.md, 60_DRAFTER_RECEIPT.md
 $d/.scratch/evidence/
-$d/.scratch/video/    final.mp4, CAPTURE-NOTES.md, raw capture, review/<NN>/REVIEW.md
+$d/.scratch/video/    final.mp4, CAPTURE-NOTES.md, review/<NN>/REVIEW.md
 $d/.scratch/stages/40_VIDEO_RECEIPT.md  generated video receipt view
 $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```

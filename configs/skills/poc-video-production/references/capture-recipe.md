@@ -112,6 +112,14 @@ ffmpeg -i raw.mp4 -t <seconds> -map_metadata -1 -c:v libx264 -preset medium \
 Under load, keep the fast preset and the thread cap, then check that the
 frame count equals duration x fps.
 
+`record.sh` deletes `raw.mp4` only in the same run, after the trim encode
+exits 0 and the final verify passes (`final.mp4` is non-empty and
+`ffprobe` reads a positive duration). On either failure it keeps
+`raw.mp4`, exits nonzero, and writes no take line. On success the
+`takes.log` line states `raw.mp4 removed`. Older `raw.mp4` files left by
+a failed run are the `raw-video` sweep category (`zb gc sweep
+--category raw-video`) once retention elapses.
+
 ## Preflight
 
 Free disk and memory, the tools (`record.sh` lists any missing), a font that

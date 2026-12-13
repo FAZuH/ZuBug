@@ -1,0 +1,20 @@
+[Unit]
+Description=ZuBug garbage collection: weekly plan log and approved sweep
+# User unit, not a system unit: install under the store owner's user
+# systemd directory and manage with systemctl --user (see the weekly
+# timer runbook in docs/zb.md). It therefore runs as that user and has
+# no User= setting. The timer never runs dedup. The sweep step uses
+# --approved-only and deletes nothing while gc.sweep_categories is
+# empty in config.json (the default on a fresh install).
+
+[Service]
+Type=oneshot
+Environment="ZUBUG_DATA={{ZUBUG_DATA}}"
+Environment="ZUBUG_CACHE={{ZUBUG_CACHE}}"
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# %%Y%%m%%d escapes systemd specifiers so the shell date sees %Y%m%d.
+# Rendered paths are quoted so store/cache paths with spaces survive.
+# The plan report (stdout) appends to a dated log under the cache logs
+# dir; plan errors and the sweep output go to the journal. A failed
+# mkdir or plan stops the chain, so the sweep does not run after one.
+ExecStart=/bin/sh -c 'mkdir -p "{{ZUBUG_CACHE}}/logs" && "{{ZUBUG_DATA}}/configs/current/bin/zb" gc plan >> "{{ZUBUG_CACHE}}/logs/zb-gc-plan-$(date +%%Y%%m%%d).log" && "{{ZUBUG_DATA}}/configs/current/bin/zb" gc sweep --approved-only'
