@@ -472,6 +472,7 @@ static TOOLS: &[Tool] = &[
     tool("zb_workspace_move", "zb workspace move: re-render the installed release for a new workspace directory.", &["workspace", "move"], &[
         str_pos("dir", true),
     ], Ann::Write, false),
+    tool("zb_mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Returns JSON {config, server, command, store, verified, verify}.", &["mcp", "connect"], &[], Ann::WriteIdempotent, true),
 ];
 
 fn annotations_json(ann: Ann) -> Value {
@@ -880,7 +881,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 57);
+        assert_eq!(cli_paths.len(), 58);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
