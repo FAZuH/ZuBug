@@ -111,6 +111,21 @@ pub const SCOPE_MAX_SEVERITIES: &[&str] =
 pub const FLAG_MAX_CHARS: usize = 160;
 pub const FLAGS_MAX_TOTAL_CHARS: usize = 2000;
 pub const SCAN_EXEMPT_KEYS: &[&str] = &["path", "sha256", "reason"];
+pub const RISK_LEVELS: &[&str] = &["low", "medium", "high"];
+pub const RISK_KEYS: &[&str] = &["level", "reasons", "note"];
+/// Documented default vocabulary for finding risk reasons. Not enforced:
+/// agents may add slugs, and doctor reports unknown codes as info.
+pub const DEFAULT_RISK_CODES: &[&str] = &[
+    "duplicate-likely",
+    "out-of-scope-likely",
+    "archived-repo",
+    "misconfig-precondition",
+    "intended-behavior",
+    "severity-inflated",
+    "complex-chain",
+    "needs-live-target",
+    "public-novelty-unknown",
+];
 
 pub fn store_marker() -> Value {
     let mut m = Map::new();
@@ -402,6 +417,7 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "asset") => Some((is_opt_string, "a string or null")),
         ("finding", "severity_type") => Some((is_opt_string, "a string or null")),
         ("finding", "cvss_vector") => Some((is_opt_string, "a string or null")),
+        ("finding", "risk") => Some((is_dict_or_null, "an object or null")),
         ("finding", "flags") => Some((is_list, "a list")),
         ("finding", "legacy") => Some((is_dict_or_null, "an object or null")),
         ("finding", "compliance") => Some((is_dict_or_null, "an object or null")),
@@ -456,6 +472,7 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "asset",
             "severity_type",
             "cvss_vector",
+            "risk",
             "flags",
             "legacy",
             "compliance",
@@ -646,6 +663,7 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
             validate_finding_flags(flags)?;
         }
         validate_finding_severity(obj)?;
+        validate_finding_risk(obj)?;
         validate_stage_blocks(data, obj)?;
     }
     if kind == "program" {
@@ -1666,6 +1684,73 @@ fn validate_finding_severity(obj: &Map<String, Value>) -> Res<()> {
                 "finding: cvss_vector is required for severity_type {} (expected a CVSS {} vector string)",
                 severity_type, version
             ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_finding_risk(obj: &Map<String, Value>) -> Res<()> {
+    let Some(risk) = obj.get("risk").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let Some(robj) = risk.as_object() else {
+        return zb_err("finding: risk must be an object or null");
+    };
+    let mut unknown: Vec<String> = robj
+        .keys()
+        .filter(|k| !RISK_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    if !unknown.is_empty() {
+        let names: Vec<String> = unknown.iter().map(|k| name_text_str(k)).collect();
+        return zb_err(format!(
+            "finding: risk has unknown key(s): {} (allowed: {})",
+            names.join(", "),
+            RISK_KEYS.join(", ")
+        ));
+    }
+    if let Some(level) = robj.get("level") {
+        if !level.is_null() {
+            let ok = level
+                .as_str()
+                .map(|s| RISK_LEVELS.contains(&s))
+                .unwrap_or(false);
+            if !ok {
+                let mut sorted: Vec<&str> = RISK_LEVELS.to_vec();
+                sorted.sort();
+                return zb_err(format!(
+                    "finding: bad enum for risk.level: {} (allowed: {})",
+                    mask_value(level),
+                    sorted.join(", ")
+                ));
+            }
+        }
+    }
+    if let Some(reasons) = robj.get("reasons") {
+        if !reasons.is_null() {
+            let Some(rmap) = reasons.as_object() else {
+                return zb_err("finding: risk.reasons must be an object of code -> note");
+            };
+            for (code, note) in rmap {
+                if code.trim().is_empty() {
+                    return zb_err("finding: risk.reasons keys must be non-empty slugs");
+                }
+                match note.as_str() {
+                    Some(text) if !text.trim().is_empty() => {}
+                    _ => {
+                        return zb_err(format!(
+                            "finding: risk.reasons[{}] must be a non-empty string",
+                            name_text_str(code)
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    if let Some(note) = robj.get("note") {
+        if !is_opt_string(note) {
+            return zb_err("finding: risk.note must be a string or null");
         }
     }
     Ok(())

@@ -3985,6 +3985,415 @@ fn classify_serve(action: &ServeAction, reply: &HttpReply, store: &Path) -> Serv
     out
 }
 
+const RISK_FINDING: &str = "hackerone/acme/x";
+const RISK_LEVELS: &[&str] = &["low", "medium", "high"];
+/// One documented default code and one agent-named code: the model proves a
+/// custom code is info while a default code never is.
+const RISK_DEFAULT_CODE: &str = "duplicate-likely";
+const RISK_CUSTOM_CODE: &str = "agent-named-factor";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZbRiskAction {
+    SetupFinding,
+    SetLevel { level: String },
+    SetReason { code: String, note: String },
+    SetNote { note: String },
+    InvalidLevel,
+    EmptyReasonNote { code: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZbRiskSnap {
+    pub doctor_errors: usize,
+    pub level: Option<String>,
+    pub reasons: Vec<(String, String)>,
+    pub note: Option<String>,
+    pub info_lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbRiskState {
+    pub setup: bool,
+    pub level: Option<String>,
+    pub reasons: Vec<(String, String)>,
+    pub note: Option<String>,
+    pub actions: u32,
+}
+
+pub struct ZbRiskApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    snap: ZbRiskSnap,
+}
+
+impl ZbRiskApp {
+    fn finding_path(&self) -> PathBuf {
+        self.root.join("findings/hackerone/acme/x/finding.json")
+    }
+
+    fn refresh(&mut self) -> Result<(), Failure> {
+        let text = run_ok_zb(
+            &self.zb,
+            &self.root,
+            &self.home,
+            &self.trial,
+            "doctor",
+            &["doctor", "--json"],
+        )?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            Failure::assert("doctor-json", format!("doctor --json is not JSON: {e}"))
+        })?;
+        let doctor_errors = value
+            .get("errors")
+            .and_then(|errors| errors.as_array())
+            .map(|errors| errors.len())
+            .unwrap_or(usize::MAX);
+        let info_lines: Vec<String> = value
+            .get("info")
+            .and_then(|info| info.as_array())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let risk = read_record(&self.finding_path())
+            .and_then(|record| record.get("risk").cloned())
+            .unwrap_or(Value::Null);
+        let level = risk
+            .get("level")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let mut reasons: Vec<(String, String)> = risk
+            .get("reasons")
+            .and_then(|v| v.as_object())
+            .map(|map| {
+                map.iter()
+                    .map(|(code, note)| {
+                        (code.clone(), note.as_str().unwrap_or_default().to_owned())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        reasons.sort();
+        let note = risk.get("note").and_then(|v| v.as_str()).map(str::to_owned);
+        self.snap = ZbRiskSnap {
+            doctor_errors,
+            level,
+            reasons,
+            note,
+            info_lines,
+        };
+        Ok(())
+    }
+}
+
+pub struct ZbRiskHost;
+
+impl Host for ZbRiskHost {
+    type App = ZbRiskApp;
+    type Action = ZbRiskAction;
+    type Reply = ();
+    type Snap = ZbRiskSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbRiskApp, Failure> {
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        let mut app = ZbRiskApp {
+            zb,
+            root,
+            trial,
+            home,
+            snap: ZbRiskSnap {
+                doctor_errors: 0,
+                level: None,
+                reasons: vec![],
+                note: None,
+                info_lines: vec![],
+            },
+        };
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "zb-init",
+            &["init"],
+        )?;
+        app.refresh()?;
+        Ok(app)
+    }
+
+    fn act(
+        &self,
+        app: &mut ZbRiskApp,
+        action: ZbRiskAction,
+        _ctx: &HostCtx,
+    ) -> Result<(), Failure> {
+        let args_storage: Vec<String>;
+        let args: Vec<&str> = match &action {
+            ZbRiskAction::SetupFinding => {
+                run_ok_zb(
+                    &app.zb,
+                    &app.root,
+                    &app.home,
+                    &app.trial,
+                    "platform-add",
+                    &["platform", "add", "hackerone", "--name", "HackerOne"],
+                )?;
+                run_ok_zb(
+                    &app.zb,
+                    &app.root,
+                    &app.home,
+                    &app.trial,
+                    "program-add",
+                    &["program", "add", "hackerone/acme", "--name", "Acme"],
+                )?;
+                run_ok_zb(
+                    &app.zb,
+                    &app.root,
+                    &app.home,
+                    &app.trial,
+                    "finding-create",
+                    &[
+                        "finding",
+                        "new",
+                        RISK_FINDING,
+                        "--title",
+                        "Cache poisoning on the edge",
+                    ],
+                )?;
+                app.refresh()?;
+                return Ok(());
+            }
+            ZbRiskAction::SetLevel { level } => {
+                args_storage = vec![format!("risk.level={}", level)];
+                vec!["finding", "set", RISK_FINDING, &args_storage[0]]
+            }
+            ZbRiskAction::SetReason { code, note } => {
+                args_storage = vec![format!("risk.reasons.{}={}", code, note)];
+                vec!["finding", "set", RISK_FINDING, &args_storage[0]]
+            }
+            ZbRiskAction::SetNote { note } => {
+                args_storage = vec![format!("risk.note={}", note)];
+                vec!["finding", "set", RISK_FINDING, &args_storage[0]]
+            }
+            ZbRiskAction::InvalidLevel => {
+                let out = run_zb(
+                    &app.zb,
+                    &app.root,
+                    &app.home,
+                    &app.trial,
+                    &["finding", "set", RISK_FINDING, "risk.level=critical"],
+                )?;
+                if out.status.success() {
+                    return Err(Failure::assert(
+                        "invalid-level-rejected",
+                        "risk.level=critical must be refused",
+                    ));
+                }
+                if !String::from_utf8_lossy(&out.stderr).contains("risk.level") {
+                    return Err(Failure::assert(
+                        "invalid-level-named",
+                        format!(
+                            "refusal must name risk.level: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ),
+                    ));
+                }
+                app.refresh()?;
+                return Ok(());
+            }
+            ZbRiskAction::EmptyReasonNote { code } => {
+                let arg = format!("risk.reasons.{}=", code);
+                let out = run_zb(
+                    &app.zb,
+                    &app.root,
+                    &app.home,
+                    &app.trial,
+                    &["finding", "set", RISK_FINDING, &arg],
+                )?;
+                if out.status.success() {
+                    return Err(Failure::assert(
+                        "empty-reason-note-rejected",
+                        format!("{} must be refused", arg),
+                    ));
+                }
+                if !String::from_utf8_lossy(&out.stderr).contains("non-empty string") {
+                    return Err(Failure::assert(
+                        "empty-reason-note-named",
+                        format!(
+                            "refusal must name the empty note: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ),
+                    ));
+                }
+                app.refresh()?;
+                return Ok(());
+            }
+        };
+        run_ok_zb(&app.zb, &app.root, &app.home, &app.trial, "risk-set", &args)?;
+        app.refresh()?;
+        Ok(())
+    }
+
+    fn observe(&self, app: &ZbRiskApp, _ctx: &HostCtx) -> Option<ZbRiskSnap> {
+        Some(app.snap.clone())
+    }
+
+    fn close(&self, app: ZbRiskApp, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+/// Risk round-trip and validation: every accepted set is visible in
+/// finding.json and doctor; a rejected level or empty reason note leaves the
+/// record untouched. Codes alternate between one documented default and one
+/// agent-named code, so the info-only invariant is exercised both ways.
+pub struct ZbRiskTest;
+
+impl Test for ZbRiskTest {
+    type State = ZbRiskState;
+    type Action = ZbRiskAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-risk".to_owned(),
+            description: Some(
+                "Finding risk round-trip and validation against the real zb binary".to_owned(),
+            ),
+            max_steps: Some(12),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbRiskHost)
+    }
+
+    fn state(&self) -> ZbRiskState {
+        ZbRiskState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbRiskState>) -> Vec<Choice<ZbRiskAction>> {
+        if !w.state.setup {
+            return vec![Choice::exact(ZbRiskAction::SetupFinding)];
+        }
+        let n = w.state.actions as usize;
+        let code = if n % 2 == 0 {
+            RISK_DEFAULT_CODE
+        } else {
+            RISK_CUSTOM_CODE
+        };
+        vec![
+            Choice::exact(ZbRiskAction::SetLevel {
+                level: RISK_LEVELS[n % RISK_LEVELS.len()].to_owned(),
+            }),
+            Choice::exact(ZbRiskAction::SetReason {
+                code: code.to_owned(),
+                note: format!("reason note {}", n),
+            })
+            .weight(2),
+            Choice::exact(ZbRiskAction::SetNote {
+                note: format!("overall note {}", n),
+            }),
+            Choice::exact(ZbRiskAction::InvalidLevel),
+            Choice::exact(ZbRiskAction::EmptyReasonNote {
+                code: RISK_CUSTOM_CODE.to_owned(),
+            }),
+        ]
+    }
+
+    fn act(&self, w: &mut World<'_, ZbRiskState>, action: ZbRiskAction) -> Result<(), Failure> {
+        match &action {
+            ZbRiskAction::SetupFinding => w.state.setup = true,
+            ZbRiskAction::SetLevel { level } => {
+                w.state.level = Some(level.clone());
+                w.state.actions += 1;
+            }
+            ZbRiskAction::SetReason { code, note } => {
+                match w.state.reasons.iter_mut().find(|(c, _)| c == code) {
+                    Some(entry) => entry.1 = note.clone(),
+                    None => {
+                        w.state.reasons.push((code.clone(), note.clone()));
+                        w.state.reasons.sort();
+                    }
+                }
+                w.state.actions += 1;
+            }
+            ZbRiskAction::SetNote { note } => {
+                w.state.note = Some(note.clone());
+                w.state.actions += 1;
+            }
+            ZbRiskAction::InvalidLevel | ZbRiskAction::EmptyReasonNote { .. } => {
+                w.state.actions += 1;
+            }
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbRiskState>) -> Result<(), Failure> {
+        let app = w.app::<ZbRiskApp>("zb");
+        expect_eq!("doctor-clean", app.snap.doctor_errors, 0);
+        expect_eq!(
+            "risk-level-round-trips",
+            app.snap.level.clone(),
+            w.state.level.clone()
+        );
+        expect_eq!(
+            "risk-reasons-round-trip",
+            app.snap.reasons.clone(),
+            w.state.reasons.clone()
+        );
+        expect_eq!(
+            "risk-note-round-trips",
+            app.snap.note.clone(),
+            w.state.note.clone()
+        );
+        let custom_used = w
+            .state
+            .reasons
+            .iter()
+            .any(|(code, _)| code == RISK_CUSTOM_CODE);
+        expect_eq!(
+            "doctor-lists-custom-code-as-info",
+            app.snap
+                .info_lines
+                .iter()
+                .any(|line| line.contains(RISK_CUSTOM_CODE)),
+            custom_used
+        );
+        expect_eq!(
+            "doctor-never-flags-default-code",
+            app.snap
+                .info_lines
+                .iter()
+                .any(|line| line.contains(RISK_DEFAULT_CODE)),
+            false
+        );
+        Ok(())
+    }
+}
 pub struct ZbServeApp {
     zb: PathBuf,
     root: PathBuf,
@@ -4446,6 +4855,7 @@ fn main() {
         Box::new(ZbLaneTest),
         Box::new(ZbLanePartsTest),
         Box::new(ZbLaneMediaTest),
+        Box::new(ZbRiskTest),
         Box::new(ZbServeTest),
     ];
     if let Err(err) = serve_tests(tests) {

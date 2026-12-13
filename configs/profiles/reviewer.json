@@ -1,7 +1,7 @@
 {
   "name": "reviewer",
   "files": ["AGENTS.md"],
-  "agents": ["critic.md", "video-review.md", "review-desk.md"],
+  "agents": ["critic.md", "video-review.md", "poc-video.md", "review-desk.md"],
   "commands": ["best-finding.md", "check-scope.md", "invalidate-finding.md"],
   "plugins": ["discord-notify.ts"],
   "skills": [
