@@ -920,6 +920,50 @@ fn require_within(path: &Path, base: &Path, label: &str) -> Res<()> {
     Ok(())
 }
 
+/// Canonical form of the deepest existing ancestor of a path, without
+/// creating anything.
+fn existing_ancestor(path: &Path) -> Res<PathBuf> {
+    let mut current = path;
+    while !current.exists() {
+        current = current
+            .parent()
+            .ok_or_else(|| format!("no existing ancestor for {}", path.display()))?;
+    }
+    current
+        .canonicalize()
+        .map_err(|e| format!("{}: {}", current.display(), os_error_text(&e)))
+}
+
+/// Create a path's parent only after proving the intended location is inside
+/// the canonical base. A symlinked ancestor that points elsewhere is refused
+/// before any directory is created; the parent is checked again afterwards.
+fn ensure_parent_within(path: &Path, base: &Path, label: &str) -> Res<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent: {}", label, path.display()))?;
+    if !is_relative_to(&existing_ancestor(parent)?, base) {
+        return zb_err(format!(
+            "{} escapes {}: {}",
+            label,
+            base.display(),
+            path.display()
+        ));
+    }
+    ensure_parent(path)?;
+    let created = parent
+        .canonicalize()
+        .map_err(|e| format!("{} {}: {}", label, parent.display(), os_error_text(&e)))?;
+    if !is_relative_to(&created, base) {
+        return zb_err(format!(
+            "{} escapes {}: {}",
+            label,
+            base.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn manifest_entries(record: &Value, key: &str) -> Res<Vec<Value>> {
     match record.get(key) {
         None | Some(Value::Null) => Ok(vec![]),
@@ -1851,39 +1895,25 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
         ]),
     )?;
     match outcome.as_deref() {
-        Some("done") => mirror_lane_event(
+        Some("done") => mirror_lane_outcome(
             store,
             &id,
+            &record,
             "lane_done",
-            make_obj(vec![
-                ("lane", Value::String(id.as_string())),
-                ("kind", Value::String(id.kind.clone())),
-                ("agent", Value::String(agent.clone())),
-                ("machine", Value::String(machine.clone())),
-                ("attempt", Value::from(attempt)),
-                (
-                    "note",
-                    opts.note.clone().map(Value::String).unwrap_or(Value::Null),
-                ),
-            ]),
-            lane_finding(&record),
+            &agent,
+            &machine,
+            Some(attempt),
+            opts.note.clone(),
         ),
-        Some("blocked") => mirror_lane_event(
+        Some("blocked") => mirror_lane_outcome(
             store,
             &id,
+            &record,
             "lane_blocked",
-            make_obj(vec![
-                ("lane", Value::String(id.as_string())),
-                ("kind", Value::String(id.kind.clone())),
-                ("agent", Value::String(agent.clone())),
-                ("machine", Value::String(machine.clone())),
-                ("attempt", Value::from(attempt)),
-                (
-                    "note",
-                    opts.note.clone().map(Value::String).unwrap_or(Value::Null),
-                ),
-            ]),
-            lane_finding(&record),
+            &agent,
+            &machine,
+            Some(attempt),
+            opts.note.clone(),
         ),
         _ => {}
     }
@@ -1952,6 +1982,18 @@ fn roll_up_parent(
                 ("by_part", Value::String(part_id.as_string())),
             ]),
         )?;
+        // The hook/Discord mirror must see a split's completion exactly like
+        // a single lane's release with --outcome done.
+        mirror_lane_outcome(
+            store,
+            &parent,
+            &record,
+            "lane_done",
+            agent,
+            &hostname(),
+            None,
+            Some(format!("all {} parts done", total)),
+        );
         println!(
             "parent {} rolled up to done ({}/{} parts)",
             parent.as_string(),
@@ -2055,17 +2097,7 @@ pub fn cmd_lane_materialize(store: &Store, opts: MaterializeOpts) -> Res<i32> {
     let mut bytes = 0i64;
     for (rel, data) in &files {
         let target = dest.join(rel);
-        ensure_parent(&target)?;
-        let parent = target
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| dest.clone());
-        let parent_canon = parent
-            .canonicalize()
-            .map_err(|e| format!("--to {}: {}", parent.display(), os_error_text(&e)))?;
-        if !is_relative_to(&parent_canon, &dest_canon) {
-            return zb_err(format!("path escapes --to: {}", mask_value_str(rel)));
-        }
+        ensure_parent_within(&target, &dest_canon, "path in --to")?;
         if std::fs::symlink_metadata(&target)
             .map(|md| md.file_type().is_symlink())
             .unwrap_or(false)
@@ -2131,6 +2163,38 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
             id.as_string()
         ));
     }
+    let store_root = store
+        .root
+        .canonicalize()
+        .map_err(|e| format!("{}: {}", store.root.display(), os_error_text(&e)))?;
+    // When the lane names the finding it serves, outputs may only land inside
+    // that finding's directory, so a manifest can never overwrite other store
+    // state (lanes, hunts, programs, another finding). Strict: an
+    // unresolvable finding refuses the submit instead of widening the scope,
+    // and the finding base must itself stay inside the store (it can be a
+    // symlink), so the two scopes are intersected, never swapped.
+    let finding_base = match lane_finding(&record) {
+        Some(reference) => {
+            let path = store
+                .resolve_finding(&reference)
+                .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?;
+            let dir = path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+            let canon = dir
+                .canonicalize()
+                .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
+            if !is_relative_to(&canon, &store_root) {
+                return zb_err(format!(
+                    "cannot scope outputs to source_event.finding: {} resolves outside the store",
+                    mask_value_str(&reference)
+                ));
+            }
+            Some(canon)
+        }
+        None => None,
+    };
     let from = PathBuf::from(&opts.from);
     let from_canon = from
         .canonicalize()
@@ -2180,12 +2244,12 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
-        ensure_parent(&target)?;
-        require_within(
-            target.parent().unwrap_or(&store.root),
-            &store.root,
-            "output",
-        )?;
+        match &finding_base {
+            Some(base) => {
+                ensure_parent_within(&target, base, "output outside source_event.finding")?
+            }
+            None => ensure_parent_within(&target, &store_root, "output")?,
+        }
         writes.push((target, rel, data, hash));
     }
     for (target, _, data, _) in &writes {
@@ -2448,6 +2512,34 @@ fn mirror_lane_event(
     ) {
         eprintln!("zb lane: could not mirror {} event: {}", event, e);
     }
+}
+
+/// The lane_done/lane_blocked payload shared by a direct release and the
+/// parent rollup, so hooks see the same event either way.
+fn mirror_lane_outcome(
+    store: &Store,
+    id: &LaneId,
+    record: &Value,
+    event: &str,
+    agent: &str,
+    machine: &str,
+    attempt: Option<i64>,
+    note: Option<String>,
+) {
+    mirror_lane_event(
+        store,
+        id,
+        event,
+        make_obj(vec![
+            ("lane", Value::String(id.as_string())),
+            ("kind", Value::String(id.kind.clone())),
+            ("agent", Value::String(agent.to_string())),
+            ("machine", Value::String(machine.to_string())),
+            ("attempt", attempt.map(Value::from).unwrap_or(Value::Null)),
+            ("note", note.map(Value::String).unwrap_or(Value::Null)),
+        ]),
+        lane_finding(record),
+    );
 }
 
 // ---------------------------------------------------------------- doctor
