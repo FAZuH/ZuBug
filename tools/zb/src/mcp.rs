@@ -472,6 +472,27 @@ static TOOLS: &[Tool] = &[
     tool("zb_workspace_move", "zb workspace move: re-render the installed release for a new workspace directory.", &["workspace", "move"], &[
         str_pos("dir", true),
     ], Ann::Write, false),
+    tool("zb_wiki_status", "zb wiki status: report the external wiki clone (present, absolute path, commit, remote, dirty, markdown file count) as JSON. An absent clone reports present=false and succeeds; run zb_wiki_init to clone.", &["wiki", "status"], &[], Ann::Read, true),
+    tool("zb_wiki_init", "zb wiki init: clone the upstream vulnerability-class wiki into the cache if absent (network); idempotent — an existing clone only reports status. A failed clone leaves no partial directory.", &["wiki", "init"], &[], Ann::OpenWorldWrite, true),
+    tool("zb_wiki_pull", "zb wiki pull: fast-forward the wiki clone (git pull --ff-only over the network); refuses when the clone is absent or dirty, never forces.", &["wiki", "pull"], &[], Ann::OpenWorldWrite, true),
+    tool("zb_wiki_list", "zb wiki list: list clone markdown files as a JSON array of {slug, path, category} (root files have category class). An absent clone returns an empty array with a stderr hint to run zb_wiki_init.", &["wiki", "list"], &[], Ann::Read, true),
+    tool("zb_wiki_show", "zb wiki show: print one wiki file verbatim, addressed by slug (filename without .md, lowercased, spaces as '-') or by clone-relative path. Absolute paths, '..' segments and symlink escapes are refused.", &["wiki", "show"], &[
+        str_pos("target", true),
+    ], Ann::Read, false),
+    tool("zb_wiki_search", "zb wiki search: case-insensitive substring search over clone markdown; prints path:line:match lines (long lines truncated), capped at 100 matches with a total-count note.", &["wiki", "search"], &[
+        str_pos("query", true),
+    ], Ann::Read, false),
+    tool("zb_wiki_note_add", "zb wiki note add: append a timestamped own-words bullet to <store>/wiki-notes/<slug>.md (created on demand).", &["wiki", "note", "add"], &[
+        str_pos("slug", true),
+        str_opt("text", "--text", true),
+    ], Ann::Write, true),
+    tool("zb_wiki_note_list", "zb wiki note list: list own-words wiki notes as a JSON array of {slug, path}.", &["wiki", "note", "list"], &[], Ann::Read, true),
+    tool("zb_wiki_note_show", "zb wiki note show: print one own-words wiki note verbatim.", &["wiki", "note", "show"], &[
+        str_pos("slug", true),
+    ], Ann::Read, false),
+    tool("zb_wiki_note_remove", "zb wiki note remove: delete one own-words wiki note file; a missing note is an error.", &["wiki", "note", "remove"], &[
+        str_pos("slug", true),
+    ], Ann::DestructiveWrite, true),
     tool("zb_mcp_connect", "zb mcp connect: register this zb binary as the zb local MCP server in the global OpenCode config (via opencode mcp add when opencode is on PATH, else a direct idempotent merge preserving other keys and servers; pins ZUBUG_DATA to the resolved store), then verify with opencode mcp list when opencode is on PATH. Returns JSON {config, server, command, store, verified, verify}.", &["mcp", "connect"], &[], Ann::WriteIdempotent, true),
 ];
 
@@ -881,7 +902,7 @@ mod tests {
             mcp_paths, cli_paths,
             "MCP tool prefixes must match CLI_LEAVES (the dispatch registry in main.rs)"
         );
-        assert_eq!(cli_paths.len(), 58);
+        assert_eq!(cli_paths.len(), 68);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

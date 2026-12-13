@@ -400,3 +400,13 @@ if [ "${ZB_SKIP_MCP_CONNECT:-}" != "1" ]; then
     printf 'warning: zb mcp connect failed; OpenCode MCP registration skipped (rerun: zb mcp connect)\n' >&2
   fi
 fi
+
+# 7. Best-effort: clone the vulnerability-class wiki into the cache so
+# hunt sessions can read class references right away. Same warn-not-fail
+# posture as step 6: a network-less install still succeeds. Opt out
+# with ZB_SKIP_WIKI_INIT=1.
+if [ "${ZB_SKIP_WIKI_INIT:-}" != "1" ]; then
+  if ! "$CURRENT_BIN" wiki init; then
+    printf 'warning: zb wiki init failed; wiki clone skipped (rerun: zb wiki init)\n' >&2
+  fi
+fi
