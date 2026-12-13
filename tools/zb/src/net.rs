@@ -383,6 +383,49 @@ pub const H1_STATES: &[(&str, &str)] = &[
     ("closed", "closed"),
 ];
 
+pub fn clean_payout_rows(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .map(|row| {
+            let mut clean = Map::new();
+            if let Some(row_obj) = row.as_object() {
+                for (k, v) in row_obj.iter() {
+                    if !k.starts_with('_') {
+                        clean.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Value::Object(clean)
+        })
+        .collect()
+}
+
+pub fn payout_value(source: &str, rows: Vec<Value>, fetched_at: &str) -> Value {
+    make_obj(vec![
+        ("rows", Value::Array(rows)),
+        ("source", Value::String(source.to_string())),
+        ("fetched_at", Value::String(fetched_at.to_string())),
+    ])
+}
+
+pub fn derive_offers_bounties(scopes: &[Value]) -> Option<bool> {
+    if scopes.is_empty() {
+        return None;
+    }
+    if scopes
+        .iter()
+        .any(|s| s.get("bounty") == Some(&Value::Bool(true)))
+    {
+        return Some(true);
+    }
+    if scopes
+        .iter()
+        .all(|s| s.get("bounty") == Some(&Value::Bool(false)))
+    {
+        return Some(false);
+    }
+    None
+}
+
 pub fn apply_h1_team(record: &mut Value, team: &Value, fetched_at: Option<&str>) {
     let state_raw = team
         .get("submission_state")
@@ -411,48 +454,32 @@ pub fn apply_h1_team(record: &mut Value, team: &Value, fetched_at: Option<&str>)
         }
     }
     let payout_rows = map_h1_payout_rows(team);
-    if !payout_rows.is_empty() {
-        let handle_v = if value_is_truthy(team.get("handle")) {
-            team.get("handle").cloned().unwrap_or(Value::Null)
-        } else {
-            obj.get("handle").cloned().unwrap_or(Value::Null)
-        };
-        let public_rows: Vec<Value> = payout_rows
-            .iter()
-            .map(|row| {
-                let mut clean = Map::new();
-                if let Some(row_obj) = row.as_object() {
-                    for (k, v) in row_obj.iter() {
-                        if !k.starts_with('_') {
-                            clean.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                Value::Object(clean)
-            })
-            .collect();
-        let fetched = match fetched_at {
-            Some(f) if !f.is_empty() => f.to_string(),
-            _ => utc_now(),
-        };
-        obj.insert(
-            "payout".to_string(),
-            make_obj(vec![
-                ("rows", Value::Array(public_rows)),
-                (
-                    "source",
-                    Value::String(format!("https://hackerone.com/{}", python_str(&handle_v))),
-                ),
-                ("fetched_at", Value::String(fetched)),
-            ]),
-        );
-    }
+    let handle_v = if value_is_truthy(team.get("handle")) {
+        team.get("handle").cloned().unwrap_or(Value::Null)
+    } else {
+        obj.get("handle").cloned().unwrap_or(Value::Null)
+    };
+    let fetched = match fetched_at {
+        Some(f) if !f.is_empty() => f.to_string(),
+        _ => utc_now(),
+    };
+    obj.insert(
+        "payout".to_string(),
+        payout_value(
+            &format!("https://hackerone.com/{}", python_str(&handle_v)),
+            clean_payout_rows(&payout_rows),
+            &fetched,
+        ),
+    );
     if team
         .get("structured_scopes")
         .map(|v| v.is_object())
         .unwrap_or(false)
     {
         let scopes = map_scopes(team.get("structured_scopes"), &payout_rows);
+        if let Some(derived) = derive_offers_bounties(&scopes) {
+            obj.insert("offers_bounties".to_string(), Value::Bool(derived));
+        }
         obj.insert("scope".to_string(), Value::Array(scopes));
     }
 }
@@ -584,5 +611,90 @@ mod tests {
         }));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "Real");
+    }
+
+    #[test]
+    fn apply_h1_team_records_empty_payout_when_bounty_table_has_no_bands() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let bandless = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": true,
+            "bounty_table": {"bounty_table_rows": {"edges": [
+                edge(json!({"name": "Empty"})),
+            ]}},
+            "structured_scopes": {"edges": [
+                edge(json!({"asset_identifier": "api.example.com", "asset_type": "URL", "eligible_for_bounty": true, "eligible_for_submission": true, "max_severity": "high", "instruction": "test"})),
+            ]}
+        });
+        apply_h1_team(&mut record, &bandless, Some("2026-12-12T00:00:00Z"));
+        validate_record("program", &record).unwrap();
+        assert_eq!(record["payout"]["rows"], json!([]));
+        assert_eq!(record["payout"]["source"], "https://hackerone.com/acme");
+        assert_eq!(record["payout"]["fetched_at"], "2026-12-12T00:00:00Z");
+        assert_eq!(record["scope"][0]["bounty"], true);
+        assert_eq!(record["offers_bounties"], true);
+    }
+
+    #[test]
+    fn apply_h1_team_derives_offers_false_when_no_scope_row_earns_bounty() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let team = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": true,
+            "structured_scopes": {"edges": [
+                edge(json!({"asset_identifier": "api.example.com", "eligible_for_bounty": false})),
+                edge(json!({"asset_identifier": "www.example.com", "eligible_for_bounty": false})),
+            ]}
+        });
+        apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
+        assert_eq!(record["offers_bounties"], false);
+    }
+
+    #[test]
+    fn apply_h1_team_derives_offers_true_when_any_scope_row_earns_bounty() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let team = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": false,
+            "structured_scopes": {"edges": [
+                edge(json!({"asset_identifier": "api.example.com", "eligible_for_bounty": false})),
+                edge(json!({"asset_identifier": "www.example.com", "eligible_for_bounty": true})),
+            ]}
+        });
+        apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
+        assert_eq!(record["offers_bounties"], true);
+    }
+
+    #[test]
+    fn apply_h1_team_keeps_offers_flag_when_scope_is_empty() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let team = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": true,
+            "structured_scopes": {"edges": []}
+        });
+        apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
+        assert_eq!(record["offers_bounties"], true);
+        assert_eq!(record["scope"], json!([]));
+    }
+
+    #[test]
+    fn apply_h1_team_keeps_offers_flag_when_scope_bounty_is_null() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let team = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": true,
+            "structured_scopes": {"edges": [
+                edge(json!({"asset_identifier": "api.example.com"})),
+            ]}
+        });
+        apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
+        assert!(record["scope"][0]["bounty"].is_null());
+        assert_eq!(record["offers_bounties"], true);
     }
 }
