@@ -78,9 +78,14 @@ folder); nothing finding-related is created in the ZuBug repo's scratch or
 anywhere outside the finding. The human reviewer opens only `FORM.md`,
 `NOTES.md` and `POC.mp4`.
 
-Keep parallel lanes disk-light: clean each lane's build temp dirs when its
-stage finishes, and clear closed rounds' `.scratch/` working dirs between
-rounds. Nine lanes once filled `/home` to 100% mid-run.
+Keep parallel lanes disk-light through `zb gc`, never by hand. The
+orchestrator owns cleanup: no agent deletes store paths with `rm`, an
+editor or `git` (the one deletion exception is @zubug-data: `zb gc`
+and record.sh's raw rule). At a stage finish the orchestrator runs
+`zb gc plan --finding <finding>` (or `zb gc plan --hunt <hunt>`) scoped
+to the lane; candidates become deletable only at a terminal transition
+plus retention (see Recording stage state). Nine lanes once filled
+`/home` to 100% mid-run.
 
 ### Finding history
 
@@ -238,6 +243,30 @@ cannot set records. After verifying a receipt, run the matching command:
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's `events.jsonl`.
+
+#### Close-out at a terminal transition
+
+When a `set` above makes a finding terminal (`submitted`, `duplicate`,
+`informative`, `not_applicable`, `resolved`, `stale`) or a hunt terminal
+(`closed-positive`, `closed-negative`, `closed-duplicate`), the
+orchestrator runs the scoped plan in the same close-out:
+`zb gc plan --finding <finding>` resp. `zb gc plan --hunt <hunt>`.
+`zb gc plan` writes nothing; the close-out receipt records the plan's
+per-category totals for that record.
+
+Deletion comes later, after retention elapses (`gc.retention_days`,
+14 days by default): configured categories are swept by
+`zb gc sweep --approved-only`, or one approved batch at a time --
+`zb gc sweep --category <category> --finding <finding> --dry-run`
+first, then the same command without `--dry-run` after approval
+(resp. `--hunt <hunt>`). Categories: `build`, `payload-work`,
+`raw-video`, `review-media`, `scratch-temp`, `clone-worktree`,
+`cache-build`.
+
+Keep-list, never swept: `REPORT.md`, `POC.md`, `NOTES.md`, the evidence
+zip, its `.sha256` sidecar and the payloads under `evidence/`,
+`final.mp4`, and the text records and rounds `FORM.md`, `finding.json`,
+`hunt.json`, `CRITIQUE.md`, `REVIEW.md`, `takes.log`.
 
 ## Form and notes
 

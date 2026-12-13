@@ -6,6 +6,7 @@ mod doctor;
 mod evidence;
 mod gc;
 mod git;
+mod hooks;
 mod import_records;
 mod install_init;
 mod mcp;
