@@ -339,6 +339,7 @@ fn group_help(group: &str) -> String {
     let subs: Vec<&str> = CLI_LEAVES
         .iter()
         .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
+        .filter(|leaf| !HIDDEN_LEAVES.contains(leaf))
         .map(|leaf| leaf[1])
         .collect();
     let subs = subs.join(", ");
@@ -391,6 +392,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "list"],
     &["finding", "stats"],
     &["finding", "search"],
+    &["finding", "migrate"],
     &["ledger", "add"],
     &["ledger", "search"],
     &["policy", "show"],
@@ -451,6 +453,11 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["watch", "lane"],
     &["watch", "events"],
 ];
+
+/// Leaves that work but are omitted from `-h`: operator maintenance that
+/// should not be advertised to agents. They stay in CLI_LEAVES so the MCP
+/// parity test still accounts for them.
+pub(crate) const HIDDEN_LEAVES: &[&[&str]] = &[&["finding", "migrate"]];
 
 const EMPTY_SPEC: Spec = Spec {
     values: &[],
@@ -1371,6 +1378,35 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     in_scope: parsed.get("in"),
                     max_hits,
                     as_json: parsed.flag("json"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "migrate") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                Spec {
+                    values: &[],
+                    bools: &["dry-run", "apply"],
+                    multis: &[],
+                },
+                leaf_help(
+                    &cmd_path,
+                    "[--dry-run] [--apply]",
+                    "dry-run is the default; --apply writes the plan after backing up the store root\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            if parsed.flag("dry-run") && parsed.flag("apply") {
+                return Err(ParseErr::Error(
+                    "argument --apply: not allowed with argument --dry-run".to_string(),
+                ));
+            }
+            zb(cmd_finding(
+                store,
+                "migrate",
+                FindingParams {
+                    apply: parsed.flag("apply"),
                     ..Default::default()
                 },
             ))
