@@ -1,11 +1,11 @@
 # MCP parity
 
-An MCP client (agent or editor) drives the same store without a shell: it starts `zb --root <run>/instance/store mcp` (with `<run>` the `new-run` directory), negotiates the protocol, lists the tools, pings, and calls `zb_path`. Parity is the contract: every CLI leaf is an MCP tool (`zb_` plus the leaf path with underscores, e.g. `zb_program_set`), 77 tools in all, with two CLI-only exceptions (`zb gc dedup` and `zb gc sweep` are operator commands; `zb_gc_plan`, `zb_gc_register` and `zb_gc_registry_list` cover the registry side), and each call runs the real CLI as a child process so behavior cannot drift.
+An MCP client (agent or editor) drives the same store without a shell: it starts `zb --root <run>/instance/store mcp` (with `<run>` the `new-run` directory), negotiates the protocol, lists the tools, pings, and calls `zb_path`. Parity is the contract: every CLI leaf is an MCP tool (`zb_` plus the leaf path with underscores, e.g. `zb_program_set`), 78 tools in all, with a few CLI-only exceptions (`zb gc dedup` and `zb gc sweep` are operator commands, `zb serve` and `zb mcp proxy` are long-running processes, and `zb auth login`/`zb auth logout` handle the client credential; `zb_gc_plan`, `zb_gc_register`, `zb_gc_registry_list` and `zb_auth_status` cover the agent-facing side), and each call runs the real CLI as a child process so behavior cannot drift.
 
 ## Sub-features
 
 - `mcp-initialize` answers protocol `2025-11-25` with server name `zb`.
-- `mcp-tools-list` lists exactly 77 tools named `zb_` plus the leaf path (e.g. `zb_program_set`).
+- `mcp-tools-list` lists exactly 78 tools named `zb_` plus the leaf path (e.g. `zb_program_set`).
 - `mcp-ping` returns an empty result.
 - `mcp-call-path` runs `zb_path` and returns the pinned store path as text.
 - `mcp-notify` sends `notifications/initialized`, which correctly gets no response.
@@ -23,8 +23,8 @@ Preconditions:
 - `RUN` (the `<run>` directory below) comes from `RUN=$(scripts/control-zb new-run)`.
 - `scripts/control-zb doctor "$RUN"` passes, so the run store is initialised and the binary resolves.
 
-- **Probe.** Run `scripts/control-zb mcp-probe "$RUN"`. Exit code `0`; printed assertions report `protocolVersion` `2025-11-25`, `tools=77`, `ping=ok` and `path=ok`, plus the server exit code `0`.
-- **Transcript shape.** Read `<run>/evidence/mcp-transcript.jsonl`. It holds exactly 4 response lines for the 5 request lines (the initialized notification is silent by design), with ids `1`, `"list-2"`, `3`, `4` in order. The `tools/list` response contains 77 tool objects; every name starts with `zb_`.
+- **Probe.** Run `scripts/control-zb mcp-probe "$RUN"`. Exit code `0`; printed assertions report `protocolVersion` `2025-11-25`, `tools=78`, `ping=ok` and `path=ok`, plus the server exit code `0`.
+- **Transcript shape.** Read `<run>/evidence/mcp-transcript.jsonl`. It holds exactly 4 response lines for the 5 request lines (the initialized notification is silent by design), with ids `1`, `"list-2"`, `3`, `4` in order. The `tools/list` response contains 78 tool objects; every name starts with `zb_`.
 - **Call result.** In response id `4`, `result.isError` is `false` and `result.content[0].text` contains `<run>/instance/store`, the same path `zb path` prints in feature 01. That is the parity proof between the MCP and CLI entry points.
 - **Doctor reuse.** `scripts/control-zb doctor "$RUN"` runs the same probe as its `mcp` check and rewrites these evidence files; a `doctor` PASS therefore also covers this feature's initialize/list surface.
 - **Proof.** Keep `mcp-transcript.jsonl`, `mcp-stderr.log` (expected empty; stdout must stay protocol-only) and `mcp-assertions.txt` from the probe run.
@@ -32,7 +32,7 @@ Preconditions:
 ## Gotchas
 
 - 4 responses to 5 requests is correct, not a dropped message: notifications never respond. A probe that waits for a fifth response hangs or fails spuriously.
-- The tool count is asserted exactly, by construction: the pin is 77 because the hand-written `TOOLS` table in `tools/zb/src/mcp.rs` mirrors `CLI_LEAVES` in `tools/zb/src/main.rs` (79 leaves) except the CLI-only `gc dedup` and `gc sweep` leaves, and the Rust test `tool_table_matches_cli_leaf_registry` asserts the sorted MCP prefixes match the CLI leaves minus those two and `cli_paths.len() == 79` with 77 tools. When leaves change, recount there first, then update this pin, the harness assertion (`tools=77`), and the `PASS` messages together, or `doctor` fails on the count alone.
+- The tool count is asserted exactly, by construction: the pin is 78 because the hand-written `TOOLS` table in `tools/zb/src/mcp.rs` mirrors `CLI_LEAVES` in `tools/zb/src/main.rs` (84 leaves) except the CLI-only `gc dedup`, `gc sweep`, `serve`, `mcp proxy`, `auth login` and `auth logout` leaves, and the Rust test `tool_table_matches_cli_leaf_registry` asserts the sorted MCP prefixes match the CLI leaves minus those six and `cli_paths.len() == 84` with 78 tools. When leaves change, recount there first, then update this pin, the harness assertion (`tools=78`), and the `PASS` messages together, or `doctor` fails on the count alone.
 - `zb_gate_check` is mutating despite its name: it records the verdict and appends a `gate_check` event like the CLI `gate check`. Its `PASS`/`BLOCKED`/`RULED_OUT` verdicts are successful tool results, not tool errors. Never treat it as a read-only probe.
 - `zb_policy_fetch`, `zb_wiki_init` and `zb_wiki_pull` are the only tools with `openWorldHint: true` (the network reaches). Offline verification never calls them; calling them here would fail for network reasons unrelated to parity.
 - Unknown tools and malformed `tools/call` params are JSON-RPC errors (`-32602`), unknown methods `-32601`; ordinary CLI failures (exit 1 or 2) come back as tool results with `isError: true` and the CLI's stderr as text. Do not assert JSON-RPC errors for a blocked gate.

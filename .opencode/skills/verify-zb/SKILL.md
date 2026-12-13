@@ -1,15 +1,17 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP stdio surface using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, or checking MCP tool parity. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, or checking MCP tool parity. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose 77 tools mirror the CLI leaves except the CLI-only `zb gc dedup`
-and `zb gc sweep` leaves. There is no TUI, no daemon and no
-server to keep alive: verification means building the real binary once and
+whose 78 tools mirror the CLI leaves except the CLI-only `zb gc dedup`,
+`zb gc sweep`, `zb serve`, `zb mcp proxy`, `zb auth login` and `zb auth
+logout` leaves. There is no TUI and no daemon; the one long-lived process is
+`zb serve`, an HTTP MCP server that `serve-probe` starts and stops inside a
+run. Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
 playbook set this skill was generated under; a lane is its control surface
@@ -86,7 +88,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 77 tools.
+  exactly 78 tools.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -100,7 +102,8 @@ scripts/control-zb zb "$RUN" -- program show acme
 ```
 
 Every call runs the resolved binary with `--root <run>/instance/store <args>`
-and `HOME` pinned to `<run>/instance/home`, `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
+and `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME` pinned to
+`<run>/instance/home/.config`), `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
 current directory set to `<run>`, and the same extra isolation the test
 fixtures use (`USER=tester`, git config pointed at `/dev/null`,
 `ZUBUG_INSTALL_REEXEC` removed; see `tools/zb/tests/common.rs`). The
@@ -136,8 +139,21 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 77 tools, a `ping` result, and a
+`mcp-probe` asserts protocol `2025-11-25`, 78 tools, a `ping` result, and a
 `zb_path` result containing the run store, then saves the transcript.
+
+Drive `zb serve` through its probe, which starts the server on loopback with
+a run-local 0600 token file, drives MCP over HTTP, opens one SSE stream, and
+SIGTERMs it:
+
+```bash
+scripts/control-zb serve-probe "$RUN"
+```
+
+`serve-probe` asserts a 401 with an empty body for a missing and a wrong
+token, `initialize`, 78 tools, a `zb_path` call, one `notifications/zb_event`
+SSE message for a program change made through the CLI, and a clean SIGTERM
+exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
 
 ## Evidence
 
@@ -154,6 +170,10 @@ Everything the helper drives lands in `<run>/evidence/`:
   `mcp-probe` (and from the `mcp` check inside `doctor`). A probe that
   cannot spawn (binary missing) instead appends `mcp-probe.log` (the run,
   the `binary_missing:` reason and `exit_code=1`).
+- `serve-assertions.txt`, `serve.log`, `serve.out`, `serve-sse.log` and the
+  `serve-http-*.json` responses from `serve-probe`. The server token and the
+  curl auth-header file live at `instance/server-token` and
+  `instance/auth-header` (both 0600, removed with `cleanup`).
 
 Proof standard: capture the action and the resulting state, not just the
 final screen. After a mutation, read the record back through a second user
@@ -170,9 +190,10 @@ scripts/control-zb cleanup "$RUN"
 
 `cleanup` removes only `<run>/instance/` (store, home and any workspace the
 run created) and keeps `<run>/evidence/` untouched; it refuses a run dir
-outside `target/verify-runs/`. There is no process to kill: `zb` has no
-server, and `zb mcp` is a short-lived stdio process that exits on stdin
-EOF. Never kill by process name. After cleanup, confirm `evidence/` still
+outside `target/verify-runs/`. There is no process to kill: `zb serve` is
+stopped by `serve-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
+EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
+name. After cleanup, confirm `evidence/` still
 exists; a cleanup that eats the proof fails the run.
 
 ## Helpers
@@ -192,8 +213,12 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 77 tools and protocol
+  save the transcript to `evidence/`, assert 78 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
+- `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
+  a run-local 0600 token, assert 401s, initialize, 78 tools, a `zb_path`
+  call, one SSE lane event and a clean SIGTERM exit, saving everything to
+  `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -205,15 +230,16 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
 
-Dependencies: `cargo` for `build`, and `python3` to parse the MCP probe
+Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
 transcript (the probe fails loudly if `python3` is missing rather than
-guessing at the JSON).
+guessing at the JSON), and `curl` for `serve-probe`.
 
 ## Gotchas
 
-- No TUI and no long-lived server. `zb mcp` speaks one compact JSON-RPC
-  message per line on stdio and exits 0 on EOF; each verification drive is
-  a short-lived process against a run store.
+- No TUI and no daemon. `zb mcp` speaks one compact JSON-RPC message per
+  line on stdio and exits 0 on EOF; `zb serve` is the one long-lived
+  process, and only `serve-probe` starts it (loopback, ephemeral port,
+  run-local token) and stops it with SIGTERM.
 - `--root` pins the store only. Without also pinning `HOME` and emptying
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution falls through the `.zubug`
   ancestor walk to the real `~/.local/share/zubug` store. Always drive
