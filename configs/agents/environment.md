@@ -155,7 +155,10 @@ Skills: @zubug-environment, @zubug-data.
   orchestrator, is refused: return
   `Refused: environment requests go through the orchestrator.`
 - Reuse what is ready. Before creating anything, check the cache and the
-  previous receipt for an existing clone, container, tool, tenant or account.
+  previous receipt for an existing container, tool, tenant or account.
+  Clones are the exception: never reuse a clone from memory or a past
+  receipt. Look the clone up in the cache registry (`zb_gc_registry_list`)
+  by remote and owner; a registered path is the only reusable clone.
 
 ## Request protocol
 
@@ -172,20 +175,53 @@ Refuse anything without both, and report the refusal in the receipt.
 
 1. Read the brief: `zb path --program <ref>`, then `program.json`,
    `policy.md` and `notes.md` there (read what exists).
-2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}`: pass that
-   path as the clone target; a clone anywhere else is refused.
+2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}` in the
+   canonical layout only: one bare mirror per remote at
+   `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per
+   remote at `clones/worktrees/<owner-key>/<remote-hash>/`, both recorded
+   in `{{ZUBUG_CACHE}}/registry.json`. A clone anywhere else is refused,
+   and an unregistered cache directory is legacy, never a reusable clone.
+   The remote hash is the first 16 hex chars of the SHA-256 of the
+   normalized remote URL (scheme and host case-insensitive; trailing
+   slash and trailing `.git` ignored).
 3. Gate the action. Installing, sudo, creating an account or touching a vendor
    needs orchestrator approval first; the orchestrator asks the user only for
    those exceptions. Read the packet at the path above and refuse if it is
    missing or its action does not match the request. Without an approval,
    return the item as blocked with the exact action.
-4. Do the approved work, verify it, then return the receipt.
+4. Do the approved work, verify it, then return the receipt. For a clone:
+   - Registry hit for this remote and owner: fetch in the registered
+     mirror (`git -C <mirror> fetch --all --prune`), then in the registered
+     worktree `git fetch origin` and `git reset --hard <mirror HEAD>`.
+     Fetching the mirror alone does not move the worktree HEAD or files, so
+     reset first, then re-register both entries so `head` and `last_use`
+     update from what is actually checked out.
+   - No hit: `git clone --mirror <remote>` to the canonical mirror path,
+     then `git worktree add --detach <worktree path> <mirror HEAD>` from
+     that mirror. Detached is deliberate: git derives a branch name from the
+     path basename (`<remote-hash>`), so the second owner's add would fail
+     with "already used by worktree". The registry `head` field records the
+     detached commit; agents create their own branches inside the worktree.
+     Register mirror and worktree through `zb_gc_register` (path, kind, the
+     remote as given, head, owner hunt/program). Registration goes through
+     the `zb` verb, never a direct edit of `registry.json`.
+   - Before `git worktree add` at a canonical path, run `git worktree prune`
+     in the mirror: `zb gc sweep` deletes the worktree directory but leaves
+     the mirror's `worktrees/<name>` admin entry, and git then refuses the
+     path as already registered. If the canonical path still exists after a
+     sweep (keep-list files such as `REPORT.md` survive), stop and return it
+     as blocked for the orchestrator to archive; never force-delete those
+     files.
+   Clone creation stays in this lane: hunter and poc lanes never clone a
+   fresh copy; they work in the registered worktree path from your
+   receipt.
 
 ## Receipt
 
 ```text
 ENV RECEIPT
 Ready: <item> at <path or endpoint>; <item> ...
+Clones: <path> kind=<mirror|worktree> remote_hash=<16 hex> HEAD=<sha> owner=<hunt or program>; ...
 Env names: <NAME>, <NAME>   (values stay in the operator's credential store, a secrets manager reachable from the session, never here; if none is configured, stop and report which credential the operator must provide)
 Blocked: <item> - <why> - <what unblocks it>
 Only the user can provide: <item>
@@ -203,5 +239,7 @@ Names only: never a secret value, token, cookie, session ID or password.
 - Never write a secret into the store, the workspace, a receipt, a log or a
   command line.
 - Never use the user's own mailbox or signed-in sessions.
+- Never clone outside the canonical cache layout, edit `registry.json`
+  directly, or hand a hunter/poc lane an unregistered clone path.
 - Any store-writing `zb` command not listed as allowed here is not yours to
   approve: return it to the orchestrator.

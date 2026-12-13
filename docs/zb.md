@@ -376,17 +376,17 @@ without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
 ### Tools, annotations, errors
 
 Parity is full with two CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 69
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 71
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
-operator commands with no MCP twin (only the read-only `zb_gc_plan`
-exists), and the only other command without a tool is `zb mcp` itself
+operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
+`zb_gc_registry_list` cover the registry side), and the only other command without a tool is `zb mcp` itself
 (the server); its `connect` subcommand has the twin `zb_mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
 calls, because annotations are static), for `zb_init` and for `zb_wiki_note_remove`,
 `idempotentHint: true` only for `zb_vendor_set`, `zb_config_set`,
-`zb_mcp_connect` and `zb_finding_attach` (re-running it with the same files is a no-op;
+`zb_gc_register`, `zb_mcp_connect` and `zb_finding_attach` (re-running it with the same files is a no-op;
 `zb_program_set`, `zb_hunt_set` and `zb_finding_set` append a timestamped
 event on every call, so they are not idempotent), and
 `openWorldHint: true` only for `zb_policy_fetch` and for `zb_wiki_init` /
@@ -687,6 +687,8 @@ zb gc plan [--min-bytes N] [--retention-days N] [--finding REF] [--hunt REF] [--
 zb gc dedup [--min-bytes N] [--dry-run] [--json]
 zb gc sweep --category NAME [--category NAME ...] [--dry-run] [--retention-days N] [--finding REF] [--hunt REF] [--json]
 zb gc sweep --approved-only [--retention-days N] [--json]
+zb gc register --path REL --kind mirror|worktree --remote URL [--head SHA] [--owner-hunt REF] [--owner-program REF] [--pin] [--unpin] [--pin-reason TEXT] [--json]
+zb gc registry list [--json]
 zb config set gc.retention_days=14
 zb config set gc.sweep_categories=build,raw-video
 ```
@@ -751,8 +753,63 @@ is plan-only. Retention is `gc.retention_days` in `config.json`
 (`0` is valid; the status, category, keep-list, and pin gates still
 apply). Cache entries follow the registry: a pinned entry is never
 eligible, and with no registry (or an unregistered legacy entry) cache
-paths stay plan-only. `zb_gc_plan` is the only MCP twin and is
-read-only; dedup and sweep are CLI-only operator commands.
+paths stay plan-only. `zb_gc_plan` and `zb_gc_registry_list` are
+read-only MCP twins and `zb_gc_register` is the idempotent registration
+twin; dedup and sweep are CLI-only operator commands.
+
+### Cache registry and canonical clones
+
+Clones live under the cache in one canonical layout: one bare mirror per
+remote at `clones/mirrors/<remote-hash>.git` and one worktree per hunt
+owner per remote at `clones/worktrees/<owner-key>/<remote-hash>/`. The
+remote hash is the first 16 hex chars of the SHA-256 of the normalized
+remote URL; normalization lowercases scheme and host (userinfo and path
+case preserved) and drops trailing slashes and one trailing `.git`, so
+URL spelling variants of one remote share one mirror path. Normalization
+is spelling-only: scp-like `git@host:path` and `ssh://git@host/path`
+stay distinct, so use one form per remote.
+
+`zb gc register` upserts one entry in `<cache>/registry.json` (schema
+version 1; writes are atomic temp-file-plus-rename) and is what the
+environment flow runs on clone, fetch and worktree create. `--path`
+must be cache-relative and match its kind (`clones/mirrors/<name>.git`
+for a mirror, `clones/worktrees/<owner-key>/<name>` for a worktree),
+`--kind` is `mirror` or `worktree`, and
+`--remote` is required. Registered paths may not nest (no entry an
+ancestor of another), and `--head` must be a full 40-hex commit SHA when
+given; without it the head is read from the clone's own repository, and a
+missing path or a non-repository directory is refused. Writes take an
+exclusive lock (`.registry.lock`, bounded retry, stale after 60s). Each entry records `path`, `kind`, `remote`
+(as given), `remote_hash`, `head` (`--head`, else derived from the
+clone's `HEAD`), `owner_hunt`, `owner_program`, `last_use` (today at
+registration), `pinned` and `pin_reason`. Re-registering by path
+updates `head` and `last_use` and preserves an existing pin and owners
+unless the new call overrides them; `--unpin` clears a pin. An existing
+registry that is unreadable, malformed, or a version other than 1 fails
+closed in `plan`, `sweep`, `register` and `doctor` (doctor reports it
+as an error) and is never silently overwritten; entry-level defects
+(bad paths, traversal) are skipped and counted in plan output.
+`zb gc registry list` prints the entries; an absent registry lists
+empty and creates nothing.
+
+`zb gc plan` reads the registry (its JSON carries `registry_present`
+and `registry_entries`) and groups clone copies by the registry
+`remote_hash` where registered, so spelling variants merge; unregistered
+copies group by their raw remote. A bare mirror is never a sweep
+candidate, a pinned worktree is never eligible, and cache paths absent
+from the registry stay plan-only legacy until registered. The
+environment lane owns clone creation and registration; hunter and poc
+lanes use the registered worktree path and never clone fresh copies.
+
+Worktrees are created detached (`git worktree add --detach <path> <head>`):
+git derives a branch name from the path basename (`<remote-hash>`), so a
+second owner's add would fail with "already used by worktree"; the registry
+`head` field records the detached commit. `zb gc sweep` deletes a worktree
+directory but leaves the mirror's `worktrees/<name>` admin entry, so before
+recreating a canonical path run `git worktree prune` in the mirror. If the
+path still exists after a sweep (keep-list files survive), archive it through
+the orchestrator instead of force-deleting it.
+
 ## Install and workspace
 
 ```bash
