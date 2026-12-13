@@ -7,7 +7,7 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose 37 tools mirror the CLI leaves. There is no TUI, no daemon and no
+whose 57 tools mirror the CLI leaves. There is no TUI, no daemon and no
 server to keep alive: verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
@@ -85,7 +85,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 37 tools.
+  exactly 57 tools.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -135,7 +135,7 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 37 tools, a `ping` result, and a
+`mcp-probe` asserts protocol `2025-11-25`, 57 tools, a `ping` result, and a
 `zb_path` result containing the run store, then saves the transcript.
 
 ## Evidence
@@ -191,7 +191,7 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 37 tools and protocol
+  save the transcript to `evidence/`, assert 57 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
@@ -227,9 +227,12 @@ guessing at the JSON).
   never reads (it gates on `fetched_at` age and the `sha256` match alone;
   seeding `source` matches `tests/part1.rs` but is not load-bearing).
   `gate check` also mutates the program record (gate
-  state, `checked_at`, a `gate_check` event) even when blocked.
-- Network paths are excluded offline: `zb policy fetch` and the `install.sh`
-  binary download. For install, pass a locally built binary via
+  state, `checked_at`, a `gate_check` event) even when blocked, once
+  bound-asset resolution succeeds; a bound-mode refusal errors before any
+  record is written (feature 03).
+- Live network paths are excluded offline: live `zb policy fetch` (its offline
+  stand-in is the stubbed fake-`curl` journey in feature 02) and the
+  `install.sh` binary download. For install, pass a locally built binary via
   `ZB_BINARY_PATH` (feature 05).
 - Run dirs live under `target/verify-runs/` (gitignored, per-worktree)
   instead of the system temporary directory, per the repo rule against
@@ -237,6 +240,6 @@ guessing at the JSON).
   (`.scratch/<topic>/`): `.scratch/` holds session specs and tickets,
   while per-run stores belong with build output under `target/` so
   evidence survives cleanup without dirtying the tree.
-- This skill is repo-local dev tooling. `install.sh` ships `configs/`
-  only, so nothing under `.opencode/skills/verify-zb/` is ever installed
+- This skill is repo-local dev tooling. `install.sh` ships `configs/` plus
+  the `zb` binary as `bin/zb` only, so nothing under `.opencode/skills/verify-zb/` is ever installed
   into a store or workspace.
