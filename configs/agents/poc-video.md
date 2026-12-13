@@ -81,10 +81,7 @@ permissions:
     resource: "xwininfo *"
     effect: allow
   - action: shell
-    resource: "bash .agents/skills/poc-video-production/scripts/*"
-    effect: allow
-  - action: shell
-    resource: "bash {{ZUBUG_WORKSPACE}}/.agents/skills/poc-video-production/scripts/*"
+    resource: "zb video *"
     effect: allow
   - action: shell
     resource: "fc-match *"
@@ -182,8 +179,9 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
 Load @poc-video-production and follow its steps: contract, plan, dry run,
 record, verify. Its `references/style.md` decides how the video looks, its
 `references/capture-recipe.md` how it is recorded, and its
-`references/checklist.md` what must pass before delivery. Run its scripts in
-place from `.agents/skills/poc-video-production/scripts/`.
+`references/checklist.md` what must pass before delivery. Run its engines
+with `zb video record`, `zb video frames`, `zb video scan` and
+`zb video fillcheck`.
 
 ## Rules
 
@@ -201,12 +199,12 @@ place from `.agents/skills/poc-video-production/scripts/`.
 
 ## Outputs
 
-In `.scratch/video/`: `video-commands.txt` (generated plan `record.sh`
+In `.scratch/video/`: `video-commands.txt` (generated plan `zb video record`
 executes), `final.mp4`, `capture.log`, `takes.log` and
 `CAPTURE-NOTES.md`; the script and receipt are generated views under
 `.scratch/stages/` (`40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`).
-`raw.mp4` is not a retained output: `record.sh` deletes it in the same
-run only after the trim encode exits 0 and the final verify passes,
+`raw.mp4` is not a retained output: `zb video record` deletes it in the
+same run only after the trim encode exits 0 and the final verify passes,
 and logs `raw.mp4 removed` in the take line. On either failure it
 keeps `raw.mp4` as a working capture, exits nonzero and writes no
 take line; fix the plan and record again.

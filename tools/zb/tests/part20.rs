@@ -1,7 +1,7 @@
-//! record.sh retention rule (issue #68): raw.mp4 is deleted only after
+//! zb video record retention rule (issue #68, ported to zb in issue #30): raw.mp4 is deleted only after
 //! the trim encode exits 0 and the final verify (ffprobe) passes.
 //! Per test-guidelines, "A test must be falsifiable": the success case
-//! fails while record.sh keeps raw unconditionally, and the verify case
+//! fails while zb video record keeps raw unconditionally, and the verify case
 //! fails while no probe runs. Stubs sit at the true external boundary
 //! (ffmpeg/ffprobe/X tools on PATH); assertions check filesystem state.
 
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Case {
-    _t: T,
+    t: T,
     out: PathBuf,
     bin: PathBuf,
     plan: PathBuf,
@@ -126,18 +126,12 @@ exec sleep 30 >/dev/null 2>&1 </dev/null
 
     let plan = out.join("video-commands.txt");
     t.write_text(&plan, "pane attacker full\nrun attacker echo hello\n");
-    Case {
-        _t: t,
-        out,
-        bin,
-        plan,
-    }
+    Case { t, out, bin, plan }
 }
 
 fn run_record(case: &Case, dry: bool, encode: &str, probe: &str) -> (i32, String, String) {
-    let record = repo_root().join("configs/skills/poc-video-production/scripts/record.sh");
-    let mut cmd = Command::new("bash");
-    cmd.arg(&record);
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["video", "record"]);
     if dry {
         cmd.arg("--dry-run");
     }
@@ -161,10 +155,12 @@ fn run_record(case: &Case, dry: bool, encode: &str, probe: &str) -> (i32, String
         std::env::var("PATH").unwrap_or_default()
     );
     cmd.env("PATH", path_env)
+        .env("HOME", &case.t.home)
+        .env("ZUBUG_DATA", "")
         .env("STUB_ENCODE", encode)
         .env("STUB_PROBE", probe)
         .env("ZB_TEST_STATE", case.out.join("state"));
-    let output = cmd.output().expect("run record.sh");
+    let output = cmd.output().expect("run zb video record");
     (
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).to_string(),
