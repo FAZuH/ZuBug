@@ -29,6 +29,8 @@ pub const LANE_EVENT_ACTIONS: &[&str] = &[
     "park",
     "block",
     "cancel",
+    "materialize",
+    "submit",
 ];
 pub const LANE_DEFAULT_TTL_SECONDS: i64 = 7200;
 pub const LANE_DEFAULT_HEARTBEAT_SECONDS: i64 = 300;
@@ -94,14 +96,46 @@ pub fn load_lane_settings(store: &Store) -> Res<LaneSettings> {
 // ---------------------------------------------------------------- lane ids
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartRef {
+    pub index: i64,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneId {
     pub hunt: String,
     pub kind: String,
+    pub part: Option<PartRef>,
 }
 
 impl LaneId {
+    pub fn base(hunt: &str, kind: &str) -> Self {
+        LaneId {
+            hunt: hunt.to_string(),
+            kind: kind.to_string(),
+            part: None,
+        }
+    }
+
     pub fn as_string(&self) -> String {
-        format!("{}/{}", self.hunt, self.kind)
+        match &self.part {
+            Some(p) => format!("{}/{}#{}/{}", self.hunt, self.kind, p.index, p.total),
+            None => format!("{}/{}", self.hunt, self.kind),
+        }
+    }
+
+    /// File stem under lanes/<hunt>/: <kind> for a lane, <kind>-p<i>-<n> for a part.
+    pub fn file_stem(&self) -> String {
+        match &self.part {
+            Some(p) => format!("{}-p{}-{}", self.kind, p.index, p.total),
+            None => self.kind.clone(),
+        }
+    }
+
+    /// The parent lane id of a part lane.
+    pub fn parent_id(&self) -> Option<LaneId> {
+        self.part.as_ref()?;
+        Some(LaneId::base(&self.hunt, &self.kind))
     }
 }
 
@@ -119,21 +153,65 @@ pub fn check_lane_kind(kind: &str) -> Res<String> {
             mask_value_str(kind)
         ));
     }
+    // <kind>-p<i>-<n> is the part lane file name, so a kind ending that way
+    // would collide with a split lane's record.
+    if let Some((_, suffix)) = trimmed.rsplit_once("-p") {
+        let numbers: Vec<&str> = suffix.split('-').collect();
+        if numbers.len() == 2 && numbers.iter().all(|n| n.parse::<i64>().is_ok()) {
+            return zb_err(format!(
+                "invalid lane kind: {} ('-p<index>-<total>' is reserved for part lanes)",
+                mask_value_str(kind)
+            ));
+        }
+    }
     Ok(trimmed.to_string())
+}
+
+fn parse_part_number(text: &str, value: &str) -> Res<i64> {
+    text.parse::<i64>().map_err(|_| {
+        format!(
+            "invalid lane id: {} (part index and total must be integers)",
+            mask_value_str(value)
+        )
+    })
 }
 
 pub fn parse_lane_id(value: &str) -> Res<LaneId> {
     let parts: Vec<&str> = value.split('/').collect();
-    if parts.len() != 2 || parts.iter().any(|p| p.is_empty()) {
+    if parts.iter().any(|p| p.is_empty()) || !(parts.len() == 2 || parts.len() == 3) {
         return zb_err(format!(
-            "invalid lane id: {} (expected <hunt-ref>/<kind>)",
+            "invalid lane id: {} (expected <hunt-ref>/<kind> or <hunt-ref>/<kind>#<index>/<total>)",
+            mask_value_str(value)
+        ));
+    }
+    let hunt = check_hunt_ref(parts[0])
+        .map_err(|e| format!("invalid lane id: {}: {}", mask_value_str(value), e))?;
+    if parts.len() == 2 {
+        return Ok(LaneId {
+            hunt,
+            kind: check_lane_kind(parts[1])?,
+            part: None,
+        });
+    }
+    let (kind, index) = parts[1].split_once('#').ok_or_else(|| {
+        format!(
+            "invalid lane id: {} (expected <hunt-ref>/<kind>#<index>/<total>)",
+            mask_value_str(value)
+        )
+    })?;
+    let kind = check_lane_kind(kind)?;
+    let index = parse_part_number(index, value)?;
+    let total = parse_part_number(parts[2], value)?;
+    if total < 1 || index < 1 || index > total {
+        return zb_err(format!(
+            "invalid lane id: {} (part must satisfy 1 <= index <= total)",
             mask_value_str(value)
         ));
     }
     Ok(LaneId {
-        hunt: check_hunt_ref(parts[0])
-            .map_err(|e| format!("invalid lane id: {}: {}", mask_value_str(value), e))?,
-        kind: check_lane_kind(parts[1])?,
+        hunt,
+        kind,
+        part: Some(PartRef { index, total }),
     })
 }
 
@@ -162,6 +240,7 @@ fn canonical_lane_id(store: &Store, value: &str) -> Res<LaneId> {
     Ok(LaneId {
         hunt: resolve_hunt_component(store, &id.hunt, false)?,
         kind: id.kind,
+        part: id.part,
     })
 }
 
@@ -177,9 +256,17 @@ pub fn lane_events_path(store: &Store) -> PathBuf {
 
 pub fn lane_record_path(store: &Store, id: &LaneId) -> Res<PathBuf> {
     let hunt = check_hunt_ref(&id.hunt)?;
-    let kind = check_lane_kind(&id.kind)?;
+    check_lane_kind(&id.kind)?;
+    if let Some(part) = &id.part {
+        if part.total < 1 || part.index < 1 || part.index > part.total {
+            return zb_err(format!(
+                "invalid lane id: {} (part must satisfy 1 <= index <= total)",
+                mask_value_str(&id.as_string())
+            ));
+        }
+    }
     let root = lanes_root(store);
-    let path = root.join(&hunt).join(format!("{}.json", kind));
+    let path = root.join(&hunt).join(format!("{}.json", id.file_stem()));
     if !is_relative_to(&path, &root) {
         return zb_err(format!(
             "lane path escapes the store: {}",
@@ -243,6 +330,24 @@ pub fn lane_records(store: &Store) -> (Vec<(PathBuf, Value)>, Vec<String>) {
     (records, malformed)
 }
 
+/// Part lanes whose `parent` is the given lane.
+pub fn lane_parts_of(store: &Store, parent: &LaneId) -> Res<Vec<(PathBuf, Value)>> {
+    let parent_text = parent.as_string();
+    let (records, _) = lane_records(store);
+    Ok(records
+        .into_iter()
+        .filter(|(_, record)| get_str(record, "parent").as_deref() == Some(parent_text.as_str()))
+        .collect())
+}
+
+fn parts_summary(parts: &[(PathBuf, Value)]) -> (i64, i64) {
+    let done = parts
+        .iter()
+        .filter(|(_, record)| get_str(record, "state").as_deref() == Some("done"))
+        .count();
+    (done as i64, parts.len() as i64)
+}
+
 // ---------------------------------------------------------------- time
 
 fn now_utc() -> chrono::DateTime<chrono::Utc> {
@@ -296,11 +401,10 @@ fn with_expiry(record: &Value, now: chrono::DateTime<chrono::Utc>) -> Value {
     out
 }
 
-/// "2h", "30m", "90s", "1d" or plain seconds.
-pub fn parse_ttl(text: &str) -> Res<i64> {
+fn parse_duration(text: &str, label: &str) -> Res<i64> {
     let t = text.trim();
     if t.is_empty() {
-        return zb_err("invalid ttl: '' (use e.g. 2h, 30m, 90s)");
+        return zb_err(format!("invalid {}: '' (use e.g. 2h, 30m, 90s)", label));
     }
     let (number, multiplier) = match t.chars().last().unwrap() {
         's' => (&t[..t.len() - 1], 1),
@@ -310,29 +414,43 @@ pub fn parse_ttl(text: &str) -> Res<i64> {
         c if c.is_ascii_digit() => (t, 1),
         _ => {
             return zb_err(format!(
-                "invalid ttl: {} (use e.g. 2h, 30m, 90s)",
+                "invalid {}: {} (use e.g. 2h, 30m, 90s)",
+                label,
                 mask_value_str(t)
             ))
         }
     };
-    let n: i64 = number
-        .parse()
-        .map_err(|_| format!("invalid ttl: {} (use e.g. 2h, 30m, 90s)", mask_value_str(t)))?;
+    let n: i64 = number.parse().map_err(|_| {
+        format!(
+            "invalid {}: {} (use e.g. 2h, 30m, 90s)",
+            label,
+            mask_value_str(t)
+        )
+    })?;
     if n <= 0 {
-        return zb_err("ttl must be positive");
+        return zb_err(format!("{} must be positive", label));
     }
-    let ttl = n
-        .checked_mul(multiplier)
+    n.checked_mul(multiplier)
         .filter(|v| *v > 0)
-        .ok_or_else(|| "ttl is too large".to_string())?;
+        .ok_or_else(|| format!("{} is too large", label))
+}
+
+/// "2h", "30m", "90s", "1d" or plain seconds.
+pub fn parse_ttl(text: &str) -> Res<i64> {
+    let ttl = parse_duration(text, "ttl")?;
     if ttl > LANE_MAX_TTL_SECONDS {
         return zb_err(format!(
             "ttl is too large: {} (max {}s = 30d)",
-            mask_value_str(t),
+            mask_value_str(text.trim()),
             LANE_MAX_TTL_SECONDS
         ));
     }
     Ok(ttl)
+}
+
+/// The same units for stats windows, without the lease cap.
+pub fn parse_since(text: &str) -> Res<i64> {
+    parse_duration(text, "--since")
 }
 
 // ---------------------------------------------------------------- record
@@ -453,8 +571,8 @@ pub fn validate_lane_record(record: &Value) -> Res<()> {
         .get("created_at")
         .ok_or_else(|| "created_at is required".to_string())?;
     require_timestamp(created, "created_at")?;
-    match obj.get("part") {
-        None | Some(Value::Null) => {}
+    let record_part = match obj.get("part") {
+        None | Some(Value::Null) => None,
         Some(v) => {
             let Some(part) = v.as_object() else {
                 return zb_err("part must be an object or null");
@@ -462,19 +580,29 @@ pub fn validate_lane_record(record: &Value) -> Res<()> {
             let index = part.get("index").and_then(|v| v.as_i64());
             let total = part.get("total").and_then(|v| v.as_i64());
             match (index, total) {
-                (Some(i), Some(n)) if i >= 1 && n >= 1 && i <= n => {}
+                (Some(i), Some(n)) if i >= 1 && n >= 1 && i <= n => {
+                    Some(PartRef { index: i, total: n })
+                }
                 _ => return zb_err("part must be {index, total} with 1 <= index <= total"),
             }
         }
+    };
+    if record_part != id.part {
+        return zb_err("part must match the lane id");
     }
-    if let Some(parent) = obj.get("parent") {
-        if !parent.is_null() {
-            match parent.as_str() {
-                Some(s) => {
-                    parse_lane_id(s)?;
-                }
-                None => return zb_err("parent must be a lane id or null"),
-            }
+    let parent = match obj.get("parent") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str() {
+            Some(s) => Some(parse_lane_id(s)?),
+            None => return zb_err("parent must be a lane id or null"),
+        },
+    };
+    if id.part.is_some() {
+        let base = id.parent_id().unwrap_or_else(|| id.clone());
+        match &parent {
+            Some(p) if p == &base => {}
+            Some(_) => return zb_err("parent must be the lane id without its part"),
+            None => return zb_err("a part lane requires a parent lane id"),
         }
     }
     if let Some(source) = obj.get("source_event") {
@@ -681,6 +809,8 @@ pub struct OpenOpts {
     pub source_event: Option<String>,
     pub priority: Option<String>,
     pub requires: Vec<String>,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 fn parse_source_event(text: Option<String>) -> Res<Option<Value>> {
@@ -733,11 +863,119 @@ fn parse_source_event(text: Option<String>) -> Res<Option<Value>> {
     Ok(Some(Value::Object(out)))
 }
 
+// ---------------------------------------------------------------- manifests
+
+/// A manifest path is store-relative: no absolute paths, no '.' or '..'
+/// components, so joining it to a root can never leave that root.
+pub fn check_store_relative_path(value: &str) -> Res<String> {
+    let text = value.trim();
+    if text.is_empty() {
+        return zb_err("path must not be empty");
+    }
+    let path = Path::new(text);
+    if path.is_absolute() {
+        return zb_err(format!(
+            "path must be store-relative: {}",
+            mask_value_str(text)
+        ));
+    }
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(_) => {}
+            _ => {
+                return zb_err(format!(
+                    "path must be store-relative without '.' or '..': {}",
+                    mask_value_str(text)
+                ))
+            }
+        }
+    }
+    Ok(text.to_string())
+}
+
+fn store_rooted(store: &Store, rel: &str) -> Res<PathBuf> {
+    let rel = check_store_relative_path(rel)?;
+    let full = store.root.join(&rel);
+    if !is_relative_to(&full, &store.root) {
+        return zb_err(format!("path escapes the store: {}", mask_value_str(&rel)));
+    }
+    Ok(full)
+}
+
+fn require_within(path: &Path, base: &Path, label: &str) -> Res<()> {
+    let canon = path
+        .canonicalize()
+        .map_err(|e| format!("{} {}: {}", label, path.display(), os_error_text(&e)))?;
+    let base = base
+        .canonicalize()
+        .map_err(|e| format!("{} {}: {}", label, base.display(), os_error_text(&e)))?;
+    if !is_relative_to(&canon, &base) {
+        return zb_err(format!(
+            "{} escapes {}: {}",
+            label,
+            base.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn manifest_entries(record: &Value, key: &str) -> Res<Vec<Value>> {
+    match record.get(key) {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::Array(items)) => Ok(items.clone()),
+        Some(_) => zb_err(format!("{} must be an array", key)),
+    }
+}
+
+fn manifest_entry_path(entry: &Value, key: &str) -> Res<String> {
+    let Some(obj) = entry.as_object() else {
+        return zb_err(format!("{} entries must be objects", key));
+    };
+    let Some(path) = obj.get("path").and_then(|v| v.as_str()) else {
+        return zb_err(format!("{} entries need a path", key));
+    };
+    check_store_relative_path(path)
+}
+
+fn manifest_entry_hash(entry: &Value) -> Option<String> {
+    get_str(entry, "sha256")
+}
+
+fn hash_store_file(store: &Store, rel: &str) -> Res<Value> {
+    let full = store_rooted(store, rel)?;
+    let md =
+        std::fs::metadata(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    if !md.is_file() {
+        return zb_err(format!("input is not a file: {}", rel));
+    }
+    require_within(&full, &store.root, "input")?;
+    let data = std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    Ok(make_obj(vec![
+        ("path", Value::String(rel.to_string())),
+        ("sha256", Value::String(sha256_hex(&data))),
+        ("bytes", Value::from(data.len() as i64)),
+    ]))
+}
+
+fn output_entry(rel: &str) -> Value {
+    make_obj(vec![
+        ("path", Value::String(rel.to_string())),
+        ("sha256", Value::Null),
+        ("bytes", Value::Null),
+    ])
+}
+
+pub const LANE_MAX_PARTS: i64 = 1000;
+
+/// Create one lane, or a parent plus N part lanes with --parts N. Part lanes
+/// share the parent id as `parent` and carry `part {index,total}`; each is a
+/// separate record with its own lock, so parts claim independently.
 pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
     let settings = load_lane_settings(store)?;
     let hunt = resolve_hunt_component(store, &opts.hunt, true)?;
     let kind = check_lane_kind(&opts.kind)?;
-    let id = LaneId { hunt, kind };
+    let base = LaneId::base(&hunt, &kind);
     let priority = opts.priority.unwrap_or_else(|| "normal".to_string());
     if !LANE_PRIORITIES.contains(&priority.as_str()) {
         return zb_err(format!(
@@ -746,13 +984,13 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
             LANE_PRIORITIES.join(", ")
         ));
     }
-    // --parts is L4: a single lane is the only trivial split today.
-    let part: Option<Value> = match opts.parts {
-        None | Some(1) => None,
-        Some(n) if n > 1 => {
+    let parts = match opts.parts {
+        None | Some(1) => 1,
+        Some(n) if n > 0 && n <= LANE_MAX_PARTS => n,
+        Some(n) if n > LANE_MAX_PARTS => {
             return zb_err(format!(
-                "lane open --parts {} is not supported yet (part lanes land in L4); use --parts 1 or omit it",
-                n
+                "lane open --parts {} is too large (max {})",
+                n, LANE_MAX_PARTS
             ))
         }
         Some(_) => return zb_err("lane open --parts must be a positive integer"),
@@ -760,34 +998,102 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
     let source_event = parse_source_event(opts.source_event)?;
     let mut requires: Vec<String> = vec![];
     for reference in opts.requires {
-        let parsed = parse_lane_id(&reference)?;
-        let canonical = parsed.as_string();
+        // Canonicalize to the hunt directory so lane1/poc and <dir>/poc name
+        // the same lane.
+        let canonical = canonical_lane_id(store, &reference)?.as_string();
         if !requires.contains(&canonical) {
             requires.push(canonical);
         }
     }
-    let path = lane_record_path(store, &id)?;
-    let _lock = lock_lane(store, &id, &settings)?;
-    if path.exists() {
-        return zb_err(format!("lane already exists: {}", id.as_string()));
+    let mut inputs: Vec<Value> = vec![];
+    for path in opts.inputs {
+        let rel = check_store_relative_path(&path)?;
+        if inputs
+            .iter()
+            .any(|e| get_str(e, "path").as_deref() == Some(rel.as_str()))
+        {
+            continue;
+        }
+        inputs.push(hash_store_file(store, &rel)?);
     }
-    let record = new_lane_record(&id, &priority, source_event.clone(), requires, part);
-    validate_lane_record(&record)?;
-    save_json(&path, &record)?;
-    append_lane_event(
-        store,
-        &id,
-        "open",
-        None,
-        Some(&hostname()),
-        None,
-        None,
-        make_obj(vec![
-            ("priority", Value::String(priority)),
-            ("source_event", source_event.unwrap_or(Value::Null)),
-        ]),
-    )?;
-    println!("{}", path.display());
+    let mut outputs: Vec<Value> = vec![];
+    for path in opts.outputs {
+        let rel = check_store_relative_path(&path)?;
+        if outputs
+            .iter()
+            .any(|e| get_str(e, "path").as_deref() == Some(rel.as_str()))
+        {
+            continue;
+        }
+        outputs.push(output_entry(&rel));
+    }
+    let ids: Vec<LaneId> = if parts == 1 {
+        vec![base.clone()]
+    } else {
+        let mut ids = vec![base.clone()];
+        for index in 1..=parts {
+            ids.push(LaneId {
+                hunt: hunt.clone(),
+                kind: kind.clone(),
+                part: Some(PartRef {
+                    index,
+                    total: parts,
+                }),
+            });
+        }
+        ids
+    };
+    // The parent lock serializes every creation under this kind, so two opens
+    // cannot both pass the existence check.
+    let _lock = lock_lane(store, &base, &settings)?;
+    for id in &ids {
+        if lane_record_path(store, id)?.exists() {
+            return zb_err(format!("lane already exists: {}", id.as_string()));
+        }
+    }
+    let mut paths = vec![];
+    for id in &ids {
+        let part = id.part.as_ref().map(|p| {
+            make_obj(vec![
+                ("index", Value::from(p.index)),
+                ("total", Value::from(p.total)),
+            ])
+        });
+        let mut record =
+            new_lane_record(id, &priority, source_event.clone(), requires.clone(), part);
+        obj_mut(&mut record)?.insert(
+            "parent".to_string(),
+            id.parent_id()
+                .map(|p| Value::String(p.as_string()))
+                .unwrap_or(Value::Null),
+        );
+        if !inputs.is_empty() {
+            obj_mut(&mut record)?.insert("inputs".to_string(), Value::Array(inputs.clone()));
+        }
+        if !outputs.is_empty() {
+            obj_mut(&mut record)?.insert("outputs".to_string(), Value::Array(outputs.clone()));
+        }
+        validate_lane_record(&record)?;
+        let path = lane_record_path(store, id)?;
+        save_json(&path, &record)?;
+        append_lane_event(
+            store,
+            id,
+            "open",
+            None,
+            Some(&hostname()),
+            None,
+            None,
+            make_obj(vec![
+                ("priority", Value::String(priority.clone())),
+                ("source_event", source_event.clone().unwrap_or(Value::Null)),
+            ]),
+        )?;
+        paths.push(path);
+    }
+    for path in paths {
+        println!("{}", path.display());
+    }
     Ok(0)
 }
 
@@ -843,6 +1149,11 @@ pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
     for bad in &malformed {
         eprintln!("zb lane list: {}", bad);
     }
+    // A split parent is coordination only, never available work.
+    let split_parents: std::collections::BTreeSet<String> = records
+        .iter()
+        .filter_map(|(_, record)| get_str(record, "parent"))
+        .collect();
     let now = now_utc();
     let mut selected: Vec<Value> = vec![];
     for (_, record) in records {
@@ -865,7 +1176,9 @@ pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
                 continue;
             }
         }
-        if opts.available && !claim_eligible(&record, now) {
+        if opts.available
+            && (!claim_eligible(&record, now) || split_parents.contains(&id.as_string()))
+        {
             continue;
         }
         if let Some(agent) = &mine_agent {
@@ -989,7 +1302,38 @@ pub fn print_lane_record(
 pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
     let id = canonical_lane_id(store, lane)?;
     let (_, record) = load_lane_record(store, &id)?;
-    print_lane_record(&id, &record, now_utc(), as_json);
+    let now = now_utc();
+    let parts = if id.part.is_none() {
+        lane_parts_of(store, &id)?
+    } else {
+        vec![]
+    };
+    if parts.is_empty() {
+        print_lane_record(&id, &record, now, as_json);
+        return Ok(0);
+    }
+    let (done, total) = parts_summary(&parts);
+    if as_json {
+        let mut out = with_expiry(&record, now);
+        obj_mut(&mut out)?.insert(
+            "parts".to_string(),
+            make_obj(vec![
+                ("done", Value::from(done)),
+                ("total", Value::from(total)),
+            ]),
+        );
+        print_json(&out);
+        return Ok(0);
+    }
+    print_lane_record(&id, &record, now, false);
+    println!("parts: {}/{} done", done, total);
+    for (_, part) in &parts {
+        println!(
+            "  {}	{}",
+            get_str(part, "lane").unwrap_or_default(),
+            get_str(part, "state").unwrap_or_default()
+        );
+    }
     Ok(0)
 }
 
@@ -1023,6 +1367,11 @@ pub enum ClaimAttempt {
     },
     NotClaimable {
         state: String,
+    },
+    /// A split parent is coordination only: the parts are the claimable work.
+    ParentOfParts {
+        done: i64,
+        total: i64,
     },
     /// The record changed under the lock holder into something unreadable:
     /// a race for watch, an error for claim.
@@ -1064,6 +1413,13 @@ pub fn attempt_claim(
     };
     if let Err(reason) = validate_lane_record(&record) {
         return Ok(ClaimAttempt::Unreadable { reason });
+    }
+    if id.part.is_none() {
+        let parts = lane_parts_of(store, id)?;
+        if !parts.is_empty() {
+            let (done, total) = parts_summary(&parts);
+            return Ok(ClaimAttempt::ParentOfParts { done, total });
+        }
     }
     let now = now_utc();
     let previous = record.get("claim").filter(|c| !c.is_null()).cloned();
@@ -1146,6 +1502,20 @@ pub fn attempt_claim(
             ),
         ]),
     )?;
+    mirror_lane_event(
+        store,
+        id,
+        "lane_claimed",
+        make_obj(vec![
+            ("lane", Value::String(id.as_string())),
+            ("kind", Value::String(id.kind.clone())),
+            ("agent", Value::String(agent.to_string())),
+            ("machine", Value::String(machine.clone())),
+            ("attempt", Value::from(attempt)),
+            ("expires_at", Value::String(lease.clone())),
+        ]),
+        lane_finding(&record),
+    );
     Ok(ClaimAttempt::Claimed(ClaimOutcome {
         lane: id.as_string(),
         agent: agent.to_string(),
@@ -1196,6 +1566,10 @@ pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
             "lane not claimable in state {}",
             mask_value_str(&state)
         )),
+        ClaimAttempt::ParentOfParts { done, total } => zb_err(format!(
+            "lane is split into {} parts ({} done); claim a part lane instead",
+            total, done
+        )),
         ClaimAttempt::Unreadable { reason } => zb_err(reason),
     }
 }
@@ -1218,6 +1592,9 @@ pub fn load_claimable_lane(store: &Store, id: &LaneId) -> Res<Option<Value>> {
         return Ok(None);
     }
     if !claim_eligible(&record, now_utc()) {
+        return Ok(None);
+    }
+    if id.part.is_none() && !lane_parts_of(store, id)?.is_empty() {
         return Ok(None);
     }
     Ok(Some(record))
@@ -1473,8 +1850,604 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
             ("state", Value::String(state.clone())),
         ]),
     )?;
+    match outcome.as_deref() {
+        Some("done") => mirror_lane_event(
+            store,
+            &id,
+            "lane_done",
+            make_obj(vec![
+                ("lane", Value::String(id.as_string())),
+                ("kind", Value::String(id.kind.clone())),
+                ("agent", Value::String(agent.clone())),
+                ("machine", Value::String(machine.clone())),
+                ("attempt", Value::from(attempt)),
+                (
+                    "note",
+                    opts.note.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+            ]),
+            lane_finding(&record),
+        ),
+        Some("blocked") => mirror_lane_event(
+            store,
+            &id,
+            "lane_blocked",
+            make_obj(vec![
+                ("lane", Value::String(id.as_string())),
+                ("kind", Value::String(id.kind.clone())),
+                ("agent", Value::String(agent.clone())),
+                ("machine", Value::String(machine.clone())),
+                ("attempt", Value::from(attempt)),
+                (
+                    "note",
+                    opts.note.clone().map(Value::String).unwrap_or(Value::Null),
+                ),
+            ]),
+            lane_finding(&record),
+        ),
+        _ => {}
+    }
+    if outcome.as_deref() == Some("done") && id.part.is_some() {
+        roll_up_parent(store, &id, &agent, &settings)?;
+    }
     println!("released {} state={}", id.as_string(), state);
     Ok(0)
+}
+
+/// A split parent is coordination only: when every part is done it rolls up
+/// to done, and until then its progress shows how many parts finished. The
+/// parent lock is taken after the part lock (never the other way around).
+fn roll_up_parent(
+    store: &Store,
+    part_id: &LaneId,
+    agent: &str,
+    settings: &LaneSettings,
+) -> Res<()> {
+    let Some(parent) = part_id.parent_id() else {
+        return Ok(());
+    };
+    let parent_path = lane_record_path(store, &parent)?;
+    if !parent_path.is_file() {
+        return Ok(());
+    }
+    let _lock = lock_lane(store, &parent, settings)?;
+    if !parent_path.is_file() {
+        return Ok(());
+    }
+    let mut record = read_json(&parent_path)?;
+    if validate_lane_record(&record).is_err() {
+        return Ok(());
+    }
+    if get_str(&record, "state").as_deref() == Some("done") {
+        return Ok(());
+    }
+    let parts = lane_parts_of(store, &parent)?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let (done, total) = parts_summary(&parts);
+    let now = now_utc();
+    if done == total {
+        obj_mut(&mut record)?.insert("state".to_string(), Value::String("done".to_string()));
+        obj_mut(&mut record)?.insert(
+            "result".to_string(),
+            make_obj(vec![
+                ("outcome", Value::String("done".to_string())),
+                ("note", Value::String(format!("all {} parts done", total))),
+                ("by", Value::String(agent.to_string())),
+                ("at", Value::String(fmt_ts(&now))),
+            ]),
+        );
+        save_json(&parent_path, &record)?;
+        append_lane_event(
+            store,
+            &parent,
+            "done",
+            Some(agent),
+            Some(&hostname()),
+            None,
+            None,
+            make_obj(vec![
+                ("parts", Value::from(total)),
+                ("by_part", Value::String(part_id.as_string())),
+            ]),
+        )?;
+        println!(
+            "parent {} rolled up to done ({}/{} parts)",
+            parent.as_string(),
+            done,
+            total
+        );
+        return Ok(());
+    }
+    obj_mut(&mut record)?.insert(
+        "progress".to_string(),
+        make_obj(vec![
+            ("phase", Value::String("parts".to_string())),
+            ("percent", Value::from(done * 100 / total)),
+            (
+                "note",
+                Value::String(format!("{}/{} parts done", done, total)),
+            ),
+            ("updated_at", Value::String(fmt_ts(&now))),
+        ]),
+    );
+    save_json(&parent_path, &record)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- transfer
+
+/// The claim holder's fencing token, fresh: a stale nonce or an expired
+/// lease can never move media on the new holder's behalf.
+fn require_claim_nonce(record: &Value, id: &LaneId, nonce: &str) -> Res<Value> {
+    let nonce = nonce.trim();
+    if nonce.is_empty() {
+        return zb_err("--nonce must not be empty");
+    }
+    let claim = record
+        .get("claim")
+        .filter(|c| !c.is_null())
+        .cloned()
+        .ok_or_else(|| format!("claim lost (fenced): {}", id.as_string()))?;
+    if get_str(&claim, "nonce").as_deref() != Some(nonce) {
+        return zb_err(format!("claim lost (fenced): {}", id.as_string()));
+    }
+    if claim_expired(&claim, now_utc()) {
+        return zb_err(format!(
+            "claim expired: {} (renew with zb lane heartbeat, or let another agent take it)",
+            id.as_string()
+        ));
+    }
+    Ok(claim)
+}
+
+pub struct MaterializeOpts {
+    pub lane: String,
+    pub nonce: String,
+    pub to: String,
+}
+
+/// Copy the lane's input manifest out of the store into --to, verifying
+/// every sha256 before anything is written and after each copy.
+pub fn cmd_lane_materialize(store: &Store, opts: MaterializeOpts) -> Res<i32> {
+    let settings = load_lane_settings(store)?;
+    let id = canonical_lane_id(store, &opts.lane)?;
+    if opts.to.trim().is_empty() {
+        return zb_err("lane materialize --to must not be empty");
+    }
+    let (path, _) = load_lane_record(store, &id)?;
+    let _lock = lock_lane(store, &id, &settings)?;
+    let record = read_json(&path)?;
+    validate_lane_record(&record)?;
+    let claim = require_claim_nonce(&record, &id, &opts.nonce)?;
+    let inputs = manifest_entries(&record, "inputs")?;
+    if inputs.is_empty() {
+        return zb_err(format!(
+            "lane has no input manifest: {} (open it with --input PATH)",
+            id.as_string()
+        ));
+    }
+    // Verify every source first: one mismatch writes nothing.
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    for entry in &inputs {
+        let rel = manifest_entry_path(entry, "inputs")?;
+        let expected = manifest_entry_hash(entry)
+            .ok_or_else(|| format!("input {} has no sha256 in the record", rel))?;
+        let full = store_rooted(store, &rel)?;
+        require_within(&full, &store.root, "input")?;
+        let data =
+            std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+        let actual = sha256_hex(&data);
+        if actual != expected {
+            return zb_err(format!(
+                "hash mismatch for input {}: record {}, store {}",
+                rel, expected, actual
+            ));
+        }
+        files.push((rel, data));
+    }
+    let dest = PathBuf::from(&opts.to);
+    std::fs::create_dir_all(&dest).map_err(|e| os_error_text(&e))?;
+    let dest_canon = dest
+        .canonicalize()
+        .map_err(|e| format!("--to {}: {}", dest.display(), os_error_text(&e)))?;
+    let mut bytes = 0i64;
+    for (rel, data) in &files {
+        let target = dest.join(rel);
+        ensure_parent(&target)?;
+        let parent = target
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| dest.clone());
+        let parent_canon = parent
+            .canonicalize()
+            .map_err(|e| format!("--to {}: {}", parent.display(), os_error_text(&e)))?;
+        if !is_relative_to(&parent_canon, &dest_canon) {
+            return zb_err(format!("path escapes --to: {}", mask_value_str(rel)));
+        }
+        if std::fs::symlink_metadata(&target)
+            .map(|md| md.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return zb_err(format!(
+                "refusing to write through a symlink in --to: {}",
+                mask_value_str(rel)
+            ));
+        }
+        atomic_write_bytes(&target, data)?;
+        let written =
+            std::fs::read(&target).map_err(|e| format!("{}: {}", rel, os_error_text(&e)))?;
+        if sha256_hex(&written) != sha256_hex(data) {
+            return zb_err(format!("copy verification failed for {}", rel));
+        }
+        bytes += data.len() as i64;
+    }
+    append_lane_event(
+        store,
+        &id,
+        "materialize",
+        Some(&get_str(&claim, "agent").unwrap_or_default()),
+        Some(&get_str(&claim, "machine").unwrap_or_default()),
+        Some(opts.nonce.trim()),
+        claim.get("attempt").and_then(|v| v.as_i64()),
+        make_obj(vec![
+            ("files", Value::from(files.len() as i64)),
+            ("bytes", Value::from(bytes)),
+        ]),
+    )?;
+    println!(
+        "materialized {} file(s), {} bytes, to {}",
+        files.len(),
+        bytes,
+        dest.display()
+    );
+    Ok(0)
+}
+
+pub struct SubmitOpts {
+    pub lane: String,
+    pub nonce: String,
+    pub from: String,
+}
+
+/// Verify the lane's expected outputs from --from by hash and write them back
+/// into the store atomically under the lane lock, recording their hashes.
+pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
+    let settings = load_lane_settings(store)?;
+    let id = canonical_lane_id(store, &opts.lane)?;
+    if opts.from.trim().is_empty() {
+        return zb_err("lane submit --from must not be empty");
+    }
+    let (path, _) = load_lane_record(store, &id)?;
+    let _lock = lock_lane(store, &id, &settings)?;
+    let mut record = read_json(&path)?;
+    validate_lane_record(&record)?;
+    let claim = require_claim_nonce(&record, &id, &opts.nonce)?;
+    let outputs = manifest_entries(&record, "outputs")?;
+    if outputs.is_empty() {
+        return zb_err(format!(
+            "lane has no output manifest: {} (open it with --output PATH)",
+            id.as_string()
+        ));
+    }
+    let from = PathBuf::from(&opts.from);
+    let from_canon = from
+        .canonicalize()
+        .map_err(|e| format!("--from {}: {}", from.display(), os_error_text(&e)))?;
+    // Verify every output first: one mismatch writes nothing.
+    let mut writes: Vec<(PathBuf, String, Vec<u8>, String)> = vec![];
+    for entry in &outputs {
+        let rel = manifest_entry_path(entry, "outputs")?;
+        let local = from.join(&rel);
+        let md = std::fs::symlink_metadata(&local)
+            .map_err(|_| format!("expected output missing in --from: {}", rel))?;
+        if md.file_type().is_symlink() || !md.is_file() {
+            return zb_err(format!(
+                "expected output must be a regular file, not a symlink: {}",
+                rel
+            ));
+        }
+        let local_canon = local
+            .canonicalize()
+            .map_err(|e| format!("{}: {}", rel, os_error_text(&e)))?;
+        if !is_relative_to(&local_canon, &from_canon) {
+            return zb_err(format!("path escapes --from: {}", mask_value_str(&rel)));
+        }
+        let data =
+            std::fs::read(&local_canon).map_err(|e| format!("{}: {}", rel, os_error_text(&e)))?;
+        let hash = sha256_hex(&data);
+        if let Some(expected) = manifest_entry_hash(entry) {
+            if expected != hash {
+                return zb_err(format!(
+                    "hash mismatch for output {}: recorded {}, local {}",
+                    rel, expected, hash
+                ));
+            }
+        }
+        let target = store_rooted(store, &rel)?;
+        if let Ok(md) = std::fs::symlink_metadata(&target) {
+            if md.file_type().is_symlink() {
+                return zb_err(format!(
+                    "output path is a symlink; submit the link target instead: {}",
+                    mask_value_str(&rel)
+                ));
+            }
+            if md.is_dir() {
+                return zb_err(format!(
+                    "output path is a directory: {}",
+                    mask_value_str(&rel)
+                ));
+            }
+        }
+        ensure_parent(&target)?;
+        require_within(
+            target.parent().unwrap_or(&store.root),
+            &store.root,
+            "output",
+        )?;
+        writes.push((target, rel, data, hash));
+    }
+    for (target, _, data, _) in &writes {
+        atomic_write_bytes(target, data)?;
+    }
+    let mut updated: Vec<Value> = vec![];
+    for (index, entry) in outputs.iter().enumerate() {
+        let mut entry = entry.clone();
+        if let Some((_, _, data, hash)) = writes.get(index) {
+            obj_mut(&mut entry)?.insert("sha256".to_string(), Value::String(hash.clone()));
+            obj_mut(&mut entry)?.insert("bytes".to_string(), Value::from(data.len() as i64));
+        }
+        updated.push(entry);
+    }
+    obj_mut(&mut record)?.insert("outputs".to_string(), Value::Array(updated));
+    save_json(&path, &record)?;
+    append_lane_event(
+        store,
+        &id,
+        "submit",
+        Some(&get_str(&claim, "agent").unwrap_or_default()),
+        Some(&get_str(&claim, "machine").unwrap_or_default()),
+        Some(opts.nonce.trim()),
+        claim.get("attempt").and_then(|v| v.as_i64()),
+        make_obj(vec![
+            ("outputs", Value::from(writes.len() as i64)),
+            (
+                "hashes",
+                Value::Array(writes.iter().map(|w| Value::String(w.3.clone())).collect()),
+            ),
+        ]),
+    )?;
+    println!(
+        "submitted {} output(s) for {}",
+        writes.len(),
+        id.as_string()
+    );
+    Ok(0)
+}
+
+// ---------------------------------------------------------------- stats
+
+pub const LANE_STATS_GROUPS: &[&str] = &["agent", "machine", "kind", "day"];
+
+pub struct StatsOpts {
+    pub since: Option<String>,
+    pub group_by: Option<String>,
+    pub as_json: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StatsCounters {
+    claims: i64,
+    completions: i64,
+    blocked: i64,
+    expired: i64,
+    working_seconds: i64,
+}
+
+fn stats_group_key(event: &Value, group_by: Option<&str>) -> Option<String> {
+    match group_by? {
+        "agent" => get_str(event, "agent"),
+        "machine" => get_str(event, "machine"),
+        "kind" => get_str(event, "kind"),
+        "day" => get_str(event, "ts").and_then(|ts| ts.split('T').next().map(|d| d.to_string())),
+        _ => None,
+    }
+}
+
+/// One key per claim attempt: the release and expire events carry the same
+/// lane, nonce and attempt, so working time pairs without trusting clocks
+/// across records.
+fn claim_event_key(event: &Value) -> String {
+    format!(
+        "{}|{}|{}",
+        get_str(event, "lane").unwrap_or_default(),
+        get_str(event, "nonce").unwrap_or_default(),
+        event.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0)
+    )
+}
+
+fn format_working(seconds: i64) -> String {
+    let s = seconds.max(0);
+    if s >= 86400 {
+        format!("{}d{}h", s / 86400, (s % 86400) / 3600)
+    } else if s >= 3600 {
+        format!("{}h{}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m{}s", s / 60, s % 60)
+    } else {
+        format!("{}s", s)
+    }
+}
+
+fn lane_stats_rows(store: &Store, opts: &StatsOpts) -> Res<Vec<(Option<String>, StatsCounters)>> {
+    let group_by = opts.group_by.as_deref();
+    if let Some(group) = group_by {
+        if !LANE_STATS_GROUPS.contains(&group) {
+            return zb_err(format!(
+                "invalid lane stats --group-by: {} (allowed: {})",
+                mask_value_str(group),
+                LANE_STATS_GROUPS.join(", ")
+            ));
+        }
+    }
+    let cutoff = match &opts.since {
+        Some(text) => {
+            let seconds = parse_since(text)?;
+            let delta = chrono::Duration::try_seconds(seconds)
+                .ok_or_else(|| format!("--since is too large: {}", mask_value_str(text)))?;
+            Some(
+                now_utc()
+                    .checked_sub_signed(delta)
+                    .ok_or_else(|| format!("--since is too large: {}", mask_value_str(text)))?,
+            )
+        }
+        None => None,
+    };
+    let text = match std::fs::read_to_string(lane_events_path(store)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return zb_err(os_error_text(&e)),
+    };
+    let mut rows: std::collections::BTreeMap<String, StatsCounters> = Default::default();
+    // In-flight claims: claim key -> (claimed_at, group at claim time).
+    let mut active: std::collections::BTreeMap<String, (chrono::DateTime<chrono::Utc>, String)> =
+        Default::default();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(ts) = get_str(&event, "ts").and_then(|s| parse_ts(&s).ok()) else {
+            continue;
+        };
+        if let Some(cutoff) = cutoff {
+            if ts < cutoff {
+                continue;
+            }
+        }
+        match get_str(&event, "action").unwrap_or_default().as_str() {
+            "claim" => {
+                let group = stats_group_key(&event, group_by).unwrap_or_default();
+                rows.entry(group.clone()).or_default().claims += 1;
+                active.insert(claim_event_key(&event), (ts, group));
+            }
+            "release" => {
+                let outcome = event.get("data").and_then(|d| get_str(d, "outcome"));
+                let (start, group) = match active.remove(&claim_event_key(&event)) {
+                    Some((start, group)) => (Some(start), group),
+                    None => (None, stats_group_key(&event, group_by).unwrap_or_default()),
+                };
+                let row = rows.entry(group).or_default();
+                if let Some(start) = start {
+                    row.working_seconds += (ts - start).num_seconds().max(0);
+                }
+                match outcome.as_deref() {
+                    Some("done") => row.completions += 1,
+                    Some("blocked") => row.blocked += 1,
+                    _ => {}
+                }
+            }
+            "expire" => {
+                active.remove(&claim_event_key(&event));
+                let group = stats_group_key(&event, group_by).unwrap_or_default();
+                rows.entry(group).or_default().expired += 1;
+            }
+            _ => {}
+        }
+    }
+    let grouped = group_by.is_some();
+    Ok(rows
+        .into_iter()
+        .map(|(group, counters)| (if grouped { Some(group) } else { None }, counters))
+        .collect())
+}
+
+pub fn cmd_lane_stats(store: &Store, opts: StatsOpts) -> Res<i32> {
+    let rows = lane_stats_rows(store, &opts)?;
+    if opts.as_json {
+        let out: Vec<Value> = rows
+            .iter()
+            .map(|(group, c)| {
+                make_obj(vec![
+                    (
+                        "group",
+                        group.clone().map(Value::String).unwrap_or(Value::Null),
+                    ),
+                    ("claims", Value::from(c.claims)),
+                    ("completions", Value::from(c.completions)),
+                    ("blocked", Value::from(c.blocked)),
+                    ("expired", Value::from(c.expired)),
+                    ("working_seconds", Value::from(c.working_seconds)),
+                ])
+            })
+            .collect();
+        print_json(&Value::Array(out));
+        return Ok(0);
+    }
+    println!("group\tclaims\tcompletions\tblocked\texpired\tworking");
+    for (group, c) in &rows {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            group.clone().unwrap_or_else(|| "all".to_string()),
+            c.claims,
+            c.completions,
+            c.blocked,
+            c.expired,
+            format_working(c.working_seconds)
+        );
+    }
+    Ok(0)
+}
+
+// ---------------------------------------------------------------- program mirror
+
+fn hunt_program_ref(store: &Store, hunt: &str) -> Option<String> {
+    let path = store.root.join("hunts").join(hunt).join("hunt.json");
+    read_json(&path)
+        .ok()
+        .and_then(|record| get_str(&record, "program"))
+}
+
+fn lane_finding(record: &Value) -> Option<String> {
+    record
+        .get("source_event")
+        .and_then(|source| get_str(source, "finding"))
+}
+
+/// Mirror a lane lifecycle event into the hunt program's events.jsonl so
+/// existing command hooks and the Discord preset fire. The nonce never leaves
+/// the lane log: it is a fencing token, not something a hook payload needs.
+fn mirror_lane_event(
+    store: &Store,
+    id: &LaneId,
+    event: &str,
+    mut data: Value,
+    finding: Option<String>,
+) {
+    let Some(program) = hunt_program_ref(store, &id.hunt) else {
+        return;
+    };
+    // The event's finding field is the id inside the program; the full ref
+    // travels in data, as notify events do.
+    let finding_id = finding.as_ref().map(|full| {
+        let slug = full.rsplit('/').next().unwrap_or(full).to_string();
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("finding".to_string(), Value::String(full.clone()));
+        }
+        slug
+    });
+    if let Err(e) = append_event(
+        store,
+        Some(&program),
+        event,
+        Some(data),
+        finding_id.as_deref(),
+    ) {
+        eprintln!("zb lane: could not mirror {} event: {}", event, e);
+    }
 }
 
 // ---------------------------------------------------------------- doctor
@@ -1541,7 +2514,12 @@ pub fn lane_doctor_problems(root: &Path) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let lane = get_str(&value, "lane").unwrap_or_default();
-        let expected = lanes.join(&lane).with_extension("json");
+        let expected = match parse_lane_id(&lane) {
+            Ok(id) => lanes
+                .join(&id.hunt)
+                .join(format!("{}.json", id.file_stem())),
+            Err(_) => lanes.join(&lane).with_extension("json"),
+        };
         if path != expected {
             errors.push(format!(
                 "{}: lane record path does not match id {}",
@@ -1568,9 +2546,17 @@ pub fn lane_doctor_problems(root: &Path) -> (Vec<String>, Vec<String>) {
                     "lanes/{}.json: parent lane missing: {}",
                     lane, parent
                 )),
-                Some(p) if get_str(p, "state").as_deref() == Some("done") => warnings.push(
-                    format!("lanes/{}.json: parent lane is done: {}", lane, parent),
-                ),
+                // A finished split has a done parent and done parts; a part
+                // left open under a done parent is the inconsistent case.
+                Some(p)
+                    if get_str(p, "state").as_deref() == Some("done")
+                        && get_str(record, "state").as_deref() != Some("done") =>
+                {
+                    warnings.push(format!(
+                        "lanes/{}.json: parent lane is done but this part is not: {}",
+                        lane, parent
+                    ))
+                }
                 _ => {}
             }
         }
@@ -1614,9 +2600,26 @@ mod tests {
             "lane1/video/extra",
             "/abs/video",
             "lane1/.hidden",
+            "lane1/video#0/2",
+            "lane1/video#3/2",
+            "lane1/video#1/0",
+            "lane1/video#1",
+            "lane1/video#1/",
+            "lane1/video#/2",
+            "lane1/video#x/2",
+            "lane1/video#1/x",
+            "lane1/video#1/2/3",
+            "lane1/video-p1-2",
         ] {
             assert!(parse_lane_id(bad).is_err(), "{bad:?}");
         }
+        let split = parse_lane_id("lane1/video#2/3").unwrap();
+        assert_eq!(split.kind, "video");
+        assert_eq!(split.part, Some(PartRef { index: 2, total: 3 }));
+        assert_eq!(split.as_string(), "lane1/video#2/3");
+        assert_eq!(split.file_stem(), "video-p2-3");
+        assert_eq!(split.parent_id().unwrap().as_string(), "lane1/video");
+        assert_eq!(parse_lane_id("lane1/video").unwrap().file_stem(), "video");
     }
 
     #[test]
@@ -1683,10 +2686,7 @@ mod tests {
 
     #[test]
     fn record_validation_pins_the_v1_schema() {
-        let id = LaneId {
-            hunt: "lane1".to_string(),
-            kind: "video".to_string(),
-        };
+        let id = LaneId::base("lane1", "video");
         let record = new_lane_record(&id, "normal", None, vec![], None);
         validate_lane_record(&record).unwrap();
         for field in [
@@ -1727,6 +2727,30 @@ mod tests {
     }
 
     #[test]
+    fn manifest_paths_are_store_relative() {
+        assert_eq!(
+            check_store_relative_path("findings/hackerone/acme/x/POC.mp4").unwrap(),
+            "findings/hackerone/acme/x/POC.mp4"
+        );
+        for bad in ["", "/abs/path", "../outside", "a/../b", "./x", ".."] {
+            assert!(check_store_relative_path(bad).is_err(), "{bad:?}");
+        }
+        let err = check_store_relative_path("../outside").err().unwrap();
+        assert!(err.contains("store-relative"), "{}", err);
+    }
+
+    #[test]
+    fn working_time_formats_in_coarse_units() {
+        assert_eq!(format_working(0), "0s");
+        assert_eq!(format_working(45), "45s");
+        assert_eq!(format_working(90), "1m30s");
+        assert_eq!(format_working(3600), "1h0m");
+        assert_eq!(format_working(3725), "1h2m");
+        assert_eq!(format_working(90000), "1d1h");
+        assert_eq!(format_working(-5), "0s");
+    }
+
+    #[test]
     fn expiry_window_is_a_quarter_capped_at_fifteen_minutes() {
         assert_eq!(expiry_window(7200), 900);
         assert_eq!(expiry_window(1800), 450);
@@ -1737,10 +2761,7 @@ mod tests {
     #[test]
     fn expired_claims_are_claimable_and_fresh_ones_are_not() {
         let now = now_utc();
-        let id = LaneId {
-            hunt: "lane1".to_string(),
-            kind: "video".to_string(),
-        };
+        let id = LaneId::base("lane1", "video");
         let mut record = new_lane_record(&id, "normal", None, vec![], None);
         assert!(claim_eligible(&record, now));
         let claim = make_obj(vec![

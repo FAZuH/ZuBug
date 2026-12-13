@@ -113,7 +113,7 @@ fn lane_open_list_show_roundtrip_with_atomic_storage() {
     assert_eq!(value["part"], Value::Null);
     assert_eq!(value["parent"], Value::Null);
     assert_eq!(value["source_event"]["event"], json!("poc_video_pass"));
-    assert_eq!(value["requires"], json!(["lane1/poc"]));
+    assert_eq!(value["requires"], json!([format!("{}/poc", hunt)]));
     assert_eq!(value["claim"], Value::Null);
     assert_eq!(value["inputs"], json!([]));
     assert_eq!(value["outputs"], json!([]));
@@ -226,25 +226,6 @@ fn lane_ids_reject_traversal_and_invalid_tokens() {
         serde_json::from_str::<Value>(&t.zb_ok(&["lane", "list", "--json"])).unwrap(),
         json!([])
     );
-}
-
-#[test]
-fn lane_parts_flag_is_gated_to_l4() {
-    let t = T::new();
-    let hunt = setup(&t);
-    t.zb_ok(&["lane", "open", "lane1", "--kind", "poc", "--parts", "1"]);
-    assert_eq!(record(&t, &hunt, "poc")["part"], Value::Null);
-    let (code, _, err) = t.run(&["lane", "open", "lane1", "--kind", "video", "--parts", "2"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("not supported yet"), "{}", err);
-    assert!(
-        !lane_file(&t, &hunt, "video").exists(),
-        "refused creates nothing"
-    );
-    let (code, _, _) = t.run(&["lane", "open", "lane1", "--kind", "video", "--parts", "0"]);
-    assert_eq!(code, 1);
-    let (code, _, _) = t.run(&["lane", "open", "lane1", "--kind", "video", "--parts", "abc"]);
-    assert_eq!(code, 2);
 }
 
 #[test]
@@ -783,7 +764,7 @@ fn mcp_lane_twins_cover_every_leaf() {
     assert_eq!(code, 0, "{}", stderr);
     assert_eq!(responses.len(), 6, "notification stays silent");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 80);
+    assert_eq!(tools.len(), 83);
     for name in [
         "zb_lane_open",
         "zb_lane_list",
