@@ -960,7 +960,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 bools: &[],
                 multis: &[],
             };
-            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "slug --program PROGRAM [--date DATE] [--batch BATCH] [--asset ASSET] [--pin PIN] [--state STATE]", ""))?;
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "slug --program PROGRAM [--date DATE] [--batch BATCH] [--asset ASSET] [--pin PIN] [--state STATE]", "  a leading YYYY-MM-DD- in slug is stripped; the hunt date is --date or today\n"))?;
             check_pos_count(&parsed, 1, Some(1), &["slug"])?;
             let _ = req_opt(&parsed, "program")?;
             zb(cmd_hunt(
