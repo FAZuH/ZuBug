@@ -1,6 +1,9 @@
 use serde_json::{Map, Value};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::util::*;
 
@@ -121,6 +124,157 @@ pub fn http_get_with_headers(
     user_agent: Option<&str>,
 ) -> Res<String> {
     http_request_full(url, None, None, headers, user_agent.unwrap_or(USER_AGENT))
+}
+
+fn validated_https_url(url: &str) -> Res<String> {
+    let trimmed = url.trim();
+    let invalid = || "discord webhook URL is invalid".to_string();
+    if trimmed.len() < 9
+        || trimmed
+            .get(..8)
+            .map_or(true, |p| !p.eq_ignore_ascii_case("https://"))
+    {
+        return zb_err(invalid());
+    }
+    let after_scheme = &trimmed[8..];
+    let host = after_scheme
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    if host.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')
+    {
+        return zb_err(invalid());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn escape_curl_config_value(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+static HOOK_CURL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_post_curl_config(dir: &Path, url: &str, timeout_secs: u64) -> Res<PathBuf> {
+    let content = format!(
+        "url = \"{}\"\nheader = \"Content-Type: application/json\"\nmax-time = {}\n",
+        escape_curl_config_value(url),
+        timeout_secs
+    );
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let name = format!(
+            ".zb-hook-curl-{}-{}-{}.cfg",
+            std::process::id(),
+            HOOK_CURL_COUNTER.fetch_add(1, Ordering::Relaxed),
+            nanos
+        );
+        let path = dir.join(name);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return zb_err(format!(
+                    "discord webhook request failed: {}",
+                    os_error_text(&e)
+                ));
+            }
+        };
+        if let Err(e) = file.write_all(content.as_bytes()) {
+            let _ = std::fs::remove_file(&path);
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+        return Ok(path);
+    }
+    zb_err("discord webhook request failed: cannot create curl config")
+}
+pub fn http_post_json(store_root: &Path, url: &str, body: &[u8], timeout_secs: u64) -> Res<String> {
+    let validated = validated_https_url(url)?;
+    let config_path = write_post_curl_config(store_root, &validated, timeout_secs)?;
+    let result = run_post_curl(&config_path, body);
+    let _ = std::fs::remove_file(&config_path);
+    result
+}
+
+fn run_post_curl(config_path: &Path, body: &[u8]) -> Res<String> {
+    let mut cmd = Command::new("curl");
+    // The webhook URL travels only in the 0600 -K config file, never in argv
+    // (/proc/<pid>/cmdline is world-readable); the body stays on stdin.
+    cmd.arg("-sS")
+        .arg("-A")
+        .arg(USER_AGENT)
+        .arg("-K")
+        .arg(config_path)
+        .arg("-X")
+        .arg("POST")
+        .arg("--data-binary")
+        .arg("@-")
+        .arg("-w")
+        .arg("\n__ZB_HTTP_CODE__:%{http_code}")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zb_err("discord webhook request failed: curl is not installed");
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+    };
+    if let Some(stdin) = child.stdin.as_mut() {
+        let _ = stdin.write_all(body);
+    }
+    let output = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => {
+            return zb_err(format!(
+                "discord webhook request failed: {}",
+                os_error_text(&e)
+            ));
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let marker = "\n__ZB_HTTP_CODE__:";
+    let (response_body, code_str) = match stdout.rfind(marker) {
+        Some(idx) => (
+            stdout[..idx].to_string(),
+            stdout[idx + marker.len()..].trim().to_string(),
+        ),
+        None => (stdout.clone(), "000".to_string()),
+    };
+    let code: i64 = code_str.parse().unwrap_or(0);
+    let exit_code = output.status.code().unwrap_or(-1);
+    if (200..300).contains(&code) && output.status.success() {
+        return Ok(response_body);
+    }
+    if code != 0 {
+        return zb_err(format!(
+            "discord webhook HTTP {} (curl exit {})",
+            code, exit_code
+        ));
+    }
+    zb_err(format!(
+        "discord webhook request failed (curl exit {})",
+        exit_code
+    ))
 }
 
 const BLOCK_TAGS: &[&str] = &[
@@ -631,6 +785,15 @@ fn bugcrowd_band_value(band: &BugcrowdBand, use_range: bool) -> Value {
     }
 }
 
+fn bugcrowd_row_bands(bands: &[BugcrowdBand; 5]) -> [BugcrowdBand; 4] {
+    let low = if bands[3].0.is_none() && bands[3].1.is_none() {
+        bands[4].clone()
+    } else {
+        bands[3].clone()
+    };
+    [bands[0].clone(), bands[1].clone(), bands[2].clone(), low]
+}
+
 fn bugcrowd_row(name: Value, bands: [BugcrowdBand; 4]) -> Option<Value> {
     if bands.iter().all(|b| b.0.is_none() && b.1.is_none()) {
         return None;
@@ -708,15 +871,7 @@ pub fn map_bugcrowd_brief(brief: &Value) -> (Vec<Value>, Vec<Value>, bool) {
         if any_end {
             offers = true;
         }
-        let row = bugcrowd_row(
-            bugcrowd_name_value(&name),
-            [
-                bands[0].clone(),
-                bands[1].clone(),
-                bands[2].clone(),
-                bands[3].clone(),
-            ],
-        );
+        let row = bugcrowd_row(bugcrowd_name_value(&name), bugcrowd_row_bands(&bands));
         let produced = row.is_some();
         if let Some(r) = row {
             rows.push(r);
@@ -855,15 +1010,7 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     let mut produced: Vec<bool> = vec![];
     for (idx, gname) in group_order.iter().enumerate() {
         let bands = &group_bands[idx];
-        match bugcrowd_row(
-            bugcrowd_name_value(gname),
-            [
-                bands[0].clone(),
-                bands[1].clone(),
-                bands[2].clone(),
-                bands[3].clone(),
-            ],
-        ) {
+        match bugcrowd_row(bugcrowd_name_value(gname), bugcrowd_row_bands(bands)) {
             Some(r) => {
                 rows.push(r);
                 produced.push(true);
@@ -887,12 +1034,7 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     if rows.is_empty() {
         if let Some(r) = bugcrowd_row(
             Value::String("Bugcrowd rewards".to_string()),
-            [
-                brief_bands[0].clone(),
-                brief_bands[1].clone(),
-                brief_bands[2].clone(),
-                brief_bands[3].clone(),
-            ],
+            bugcrowd_row_bands(&brief_bands),
         ) {
             rows.push(r);
         } else if let Some(max) = program_max {
@@ -1228,6 +1370,32 @@ mod tests {
     use crate::store::{new_program, validate_record};
     use serde_json::json;
 
+    #[test]
+    fn validated_https_url_accepts_webhook_and_rejects_breakout() {
+        assert_eq!(
+            validated_https_url("https://discord.example.invalid/webhook/1/abc").unwrap(),
+            "https://discord.example.invalid/webhook/1/abc"
+        );
+        for bad in [
+            "http://discord.example.invalid/webhook/1/abc",
+            "https://discord.example.invalid/webhook/1/abc\nurl = \"https://evil.example/\"",
+            "https://discord.example.invalid/web hook",
+            "https://discord.example.invalid/web\"hook",
+            "https://discord.example.invalid/web\\hook",
+            "https:///webhook/1/abc",
+            "€€€https://discord.example.invalid/webhook/1/abc",
+            "",
+        ] {
+            let err = validated_https_url(bad).unwrap_err();
+            assert_eq!(err, "discord webhook URL is invalid", "input {:?}", bad);
+            assert!(!err.contains("discord.example"), "error echoes URL");
+        }
+    }
+
+    #[test]
+    fn escape_curl_config_value_escapes_backslash_and_quote() {
+        assert_eq!(escape_curl_config_value("a\\b\"c"), "a\\\\b\\\"c");
+    }
     fn edge(node: Value) -> Value {
         json!({"node": node})
     }
@@ -1861,12 +2029,9 @@ mod tests {
                 let any_end = groups
                     .iter()
                     .any(|(_, (_, min, max))| min.is_some() || max.is_some());
-                let any_row_band = groups
-                    .iter()
-                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
                 prop_assert_eq!(offers, any_end);
-                prop_assert_eq!(!rows.is_empty(), any_row_band);
-                if offers && any_row_band {
+                prop_assert_eq!(!rows.is_empty(), any_end);
+                if offers {
                     prop_assert_eq!(!rows.is_empty(), true);
                 }
                 for scope in scopes.iter() {
@@ -1893,13 +2058,10 @@ mod tests {
                 let any_end = groups
                     .iter()
                     .any(|(_, (_, min, max))| min.is_some() || max.is_some());
-                let any_row_band = groups
-                    .iter()
-                    .any(|(_, (p, min, max))| *p <= 4 && (min.is_some() || max.is_some()));
                 let expected_offers = any_end || program_max.is_some();
                 prop_assert_eq!(offers, expected_offers);
-                prop_assert_eq!(!rows.is_empty(), any_row_band || program_max.is_some());
-                if offers && (any_row_band || program_max.is_some()) {
+                prop_assert_eq!(!rows.is_empty(), expected_offers);
+                if offers {
                     prop_assert_eq!(!rows.is_empty(), true);
                 }
                 for scope in scopes.iter() {
@@ -1914,28 +2076,177 @@ mod tests {
     }
 
     #[test]
-    fn bugcrowd_p5_only_offers_true_but_no_row_known_mismatch() {
+    fn bugcrowd_p5_only_offers_true_with_low_fallback_row() {
         let brief = brief_payload_from_groups(&[(true, (5, Some(10), Some(50)))]);
         let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
         assert!(
             offers,
             "p5 band end counts toward offers in map_bugcrowd_brief"
         );
-        assert!(
-            rows.is_empty(),
-            "known mismatch: p5-only brief offers=true but row schema has no p5 slot, so no row is produced"
-        );
+        assert_eq!(rows.len(), 1, "p5-only brief maps p5 into the low slot");
+        assert_eq!(rows[0]["name"], "G0");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert!(rows[0]["critical"].is_null());
+        assert!(rows[0]["high"].is_null());
+        assert!(rows[0]["medium"].is_null());
         assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "G0");
 
         let (scope_json, brief_json) =
             official_payloads_from_groups(&[(true, (5, Some(1000), None))], None);
         let (rows, scopes, offers) = map_official(&scope_json, &brief_json);
         assert!(offers, "p5 band end counts toward offers in map_official");
-        assert!(
-            rows.is_empty(),
-            "known mismatch: p5-only official offers=true but no row is produced"
-        );
+        assert_eq!(rows.len(), 1, "p5-only official maps p5 into the low slot");
+        assert_eq!(rows[0]["name"], "G0");
+        assert_eq!(rows[0]["low"], 10);
+        assert_eq!(rows[0]["use_range"], false);
+        assert!(rows[0]["critical"].is_null());
         assert_eq!(scopes[0]["bounty"], true);
+        assert_eq!(scopes[0]["payout_row"], "G0");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p5_only_maps_to_low_row() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "InfoOnly",
+                "inScope": true,
+                "rewardRangeData": {"5": {"min": 10, "max": 50}},
+                "rewardRange": {},
+                "targets": [{"name": "info.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "InfoOnly");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "InfoOnly");
+    }
+
+    #[test]
+    fn map_official_p5_only_maps_to_low_row() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "info.example.com", "type": "Domain", "target_group_name": "InfoOnly",
+                 "reward_range": {"p5": {"min_cents": 1000, "max_cents": 5000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "InfoOnly");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "InfoOnly");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p4_plus_p5_drops_p5_low_is_p4() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "Core",
+                "inScope": true,
+                "rewardRangeData": {
+                    "4": {"min": 50, "max": 250},
+                    "5": {"min": 10, "max": 50}
+                },
+                "rewardRange": {},
+                "targets": [{"name": "core.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], json!([50, 250]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn map_official_p4_plus_p5_drops_p5_low_is_p4() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "core.example.com", "type": "Domain", "target_group_name": "Core",
+                 "reward_range": {
+                     "p4": {"min_cents": 5000, "max_cents": 20000},
+                     "p5": {"min_cents": 1000, "max_cents": 5000}
+                 }}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], json!([50, 200]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["payout_row"], "Core");
+    }
+
+    #[test]
+    fn map_bugcrowd_brief_p5_max_only_maps_to_low_scalar() {
+        let brief = json!({
+            "data": {"scope": [{
+                "name": "MaxInfo",
+                "inScope": true,
+                "rewardRangeData": {"5": {"min": null, "max": 75}},
+                "rewardRange": {},
+                "targets": [{"name": "maxinfo.example.com", "uri": ""}]
+            }]}
+        });
+        let (rows, scopes, offers) = map_bugcrowd_brief(&brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], 75);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(scopes[0]["payout_row"], "MaxInfo");
+    }
+
+    #[test]
+    fn map_official_p5_max_only_maps_to_low_scalar() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "maxinfo.example.com", "type": "Domain", "target_group_name": "MaxInfo",
+                 "reward_range": {"p5": {"min_cents": null, "max_cents": 5000}}}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({"reward_range": null});
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["low"], 50);
+        assert_eq!(rows[0]["use_range"], false);
+        assert_eq!(scopes[0]["payout_row"], "MaxInfo");
+    }
+
+    #[test]
+    fn map_official_brief_aggregate_p5_only_maps_to_low_row() {
+        let scope = json!({
+            "in_scope": [
+                {"value": "only.example.com", "type": "Domain", "target_group_name": "Core", "reward_range": null}
+            ],
+            "out_of_scope": []
+        });
+        let brief = json!({
+            "reward_range": {
+                "p5": {"min_cents": 1000, "max_cents": 5000},
+                "program_max_cents": null
+            }
+        });
+        let (rows, scopes, offers) = map_official(&scope, &brief);
+        assert!(offers);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Bugcrowd rewards");
+        assert_eq!(rows[0]["low"], json!([10, 50]));
+        assert_eq!(rows[0]["use_range"], true);
+        assert_eq!(scopes[0]["bounty"], true);
+        assert!(scopes[0]["payout_row"].is_null());
     }
 
     #[test]
