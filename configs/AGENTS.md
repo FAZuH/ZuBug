@@ -60,7 +60,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 
 | Agent | Role | Skills it loads |
 |---|---|---|
-| review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
+| review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, triage-findings, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
 | orchestrator | The main session, not a shipped agent file: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
 | scout | Discovery, scope and novelty before a hunt; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
@@ -76,6 +76,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | Skill | Load when |
 |---|---|
 | zubug-workflow | Orchestrating: pipeline, routing, rework caps, receipts, states. |
+| triage-findings | Ranking findings for submission: shortlist, price, expected value, pitfalls. |
 | zubug-hunting | Hunting or critic work: prior-finding check, fingerprint, novelty, verification. |
 | zubug-scope | Scope eligibility of a tested asset, and the submission-day live recheck. |
 | zubug-data | Any store read or write, or a `zb` command. |
