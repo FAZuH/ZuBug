@@ -8,6 +8,7 @@ mod git;
 mod import_records;
 mod install_init;
 mod mcp;
+mod mcp_connect;
 mod misc;
 mod net;
 mod secrets;
@@ -403,6 +404,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["workspace", "check"],
     &["workspace", "move"],
     &["cvss", "score"],
+    &["mcp", "connect"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -538,10 +540,31 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
                 return Err(ParseErr::Help(help_text(
-                    "mcp [-h] [--root PATH]",
+                    "mcp [-h] [--root PATH] [connect]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  connect             Register this zb binary as the zb MCP server in the global OpenCode config (idempotent) and verify with opencode mcp list.\n",
                 )));
+            }
+            if rest.first().map(|s| s == "connect").unwrap_or(false) {
+                let spec = Spec {
+                    values: &[],
+                    bools: &["json"],
+                    multis: &[],
+                };
+                let parsed = parse_leaf(
+                    &rest[1..],
+                    spec,
+                    leaf_help(
+                        "mcp connect",
+                        "[--json]",
+                        "  Register this zb binary as the zb local MCP server in the global OpenCode config (merge, idempotent), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH.\n",
+                    ),
+                )?;
+                check_pos_count(&parsed, 0, Some(0), &[])?;
+                return zb(crate::mcp_connect::cmd_mcp_connect(
+                    root_arg.as_deref(),
+                    parsed.flag("json"),
+                ));
             }
             if !rest.is_empty() {
                 return Err(ParseErr::Error(format!(
