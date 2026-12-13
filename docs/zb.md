@@ -164,11 +164,23 @@ zb mcp                                    # MCP server over stdio (see MCP serve
 Without `--url`, `zb policy fetch` uses the platform route when one exists.
 HackerOne uses GraphQL. Bugcrowd tries, in order:
 
-1. The official Hacker API, when `ZB_BUGCROWD_API_TOKEN` is set to a non-empty
-   value. The value is sent verbatim as the `Authorization` header value, so
-   use the full value from Bugcrowd's API-token dialog, including the `Token `
-   prefix (`Token <id>:<secret>`); the bare `<id>:<secret>` composite without
-   the prefix is rejected (401, live-verified). The token is never stored in
+1. The official Hacker API, when a Bugcrowd credential resolves to a
+   non-empty value. Resolution precedence is: (1) `ZB_BUGCROWD_API_TOKEN`,
+   then (2) a token file whose path is `ZB_BUGCROWD_TOKEN_FILE` when set to
+   a non-empty value, otherwise
+   `${XDG_CONFIG_HOME:-~/.config}/zubug/bugcrowd-token`; an empty or
+   whitespace-only `ZB_BUGCROWD_TOKEN_FILE` is treated as unset, so the
+   default path then applies. The env value, the `ZB_BUGCROWD_TOKEN_FILE`
+   path, and the file content are trimmed of surrounding whitespace. A missing,
+   unreadable, or empty file yields no credential, and the brief route below
+   is used unchanged. Keep
+   the token file private (mode `0600` recommended). The resolved value is
+   sent verbatim as the `Authorization` header value, so use the full value
+   from Bugcrowd's API-token dialog, including the `Token ` prefix
+   (`Token <id>:<secret>`); the bare `<id>:<secret>` composite without
+   the prefix is rejected (401, live-verified). No shell substitution is
+   needed: with the token file present, `zb policy fetch bugcrowd/<handle>`
+   uses the official route directly. The token is never stored in
    records, policy snapshots, or logs, and the recorded source is the API URL
    fetched. `ZB_BUGCROWD_API_BASE` overrides the default base
    `https://hacker-api.bugcrowd.com` (EU: `https://hacker-api.eu.bugcrowd.net`).
@@ -182,8 +194,9 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
    uses the generic route.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
-`scope` rows, and a derived `offers_bounties` (any non-null reward minimum
-means `true`; a fetched brief with all reward ranges null means `false`), and
+`scope` rows, and a derived `offers_bounties` (any non-null reward band end
+— minimum or maximum — means `true`; a fetched brief with all reward ranges
+null means `false`), and
 take the policy text from the brief instead of the engagement-page shell.
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
