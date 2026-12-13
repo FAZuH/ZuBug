@@ -161,11 +161,68 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             }
         }
     }
+    // An absent (or null) server block is valid; serve has its own defaults.
+    if let Some(server_value) = obj.get("server").filter(|value| !value.is_null()) {
+        if !server_value.is_object() {
+            problems.push("config.json: server must be an object".to_string());
+        } else if let Some(server_obj) = server_value.as_object() {
+            let mut unknown: Vec<String> = server_obj
+                .keys()
+                .filter(|k| !["bind", "port", "token_file"].contains(&k.as_str()))
+                .cloned()
+                .collect();
+            unknown.sort();
+            if !unknown.is_empty() {
+                let names: Vec<String> = unknown.iter().map(|k| name_text_str(k)).collect();
+                problems.push(format!(
+                    "config.json: server has unknown key(s): {}",
+                    names.join(", ")
+                ));
+            }
+            if let Some(bind) = server_obj.get("bind") {
+                let ok = bind
+                    .as_str()
+                    .map(|s| s.parse::<std::net::IpAddr>().is_ok())
+                    .unwrap_or(false);
+                if !ok {
+                    problems
+                        .push("config.json: server.bind must be an IP address string".to_string());
+                }
+            }
+            if let Some(port) = server_obj.get("port") {
+                let ok = port
+                    .as_i64()
+                    .map(|n| (0..=65535).contains(&n))
+                    .unwrap_or(false);
+                if !ok {
+                    problems.push(
+                        "config.json: server.port must be an integer between 0 and 65535"
+                            .to_string(),
+                    );
+                }
+            }
+            if let Some(token) = server_obj.get("token_file") {
+                let ok = token.as_str().map(|s| !s.is_empty()).unwrap_or(false);
+                if !ok {
+                    problems.push(
+                        "config.json: server.token_file must be a non-empty string".to_string(),
+                    );
+                }
+            }
+        }
+    }
     problems.extend(crate::hooks::hook_config_problems(config));
     problems
 }
 
-const CONFIG_KEYS: &[&str] = &["payout_gate", "gc.retention_days", "gc.sweep_categories"];
+const CONFIG_KEYS: &[&str] = &[
+    "payout_gate",
+    "gc.retention_days",
+    "gc.sweep_categories",
+    "server.bind",
+    "server.port",
+    "server.token_file",
+];
 
 fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
     let root = obj_mut(config)?;
@@ -188,6 +245,20 @@ fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
     root.get_mut("gc")
         .and_then(|v| v.as_object_mut())
         .ok_or_else(|| "config gc must be an object".to_string())
+}
+
+fn ensure_server_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
+    let root = obj_mut(config)?;
+    match root.get("server") {
+        Some(Value::Object(_)) => {}
+        Some(Value::Null) | None => {
+            root.insert("server".to_string(), Value::Object(Map::new()));
+        }
+        Some(_) => return zb_err("config server must be an object"),
+    }
+    root.get_mut("server")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| "config server must be an object".to_string())
 }
 
 fn parse_gc_categories(raw: &str) -> Res<Vec<String>> {
@@ -270,6 +341,38 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                     "sweep_categories".to_string(),
                     Value::Array(cats.into_iter().map(Value::String).collect()),
                 );
+            }
+            continue;
+        }
+        if key.starts_with("server.") {
+            let raw = &pair[eq + 1..];
+            let server_obj = ensure_server_obj(&mut config)?;
+            match key {
+                "server.bind" => {
+                    let value = raw.trim();
+                    if value.parse::<std::net::IpAddr>().is_err() {
+                        return zb_err(format!(
+                            "server.bind must be an IP address, got: {}",
+                            mask_value_str(value)
+                        ));
+                    }
+                    server_obj.insert("bind".to_string(), Value::String(value.to_string()));
+                }
+                "server.port" => {
+                    let port: i64 = match raw.trim().parse() {
+                        Ok(n) if (0..=65535).contains(&n) => n,
+                        _ => return zb_err("server.port must be an integer between 0 and 65535"),
+                    };
+                    server_obj.insert("port".to_string(), Value::from(port));
+                }
+                "server.token_file" => {
+                    let value = raw.trim();
+                    if value.is_empty() {
+                        return zb_err("server.token_file must not be empty");
+                    }
+                    server_obj.insert("token_file".to_string(), Value::String(value.to_string()));
+                }
+                _ => return zb_err("unknown server config key"),
             }
             continue;
         }
