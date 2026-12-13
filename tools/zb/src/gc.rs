@@ -1623,8 +1623,10 @@ fn dedup_target(store_c: &Path, store_dev: u64, group: &DupGroup) -> DedupTarget
 /// What dedup could actually reclaim from a group. The CAS object lives on
 /// the store's device, so only paths on that device can be hardlinked, and
 /// only when their inode differs from the target inode. Paths on another
-/// device can never be linked. distinct_inodes counts unique (device,
-/// inode) pairs, so a group already sharing one inode reports 1.
+/// device can never be linked. A non-target inode counts once however many
+/// group paths share it: relinking them frees that inode only once.
+/// distinct_inodes counts unique (device, inode) pairs, so a group already
+/// sharing one inode reports 1.
 fn dup_accounting(store_c: &Path, group: &DupGroup) -> DupAccounting {
     let mut acc = DupAccounting::default();
     let Ok(store_md) = std::fs::metadata(store_c) else {
@@ -1638,11 +1640,11 @@ fn dup_accounting(store_c: &Path, group: &DupGroup) -> DupAccounting {
         let Some(key) = inode_key(path) else {
             continue;
         };
-        inodes.insert(key);
+        let first_seen = inodes.insert(key);
         if key.0 != store_dev {
             acc.cross_device += 1;
         } else if let DedupTarget::Inode(target) = target {
-            if target != key {
+            if target != key && first_seen {
                 acc.reclaimable = acc.reclaimable.saturating_add(group.size);
             }
         }
@@ -2149,8 +2151,10 @@ fn replicate_group(
             inode_key(&cas_path)
         }
     };
+    let mut reclaimed_inodes: BTreeSet<(u64, u64)> = BTreeSet::new();
     for path in &group.paths {
-        if inode_key(path).is_some() && inode_key(path) == cas_inode {
+        let old_inode = inode_key(path);
+        if old_inode.is_some() && old_inode == cas_inode {
             continue;
         }
         match hash_file(path) {
@@ -2192,7 +2196,11 @@ fn replicate_group(
             ]));
             continue;
         }
-        *reclaimed = reclaimed.saturating_add(group.size);
+        if let Some(inode) = old_inode {
+            if reclaimed_inodes.insert(inode) {
+                *reclaimed = reclaimed.saturating_add(group.size);
+            }
+        }
     }
 }
 

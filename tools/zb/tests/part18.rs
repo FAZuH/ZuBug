@@ -324,9 +324,8 @@ fn gc_plan_targets_the_existing_cas_inode() {
     fs::remove_file(&a).unwrap();
 
     // Two copies sharing a second inode, sorted before the CAS path: the
-    // existing CAS inode is the target, so both are reclaimable. Without
-    // the CAS inode the first sorted path would be the target and only one
-    // would be.
+    // existing CAS inode is the target, so the shared inode is reclaimable.
+    // It counts once, not once per path: relinking both paths frees it once.
     let c = dir.join(".scratch/aaa/c.bin");
     let d = dir.join(".scratch/aaa/d.bin");
     fs::create_dir_all(c.parent().unwrap()).unwrap();
@@ -339,15 +338,57 @@ fn gc_plan_targets_the_existing_cas_inode() {
     let group = dup_group_of_size(&plan, content.len());
     assert_eq!(group["path_count"], json!(3));
     assert_eq!(group["distinct_inodes"], json!(2));
-    assert_eq!(group["reclaimable_bytes"], json!(2 * size));
+    assert_eq!(group["reclaimable_bytes"], json!(size));
 
     let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["reclaimed_bytes"],
-        json!(2 * size),
-        "plan must match what dedup reclaims from the non-CAS inode"
+        json!(size),
+        "plan must match what dedup reclaims from the shared non-target inode"
     );
+}
+
+#[test]
+fn gc_plan_counts_a_shared_non_target_inode_once() {
+    let t = T::new();
+    let dir = finding_with_program(&t);
+    let content = b"shared-non-target-inode";
+    let size = content.len() as u64;
+    let sha = sha256_hex(content);
+    let cas = t.root.join(format!("objects/sha256/{}/{}", &sha[..2], sha));
+    fs::create_dir_all(cas.parent().unwrap()).unwrap();
+    fs::write(&cas, content).unwrap();
+
+    let a = dir.join(".scratch/aaa/a.bin");
+    let b = dir.join(".scratch/aaa/b.bin");
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    fs::write(&a, content).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    assert_eq!(
+        fs::metadata(&b).unwrap().nlink(),
+        2,
+        "fixture: X has 2 links"
+    );
+    assert_ne!(inode_of(&a), inode_of(&cas), "fixture needs X != target");
+
+    // [target=CAS, X, X]: X is freed once, so the literal savings is size.
+    let out = t.zb_ok(&["gc", "plan", "--min-bytes", "1", "--json"]);
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    let group = dup_group_of_size(&plan, content.len());
+    assert_eq!(group["path_count"], json!(2));
+    assert_eq!(group["distinct_inodes"], json!(1));
+    assert_eq!(group["reclaimable_bytes"], json!(size));
+
+    let out = t.zb_ok(&["gc", "dedup", "--min-bytes", "1", "--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["reclaimed_bytes"],
+        json!(size),
+        "dedup must count the shared inode once, agreeing with the plan"
+    );
+    assert_eq!(inode_of(&a), inode_of(&cas));
+    assert_eq!(inode_of(&b), inode_of(&cas));
 }
 
 #[test]
