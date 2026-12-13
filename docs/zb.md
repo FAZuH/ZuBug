@@ -649,6 +649,7 @@ refuses it.
 {
   "workspace": "<abs path or null>",
   "payout_gate": "<string or null>",
+  "hooks": [{"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}],
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
   "gc": {"retention_days": 14, "sweep_categories": []}
@@ -753,6 +754,147 @@ apply). Cache entries follow the registry: a pinned entry is never
 eligible, and with no registry (or an unregistered legacy entry) cache
 paths stay plan-only. `zb_gc_plan` is the only MCP twin and is
 read-only; dedup and sweep are CLI-only operator commands.
+
+### Hooks
+
+Hooks run user-configured commands after a lifecycle event has been
+appended to a program's `events.jsonl` (the same append used by `finding
+set`, `program set`, `hunt set`/`link`, `gate check`, `policy fetch`,
+stage sets, `finding notify-record`, and policy imports — the `import`
+event; record-import writes its events directly and does not dispatch
+hooks). Hooks are config-only:
+there is no `zb hooks` command and no MCP twin, so CLI/MCP parity is
+unchanged. `zb doctor` validates the `hooks` key in `config.json`;
+invalid entries are reported there and skipped by the runner.
+
+Config schema (the store-root `config.json`, edited by hand;
+`zb config set` does not manage `hooks`):
+
+```json
+{
+  "hooks": [
+    {"event": "finding_set:verified", "type": "command", "command": ["/usr/local/bin/my-hook", "--flag"]},
+    {"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}
+  ]
+}
+```
+
+Each entry is an object with exactly these keys (unknown keys or wrong
+types are doctor errors):
+
+| Key | Command hook | Discord hook |
+|---|---|---|
+| `event` or `events` | required; set only one of the two | required; set only one of the two |
+| `type` | `"command"` | `"discord"` |
+| `command` | required non-empty argv list of strings | not allowed |
+| `preset` | not allowed | required, `"discord"` |
+| `url_env` | not allowed | required env var name |
+
+Matcher forms: an exact event type (`finding_set`, `gate_check`,
+`stage_set`, `program_set`, `hunt_set`, `hunt_link`, `policy_fetch`, `policy_fetch_failed`,
+`notify`, `ruled_out`, `import`, ...), `"*"` for every wired event, or
+`"<event>:<state>"` (for example `finding_set:verified` or
+`finding_set:poc_verified`) when the event data carries `state_to`
+(only when the set actually changed state). `verified` is the
+e2e-verified state (set after a video-review PASS); `poc_verified` is
+the earlier PoC-PASS, pre-video state. Neither is terminal in `zb` —
+a record can transition out of either (for example `verified` →
+`draft`); matching is on the exact `state_to` string. There is no
+`e2e` state string.
+
+Command hooks execute argv directly with no shell (the string form of
+`command` is rejected), so payload data is never shell-interpreted. The
+appended event object is sent as JSON on stdin and in the
+`ZB_EVENT_JSON` environment variable; `ZB_EVENT` (event type),
+`ZB_PROGRAM` (`platform/handle`), and `ZB_STORE_ROOT` are also set.
+Hooks run synchronously with a fixed 10s timeout on the direct child
+process only (grandchildren are not killed). Hooks are
+operator-authored trusted code and inherit the `zb` process
+environment, including any webhook env vars.
+
+Discord preset (`type: "discord"`): the webhook URL is read from the
+environment variable named by `url_env` and is never stored in
+`config.json` or any record; a `url` key is an unknown-key error. The
+preset only renders events that carry a finding. Delivery is a single
+`curl` POST: the URL, the `Content-Type: application/json` header, and
+`max-time = 10` go in a temporary mode-0600 curl config file under the
+store root passed with `-K` (the URL never appears in curl argv, where
+`/proc/<pid>/cmdline` would expose it), the JSON body goes on stdin,
+and the config file is deleted when curl exits. The webhook URL must
+use `https://` and contain no whitespace, control characters, quotes,
+or backslashes; otherwise the hook fails with a generic invalid-URL
+error. Non-2xx responses and transport failures are not retried.
+Failure error strings carry only fixed text plus, as applicable, the
+env var name, HTTP status, curl exit code, or OS error text — never
+the URL or other payload values.
+
+Payload shape: top-level `content` plus one embed. `content` is the
+estimated bounty amount only (for example `$2,000`); a range band
+renders as `$min-$max`, a single-ended range as the one amount, and an
+unavailable estimate omits `content` entirely. The embed title is the
+finding title only (no finding-id prefix), truncated to 256
+characters, and omitted when the title is empty. `color` follows the
+severity band used for Band below (derived CVSS band, or the stored
+text severity when there is no CVSS vector; grey when neither): critical
+`0xED4245`, high `0xFF4500`, medium `0xFFD700`, low `0x57F287`,
+none/unknown `0x95A5A6`.
+
+Fields (any field without data is omitted, never fabricated):
+
+- **Severity** — only from a stored CVSS vector:
+  `<score> <Severity> (CVSS <version>)` plus the canonical vector line.
+  Text-severity findings have no score/version, so this field is omitted.
+- **Band** — `<Band>; $<amount>` where the band is the derived CVSS band
+  (or the stored text severity when it is exactly
+  `low|medium|high|critical`) and the amount is that band's value in the
+  selected payout row. Row selection, in order: (1) the scope row
+  matching `finding.asset` names its row via `payout_row`, when that
+  row exists in `payout.rows`; (2) otherwise, when `payout.rows` has
+  exactly one row, that row; (3) otherwise the estimate is omitted. `offers_bounties: false` (VDP) always omits the estimate.
+  In v1 the amount is only selectable through a band key, so a present
+  Band field always carries its band name.
+- **Finding** — the first ~300 characters (ellipsis when truncated) of
+  the `FORM.md` Summary section, else Description, else a record
+  `summary`/`description` extra key, else `report.fingerprint.root_cause`.
+  A symlinked or oversized `FORM.md` is not read.
+- **Program** — `[platform/handle](url) (state)`; `url` is the program
+  record's `url` when it is an `http(s)` URL, else
+  `https://hackerone.com/<handle>` or
+  `https://bugcrowd.com/engagements/<handle>` by platform, else unlinked
+  text. The state suffix is omitted when no state is recorded.
+- **Evidence** — the finding's store-relative path without the
+  `findings/` prefix (for example `hackerone/acme/cache-poison`).
+- **Next** — present only for a non-usual action derivable from data:
+  a present PoC verdict other than `PASS` or tier `needs_validation`
+  (a missing PoC block/verdict is not signalled in v1), a compliance
+  `FLAG` rule, the latest video-review round's verdict when it is not
+  `PASS` (`REWORK`, another verdict token, a malformed verdict line, or
+  a missing `REVIEW.md` for that round — the same
+  `.scratch/video/review/<round>/REVIEW.md` verdict token the notify
+  gate reads, token only), a draft scan `hits:<n>` with `n > 0`, or a
+  program gate `blocked`/`ruled_out`. No review round at all is not
+  signalled (a video may not be required). The usual path (review and
+  submit) omits the field.
+
+The footer is `OpenCode Agent • <event timestamp>` (bare
+`OpenCode Agent` if an event somehow has no timestamp). Discord
+limits are enforced in the renderer: title 256, field values 1024,
+footer 2048, content 2000, at most 25 fields (the preset builds at
+most 6), and 6000 characters total across the embed (longest field
+values are shortened first; fields emptied by shortening are dropped).
+
+Hook failures never fail the triggering command (best effort). A
+failed hook (command non-zero exit, signal, or spawn failure,
+direct-child timeout, missing or invalid webhook env var, curl
+transport failure or non-2xx response, unloadable finding record)
+appends one `hook_failed` event to the same program's `events.jsonl`
+with `data{hook_index, for_event, error}` (the event also carries
+`ts`, `actor`, and the copied `finding` slug when present).
+Best-effort bounds: if `config.json` cannot be read, hooks are
+skipped silently (doctor reports config problems); if the
+`hook_failed` event itself cannot be appended, no further record is
+written. `hook_failed` events themselves never dispatch hooks.
+
 ## Install and workspace
 
 ```bash
