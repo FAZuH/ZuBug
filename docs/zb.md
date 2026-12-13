@@ -70,7 +70,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
-| lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
+| lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
 | lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
@@ -1530,6 +1530,9 @@ a hash mismatch refuses with nothing written. `submit` takes the files named
 by the lane's `outputs` from `DIR`, requires each to be a regular file, and
 refuses a hash mismatch against an already-recorded output hash, a symlink,
 or a path that resolves outside the store - all checks run before any write.
+When the lane's `source_event.finding` is set, every output must also
+resolve inside that finding's directory (an unresolvable finding refuses
+the submit rather than widening the scope).
 It then writes the files into the store atomically under the lane lock and
 records each output's `sha256` and size in the lane record.
 
