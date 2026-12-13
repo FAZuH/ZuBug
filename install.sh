@@ -192,11 +192,8 @@ store.mkdir(parents=True, exist_ok=True)
 marker_path = store / ".zubug"
 if not marker_path.exists():
     marker_path.write_text(json.dumps({"version": 1, "role": "store"}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-for name in ("platforms", "vendors", "programs", "hunts", "findings", "archive"):
+for name in ("programs", "hunts", "findings", "archive"):
     (store / name).mkdir(exist_ok=True)
-ledger = store / "ledger.jsonl"
-if not ledger.exists():
-    ledger.touch()
 PYEOF
 mkdir -p "$STORE/configs/releases"
 

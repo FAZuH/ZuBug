@@ -410,7 +410,7 @@ fn serve_http_mcp_initialize_list_and_call() {
     );
     let write = write.json();
     assert_eq!(write["result"]["isError"], json!(false), "{}", write);
-    assert!(t.root.join("platforms/hackerone.json").is_file());
+    assert!(t.record_exists(&t.root.join("platforms/hackerone.json")));
     let readback = mcp_request(
         port,
         Some(TOKEN),
@@ -425,8 +425,8 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_str()
         .expect("readback text");
     assert!(
-        readback_text.contains("platforms/hackerone.json"),
-        "{}",
+        readback_text.contains("store.db"),
+        "platform records live in the store database: {}",
         readback_text
     );
 

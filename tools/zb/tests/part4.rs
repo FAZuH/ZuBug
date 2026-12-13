@@ -741,7 +741,7 @@ fn test_ineligible_set_requires_reason_and_records_ruled_out() {
         "team rejects all",
     ]);
     assert_eq!(t.read_json(&path)["state"], "ineligible");
-    let events_text = fs::read_to_string(path.parent().unwrap().join("events.jsonl")).unwrap();
+    let events_text = t.events_text("hackerone/acme");
     let events: Vec<Value> = events_text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())

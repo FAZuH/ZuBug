@@ -1,8 +1,11 @@
 # zb: bug-bounty data store
 
-`zb` owns writes, validation and path lookup for a plain-file bug-bounty data
-store. Agents read the store with `rg`, `jq`, `sed` and `find`; `zb` is the
-only writer of JSON records.
+`zb` owns writes, validation and path lookup for a bug-bounty data store.
+Records, events and the ledger live in one SQLite database (`store.db`, WAL
+mode); finding and hunt directories stay on disk for reports, forms, notes,
+evidence and git repos. Agents read record data through `zb` (`zb program
+show`, `zb finding list --json`, ...) or `sqlite3`; `zb` is the only writer
+of record rows.
 
 `tools/zb/` is a Rust crate whose binary is `zb`. `zb` is POSIX-only
 (file locking via `flock`; Windows is not supported), shells out to `git`
@@ -18,20 +21,43 @@ separate.
 <store>/                          $ZUBUG_DATA, default ~/.local/share/zubug
 ├── .zubug                        {"version": 1, "role": "store"}
 ├── config.json                   {workspace, payout_gate, installed, releases}
+├── store.db                      SQLite (WAL): the record store
+│   ├── schema_version            one row: the schema version
+│   ├── platforms / vendors      id, data (JSON)
+│   ├── programs                 platform, handle, data
+│   ├── hunts                    name (<date>-<slug>), data
+│   ├── findings                 platform, handle, slug, data
+│   ├── events                   seq, program, data (one row per event)
+│   └── ledger                   seq, data (one row per ledger entry)
 ├── configs/
 │   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
-├── platforms/<platform>.json
-├── vendors/<vendor>.json
-├── programs/<platform>/<handle>/{program.json, policy.md, notes.md, events.jsonl}
-├── hunts/<YYYY-MM-DD>-<slug>/{hunt.json, notes.md}
-├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, attachments/, .gitignore, .git/, .scratch/}
+├── programs/<platform>/<handle>/ {policy.md, notes.md}
+├── hunts/<YYYY-MM-DD>-<slug>/    {notes.md}  (hunt record is in store.db)
+├── findings/<platform>/<handle>/<slug>/  {FORM.md, NOTES.md, POC.mp4, attachments/, .gitignore, .git/, .scratch/}
 ├── lanes/
-│   ├── events.jsonl              append-only lane event log
+│   ├── events.jsonl              append-only lane event log (file-based in v1)
 │   └── <hunt-ref>/{<kind>.json, <kind>.lock}
-├── ledger.jsonl
 └── archive/
+```
 
+`zb init` creates `store.db` (and its tables) beside the store marker;
+`zb doctor` checks the schema version and database integrity. Paths such as
+`programs/<platform>/<handle>/program.json` remain the record identity used
+by `zb path` and the CLI, but no such file exists: the row behind the path
+does.
+
+The store must live on a local filesystem on a single host. SQLite WAL mode
+needs shared memory and POSIX locks (`store.db-wal`, `store.db-shm`), and
+`zb`'s own locks and `fsync`s assume the same. On a network mount (NFS,
+SMB, sshfs, a shared VM folder) WAL locking is unreliable or refused: writes
+can fail with `SQLITE_BUSY`/`disk I/O error`, and concurrent writers from two
+hosts can corrupt the database. To share one store across machines, keep it
+on the host that owns it and run `zb serve` there; other machines use the
+HTTP endpoint (see HTTP endpoint below), never the same directory over a
+mount.
+
+```text
 <workspace>/                      <workspace>
 ├── .zubug                        {"role": "workspace", "store": "<store>"}
 ├── AGENTS.md                     -> <store>/configs/current/AGENTS.md
@@ -55,7 +81,9 @@ Resolution order, first match wins:
 4. `~/.local/share/zubug`
 
 Old store markers `{"version": 1}` are still read as stores. `zb init`
-creates the root, the store marker and the data layout.
+creates the root, the store marker, the artifact directories and
+`store.db` with its tables (idempotent: existing tables and the schema
+version are left alone).
 
 ## Records
 
@@ -69,7 +97,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
-| events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
+| event row (events table) | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
 | lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
@@ -90,7 +118,9 @@ path, `state` is the old state verbatim, and `date_source` is
 zb init                                   # create store marker and layout
 zb path                                   # print the store root
 zb path --program example                  # also --vendor, --platform, --hunt,
-                                          # --finding, --ledger; exits 1 if missing
+                                          # --finding, --ledger; exits 1 if missing.
+                                          # --platform/--vendor/--ledger print store.db
+                                          # (their records are rows, not files)
 
 zb platform add hackerone --name HackerOne --url https://hackerone.com
 zb platform show hackerone
@@ -254,7 +284,7 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
-`.gitignore`: only `FORM.md`, `NOTES.md`, `finding.json`, `.gitignore` and
+`.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and
 the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
 Git-init also sets `receive.denyCurrentBranch=updateInstead` on the repo.
 Without git
@@ -277,8 +307,9 @@ attaching an existing repo — prints ahead/behind counts.
 `.scratch/evidence/`, evidence zips) and never tracked files. Both accept
 `--remote-url` as a test seam replacing alias:path construction.
 
-finding and hunt `set` appends an event to the owning program's
-`events.jsonl`; finding events carry `"finding": "<slug>"`.
+finding and hunt `set` appends an event to the owning program's event
+log (the `events` table in `store.db`); finding events carry
+`"finding": "<slug>"`.
 
 `state=ineligible` marks a real team that was checked and ruled out. It
 requires `--reason TEXT` and appends a `ruled_out` event holding the reason.
@@ -680,7 +711,10 @@ without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
 
 `zb serve` runs a long-lived server that owns the store and exposes the
 same MCP tool set over HTTP, so several machines or agents can drive one
-store without each opening it.
+store without each opening it. The store directory stays on the serving
+host's local filesystem (SQLite WAL needs shared memory and POSIX locks; it
+is not safe on a network mount); remote clients speak to the HTTP endpoint
+instead of mounting the store.
 
 ```bash
 zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token
@@ -693,8 +727,8 @@ JSON-RPC message and answers `application/json` (or `202` for a
 notification), and a `GET` with `Accept: text/event-stream` is the
 server-initiated event stream. Tool names, schemas and annotations are
 exactly the stdio set; both transports share one dispatch path. The SSE
-stream carries `notifications/zb_event` messages for new lines in a
-program's `events.jsonl` (keepalive comments between events), with a
+stream carries `notifications/zb_event` messages for new rows in a
+program's event log (keepalive comments between events), with a
 bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
@@ -776,7 +810,7 @@ Three annotations deserve a second look:
   (bullets are consumed per code in warning order); justified warnings
   still print, and any unjustified warning fails the check (a tool error
   over MCP) with one line per warning.
-- Stage records live in `finding.json` (`compliance`, `report`, `poc`,
+- Stage records live in the finding record (`compliance`, `report`, `poc`,
   `draft_receipt`, `video`) and render to generated views under `.scratch/stages/`
   (`10_HUNTER_COMPLIANCE.md`, `10_HUNTER_REPORT.md`, `30_POC.md`,
   `30_POC_RECEIPT.md`, `40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`, and
@@ -799,7 +833,7 @@ Three annotations deserve a second look:
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
   `finding set` rejects an explicit forged hash, `zb check finding` warns
   B14) instead of in the pure record validator.
-- The video block (`video` in `finding.json`, written via `zb video set` /
+- The video block (`video` in the finding record, written via `zb video set` /
   `video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (record.sh directives; pane commands may contain `{rc}`) and
   `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
@@ -825,7 +859,7 @@ Three annotations deserve a second look:
   `verified`, the poc verdict is PASS, the latest video-review round (highest
   numeric dir under `.scratch/video/review/`; its `REVIEW.md` first
   non-empty line `Verdict: ...`)
-  is PASS, and the program `events.jsonl` has no prior notify event for this
+  is PASS, and the program event log has no prior notify event for this
   finding+round (exact-round matching only: roundless legacy events
   never block; when `data.finding` is present it must equal the full
   ref). Sequence:
@@ -978,7 +1012,7 @@ migrates an old workspace. One JSON object per line:
 - `kind`: `platform|vendor|program|hunt|finding|ledger|archive`; `record` is
   the normalized record and is omitted for `archive`.
 - `events` (program only): event lines appended to the program's
-  `events.jsonl`, deduped by full content.
+  event log, deduped by full content.
 - `files`: destination relative to the record directory -> source path
   (relative to `--src-root` or absolute). Allowed destinations: finding
   `FORM.md`, `NOTES.md`, `.scratch/**`; program `policy.md`, `notes.md`,
@@ -1110,7 +1144,7 @@ text rounds stay), `scratch-temp` (captures, logs, transient downloads
 under `.scratch/`), `clone-worktree` (a registered per-hunt worktree;
 never a bare mirror), and `cache-build` (build dirs in registered
 clones). Sweep never touches keep-list paths: `REPORT.md`, `POC.md`,
-`NOTES.md`, `FORM.md`, `finding.json`, `hunt.json`, `CRITIQUE.md`,
+`NOTES.md`, `FORM.md`, `CRITIQUE.md`,
 `REVIEW.md`, `takes.log`, `final.mp4`, the evidence zip and its
 `.sha256` sidecar, and payloads under `evidence/`.
 
@@ -1274,7 +1308,7 @@ again, clear the approved categories first:
 ### Hooks
 
 Hooks run user-configured commands after a lifecycle event has been
-appended to a program's `events.jsonl` (the same append used by `finding
+appended to a program's event log (the same append used by `finding
 set`, `program set`, `hunt set`/`link`, `gate check`, `policy fetch`,
 stage sets, `finding notify-record`, and policy imports — the `import`
 event; record-import writes its events directly and does not dispatch
@@ -1403,7 +1437,7 @@ Hook failures never fail the triggering command (best effort). A
 failed hook (command non-zero exit, signal, or spawn failure,
 direct-child timeout, missing or invalid webhook env var, curl
 transport failure or non-2xx response, unloadable finding record)
-appends one `hook_failed` event to the same program's `events.jsonl`
+appends one `hook_failed` event to the same program's event log
 with `data{hook_index, for_event, error}` (the event also carries
 `ts`, `actor`, and the copied `finding` slug when present).
 Best-effort bounds: if `config.json` cannot be read, hooks are
@@ -1511,9 +1545,10 @@ The `claim`, `release` with outcome `done` and `release` with outcome
 `lane`, `kind`, `agent`, `machine`, `attempt`, `expires_at`/`note`, and the
 source finding ref in `data.finding`), so existing command hooks and the
 Discord preset fire; the nonce never leaves the lane log. Clock rule: lane
-mutations normally run on the store host, so one clock decides expiry; if
-the store is shared over a mount, clocks must be NTP-synced (documented,
-not compensated).
+mutations run on the store host, so one clock decides expiry; machines that
+drive the store through `zb serve` depend on that host's clock, and their
+own clocks only matter for what they print locally (keep them NTP-synced).
+The store itself is never shared over a mount (see Store and workspace).
 
 ### Materialize and submit
 
@@ -1679,8 +1714,8 @@ release it rolls back to, so the check stays green after a move.
 
 ```bash
 # Scope and policy for one program
+zb program show example | jq '.scope[] | select(.bounty)'
 p=$(zb path --program example)
-jq '.scope[] | select(.bounty)' "$p/program.json"
 rg -i 'out of scope' "$p/policy.md"
 
 # Is the program open and paid before a PoC?
@@ -1691,21 +1726,27 @@ zb ledger search 'cache poisoning'
 zb ledger search example --field target --json
 
 # Resume a hunt
-h=$(zb path --hunt lane1)
-jq '.state, .findings' "$h/hunt.json"
+zb hunt show lane1 | jq '.state, .findings'
 
-# What changed on a program?
-tail -n 5 "$p/events.jsonl" | jq -c '{ts, event, data}'
+# What changed on a program? (events are rows in store.db)
+db=$(zb path --platform hackerone)
+sqlite3 "$db" "SELECT data FROM events WHERE program = 'hackerone/example' ORDER BY seq DESC LIMIT 5" | jq -c '{ts, event, data}'
 ```
 
-Read via `zb path` plus `jq`/`rg`. Write only through `zb`.
+Read records via `zb ... show` / `zb ... list --json`, artifacts via
+`zb path` plus `jq`/`rg`, and the database with `sqlite3`. Write only
+through `zb`.
 
 ## Write rules
 
-- JSON records: written to `<dir>/.zb-tmp-<random>`, flushed, `fsync`ed, then
-  `os.replace`d over the target. Never `/tmp`.
-- JSONL appends: exclusive `fcntl.flock`, one write of `line + "\n"`. History is
-  never rewritten.
+- Record rows: written to `store.db` (SQLite, WAL mode) as one
+  parameterized statement per record; identity columns plus the record as
+  JSON. Readers never see a half-written record.
+- Artifact files (`policy.md`, `FORM.md`, generated views, imports): written to
+  `<dir>/.zb-tmp-<random>`, flushed, `fsync`ed, then `os.replace`d over the
+  target. Never `/tmp`.
+- Lane-log appends: exclusive `fcntl.flock`, one write of `line + "\n"`.
+  History is never rewritten.
 - Any record whose keys or string values look like secrets is refused. Key
   prefixes (`sk-`, `sk_live_`, `ghp_`, `AKIA` and the like) count only at the
   start of a token, including after a `%XX`, `\n` or `\uXXXX` escape, so a slug

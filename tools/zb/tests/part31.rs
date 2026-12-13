@@ -305,7 +305,7 @@ fn missing_program_record_is_reported() {
     t.init();
     t.program("hackerone/acme", &[]);
     finding(&t, "orphan", "api.acme.com");
-    std::fs::remove_file(t.root.join("programs/hackerone/acme/program.json")).unwrap();
+    t.remove_record(&t.root.join("programs/hackerone/acme/program.json"));
 
     let p = price(&t, "orphan");
     assert_eq!(p["in_scope"], json!(false));

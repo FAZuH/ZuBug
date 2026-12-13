@@ -122,8 +122,8 @@ platform draft:
   holds `evidence/`, `stages/` generated views (report, compliance, poc),
   and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
-- Rules and gate: `zb path --program <ref>` (`policy.md`, `program.json`
-  scope, `notes.md`) and the bound gate check in step 3; the platform
+- Rules and gate: `zb path --program <ref>` (`policy.md`, `notes.md`), the
+  scope from `zb program show <ref>`, and the bound gate check in step 3; the platform
   format skill where relevant (`hackerone-report-format`).
 - PoC evidence (logs, transcripts, hashes) may be attached only when the
   receipt verdict is `PASS`. Do not attach PoC evidence on `BLOCKED`,
@@ -150,7 +150,7 @@ platform draft:
    `zb gate check <program> --asset-from finding <finding>` (zb blocks
    first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
    Quote that check's literal output in the receipt, never `.gate` fields
-   copied from `program.json` (other lanes overwrite them within a minute).
+   copied from the program record (other lanes overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
    - `zb check finding <ref>` clean or every warning justified in
      `NOTES.md` (front-matter keys, title/body shape and lengths are

@@ -8,11 +8,7 @@ const ASSET: &str = "api.acme.com";
 
 fn plant(t: &T) -> PathBuf {
     t.init();
-    if !t
-        .root
-        .join("programs/hackerone/acme/program.json")
-        .is_file()
-    {
+    if !t.record_exists(&t.root.join("programs/hackerone/acme/program.json")) {
         t.program("hackerone/acme", &[]);
     }
     t.zb_ok(&[
@@ -69,17 +65,8 @@ fn setup_passing(t: &T) -> PathBuf {
     dir
 }
 
-fn events_path(t: &T) -> PathBuf {
-    t.root.join("programs/hackerone/acme/events.jsonl")
-}
-
 fn notify_lines(t: &T) -> Vec<String> {
-    let path = events_path(t);
-    if !path.is_file() {
-        return Vec::new();
-    }
-    fs::read_to_string(&path)
-        .unwrap()
+    t.events_text("hackerone/acme")
         .lines()
         .filter(|l| l.contains("\"notify\""))
         .map(|l| l.to_string())
@@ -215,15 +202,7 @@ fn notify_blockers_are_named() {
 }
 
 fn append_event_line(t: &T, line: &str) {
-    let path = events_path(t);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .unwrap();
-    writeln!(f, "{}", line).unwrap();
+    t.append_event_text("hackerone/acme", line);
 }
 
 #[test]
@@ -345,8 +324,8 @@ fn notify_missing_program_record_blocks_both() {
     let t = T::new();
     setup_passing(&t);
     let program_file = t.root.join("programs/hackerone/acme/program.json");
-    fs::remove_file(&program_file).unwrap();
-    let events_before = fs::read(events_path(&t)).unwrap_or_default();
+    t.remove_record(&program_file);
+    let events_before = t.events_text("hackerone/acme");
     let (code, _o, err) = check(&t, &[]);
     assert_ne!(code, 0, "check must block when program.json is missing");
     assert!(err.contains("program record not found"), "{}", err);
@@ -354,7 +333,7 @@ fn notify_missing_program_record_blocks_both() {
     assert_ne!(code, 0, "record must agree with check");
     assert!(err.contains("program record not found"), "{}", err);
     assert_eq!(
-        fs::read(events_path(&t)).unwrap_or_default(),
+        t.events_text("hackerone/acme"),
         events_before,
         "no event appended"
     );
@@ -363,9 +342,7 @@ fn notify_missing_program_record_blocks_both() {
 fn notify_events_in_other_program_file_do_not_count() {
     let t = T::new();
     setup_passing(&t);
-    let other = t.root.join("programs/hackerone/other/events.jsonl");
-    fs::create_dir_all(other.parent().unwrap()).unwrap();
-    fs::write(&other, "{\"ts\":\"2026-01-01T00:00:00Z\",\"event\":\"notify\",\"actor\":\"tester\",\"data\":{\"finding\":\"hackerone/acme/x\",\"round\":1},\"finding\":\"x\"}\n").unwrap();
+    t.append_event_text("hackerone/other", "{\"ts\":\"2026-01-01T00:00:00Z\",\"event\":\"notify\",\"actor\":\"tester\",\"data\":{\"finding\":\"hackerone/acme/x\",\"round\":1},\"finding\":\"x\"}");
     let (code, out, err) = check(&t, &[]);
     assert_eq!(
         code, 0,
@@ -378,12 +355,11 @@ fn notify_events_in_other_program_file_do_not_count() {
 fn notify_check_is_read_only() {
     let t = T::new();
     setup_passing(&t);
-    let path = events_path(&t);
-    let before: Option<Vec<u8>> = fs::read(&path).ok();
+    let before = t.events_text("hackerone/acme");
     let (code, _o, _e) = check(&t, &[]);
     assert_eq!(code, 0);
     assert_eq!(
-        fs::read(&path).ok(),
+        t.events_text("hackerone/acme"),
         before,
         "check must not modify the events file"
     );
@@ -392,10 +368,10 @@ fn notify_check_is_read_only() {
     let t2 = T::new();
     setup_passing(&t2);
     t2.zb_ok(&["finding", "notify-record", "x"]);
-    let before = fs::read(events_path(&t2)).unwrap();
+    let before = t2.events_text("hackerone/acme");
     let _ = check(&t2, &[]);
     assert_eq!(
-        fs::read(events_path(&t2)).unwrap(),
+        t2.events_text("hackerone/acme"),
         before,
         "check leaves events byte-identical"
     );

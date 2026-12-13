@@ -90,8 +90,7 @@ fn spawn_zb(t: &T, args: &[&str]) -> std::process::Child {
 }
 
 fn program_events(t: &T) -> Vec<Value> {
-    std::fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl"))
-        .unwrap_or_default()
+    t.events_text("hackerone/acme")
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).expect("program event is JSON"))
@@ -1180,12 +1179,11 @@ fn lane_lifecycle_events_mirror_to_the_program_and_dispatch_hooks() {
         "recorded",
     ]);
 
-    let program_events: Vec<Value> =
-        std::fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+    let program_events: Vec<Value> = t
+        .events_text("hackerone/acme")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     let names: Vec<&str> = program_events
         .iter()
         .filter_map(|e| e["event"].as_str())

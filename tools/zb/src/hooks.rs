@@ -290,9 +290,9 @@ fn record_hook_failed(
     let Ok((platform, handle)) = split_program_ref(program_ref) else {
         return;
     };
-    let Ok(program_dir) = store.program_dir(&platform, &handle) else {
+    if !store.program_exists(&platform, &handle) {
         return;
-    };
+    }
     let for_event = get_str(event_record, "event").unwrap_or_default();
     let mut record = make_obj(vec![
         ("ts", Value::String(utc_now())),
@@ -313,7 +313,7 @@ fn record_hook_failed(
         }
     }
     if refuse_secrets(&record).is_ok() {
-        let _ = append_jsonl(&program_dir.join("events.jsonl"), &record);
+        let _ = store.append_event_record(program_ref, &record);
     }
 }
 

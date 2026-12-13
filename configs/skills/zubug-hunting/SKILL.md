@@ -56,8 +56,8 @@ target down and pivot: do not re-search the same repo, product or class.
 
 - Scope eligibility is @zubug-scope. Hunter duty: quote the exact row for
   the tested asset (and the exact vulnerability class) in the package.
-- Read the rules before testing: `zb path --program <ref>` (`policy.md`,
-  `program.json`, `notes.md`), then the bound gate check:
+- Read the rules before testing: `zb program show <ref>` and
+  `zb path --program <ref>` (`policy.md`, `notes.md`), then the bound gate check:
   `zb gate check <program> --asset-from finding <finding>` (zb blocks
   first on an empty asset; never pass `null` yourself). `RULED_OUT` (exit 3) means
   the team was already ruled out: stop, do not re-check.

@@ -86,13 +86,9 @@ fn import_record_path(store: &Store, kind: &str, record: &Value) -> Res<Option<P
                     mask_value(&date_v)
                 ));
             }
-            Ok(Some(
-                store
-                    .root
-                    .join("hunts")
-                    .join(format!("{}-{}", date_s, slug))
-                    .join("hunt.json"),
-            ))
+            store
+                .record_path(&RecordTarget::Hunt(format!("{}-{}", date_s, slug)))
+                .map(Some)
         }
         "finding" => {
             let program_v = record.get("program").cloned().unwrap_or(Value::Null);
@@ -105,34 +101,35 @@ fn import_record_path(store: &Store, kind: &str, record: &Value) -> Res<Option<P
     }
 }
 
+/// Program that owns an imported record's events: the program record names
+/// itself by platform/handle, hunts and findings carry a program ref.
+fn record_program_ref(kind: &str, record: &Value) -> String {
+    if kind == "program" {
+        format!(
+            "{}/{}",
+            get_str_or_empty(record, "platform"),
+            get_str_or_empty(record, "handle")
+        )
+    } else {
+        get_str_or_empty(record, "program")
+    }
+}
+
 fn known_program_refs(store: &Store) -> HashSet<String> {
     let mut set = HashSet::new();
-    for path in glob_rel(&store.root, "programs/*/*/program.json") {
-        if !path.is_file() {
-            continue;
+    for record in store.list_records("program").unwrap_or_default() {
+        let plat = get_str_or_empty(&record, "platform");
+        let handle = get_str_or_empty(&record, "handle");
+        if !plat.is_empty() && !handle.is_empty() {
+            set.insert(format!("{}/{}", plat, handle));
         }
-        let plat = path
-            .parent()
-            .and_then(|d| d.parent())
-            .and_then(|d| d.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let handle = path
-            .parent()
-            .and_then(|d| d.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        set.insert(format!("{}/{}", plat, handle));
     }
     set
 }
 
 fn known_hunt_refs(store: &Store) -> HashSet<String> {
     let mut set = HashSet::new();
-    for path in glob_rel(&store.root, "hunts/*/hunt.json") {
-        if !path.is_file() {
-            continue;
-        }
+    for path in store.record_paths("hunt").unwrap_or_default() {
         if let Some(name) = path.parent().and_then(|d| d.file_name()) {
             set.insert(name.to_string_lossy().to_string());
         }
@@ -733,18 +730,11 @@ fn ledger_identity(record: &Value) -> String {
     }
 }
 
-fn plan_events(path: &Path, events: &[Value]) -> (Vec<Value>, i64) {
+fn plan_events(store: &Store, program: &str, events: &[Value]) -> (Vec<Value>, i64) {
     let mut seen: HashSet<String> = HashSet::new();
-    if path.is_file() {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            for line in text.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Ok(v) = serde_json::from_str::<Value>(line) {
-                    seen.insert(canonical_json(&v));
-                }
-            }
+    if let Ok(existing) = store.read_events(program) {
+        for event in existing {
+            seen.insert(canonical_json(&event));
         }
     }
     let mut appended = vec![];
@@ -797,10 +787,8 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
         }
     }
     let mut ledger_rows: HashMap<String, Value> = HashMap::new();
-    if store.ledger_file().is_file() {
-        for row in read_jsonl(&store.ledger_file())? {
-            ledger_rows.insert(ledger_identity(&row), row);
-        }
+    for row in store.read_ledger()? {
+        ledger_rows.insert(ledger_identity(&row), row);
     }
     for item in prepared {
         let kind = item.kind.clone();
@@ -877,8 +865,8 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
             action.status = Some(status);
         } else if kind != "archive" {
             let p = path.clone().unwrap_or_default();
-            let existing: Option<Value> = if p.is_file() {
-                Some(read_json(&p)?)
+            let existing: Option<Value> = if store.record_exists(&p) {
+                Some(store.read_record(&p)?)
             } else {
                 None
             };
@@ -905,11 +893,11 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
             };
             action.status = Some(status);
             if !item.events.is_empty() {
-                let events_path = p
-                    .parent()
-                    .map(|d| d.join("events.jsonl"))
-                    .unwrap_or_default();
-                let (appended, unchanged) = plan_events(&events_path, &item.events);
+                let program = match &record {
+                    Some(rec) => record_program_ref(&kind, rec),
+                    None => String::new(),
+                };
+                let (appended, unchanged) = plan_events(store, &program, &item.events);
                 plan.events_appended += appended.len() as i64;
                 plan.events_unchanged += unchanged;
                 action.events = appended;
@@ -1062,13 +1050,17 @@ fn apply_import_plan(store: &Store, plan: &Plan) -> Res<()> {
         } else if let Some(p) = &action.path {
             if status == "created" || status == "updated" {
                 if let Some(rec) = &action.record {
-                    save_json(p, rec)?;
+                    if let Some(parent) = p.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
+                    }
+                    store.write_record(p, rec)?;
                 }
             }
         }
-        if let Some(p) = &action.path {
+        if let Some(rec) = &action.record {
+            let program = record_program_ref(kind, rec);
             for event in &action.events {
-                append_jsonl(&p.parent().unwrap().join("events.jsonl"), event)?;
+                store.append_event_record(&program, event)?;
             }
         }
         for (file, fstatus) in &action.files {
@@ -1091,7 +1083,7 @@ fn apply_import_plan(store: &Store, plan: &Plan) -> Res<()> {
 }
 
 fn save_ledger_row(store: &Store, rec: &Value) -> Res<()> {
-    append_jsonl(&store.ledger_file(), rec)
+    store.append_ledger(rec)
 }
 
 #[allow(dead_code)]

@@ -37,10 +37,10 @@ ZuBug/                    repo: process only
 └── docs/                 human docs
 
 $ZUBUG_DATA/              store: hunt data
-├── programs/<platform>/<handle>/
-├── hunts/<date>-<slug>/
-├── findings/<platform>/<handle>/<slug>/
-├── ledger.jsonl
+├── store.db              SQLite (WAL): records, events, ledger
+├── programs/<platform>/<handle>/   policy.md and notes (records in store.db)
+├── hunts/<date>-<slug>/            hunt artifacts (record in store.db)
+├── findings/<platform>/<handle>/<slug>/   reports, FORM.md, NOTES.md, evidence, git
 └── configs/              installed releases, current -> release
 
 <workspace>                 workspace: where agents run

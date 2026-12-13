@@ -348,8 +348,13 @@ struct RecordInfo {
     state: String,
 }
 
-fn load_one_record(path: &Path, kind: &str, record_ref: String) -> Option<RecordInfo> {
-    let record = read_json(path).ok()?;
+fn load_one_record(
+    store: &Store,
+    path: &Path,
+    kind: &str,
+    record_ref: String,
+) -> Option<RecordInfo> {
+    let record = store.read_record(path).ok()?;
     if !record.is_object() {
         return None;
     }
@@ -372,10 +377,7 @@ fn load_records(
     let mut skipped = 0usize;
     let finding_paths: Vec<PathBuf> = match finding_filter {
         Some(reference) => vec![store.resolve_finding(reference)?],
-        None => glob_rel(&store.root, "findings/*/*/*/finding.json")
-            .into_iter()
-            .filter(|p| p.is_file())
-            .collect(),
+        None => store.record_paths("finding")?,
     };
     for path in finding_paths {
         let record_ref = {
@@ -390,17 +392,14 @@ fn load_records(
                 dir.display().to_string()
             }
         };
-        match load_one_record(&path, "finding", record_ref) {
+        match load_one_record(store, &path, "finding", record_ref) {
             Some(info) => out.push(info),
             None => skipped += 1,
         }
     }
     let hunt_paths: Vec<PathBuf> = match hunt_filter {
         Some(reference) => vec![store.resolve_hunt(reference)?],
-        None => glob_rel(&store.root, "hunts/*/hunt.json")
-            .into_iter()
-            .filter(|p| p.is_file())
-            .collect(),
+        None => store.record_paths("hunt")?,
     };
     for path in hunt_paths {
         let record_ref = path
@@ -408,7 +407,7 @@ fn load_records(
             .and_then(|d| d.file_name())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        match load_one_record(&path, "hunt", record_ref) {
+        match load_one_record(store, &path, "hunt", record_ref) {
             Some(info) => out.push(info),
             None => skipped += 1,
         }

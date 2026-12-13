@@ -15,11 +15,7 @@ fn clean_form() -> String {
 
 fn plant(t: &T, slug: &str) -> PathBuf {
     t.init();
-    if !t
-        .root
-        .join("programs/hackerone/acme/program.json")
-        .is_file()
-    {
+    if !t.record_exists(&t.root.join("programs/hackerone/acme/program.json")) {
         t.program("hackerone/acme", &[]);
     }
     t.zb_ok(&[
@@ -427,7 +423,7 @@ fn generic_forged_video_hash_rejected_on_finding_set() {
     let dir = plant(&t, "x");
     video_set_from_file(&t, &valid_video_block());
     let path = dir.join("finding.json");
-    let before = fs::read_to_string(&path).unwrap();
+    let before = t.record_text(&path);
     let (code, _o, err) = t.run(&[
         "finding",
         "set",
@@ -437,7 +433,7 @@ fn generic_forged_video_hash_rejected_on_finding_set() {
     assert_ne!(code, 0, "forged video hash must be rejected on generic set");
     assert!(err.contains("view_sha256"), "{}", err);
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
+        t.record_text(&path),
         before,
         "record unchanged after forged hash"
     );
@@ -466,7 +462,7 @@ fn generic_forged_video_pin_rejected_on_finding_set() {
     let dir = plant(&t, "x");
     video_set_from_file(&t, &valid_video_block());
     let path = dir.join("finding.json");
-    let before = fs::read_to_string(&path).unwrap();
+    let before = t.record_text(&path);
     let forged = format!(
         "video.form_pin={{\"kind\":\"sha256\",\"value\":\"{}\"}}",
         "b".repeat(64)
@@ -478,7 +474,7 @@ fn generic_forged_video_pin_rejected_on_finding_set() {
     );
     assert!(err.contains("form_pin"), "error names form_pin: {}", err);
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
+        t.record_text(&path),
         before,
         "record unchanged after forged pin"
     );
