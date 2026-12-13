@@ -67,7 +67,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high`; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
@@ -371,7 +371,8 @@ with dotted keys or a JSON value:
 
 `finding list` filters compose: `--program`, `--state`, `--severity LEVEL`
 (the derived severity `level`, never a stored string), `--asset TEXT`
-(case-insensitive substring of the finding asset), `--ready` (state is one
+(case-insensitive substring of the finding asset; an empty TEXT is no
+filter), `--ready` (state is one
 of `reportable`, `verified`, `poc_verified` and `report_id` is empty),
 `--with-report-id` / `--without-report-id` (mutually exclusive) and
 `--json`. `--sort ref|severity|state|program` orders the rows; `severity`
@@ -380,8 +381,9 @@ unknown) and every sort breaks ties on the full ref, so output is
 deterministic. Without `--sort` the store path order is kept.
 
 Text rows are tab-separated: `ref`, `state`, `title`, `severity level`,
-`asset`, `program`, then the CVSS `score` and `band` when one is derived,
-then the price column with `--with-price`. `--json` prints the record
+`asset`, `program`, then the CVSS `score` and `band` when one is derived
+(a row without a derived score keeps two empty placeholders when a price
+follows), then the price column with `--with-price`. `--json` prints the record
 array with `severity_score`, `severity_band` and (for a typed severity
 object) `severity_derived` added to each record, plus `price` with
 `--with-price`; the stored record on disk is never changed.
@@ -429,7 +431,9 @@ eligible.
 per ref as text. `finding set <ref> submitted=<date>` stores the
 resolution on the finding as `price_resolution` (plus `resolved_at`) for
 audit; it is a snapshot and is never recomputed in place. Text list rows
-print `0`, `unresolved` or the amount in the last column.
+print `0`, `unresolved` or the amount in the last column: with
+`--with-price` the price is always the 9th field, so a row without a
+derived score carries two empty placeholder fields before it.
 
 `finding stats [--group-by severity|state|program|program,severity]`
 counts every finding into exactly one bucket (`severity` derived level by

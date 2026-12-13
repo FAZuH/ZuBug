@@ -227,7 +227,7 @@ static TOOLS: &[Tool] = &[
     tool("finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair).", &["finding", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring, sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[
+    tool("finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring (an empty asset is no filter), sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[
         str_opt("program", "--program", false),
         str_opt("state", "--state", false),
         str_opt("severity", "--severity", false),
@@ -238,15 +238,13 @@ static TOOLS: &[Tool] = &[
         bool_flag("withReportId", "--with-report-id"),
         bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
-    tool("finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Prints a table, or JSON {group_by,total,buckets} with json=true.", &["finding", "stats"], &[
+    tool("finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Returns JSON {group_by,total,buckets}.", &["finding", "stats"], &[
         str_opt("groupBy", "--group-by", false),
-        bool_flag("json", "--json"),
     ], Ann::Read, true),
-    tool("finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref) and capped; returns hits with kind, ref, path, fields and record as a JSON array with json=true.", &["finding", "search"], &[
+    tool("finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref) and capped; returns hits with kind, ref, path, fields and record as a JSON array.", &["finding", "search"], &[
         str_pos("text", true),
         str_opt("in", "--in", false),
         int_opt_nodefault("maxHits", "--max-hits"),
-        bool_flag("json", "--json"),
     ], Ann::Read, true),
     tool("finding_price", "zb finding price: resolve one finding to its bounty price with the same resolver as finding list --with-price: match the asset to a scope row (exact, then wildcard, then org-level), apply the row's max severity cap and look the effective severity up in the program payout table. Unknowns stay unresolved with a reason; paid_90d is a signal only, never a price. Returns the resolution as JSON.", &["finding", "price"], &[
         str_pos("ref", true),
@@ -339,7 +337,6 @@ static TOOLS: &[Tool] = &[
     tool("lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Returns a JSON array: this tool always passes --json, so the CLI's table form never appears here.", &["lane", "stats"], &[
         str_opt("since", "--since", false),
         str_opt("groupBy", "--group-by", false),
-        bool_flag("json", "--json"),
     ], Ann::Read, true),
     tool("watch_lane", "zb watch lane: block until a claimable lane appears - a lane in state open/parked with no claim, or one whose claim lease expired - then print its record (JSON). kind and hunt filter candidates. Without claim it only reads and waits; claim=true takes the claim atomically on wake with the same nonce/attempt fencing as zb lane claim (agent required, ttl optional), so the call is annotated as a write even though the claim is optional; losing the race to another watcher keeps watching. timeout is a duration; the CLI defaults to 10m but this MCP tool defaults to 60s so a synchronous server is not blocked for long - pass a larger timeout explicitly to wait longer. On timeout it exits with status 8 and no claim.", &["watch", "lane"], &[
         str_opt("kind", "--kind", false),
