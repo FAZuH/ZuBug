@@ -1323,11 +1323,11 @@ user's OpenCode config (see Connecting OpenCode above);
 only that profile's configs. Profiles are defined in
 `configs/profiles/<name>.json` (`files`, `agents`, `commands`, `plugins`,
 `skills` lists). The release is still rendered whole; only the workspace links
-are scoped. The shipped `reviewer` profile links the review-desk, critic and
-video-review agents, the finding review commands, the `discord-notify` plugin
-(the shipped agent rules instruct calling it) and the skills those agents
-load. An unknown profile fails before anything is rendered. No profile flag
-means the full profile, unchanged.
+are scoped. The shipped `reviewer` profile links the review-desk, critic,
+video-review and poc-video agents, the finding review commands, the
+`discord-notify` plugin (the shipped agent rules instruct calling it) and the
+skills those agents load. An unknown profile fails before anything is
+rendered. No profile flag means the full profile, unchanged.
 
 `zb init --profile NAME` re-renders a workspace for a profile (also
 `ZB_PROFILE`): managed links no longer selected are removed, unmanaged files
