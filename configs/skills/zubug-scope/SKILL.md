@@ -32,8 +32,8 @@ for that platform.
 ## Live source wins
 
 - The live scope list wins over any saved snapshot.
-- A stale snapshot — too old, or its recorded hash mismatching the snapshot
-  hash in its frontmatter — is BLOCKED by `zb gate check` and forces a live
+- A stale snapshot (too old, or its recorded hash mismatching the snapshot
+  hash in its frontmatter) is BLOCKED by `gate_check` and forces a live
   recheck. It does not merely warn. Two hash checks apply: the recorded hash
   must match the snapshot's frontmatter hash, and the snapshot body must
   match that frontmatter hash (or, with no frontmatter hash, the recorded hash).
@@ -41,8 +41,8 @@ for that platform.
   refetch the online policy to record one. Judging a snapshot against the
   live list remains the agent's recheck duty.
 - Bind every gate check to a recorded asset, never to a placeholder: run
-  `zb gate check <program> --asset-from finding <ref>` once a finding
-  exists, or `--asset-from hunt <ref>` before one does. zb resolves the
+  `gate_check(program: <program>, assetFrom: "finding:<ref>")` once a finding
+  exists, or `assetFrom: "hunt:<ref>"` before one does. zb resolves the
   asset in code and fails before writing any gate event when the ref is
   missing or its asset is empty, null, or omitted. PASS still requires the
   open/paid/policy checks plus a matched row with `bounty: true` (exact,
@@ -63,7 +63,7 @@ For every scope decision, record:
 ## Submission-day live recheck
 
 On submission day, before the packet is called ready (intentionally stricter
-than `zb gate check`, which also matches a wildcard or org-level row):
+than `gate_check`, which also matches a wildcard or org-level row):
 
 1. Fetch the live scope list from the platform-defined source.
 2. Search it for the exact tested-asset string.
@@ -77,7 +77,7 @@ than `zb gate check`, which also matches a wildcard or org-level row):
 
 | Stage | Duty |
 |---|---|
-| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset matches a bounty row (exact, wildcard, org). Refreshes the program snapshot on demand (`zb policy fetch`) when payout/scope/policy is missing or stale (older than 30 days). |
+| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset matches a bounty row (exact, wildcard, org). Refreshes the program snapshot on demand (`policy_fetch(program: <ref>)`) when payout/scope/policy is missing or stale (older than 30 days). |
 | hunter | Quote the matched scope row (exact, wildcard or org) for the tested asset in the package. |
 | poc | Verify the tested asset against the matched row before any PoC action. |
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |

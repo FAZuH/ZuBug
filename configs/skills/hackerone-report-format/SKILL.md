@@ -25,7 +25,7 @@ in the receipt and `.scratch/` and is never pasted.
   FORM.md                       front matter (field values) + paste-ready body
   NOTES.md                      human reviewer notes
   POC.mp4 -> .scratch/video/final.mp4
-  attachments/                    submission files as relative symlinks (zb finding attach)
+  attachments/                    submission files as relative symlinks (finding_attach)
   .scratch/
     stages/10_HUNTER_REPORT.md      internal record (generated), never submitted
     stages/10_HUNTER_COMPLIANCE.md  vendor/platform checklist (generated), never pasted
@@ -73,14 +73,14 @@ HackerOne specifics:
 
 - `Affected version` for a package: `<package>@<version> (<dist-tag>)`, plus
   the commit when it matters.
-- Steps are action-only; `zb check finding` lints the step shape (B7).
+- Steps are action-only; `check_finding` lints the step shape (B7).
   Analysis goes in the Description.
 - Suggested fix names the function and the check. Optional for the
   program, worth a bonus at most.
 
 ## Impact shape
 
-Up to four bullets (`zb check finding` warns past four), each an outcome:
+Up to four bullets (`check_finding` warns past four), each an outcome:
 
 - what the victim loses (execution, data, key, deletion);
 - the configuration that makes it real.
@@ -97,7 +97,7 @@ paths included), target/VRT/severity honesty, shape, pre-save checklist.
 HackerOne-specific additions:
 
 - No hostnames, real usernames, private lab paths, or internal session IDs in
-  the pasted fields (`zb check finding` B8 scans for them). Use `<path>`,
+  the pasted fields (`check_finding` B8 scans for them). Use `<path>`,
   `$HOME`, `127.0.0.1`, and role names (`victim`, `worker-2`).
 - Every quoted output must come from a run you can repeat. Paraphrased output is
   a defect.
@@ -121,16 +121,16 @@ HackerOne-specific additions:
 
 - Evidence ZIP at `.scratch/<slug>-evidence.zip` plus
   `<slug>-evidence.zip.sha256`, built from `.scratch/evidence/` by
-  `zb evidence package <finding>` (stored entries only, deterministic).
-  `zb evidence check <finding>` verifies the sidecar hash, `SHA256SUMS`
+  `evidence_package(ref: <finding>)` (stored entries only, deterministic).
+  `evidence_check(ref: <finding>)` verifies the sidecar hash, `SHA256SUMS`
   against the evidence directory, and rebuilt zip bytes — it does not read
   the generated report text. Legacy deflate bundles fail check; remedy: repackage.
 - One outer zip containing the PoC zip(s) plus an index that states what each
   archive proves and the exact commands. (Manual step: `zb` builds and
   verifies only the evidence zip, not the outer bundle.)
 - The generated report view lists evidence files with sha256
-  (`zb stages generate`); the outer zip's size/hash stay a manual record
-  (`zb evidence check` verifies the sidecar, not report text).
+  (`stages_generate(ref: <finding>)`); the outer zip's size/hash stay a manual record
+  (`evidence_check` verifies the sidecar, not report text).
 - Zip the PoC, never `node_modules` or the browser binary.
 - Verify the bundle after any edit. A stale hash in the report is worse than no
   hash.
@@ -138,8 +138,8 @@ HackerOne-specific additions:
 ## Platform mechanics
 
 - **Severity calculator.** Use the CVSS version the form shows and record it.
-  Get the number from `zb cvss score --vector <vector>`; do not hand-round
-  (DRAFT_GUIDELINES section 6 owns the rule; `zb check finding` B1 compares).
+  Get the number from `cvss_score(vector: <vector>)`; do not hand-round
+  (DRAFT_GUIDELINES section 6 owns the rule; `check_finding` B1 compares).
   Editing severity after the fact opens a reason field: state the vector, then
   one line per metric. The audit entry is visible to triage.
 - **Weakness picker.** It searches CWE and CAPEC and splits common CWEs into
@@ -175,11 +175,11 @@ Eligibility rule: @zubug-scope. HackerOne mechanics only:
 
 Bugcrowd's scope table renders client-side, so a plain server-side fetch of
 the engagement page returns only the shell, not the targets. Scope and payout
-bands are still enumerable without a login: `zb policy fetch` reads the
+bands are still enumerable without a login: `policy_fetch(program: <ref>)` reads the
 brief-version JSON linked from the page (`data-api-endpoints`, fetched
 unauthenticated with a browser user agent) and records payout, scope, and a
 derived `offers_bounties`. The supported contract is the official Hacker API,
-which needs a per-user token (`ZB_BUGCROWD_API_TOKEN`); `zb policy fetch` uses
+which needs a per-user token (`ZB_BUGCROWD_API_TOKEN`); `policy_fetch` uses
 it when configured and falls back to the public brief JSON. There is no
 published account-level Signal gate; each engagement's policy gates submission.
 
@@ -192,7 +192,7 @@ published account-level Signal gate; each engagement's policy gates submission.
    the `main` file you are citing. Say which commit you checked and when.
 3. Patch check: if a fix exists on `main` but not in the release, the finding is
    likely ineligible; confirm the tag.
-4. Compliance: rows are recorded with `zb compliance set` (generated view
+4. Compliance: rows are recorded with `compliance_set` (generated view
    under `.scratch/stages/`); this file does not duplicate that table.
 5. Scope and bounty status re-read live, not from memory (see Platform
    mechanics).

@@ -20,8 +20,8 @@ executes it. One environment session per bounty, reused for every request.
 
 ## Before any action
 
-1. Read the program brief: `zb program show <ref>` (scope and state) and
-   `zb path --program <ref>` (`policy.md`, `notes.md`).
+1. Read the program brief: `program_show(ref: <ref>)` (scope and state) and
+   `path(program: <ref>)` (`policy.md`, `notes.md`).
 2. Reuse what is ready: an existing container, tool or tenant is not
    recreated. Clones are the exception: never reuse a clone from memory.
    Look it up in the cache registry (`gc_registry_list`) by remote and
