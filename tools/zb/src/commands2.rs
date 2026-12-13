@@ -738,14 +738,17 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 ),
                 None => Value::Null,
             };
+            let finding_state = state.unwrap_or_else(|| "provisional".to_string());
+            let finding_closed = if is_terminal_finding_state(&finding_state) {
+                Value::String(utc_today())
+            } else {
+                Value::Null
+            };
             let record = make_obj(vec![
                 ("id", Value::String(slug.clone())),
                 ("program", Value::String(format!("{}/{}", platform, handle))),
                 ("title", Value::String(title_v.clone())),
-                (
-                    "state",
-                    Value::String(state.unwrap_or_else(|| "provisional".to_string())),
-                ),
+                ("state", Value::String(finding_state)),
                 ("hunt", hunt_name_val),
                 ("asset", opt_str(&asset_val)),
                 ("cwe", Value::Null),
@@ -755,7 +758,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 ("report_id", Value::Null),
                 ("duplicate_of", Value::Null),
                 ("submitted", Value::Null),
-                ("closed", Value::Null),
+                ("closed", finding_closed),
                 ("payout", Value::Null),
                 ("fingerprint", Value::Null),
                 ("flags", Value::Array(vec![])),
@@ -866,7 +869,14 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             }
             let old_kind = severity_kind(&record).to_string();
             let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
+            let old_state_str = old_state.as_str().map(|s| s.to_string());
             apply_assignments(&mut record, &assignments)?;
+            apply_terminal_stamp(
+                &mut record,
+                "finding",
+                old_state_str.as_deref(),
+                amap.contains_key("closed"),
+            )?;
             let switched_to_text = amap.get("severity_type").and_then(|v| v.as_str())
                 == Some("text")
                 && old_kind != "text";

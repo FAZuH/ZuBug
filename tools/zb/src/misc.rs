@@ -12,6 +12,16 @@ pub fn default_config() -> Value {
         ("payout_gate", Value::Null),
         ("installed", Value::Null),
         ("releases", Value::Array(vec![])),
+        (
+            "gc",
+            make_obj(vec![
+                (
+                    "retention_days",
+                    Value::from(crate::gc::GC_DEFAULT_RETENTION_DAYS),
+                ),
+                ("sweep_categories", Value::Array(vec![])),
+            ]),
+        ),
     ])
 }
 
@@ -104,10 +114,121 @@ pub fn config_problems(config: &Value) -> Vec<String> {
         }
         Some(_) => problems.push("config.json: releases must be a list".to_string()),
     }
+    if let Some(gc_value) = obj.get("gc") {
+        if gc_value.is_null() {
+            // absent gc is valid; defaults apply
+        } else if !gc_value.is_object() {
+            problems.push("config.json: gc must be an object".to_string());
+        } else if let Some(gc_obj) = gc_value.as_object() {
+            let mut unknown: Vec<String> = gc_obj
+                .keys()
+                .filter(|k| !["retention_days", "sweep_categories"].contains(&k.as_str()))
+                .cloned()
+                .collect();
+            unknown.sort();
+            if !unknown.is_empty() {
+                let names: Vec<String> = unknown.iter().map(|k| name_text_str(k)).collect();
+                problems.push(format!(
+                    "config.json: gc has unknown key(s): {}",
+                    names.join(", ")
+                ));
+            }
+            if let Some(retention) = gc_obj.get("retention_days") {
+                let ok = retention.as_i64().map(|n| n >= 0).unwrap_or(false)
+                    || retention.as_u64().is_some();
+                if !ok {
+                    problems.push(
+                        "config.json: gc.retention_days must be a non-negative integer".to_string(),
+                    );
+                }
+            }
+            if let Some(cats) = gc_obj.get("sweep_categories") {
+                match cats.as_array() {
+                    None => problems.push(
+                        "config.json: gc.sweep_categories must be a list of category names"
+                            .to_string(),
+                    ),
+                    Some(arr) => {
+                        for entry in arr {
+                            match entry.as_str() {
+                                Some(name) if crate::gc::GC_CATEGORIES.contains(&name) => {}
+                                Some(name) => problems.push(format!("config.json: gc.sweep_categories has unknown category: {}", name_text_str(name))),
+                                None => problems.push("config.json: gc.sweep_categories must be a list of category names".to_string()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     problems
 }
 
-const CONFIG_KEYS: &[&str] = &["payout_gate"];
+const CONFIG_KEYS: &[&str] = &["payout_gate", "gc.retention_days", "gc.sweep_categories"];
+
+fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
+    let root = obj_mut(config)?;
+    match root.get("gc") {
+        Some(Value::Object(_)) => {}
+        Some(Value::Null) | None => {
+            root.insert(
+                "gc".to_string(),
+                make_obj(vec![
+                    (
+                        "retention_days",
+                        Value::from(crate::gc::GC_DEFAULT_RETENTION_DAYS),
+                    ),
+                    ("sweep_categories", Value::Array(vec![])),
+                ]),
+            );
+        }
+        Some(_) => return zb_err("config gc must be an object"),
+    }
+    root.get_mut("gc")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| "config gc must be an object".to_string())
+}
+
+fn parse_gc_categories(raw: &str) -> Res<Vec<String>> {
+    let text = raw.trim();
+    let names: Vec<String> = if text.is_empty() {
+        vec![]
+    } else if text.starts_with('[') {
+        let parsed = parse_value(text);
+        let Some(arr) = parsed.as_array() else {
+            return zb_err(
+                "gc.sweep_categories must be a comma-list or JSON list of category names",
+            );
+        };
+        let mut out = vec![];
+        for entry in arr {
+            let Some(s) = entry.as_str() else {
+                return zb_err("gc.sweep_categories must be a list of category names");
+            };
+            out.push(s.trim().to_string());
+        }
+        out
+    } else {
+        text.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut out: Vec<String> = vec![];
+    for name in names {
+        if !crate::gc::GC_CATEGORIES.contains(&name.as_str()) {
+            return zb_err(format!(
+                "gc.sweep_categories has unknown category: {} (known: {})",
+                name_text_str(&name),
+                crate::gc::GC_CATEGORIES.join(", ")
+            ));
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
 
 pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
     let mut config = load_config(store)?;
@@ -132,6 +253,24 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                 name_text_str(key),
                 CONFIG_KEYS.join(", ")
             ));
+        }
+        if key == "gc.retention_days" || key == "gc.sweep_categories" {
+            let raw = &pair[eq + 1..];
+            let gc_obj = ensure_gc_obj(&mut config)?;
+            if key == "gc.retention_days" {
+                let days: i64 = match raw.trim().parse() {
+                    Ok(n) if n >= 0 => n,
+                    _ => return zb_err("gc.retention_days must be a non-negative integer"),
+                };
+                gc_obj.insert("retention_days".to_string(), Value::from(days));
+            } else {
+                let cats = parse_gc_categories(raw)?;
+                gc_obj.insert(
+                    "sweep_categories".to_string(),
+                    Value::Array(cats.into_iter().map(Value::String).collect()),
+                );
+            }
+            continue;
         }
         let mut value = parse_value(&pair[eq + 1..]);
         if key == "payout_gate" && !value.is_null() && !value.is_string() {

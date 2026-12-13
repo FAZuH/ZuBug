@@ -103,7 +103,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 68, "full parity tool count");
+    assert_eq!(tools.len(), 69, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -775,7 +775,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 68);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 69);
     writeln!(
         stdin,
         "{}",
@@ -1074,4 +1074,25 @@ fn mcp_stage_tools_drive_writes_and_check_clean() {
             view
         );
     }
+}
+
+#[test]
+fn mcp_gc_plan_is_read_only_twin() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "zb_gc_plan", "arguments": {"minBytes": 1, "retentionDays": 0}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    let call = &responses[0]["result"];
+    assert_eq!(call["isError"], json!(false), "{}", call);
+    let text = call["content"][0]["text"].as_str().expect("call text");
+    let plan: Value = serde_json::from_str(text).expect("gc plan JSON text");
+    assert_eq!(plan["retention_days"], json!(0));
+    assert!(plan["duplicates"].is_array());
+    assert!(plan["sweep_candidates"].is_array());
+    assert!(plan["clone_groups"].is_array());
 }

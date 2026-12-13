@@ -925,7 +925,7 @@ fn test_config_show_defaults_and_set() {
     let config: Value = serde_json::from_str(&t.zb_ok(&["config", "show"])).unwrap();
     assert_eq!(
         config,
-        json!({"workspace": null, "payout_gate": null, "installed": null, "releases": []})
+        json!({"workspace": null, "payout_gate": null, "installed": null, "releases": [], "gc": {"retention_days": 14, "sweep_categories": []}})
     );
     t.zb_ok(&["config", "set", "payout_gate=1000"]);
     let config = t.read_json(&t.root.join("config.json"));
