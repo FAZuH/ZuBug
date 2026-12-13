@@ -318,3 +318,45 @@ fn test_import_derives_offers_bounties_from_scope_rows() {
     let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
     assert_eq!(record["offers_bounties"], false);
 }
+
+#[test]
+fn test_bugcrowd_bounty_fetch_shape_keeps_doctor_silent() {
+    let t = T::new();
+    t.init();
+    t.program("bugcrowd/acme-bounty", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme-bounty",
+        "state=open",
+        "offers_bounties=true",
+        "payout.rows=[{\"name\": \"Core\", \"use_range\": true, \"low\": [50, 250], \"medium\": [100, 500], \"high\": [250, 1000], \"critical\": [500, 2000]}]",
+        "payout.source=https://bugcrowd.com/engagements/acme-bounty/changelog/abc123.json",
+        "payout.fetched_at=2026-12-13T00:00:00Z",
+        "scope=[{\"asset\": \"core.example.com\", \"bounty\": true, \"submission\": true, \"payout_row\": \"Core\"}]",
+    ]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("payout band not recorded"), "{}", out);
+}
+
+#[test]
+fn test_bugcrowd_vdp_fetch_shape_keeps_doctor_silent() {
+    let t = T::new();
+    t.init();
+    t.program("bugcrowd/acme-vdp", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme-vdp",
+        "state=open",
+        "offers_bounties=false",
+        "payout.rows=[]",
+        "payout.source=https://bugcrowd.com/engagements/acme-vdp/changelog/x.json",
+        "payout.fetched_at=2026-12-13T00:00:00Z",
+        "scope=[{\"asset\": \"vdp.example.com\", \"bounty\": false, \"submission\": true, \"payout_row\": null}]",
+    ]);
+    let (code, out, _e) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(!out.contains("payout band not recorded"), "{}", out);
+}

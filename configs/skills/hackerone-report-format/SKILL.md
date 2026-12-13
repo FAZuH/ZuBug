@@ -173,10 +173,15 @@ Eligibility rule: @zubug-scope. HackerOne mechanics only:
 
 ### Bugcrowd
 
-Bugcrowd's scope table renders client-side. A server-side fetch of the brief
-page returns the shell, not the targets, so enumerate scope from an
-authenticated browser session. There is no published account-level Signal gate;
-each engagement's policy gates submission.
+Bugcrowd's scope table renders client-side, so a plain server-side fetch of
+the engagement page returns only the shell, not the targets. Scope and payout
+bands are still enumerable without a login: `zb policy fetch` reads the
+brief-version JSON linked from the page (`data-api-endpoints`, fetched
+unauthenticated with a browser user agent) and records payout, scope, and a
+derived `offers_bounties`. The supported contract is the official Hacker API,
+which needs a per-user token (`ZB_BUGCROWD_API_TOKEN`); `zb policy fetch` uses
+it when configured and falls back to the public brief JSON. There is no
+published account-level Signal gate; each engagement's policy gates submission.
 
 ## Pre-submit gates
 
