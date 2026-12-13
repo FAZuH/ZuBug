@@ -148,6 +148,9 @@ zb program list --state ineligible
 
 zb hunt add lane1 --program example --asset api.example.com --pin abc123
 zb hunt add lane2 --program example --date 2000-01-01 --batch batch-a
+# a leading YYYY-MM-DD- in the slug is stripped once: zb hunt add
+# 2026-12-13-foo ... creates hunts/<date>-foo; a slug that is only a date
+# (or 2026-12) is left alone.
 zb hunt show lane2                       # or the full ref: 2000-01-01-lane2
 zb hunt set lane1 state=blocked summary="waiting on account"
 zb hunt link lane1 cache-poison
