@@ -1747,8 +1747,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             team = Some(t);
         } else if platform == "bugcrowd" && url.is_none() {
             let mut fetched_bc: Option<BugcrowdFetch> = None;
-            let token = std::env::var("ZB_BUGCROWD_API_TOKEN").unwrap_or_default();
-            if !token.trim().is_empty() {
+            if let Some(token) = resolve_bugcrowd_token() {
                 let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
                 let base = if base_env.trim().is_empty() {
                     BUGCROWD_API_BASE_DEFAULT.to_string()
