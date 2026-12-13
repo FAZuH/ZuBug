@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn setup(t: &T) -> String {
     t.init();
@@ -71,6 +72,30 @@ fn setup_finding(t: &T) -> String {
 
 fn claim_lane(t: &T, lane: &str) -> String {
     claim_part(t, lane, "a/video")
+}
+
+fn spawn_zb(t: &T, args: &[&str]) -> std::process::Child {
+    let mut argv: Vec<String> = vec!["--root".to_string(), t.root.display().to_string()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    Command::new(zb_bin())
+        .args(&argv)
+        .env("HOME", &t.home)
+        .env("ZUBUG_DATA", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(&t.tmp)
+        .spawn()
+        .expect("spawn zb")
+}
+
+fn program_events(t: &T) -> Vec<Value> {
+    std::fs::read_to_string(t.root.join("programs/hackerone/acme/events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("program event is JSON"))
+        .collect()
 }
 
 #[test]
@@ -214,6 +239,114 @@ fn lane_parts_claim_independently_and_the_parent_rolls_up_when_all_are_done() {
         .filter(|e| e["action"] == json!("done") && e["lane"] == json!(parent))
         .count();
     assert_eq!(parent_done_events, 1, "the parent records one done event");
+}
+
+#[test]
+fn concurrent_part_releases_roll_the_parent_up_once() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video", "--parts", "2"]);
+    let parent = format!("{}/video", hunt);
+    let part1 = format!("{}/video#1/2", hunt);
+    let part2 = format!("{}/video#2/2", hunt);
+    let n1 = claim_part(&t, &part1, "a/video");
+    let n2 = claim_part(&t, &part2, "b/video");
+
+    // Both releases race on the parent lock; each holds its own part lock.
+    let first = spawn_zb(
+        &t,
+        &[
+            "lane",
+            "release",
+            &part1,
+            "--nonce",
+            &n1,
+            "--outcome",
+            "done",
+        ],
+    );
+    let second = spawn_zb(
+        &t,
+        &[
+            "lane",
+            "release",
+            &part2,
+            "--nonce",
+            &n2,
+            "--outcome",
+            "done",
+        ],
+    );
+    let first = first.wait_with_output().expect("first release");
+    let second = second.wait_with_output().expect("second release");
+    assert!(
+        first.status.success(),
+        "first release: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(
+        second.status.success(),
+        "second release: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let done = record(&t, &hunt, "video");
+    assert_eq!(done["state"], json!("done"));
+    let parent_done_events = events(&t)
+        .iter()
+        .filter(|e| e["action"] == json!("done") && e["lane"] == json!(parent))
+        .count();
+    assert_eq!(
+        parent_done_events, 1,
+        "the parent records exactly one done event under concurrent releases"
+    );
+    let mirrored = program_events(&t)
+        .iter()
+        .filter(|e| e["event"] == json!("lane_done") && e["data"]["lane"] == json!(parent))
+        .count();
+    assert_eq!(
+        mirrored, 1,
+        "the rollup mirrors exactly one lane_done for the parent"
+    );
+}
+
+#[test]
+fn lane_list_available_and_watch_skip_split_parents() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video", "--parts", "2"]);
+    let parent = format!("{}/video", hunt);
+    claim_part(&t, &format!("{}/video#1/2", hunt), "a/video");
+    claim_part(&t, &format!("{}/video#2/2", hunt), "b/video");
+
+    // The parts are claimed and the parent is coordination only: nothing is
+    // available, and the watcher must not wake on the parent.
+    let available: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "list", "--available", "--json"])).unwrap();
+    assert_eq!(available, json!([]));
+    let (code, out, err) = t.run(&["watch", "lane", "--timeout", "1s"]);
+    assert_eq!(code, 8, "watch times out on a split parent: {}", err);
+    assert!(
+        out.trim().is_empty(),
+        "watch prints no split parent: {}",
+        out
+    );
+
+    // A single lane is available and watched normally.
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "poc"]);
+    let poc = format!("{}/poc", hunt);
+    let available: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "list", "--available", "--json"])).unwrap();
+    let lanes: Vec<&str> = available
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["lane"].as_str().unwrap())
+        .collect();
+    assert_eq!(lanes, vec![poc.as_str()]);
+    let out = t.zb_ok(&["watch", "lane", "--timeout", "5s"]);
+    assert!(out.contains(&poc), "{}", out);
+    assert!(!out.contains(&parent), "{}", out);
 }
 
 #[test]
@@ -597,6 +730,221 @@ fn lane_submit_refuses_missing_and_symlinked_outputs() {
         .join(FINDING_DIR)
         .join(".scratch/video/final.mp4")
         .exists());
+}
+
+#[test]
+fn lane_submit_scopes_outputs_to_the_source_finding() {
+    let t = T::new();
+    let hunt = setup_finding(&t);
+    let source = format!(
+        "{{\"event\":\"poc_video_pass\",\"finding\":\"{}\"}}",
+        FINDING
+    );
+
+    // A manifest naming another store area is refused before any write.
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "video",
+        "--source-event",
+        &source,
+        "--output",
+        "lanes/events.jsonl",
+    ]);
+    let lane = format!("{}/video", hunt);
+    let nonce = claim_lane(&t, &lane);
+    let work = t.tmp.join("work");
+    t.write_text(&work.join("lanes/events.jsonl"), "tampered\n");
+    let before = std::fs::read(t.root.join("lanes/events.jsonl")).unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "submit",
+        &lane,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("source_event.finding"), "{}", err);
+    assert_eq!(
+        std::fs::read(t.root.join("lanes/events.jsonl")).unwrap(),
+        before,
+        "non-finding store state is untouched"
+    );
+
+    // An output inside the finding directory is accepted.
+    let out_rel = format!("{}/.scratch/review/out.md", FINDING_DIR);
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "review",
+        "--source-event",
+        &source,
+        "--output",
+        &out_rel,
+    ]);
+    let review = format!("{}/review", hunt);
+    let nonce = claim_lane(&t, &review);
+    t.write_text(&work.join(&out_rel), "reviewed\n");
+    t.zb_ok(&[
+        "lane",
+        "submit",
+        &review,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(t.root.join(&out_rel)).unwrap(),
+        "reviewed\n"
+    );
+
+    // Strict: an unresolvable finding refuses instead of widening the scope.
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "draft",
+        "--source-event",
+        "{\"event\":\"poc_video_pass\",\"finding\":\"hackerone/acme/missing\"}",
+        "--output",
+        &out_rel,
+    ]);
+    let draft = format!("{}/draft", hunt);
+    let nonce = claim_lane(&t, &draft);
+    let (code, _, err) = t.run(&[
+        "lane",
+        "submit",
+        &draft,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot scope outputs"), "{}", err);
+}
+
+#[test]
+fn lane_submit_refuses_a_finding_that_resolves_outside_the_store() {
+    let t = T::new();
+    let hunt = setup_finding(&t);
+    // A finding directory can be a symlink: the finding scope must intersect
+    // the store scope, not replace it.
+    let outside = t.tmp.join("outside-finding");
+    std::fs::rename(t.root.join(FINDING_DIR), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, t.root.join(FINDING_DIR)).unwrap();
+    let rel = format!("{}/out.txt", FINDING_DIR);
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "video",
+        "--source-event",
+        &format!(
+            "{{\"event\":\"poc_video_pass\",\"finding\":\"{}\"}}",
+            FINDING
+        ),
+        "--output",
+        &rel,
+    ]);
+    let lane = format!("{}/video", hunt);
+    let nonce = claim_lane(&t, &lane);
+    let work = t.tmp.join("work");
+    t.write_text(&work.join(&rel), "payload");
+    let (code, _, err) = t.run(&[
+        "lane",
+        "submit",
+        &lane,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("outside the store"), "{}", err);
+    assert!(
+        !outside.join("out.txt").exists(),
+        "nothing lands outside the store"
+    );
+}
+
+#[test]
+fn lane_transfer_checks_symlinked_ancestors_before_creating() {
+    let t = T::new();
+    let hunt = setup_finding(&t);
+    let outside = t.tmp.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // submit: a symlinked ancestor inside the store reaches outside it.
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "video",
+        "--output",
+        "escape/deep/file.txt",
+    ]);
+    let lane = format!("{}/video", hunt);
+    let nonce = claim_lane(&t, &lane);
+    std::os::unix::fs::symlink(&outside, t.root.join("escape")).unwrap();
+    let work = t.tmp.join("work");
+    t.write_text(&work.join("escape/deep/file.txt"), "payload");
+    let (code, _, err) = t.run(&[
+        "lane",
+        "submit",
+        &lane,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("escapes"), "{}", err);
+    assert!(
+        !outside.join("deep").exists(),
+        "submit creates nothing outside the store before refusing"
+    );
+
+    // materialize: a symlinked ancestor inside --to reaches outside it.
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "lane1",
+        "--kind",
+        "poc",
+        "--input",
+        &format!("{}/FORM.md", FINDING_DIR),
+    ]);
+    let poc = format!("{}/poc", hunt);
+    let nonce = claim_lane(&t, &poc);
+    let dest = t.tmp.join("materialize");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::os::unix::fs::symlink(&outside, dest.join("findings")).unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "materialize",
+        &poc,
+        "--nonce",
+        &nonce,
+        "--to",
+        dest.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("escapes"), "{}", err);
+    assert!(
+        !outside.join("hackerone").exists(),
+        "materialize creates nothing outside --to before refusing"
+    );
 }
 
 fn write_events(t: &T, events: &[Value]) {
