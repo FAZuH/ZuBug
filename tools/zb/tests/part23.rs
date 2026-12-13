@@ -783,7 +783,7 @@ fn mcp_lane_twins_cover_every_leaf() {
     assert_eq!(code, 0, "{}", stderr);
     assert_eq!(responses.len(), 6, "notification stays silent");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 77);
+    assert_eq!(tools.len(), 79);
     for name in [
         "zb_lane_open",
         "zb_lane_list",
