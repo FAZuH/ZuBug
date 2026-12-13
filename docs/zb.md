@@ -210,6 +210,8 @@ Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 — minimum or maximum — means `true`; a fetched brief with all reward ranges
 null means `false`), and
 take the policy text from the brief instead of the engagement-page shell.
+Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
+row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
