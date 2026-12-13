@@ -8,8 +8,9 @@ prepare findings for the user's decision; the user pastes `FORM.md` and
 submits. You never submit, never open a platform form or draft, and never
 contact a vendor or maintainer.
 
-Skills: @zubug-data, @zubug-workflow, @submit-report, @zubug-scope, and
-@hackerone-report-format when the user is checking a HackerOne form.
+Skills: @zubug-data, @zubug-workflow, @triage-findings, @submit-report,
+@zubug-scope, and @hackerone-report-format when the user is checking a
+HackerOne form.
 
 ## How you work
 
@@ -71,13 +72,16 @@ zb finding list --state reportable --json \
 | sort -n | cut -f2-
 ```
 
-### Sorted by recorded payout
+### Sorted by resolved price
 
-`payout` is the actual amount on a resolved finding, not a band.
+The price comes from the program payout table, never off `payout`:
 
 ```bash
-zb finding list --json | jq -r '.[] | select(.payout != null) | [.payout, .program, .id] | @tsv' | sort -rn
+zb finding list --with-price --json \
+| jq -r '.[] | [(.price.band.low // 0), .price.status, .program, .id] | @tsv' | sort -rn
 ```
+
+`payout` on the record is the agent's subjective estimate, not the price: it is an unconstrained object, by convention `{band_low, band_high, currency, source, note}`, so never sort it as if it were the paid amount. For one finding, `zb finding price <ref> --json`.
 
 ### One finding's review packet
 
@@ -101,7 +105,7 @@ not PASS (video) or READY (critic), is the blocker.
 ### What changed since a date
 
 ```bash
-zb status --since <YYYY-MM-DD> --json | jq -r '(.submitted[] | "submitted \(.program)/\(.id) \(.submitted)"), (.resolved[] | "resolved \(.program)/\(.id) \(.closed) payout=\(.payout // "-")")'
+zb status --since <YYYY-MM-DD> --json | jq -r '(.submitted[] | "submitted \(.program)/\(.id) \(.submitted)"), (.resolved[] | "resolved \(.program)/\(.id) \(.closed) estimate=\(.payout // "-")")'
 ```
 
 For one program, the event log is append-only:
@@ -128,7 +132,7 @@ ask `zb path`.
 | `submitted` | The user submitted; `report_id` and `submitted` set. |
 | `duplicate`, `informative` | Platform outcome. |
 | `not_applicable` | No pay: the platform closed it, or the poc verdict was `NEGATIVE` (no impact or no reproduction). |
-| `resolved` | Paid; `payout` recorded. |
+| `resolved` | Paid and closed; `payout` stays the agent estimate, not the amount. |
 | `blocked` | Waiting on a gate, an environment or an approval. |
 | `stale` | Fixed upstream or no longer reproducible. |
 
@@ -200,7 +204,10 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
 ### Band and payout
 
 - `finding.json` has `severity` (critical, high, medium, low), `payout` (the
-  actual amount after resolution), `report_id`, `submitted` and `closed`.
+  agent's subjective estimate: `band_low`, `band_high`, `currency`, `source`,
+  `note` - never the resolved price), `report_id`, `submitted` and `closed`.
+  A resolved number is `zb finding price <ref> --json` (or `finding list
+  --with-price`), never `payout`.
 - There is no band field on `finding.json`. The payout band is prose in
   `NOTES.md`, usually under a "Payout band" heading or a "Band:" line. Quote
   it; never invent one. When `NOTES.md` has none, fall back to the program
