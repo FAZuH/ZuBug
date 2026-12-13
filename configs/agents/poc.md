@@ -42,18 +42,6 @@ permissions:
     resource: "zubug-scope"
     effect: allow
   - action: write
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC.md"
-    effect: allow
-  - action: edit
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC.md"
-    effect: allow
-  - action: write
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md"
-    effect: allow
-  - action: edit
-    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md"
-    effect: allow
-  - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md"
     effect: allow
   - action: edit
@@ -200,7 +188,9 @@ item, or missing source is a hard stop (see below).
 7. Allowed execution environment and egress (local source, container, or
    dedicated test tenant only).
 
-Write the checklist into `POC.md` and carry the same values into the receipt.
+After `zb poc set`, record each checklist item with `zb poc checklist`
+and carry the same values into the receipt (generated views
+`30_POC.md` / `30_POC_RECEIPT.md`).
 
 ## Hard stop
 
