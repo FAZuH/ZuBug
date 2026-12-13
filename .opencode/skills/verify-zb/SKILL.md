@@ -7,7 +7,7 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose 71 tools mirror the CLI leaves except the CLI-only `zb gc dedup`
+whose 77 tools mirror the CLI leaves except the CLI-only `zb gc dedup`
 and `zb gc sweep` leaves. There is no TUI, no daemon and no
 server to keep alive: verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
@@ -86,7 +86,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 71 tools.
+  exactly 77 tools.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -136,7 +136,7 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 71 tools, a `ping` result, and a
+`mcp-probe` asserts protocol `2025-11-25`, 77 tools, a `ping` result, and a
 `zb_path` result containing the run store, then saves the transcript.
 
 ## Evidence
@@ -192,7 +192,7 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 71 tools and protocol
+  save the transcript to `evidence/`, assert 77 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list

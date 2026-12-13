@@ -514,7 +514,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                if fname == "events.jsonl" {
+                if fname == "events.jsonl" && path != root.join("lanes").join("events.jsonl") {
                     for key in ["ts", "event"] {
                         if !value_is_truthy(obj_get(&record, key)) {
                             errors.push(format!(
@@ -903,6 +903,9 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     }
     let _ = WORKSPACE_LINKS;
     let _ = load_config;
+    let (lane_errors, lane_warnings) = crate::lane::lane_doctor_problems(&root);
+    errors.extend(lane_errors);
+    warnings.extend(lane_warnings);
     Ok(doctor_report(errors, warnings, as_json))
 }
 

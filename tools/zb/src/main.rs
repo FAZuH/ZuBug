@@ -9,6 +9,7 @@ mod git;
 mod hooks;
 mod import_records;
 mod install_init;
+mod lane;
 mod mcp;
 mod mcp_connect;
 mod misc;
@@ -424,6 +425,12 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "sweep"],
     &["gc", "register"],
     &["gc", "registry", "list"],
+    &["lane", "open"],
+    &["lane", "list"],
+    &["lane", "show"],
+    &["lane", "claim"],
+    &["lane", "heartbeat"],
+    &["lane", "release"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -1912,6 +1919,145 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_gc_registry_list(parsed.flag("json")))
+        }
+        ("lane", "open") => {
+            let spec = Spec {
+                values: &["kind", "parts", "source-event", "priority"],
+                bools: &[],
+                multis: &["requires"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "hunt --kind KIND [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --parts N             split into N part lanes; only N=1 (a single lane) is supported until L4\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable)\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["hunt"])?;
+            let kind = req_opt(&parsed, "kind")?;
+            zb(crate::lane::cmd_lane_open(
+                store,
+                crate::lane::OpenOpts {
+                    hunt: parsed.pos[0].clone(),
+                    kind,
+                    parts: parse_i64_opt(&parsed, "parts")?,
+                    source_event: parsed.get("source-event"),
+                    priority: parsed.get("priority"),
+                    requires: parsed.all("requires"),
+                },
+            ))
+        }
+        ("lane", "list") => {
+            let spec = Spec {
+                values: &["kind", "hunt", "state"],
+                bools: &["available", "mine", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --state S             only lanes in this state\n  --available           only lanes a claim could take right now\n  --mine                only lanes claimed by $ZB_AGENT_ID; adds expiry fields\n  --json                print records as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_list(
+                store,
+                crate::lane::ListOpts {
+                    kind: parsed.get("kind"),
+                    hunt: parsed.get("hunt"),
+                    state: parsed.get("state"),
+                    available: parsed.flag("available"),
+                    mine: parsed.flag("mine"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "show") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane [--json]", "  --json                print the full record as JSON (with expiry fields when claimed)\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            zb(crate::lane::cmd_lane_show(
+                store,
+                &parsed.pos[0],
+                parsed.flag("json"),
+            ))
+        }
+        ("lane", "claim") => {
+            let spec = Spec {
+                values: &["agent", "ttl", "session"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --agent ID [--ttl DURATION] [--session S] [--json]", "  --agent ID            agent identity taking the claim (required)\n  --ttl DURATION        lease length, e.g. 2h, 30m, 90s (default from config lanes.default_ttl_seconds)\n  --session S           session id recorded on the claim\n  --json                print the claim as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let agent = req_opt(&parsed, "agent")?;
+            zb(crate::lane::cmd_lane_claim(
+                store,
+                crate::lane::ClaimOpts {
+                    lane: parsed.pos[0].clone(),
+                    agent,
+                    ttl: parsed.get("ttl"),
+                    session: parsed.get("session"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "heartbeat") => {
+            let spec = Spec {
+                values: &["nonce", "ttl", "phase", "percent", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N [--ttl DURATION] [--phase P] [--percent N] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --ttl DURATION        new lease length from now (default: the claim's ttl)\n  --phase P             progress phase, e.g. record, edit\n  --percent N           progress percent, 0-100\n  --note TEXT           progress note\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            zb(crate::lane::cmd_lane_heartbeat(
+                store,
+                crate::lane::HeartbeatOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    ttl: parsed.get("ttl"),
+                    phase: parsed.get("phase"),
+                    percent: parse_i64_opt(&parsed, "percent")?,
+                    note: parsed.get("note"),
+                },
+            ))
+        }
+        ("lane", "release") => {
+            let spec = Spec {
+                values: &["nonce", "outcome", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N [--outcome done|parked|blocked] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --outcome OUTCOME     done, parked or blocked; omit to return the lane to open\n  --note TEXT           note stored with the result\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            zb(crate::lane::cmd_lane_release(
+                store,
+                crate::lane::ReleaseOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    outcome: parsed.get("outcome"),
+                    note: parsed.get("note"),
+                },
+            ))
         }
         ("evidence", "package") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;

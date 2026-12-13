@@ -26,6 +26,9 @@ separate.
 ├── programs/<platform>/<handle>/{program.json, policy.md, notes.md, events.jsonl}
 ├── hunts/<YYYY-MM-DD>-<slug>/{hunt.json, notes.md}
 ├── findings/<platform>/<handle>/<slug>/{finding.json, FORM.md, NOTES.md, POC.mp4, attachments/, .gitignore, .git/, .scratch/}
+├── lanes/
+│   ├── events.jsonl              append-only lane event log
+│   └── <hunt-ref>/{<kind>.json, <kind>.lock}
 ├── ledger.jsonl
 └── archive/
 
@@ -72,6 +75,8 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity`, `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; absent reads as `text`), `cvss_vector`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
+| lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
+| lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
 records that keeps the old workspace coordinates during a migration:
@@ -159,6 +164,12 @@ zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
 zb import records .scratch/old-workspace.jsonl --dry-run
 zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
+zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --priority, --requires, --source-event, --parts (L4)
+zb lane list [--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]
+zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>
+zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
+zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
+zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
@@ -403,7 +414,7 @@ without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
 ### Tools, annotations, errors
 
 Parity is full with two CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 71
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 77
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
 `zb_gc_registry_list` cover the registry side), and the only other command without a tool is `zb mcp` itself
@@ -679,9 +690,13 @@ refuses it.
   "hooks": [{"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}],
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
-  "gc": {"retention_days": 14, "sweep_categories": []}
+  "gc": {"retention_days": 14, "sweep_categories": []},
+  "lanes": {"default_ttl_seconds": 7200, "heartbeat_seconds": 300, "stale_lock_seconds": 60}
 }
 ```
+
+The `lanes` key is optional; each entry defaults as shown when absent, and
+the lane CLI flags override them per run.
 
 `zb status [--since DATE] [--json]` is read-only. It prints open and blocked
 hunts, findings grouped by state, findings submitted or resolved since
@@ -1067,6 +1082,81 @@ skipped silently (doctor reports config problems); if the
 written. `hook_failed` events themselves never dispatch hooks.
 
 
+## Lanes (`zb lane`)
+
+A lane is one unit of work on a hunt, held exclusively by one agent at a
+time, so several machines can work one hunt pipeline without stepping on
+each other. Records are plain files under the store:
+
+```
+lanes/<hunt-ref>/<kind>.json   lane record (schema v1, atomic write)
+lanes/<hunt-ref>/<kind>.lock   per-lane lock (O_EXCL, stale-age break)
+lanes/events.jsonl            append-only lane event log
+```
+
+A lane id is `<hunt-ref>/<kind>`: the hunt resolves like any hunt ref (the
+exact directory name or a unique slug) and the kind is an open token,
+`[a-z0-9-]+` (`scout`, `poc`, `video`, `review`, `draft`, `submit`, ...).
+Both components are validated, so a lane id can never traverse outside
+`lanes/`.
+
+`zb lane open <hunt> --kind K` creates the record in state `open` with
+`claim: null`. `--priority normal|high|low`, `--requires <lane>`
+(repeatable; format-validated, dependency enforcement comes with watch) and
+`--source-event E` (an event name, or a JSON object `{event, finding, ts}`)
+fill the optional fields. `--parts N` is accepted and validated, but only
+`--parts 1` (one lane) is supported: part lanes and parent rollup land in
+L4, and `N > 1` is refused without creating anything.
+
+`zb lane list` filters by `--kind`, `--hunt`, `--state`, `--available`
+(claimable right now) or `--mine` (claimed by `$ZB_AGENT_ID`, which must be
+set; it adds `expires_in_seconds` and `expiring`). `zb lane show <lane>`
+prints a summary, or the full record with `--json`.
+
+### Claims, fencing and expiry
+
+```bash
+zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
+zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
+zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
+```
+
+- **claim** takes the per-lane lock, reads the record and is eligible when
+  the lane is unclaimed in state `open` or `parked`, or when the current
+  lease has expired. `done` and `cancelled` lanes are never claimable. The
+  claim records the agent, machine, session, user, a fresh random `nonce`,
+  an `attempt`, `lease_until = now + ttl` and `ttl_seconds`. TTL accepts
+  `2h`, `30m`, `90s`, `1d` or plain seconds, at most 30 days (a larger
+  value is refused, including a configured default); the default comes from
+  config.
+- **Exclusivity** is the O_EXCL lock: exactly one process wins, the loser
+  re-reads and reports `lane claimed by <agent>`.
+- **Fencing**: heartbeat and release require the current nonce and refuse a
+  stale one with `claim lost (fenced)`.
+- **attempt** increases on every claim. Because a release clears the claim,
+  the next attempt is derived from the highest attempt in the event log, so
+  it stays strictly increasing per lane across releases.
+- **heartbeat** renews the lease to `now + ttl` (the claim's ttl when
+  `--ttl` is omitted), optionally records progress (`--phase`,
+  `--percent 0-100`, `--note`) and moves `claimed` to `working`.
+- **release** clears the claim and sets the lane `done`, `parked` or
+  `blocked` with a `result`; without `--outcome` the lane goes back to
+  `open` so another agent can take it.
+- **Expiry is lazy**: an expired lease is treated as free, and the takeover
+  writes an `expire` event and increments `attempt`, fencing the old
+  holder. A heartbeat on an expired but not-yet-taken claim still renews it
+  when the nonce matches.
+- **Expiry warning**: within `min(ttl/4, 900s)` of `lease_until`,
+  heartbeat prints `expires_in_seconds` and `expiring=true` plus a WARNING
+  line, and appends exactly one `expiring` event per attempt. `show` and
+  `list --mine` report the same two fields.
+
+Every mutation appends one line to `lanes/events.jsonl`
+(`{ts, lane, hunt, kind, action, agent, machine, nonce, attempt, data}`).
+Clock rule: lane mutations normally run on the store host, so one clock
+decides expiry; if the store is shared over a mount, clocks must be
+NTP-synced (documented, not compensated).
+
 ## Install and workspace
 
 ```bash
@@ -1251,13 +1341,17 @@ refs (`program.vendor`, `vendor.programs`, `hunt.program`, `hunt.findings`,
 `.json`/`.jsonl`/`.md` (the `archive/` tree reports warnings instead and
 program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
 `.zb-tmp-*` files, broken `POC.mp4` symlinks, a bad `config.json` shape, a
-missing or broken `configs/current`, writable release directories, and broken
-workspace links or marker. A program snapshot whose frontmatter `sha256:`
+missing or broken `configs/current`, writable release directories, broken
+workspace links or marker, malformed lane records (named by path), a lane
+record whose file path does not match its id, and malformed lane event
+lines. A program snapshot whose frontmatter `sha256:`
 does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
 Warnings: no workspace configured, policy snapshot older than 30 days, program
-without `policy.md` (ineligible programs are exempt), an open bounty program with no payout band recorded
+without `policy.md` (ineligible programs are exempt), an expired lane claim,
+an orphan lane lock (a `.lock` with no lane record), a part lane whose
+parent is missing or done, an open bounty program with no payout band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
 `payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
