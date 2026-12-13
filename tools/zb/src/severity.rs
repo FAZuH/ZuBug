@@ -9,6 +9,16 @@ use crate::cvss;
 use crate::util::*;
 
 pub const SEVERITY_TYPES: &[&str] = &["cvss", "vendor", "text"];
+/// Severity levels in reporting order: worst first, `unknown` last.
+pub const LEVELS: &[&str] = &[
+    "critical",
+    "high",
+    "medium",
+    "low",
+    "informational",
+    "none",
+    "unknown",
+];
 /// Keys derived on read; storing any of them is refused.
 pub const DERIVED_KEYS: &[&str] = &[
     "score",

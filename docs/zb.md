@@ -72,7 +72,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
-| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high`; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`, `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]` |
+| finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high`; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | events.jsonl line | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
@@ -137,7 +137,8 @@ zb finding list --without-report-id    # only findings without one (mutually exc
 zb finding attach cache-poison .scratch/evidence/run.txt   # relative symlink into attachments/
 zb finding list --severity critical --asset acme --sort severity   # derived level, asset substring, sort
 zb finding list --ready                # reportable|verified|poc_verified and no report_id
-zb finding list --with-price           # scope-row price object (see Finding queries)
+zb finding list --with-price           # price resolution object (see Finding queries)
+zb finding price cache-poison --json   # the same resolver for one or more refs
 zb finding stats --group-by program,severity
 zb finding stats --group-by severity --json
 zb finding search "cache poison"       # metadata; --in reports also scans NOTES.md and 10_HUNTER_REPORT.md
@@ -390,21 +391,50 @@ array with `severity_score`, `severity_band` and (for a typed severity
 object) `severity_derived` added to each record, plus `price` with
 `--with-price`; the stored record on disk is never changed.
 
-`--with-price` appends a minimal price object:
+`--with-price` appends the price resolution (the same object
+`zb finding price <ref>... [--json]` prints):
 
 ```json
-{"asset_match": "exact", "in_scope": true, "bounty_eligible": true,
- "tier": "Core", "cap": "critical",
- "band": {"low": null, "high": null, "currency": "USD"},
- "status": "unresolved", "warnings": ["payout band resolution lands with the price resolver"]}
+{"asset_match": "wildcard", "in_scope": true, "bounty_eligible": true,
+ "severity": {"level": "critical", "score": 9.8},
+ "effective_severity": "high", "cap": "high", "tier": "Core",
+ "band": {"low": 2000, "high": 2000, "currency": "USD"},
+ "source": "program-table", "confidence": "medium",
+ "signals": {"offers_bounties": true, "paid_90d": 12000},
+ "status": "resolved",
+ "warnings": ["severity capped from critical to high"]}
 ```
 
-The asset is matched against the program's scope rows: exact asset, then a
-wildcard row (`*` glob, e.g. `*.example.com`), then an org-level row (`*`
-or an empty asset). A row with `bounty` or `submission` false is not
-eligible, with band 0; a matched eligible row is `unresolved` with null
-band bounds until the full price resolver lands, never a guessed number.
-Text rows print `0` or `unresolved`.
+One resolver serves `list --with-price`, `finding price` and the
+submission snapshot; `gate check` and `check finding` (B9) share its
+scope-row matching. The asset is matched against the program's scope
+rows in this order:
+exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`), then an
+org-level row (`*` or an empty asset); the first row at a level wins,
+matching is case-insensitive, and there are no fuzzy matches. A row with
+`bounty` or `submission` false is not eligible (band 0); `null` counts as
+eligible with a warning. `gate check` and `check finding` apply the
+same exact -> wildcard -> org precedence.
+
+`effective_severity = min(derived severity level, row max_severity)`: the
+cap wins when it is less severe, with a warning. The band is
+`payout.rows[tier][effective_severity]`; a number band is `low == high`
+and a `use_range` row keeps its first/last numbers as `low`/`high`.
+`status` is `resolved` only when a number came from the table. A missing
+payout row, tier, band or severity is `unresolved` with null band bounds
+and the reason in `warnings` - never a guessed number. `paid_90d` is a
+signal only, never converted into a price. `source` is
+`program-table` (resolved), `unresolved`, `not-eligible`,
+`out-of-scope` or `no-program`; `confidence` is `high` for an exact
+row, `medium` for wildcard/org, `low` unresolved and `none` not
+eligible.
+
+`finding price` prints one JSON resolution for one ref and an array with
+`ref` added for several (`--json`), or `ref<TAB>amount|unresolved|0`
+per ref as text. `finding set <ref> submitted=<date>` stores the
+resolution on the finding as `price_resolution` (plus `resolved_at`) for
+audit; it is a snapshot and is never recomputed in place. Text list rows
+print `0`, `unresolved` or the amount in the last column.
 
 `finding stats [--group-by severity|state|program|program,severity]`
 counts every finding into exactly one bucket (`severity` derived level by
@@ -512,14 +542,19 @@ validated against the command output by the test suite.
 
 ```json schema-example:price-resolution
 {
-  "asset_match": "exact",
+  "asset_match": "wildcard",
   "in_scope": true,
   "bounty_eligible": true,
+  "severity": {"level": "critical", "score": 9.8},
+  "effective_severity": "high",
+  "cap": "high",
   "tier": "Core",
-  "cap": "critical",
-  "band": {"low": null, "high": null, "currency": "USD"},
-  "status": "unresolved",
-  "warnings": ["payout band resolution lands with the price resolver"]
+  "band": {"low": 2000, "high": 2000, "currency": "USD"},
+  "source": "program-table",
+  "confidence": "medium",
+  "signals": {"offers_bounties": true, "paid_90d": 12000},
+  "status": "resolved",
+  "warnings": ["severity capped from critical to high"]
 }
 ```
 ## MCP server
@@ -704,10 +739,11 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 86
+an MCP tool (`zb_path`, `zb_platform_add`, `zb_program_set`, ...), 87
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`zb_gc_plan`, `zb_gc_register` and
-`zb_gc_registry_list` cover the registry side); `zb serve` and
+`zb_gc_registry_list` cover the registry side); `zb finding migrate` is a
+hidden store-wide migration; `zb serve` and
 `zb mcp proxy` are long-running processes a request/response tool call
 could never return from; `zb auth login` and `zb auth logout` handle the
 client credential (a secret read from a tty/stdin, and its lifecycle), while

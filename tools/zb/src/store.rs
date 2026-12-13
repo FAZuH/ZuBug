@@ -430,6 +430,7 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "closed") => {
             Some((is_date_or_datetime_or_null, "an ISO date, datetime or null"))
         }
+        ("finding", "price_resolution") => Some((is_dict_or_null, "an object or null")),
         _ => None,
     }
 }
@@ -485,6 +486,7 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "draft_receipt",
             "video",
             "closed",
+            "price_resolution",
         ],
     ),
 ];

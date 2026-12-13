@@ -17,6 +17,7 @@ mod mcp;
 mod mcp_connect;
 mod misc;
 mod net;
+mod price;
 mod secrets;
 mod serve;
 mod severity;
@@ -393,6 +394,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "stats"],
     &["finding", "search"],
     &["finding", "migrate"],
+    &["finding", "price"],
     &["ledger", "add"],
     &["ledger", "search"],
     &["policy", "show"],
@@ -1410,6 +1412,24 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     ..Default::default()
                 },
             ))
+        }
+        ("finding", "price") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [ref ...] [--json]",
+                    "  Resolve each finding to its bounty price: scope-row match (exact, wildcard, org),\n  the severity cap and the program payout band. Unknowns stay unresolved with a reason.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, None, &["ref"])?;
+            zb(cmd_finding_price(store, &parsed.pos, parsed.flag("json")))
         }
         ("ledger", "add") => {
             let spec = Spec {

@@ -10,7 +10,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   only form file and holds form text only. "Submit a draft" means draft work
   only.
 - **Authorization and scope.** Test only a public, open, paid program whose
-  exact asset is in scope. Read the rules first (`zb path --program <ref>`).
+  asset matches a scope row (exact first, then wildcard, then org). Read the
+  rules first (`zb path --program <ref>`).
   Prefer local source, released packages, official containers or test
   tenants. Never customer or third-party data, unrelated systems, or
   third-party accounts. No destructive, persistent or DoS payloads. Never

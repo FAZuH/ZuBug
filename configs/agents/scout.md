@@ -177,7 +177,8 @@ bounty scope row, and no recent closed-negative hunt. A program in state
 ## Scope and rules
 
 Scope eligibility is @zubug-scope. Scout is its primary owner: propose a
-candidate only when its tested asset equals a bounty scope row.
+candidate only when its tested asset matches a bounty scope row (exact,
+then wildcard, then org).
 
 For each shortlisted program, `zb path --program <ref>` prints its directory.
 Read `program.json` (state, offers_bounties, recorded gate, scope), `policy.md`
