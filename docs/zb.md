@@ -1161,12 +1161,13 @@ object, no log) and prints four sections, in text or `--json`:
 
 1. Exact-duplicate groups: regular files grouped by size, then SHA-256,
    at or above `--min-bytes` (default 5,000,000). Reclaimable bytes per
-   group are what `zb gc dedup` could actually reclaim: `size` times the
-   number of paths on the store's device whose inode differs from the
-   dedup target inode (the CAS object's inode when it exists, else the
-   inode of the first store-device path, which dedup hardlinks to create
-   the CAS object). A group whose paths already share the dedup target
-   inode reports 0.
+   group are what `zb gc dedup` could actually reclaim: `size` for each
+   distinct inode on the store's device that differs from the dedup target
+   inode (the CAS object's inode when it exists, else the inode of the
+   first store-device path, which dedup hardlinks to create the CAS
+   object). A shared inode counts once, because relinking every path that
+   holds it frees it once; a group whose paths already share the dedup
+   target inode reports 0.
    `distinct_inodes` counts unique (device, inode) pairs and
    `cross_device_paths` counts paths on another device, which dedup can
    never hardlink. Symlinks are skipped.
@@ -1183,9 +1184,10 @@ object, no log) and prints four sections, in text or `--json`:
 `zb gc dedup` hardlinks exact duplicates to one inode through a
 content-addressed objects directory at
 `<store>/objects/sha256/<first-two-hex>/<full-sha256>`. Each link is
-verified by SHA-256 and inode before its bytes count as reclaimed; a
-cross-device result or a hash mismatch skips the path and keeps its
-bytes. A rerun finds one inode per group and reclaims 0 new bytes.
+verified by SHA-256 and inode before its bytes count as reclaimed, and a
+shared inode's bytes count once; a cross-device result or a hash
+mismatch skips the path and keeps its bytes. A rerun finds one inode per
+group and reclaims 0 new bytes.
 Caution: hardlinked paths share one inode, so an in-place rewrite of
 one path changes every path. Writers must replace a file by rename, not
 rewrite it in place (`zb` record writes already do).
