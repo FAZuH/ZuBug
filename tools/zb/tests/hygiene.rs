@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-13 (330 entries, 9 agents including
+// captured from the tree on 2026-12-13 (324 entries, 9 agents including
 // review-desk.md with no permissions block). Hunter's `zb finding *` allow
 // is a known deferred hole (spec ticket 07 / B24); this snapshot encodes
 // current state only -- update it in the same change as any intentional
@@ -519,8 +519,6 @@ skill | zubug-data | allow
 skill | zubug-scope | allow
 write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | allow
 shell | sha256sum * | allow
 shell | wc * | allow
 shell | rg * | allow
@@ -690,10 +688,6 @@ skill | zubug-data | allow
 skill | zubug-workflow | allow
 skill | hackerone-report-format | allow
 skill | zubug-scope | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | allow
 write | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
 write | {{ZUBUG_CACHE}}/** | allow
