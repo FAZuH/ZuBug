@@ -243,6 +243,11 @@ impl T {
         )
     }
 
+    /// Register a path outside the T-managed tree for removal on drop.
+    pub fn own_cleanup(&self, path: PathBuf) {
+        self.cleanups.borrow_mut().push(path);
+    }
+
     pub fn zb_ok(&self, args: &[&str]) -> String {
         let (code, out, err) = self.run(args);
         assert_eq!(code, 0, "zb {:?} failed: {}", args, err);
