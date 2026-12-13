@@ -1,6 +1,6 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -1559,15 +1559,100 @@ struct DupGroup {
     paths: Vec<PathBuf>,
 }
 
-impl DupGroup {
-    fn reclaimable(&self) -> u64 {
-        if self.paths.len() <= 1 {
-            0
-        } else {
-            self.size.saturating_mul((self.paths.len() - 1) as u64)
+#[derive(Clone, Copy, Default)]
+struct DupAccounting {
+    reclaimable: u64,
+    distinct_inodes: usize,
+    cross_device: usize,
+}
+
+fn cas_object_path(store_c: &Path, sha256: &str) -> PathBuf {
+    store_c
+        .join("objects/sha256")
+        .join(&sha256[..2])
+        .join(sha256)
+}
+
+enum CasObject {
+    /// No CAS object yet: dedup creates it from the first linkable source.
+    Absent,
+    /// A CAS object holding the group content, with its inode when readable.
+    Verified(Option<(u64, u64)>),
+    /// A CAS object whose content does not match: dedup refuses the group.
+    Mismatch,
+}
+
+/// Classify the CAS object the way dedup reads it.
+fn cas_object(cas: &Path, sha256: &str) -> CasObject {
+    if !cas.is_file() {
+        return CasObject::Absent;
+    }
+    match hash_file(cas) {
+        Ok(h) if h == sha256 => CasObject::Verified(inode_key(cas)),
+        _ => CasObject::Mismatch,
+    }
+}
+
+enum DedupTarget {
+    /// Dedup consolidates the group into this inode.
+    Inode((u64, u64)),
+    /// Dedup skips the group or cannot link any path: nothing is reclaimed.
+    Nothing,
+}
+
+/// The inode dedup consolidates a group into, decided with the same CAS
+/// check dedup uses: the verified CAS object's inode, else the first path on
+/// the store's device (dedup hardlinks it to create the CAS object). A
+/// corrupt CAS object makes dedup refuse the whole group.
+fn dedup_target(store_c: &Path, store_dev: u64, group: &DupGroup) -> DedupTarget {
+    match cas_object(&cas_object_path(store_c, &group.sha256), &group.sha256) {
+        CasObject::Mismatch => return DedupTarget::Nothing,
+        CasObject::Verified(Some(inode)) => return DedupTarget::Inode(inode),
+        CasObject::Verified(None) => return DedupTarget::Nothing,
+        CasObject::Absent => {}
+    }
+    group
+        .paths
+        .iter()
+        .filter_map(|p| inode_key(p))
+        .find(|(dev, _)| *dev == store_dev)
+        .map(DedupTarget::Inode)
+        .unwrap_or(DedupTarget::Nothing)
+}
+
+/// What dedup could actually reclaim from a group. The CAS object lives on
+/// the store's device, so only paths on that device can be hardlinked, and
+/// only when their inode differs from the target inode. Paths on another
+/// device can never be linked. distinct_inodes counts unique (device,
+/// inode) pairs, so a group already sharing one inode reports 1.
+fn dup_accounting(store_c: &Path, group: &DupGroup) -> DupAccounting {
+    let mut acc = DupAccounting::default();
+    let Ok(store_md) = std::fs::metadata(store_c) else {
+        acc.cross_device = group.paths.len();
+        return acc;
+    };
+    let store_dev = store_md.dev();
+    let target = dedup_target(store_c, store_dev, group);
+    let mut inodes: BTreeSet<(u64, u64)> = BTreeSet::new();
+    for path in &group.paths {
+        let Some(key) = inode_key(path) else {
+            continue;
+        };
+        inodes.insert(key);
+        if key.0 != store_dev {
+            acc.cross_device += 1;
+        } else if let DedupTarget::Inode(target) = target {
+            if target != key {
+                acc.reclaimable = acc.reclaimable.saturating_add(group.size);
+            }
         }
     }
-    fn to_json(&self) -> Value {
+    acc.distinct_inodes = inodes.len();
+    acc
+}
+
+impl DupGroup {
+    fn to_json(&self, acc: &DupAccounting) -> Value {
         make_obj(vec![
             ("sha256", Value::String(self.sha256.clone())),
             ("size", Value::from(self.size)),
@@ -1581,7 +1666,9 @@ impl DupGroup {
                 ),
             ),
             ("path_count", Value::from(self.paths.len() as u64)),
-            ("reclaimable_bytes", Value::from(self.reclaimable())),
+            ("reclaimable_bytes", Value::from(acc.reclaimable)),
+            ("distinct_inodes", Value::from(acc.distinct_inodes as u64)),
+            ("cross_device_paths", Value::from(acc.cross_device as u64)),
         ])
     }
 }
@@ -1702,7 +1789,15 @@ fn build_plan_value(store: &Store, opts: &PlanOpts) -> Res<Value> {
             .then(display_path(&a.path).cmp(&display_path(&b.path)))
     });
     let groups = collect_dup_groups(store, &cache, opts.min_bytes);
-    let total_reclaimable: u64 = groups.iter().map(|g| g.reclaimable()).sum();
+    let store_c = canonical_existing(&store.root);
+    let accounted: Vec<(DupGroup, DupAccounting)> = groups
+        .into_iter()
+        .map(|g| {
+            let acc = dup_accounting(&store_c, &g);
+            (g, acc)
+        })
+        .collect();
+    let total_reclaimable: u64 = accounted.iter().map(|(_, acc)| acc.reclaimable).sum();
     let clones = clone_groups(&cache, registry);
     Ok(make_obj(vec![
         ("min_bytes", Value::from(opts.min_bytes)),
@@ -1720,7 +1815,7 @@ fn build_plan_value(store: &Store, opts: &PlanOpts) -> Res<Value> {
         ),
         (
             "duplicates",
-            Value::Array(groups.iter().map(|g| g.to_json()).collect()),
+            Value::Array(accounted.iter().map(|(g, acc)| g.to_json(acc)).collect()),
         ),
         (
             "duplicates_total_reclaimable_bytes",
@@ -1760,11 +1855,13 @@ fn render_plan_text(plan: &Value) -> String {
     }
     for g in &dups {
         lines.push(format!(
-            "  sha256={} size={} paths={} reclaimable_bytes={}",
+            "  sha256={} size={} paths={} reclaimable_bytes={} distinct_inodes={} cross_device_paths={}",
             json_str(g, "sha256"),
             json_u64(g, "size"),
             json_u64(g, "path_count"),
-            json_u64(g, "reclaimable_bytes")
+            json_u64(g, "reclaimable_bytes"),
+            json_u64(g, "distinct_inodes"),
+            json_u64(g, "cross_device_paths")
         ));
         if let Some(paths) = g["paths"].as_array() {
             for p in paths {
@@ -1984,8 +2081,11 @@ fn replicate_group(
     skipped: &mut Vec<Value>,
     reclaimed: &mut u64,
 ) {
-    let cas_dir = store_c.join("objects/sha256").join(&group.sha256[..2]);
-    let cas_path = cas_dir.join(&group.sha256);
+    let cas_path = cas_object_path(store_c, &group.sha256);
+    let cas_dir = cas_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let skip_all = |skipped: &mut Vec<Value>, group: &DupGroup, reason: &str| {
         for p in &group.paths {
             skipped.push(make_obj(vec![
@@ -1994,62 +2094,61 @@ fn replicate_group(
             ]));
         }
     };
-    if cas_path.is_file() {
-        match hash_file(&cas_path) {
-            Ok(h) if h == group.sha256 => {}
-            _ => {
-                skip_all(skipped, group, "cas hash mismatch");
+    let cas_inode = match cas_object(&cas_path, &group.sha256) {
+        CasObject::Mismatch => {
+            skip_all(skipped, group, "cas hash mismatch");
+            return;
+        }
+        CasObject::Verified(inode) => inode,
+        CasObject::Absent => {
+            if let Err(e) = std::fs::create_dir_all(&cas_dir) {
+                skip_all(skipped, group, &classify_io(&e));
                 return;
             }
-        }
-    } else {
-        if let Err(e) = std::fs::create_dir_all(&cas_dir) {
-            skip_all(skipped, group, &classify_io(&e));
-            return;
-        }
-        let mut created = false;
-        let mut last_reason = "no source verified".to_string();
-        for src in &group.paths {
-            match hash_file(src) {
-                Ok(h) if h == group.sha256 => {}
-                _ => {
-                    last_reason = "source hash mismatch".to_string();
-                    continue;
+            let mut created = false;
+            let mut last_reason = "no source verified".to_string();
+            for src in &group.paths {
+                match hash_file(src) {
+                    Ok(h) if h == group.sha256 => {}
+                    _ => {
+                        last_reason = "source hash mismatch".to_string();
+                        continue;
+                    }
+                }
+                let tmp = unique_tmp_in(&cas_dir);
+                match std::fs::hard_link(src, &tmp) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        last_reason = classify_io(&e);
+                        continue;
+                    }
+                }
+                match std::fs::rename(&tmp, &cas_path) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        last_reason = classify_io(&e);
+                        continue;
+                    }
+                }
+                match hash_file(&cas_path) {
+                    Ok(h) if h == group.sha256 => {
+                        created = true;
+                        break;
+                    }
+                    _ => {
+                        let _ = std::fs::remove_file(&cas_path);
+                        last_reason = "cas hash mismatch".to_string();
+                    }
                 }
             }
-            let tmp = unique_tmp_in(&cas_dir);
-            match std::fs::hard_link(src, &tmp) {
-                Ok(()) => {}
-                Err(e) => {
-                    last_reason = classify_io(&e);
-                    continue;
-                }
+            if !created {
+                skip_all(skipped, group, &last_reason);
+                return;
             }
-            match std::fs::rename(&tmp, &cas_path) {
-                Ok(()) => {}
-                Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    last_reason = classify_io(&e);
-                    continue;
-                }
-            }
-            match hash_file(&cas_path) {
-                Ok(h) if h == group.sha256 => {
-                    created = true;
-                    break;
-                }
-                _ => {
-                    let _ = std::fs::remove_file(&cas_path);
-                    last_reason = "cas hash mismatch".to_string();
-                }
-            }
+            inode_key(&cas_path)
         }
-        if !created {
-            skip_all(skipped, group, &last_reason);
-            return;
-        }
-    }
-    let cas_inode = inode_key(&cas_path);
+    };
     for path in &group.paths {
         if inode_key(path).is_some() && inode_key(path) == cas_inode {
             continue;
