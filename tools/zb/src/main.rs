@@ -441,6 +441,9 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["lane", "claim"],
     &["lane", "heartbeat"],
     &["lane", "release"],
+    &["lane", "materialize"],
+    &["lane", "submit"],
+    &["lane", "stats"],
     &["watch", "lane"],
     &["watch", "events"],
 ];
@@ -1979,12 +1982,12 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let spec = Spec {
                 values: &["kind", "parts", "source-event", "priority"],
                 bools: &[],
-                multis: &["requires"],
+                multis: &["requires", "input", "output"],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "hunt --kind KIND [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --parts N             split into N part lanes; only N=1 (a single lane) is supported until L4\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable)\n"),
+                leaf_help(&cmd_path, "hunt --kind KIND [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --parts N             split into N part lanes <kind>#i/N sharing one parent (each claims independently; the parent rolls up when all are done)\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable, canonicalized to the hunt dir)\n  --input PATH          store-relative file the lane needs; recorded with its sha256 (repeatable)\n  --output PATH         store-relative file the lane produces; submitted back by hash (repeatable)\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["hunt"])?;
             let kind = req_opt(&parsed, "kind")?;
@@ -1997,6 +2000,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     source_event: parsed.get("source-event"),
                     priority: parsed.get("priority"),
                     requires: parsed.all("requires"),
+                    inputs: parsed.all("input"),
+                    outputs: parsed.all("output"),
                 },
             ))
         }
@@ -2111,6 +2116,73 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     nonce,
                     outcome: parsed.get("outcome"),
                     note: parsed.get("note"),
+                },
+            ))
+        }
+        ("lane", "materialize") => {
+            let spec = Spec {
+                values: &["nonce", "to"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N --to DIR", "  --nonce N             nonce of the current claim (required)\n  --to DIR              local directory to copy the input manifest into\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            let to = req_opt(&parsed, "to")?;
+            zb(crate::lane::cmd_lane_materialize(
+                store,
+                crate::lane::MaterializeOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    to,
+                },
+            ))
+        }
+        ("lane", "submit") => {
+            let spec = Spec {
+                values: &["nonce", "from"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N --from DIR", "  --nonce N             nonce of the current claim (required)\n  --from DIR             local directory holding the expected outputs\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            let from = req_opt(&parsed, "from")?;
+            zb(crate::lane::cmd_lane_submit(
+                store,
+                crate::lane::SubmitOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    from,
+                },
+            ))
+        }
+        ("lane", "stats") => {
+            let spec = Spec {
+                values: &["since", "group-by"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--since 7d] [--group-by agent|machine|kind|day] [--json]", "  --since DURATION      only events newer than this, e.g. 7d, 24h (default: all)\n  --group-by FIELD      agent, machine, kind or day (default: one total row)\n  --json                print rows as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_stats(
+                store,
+                crate::lane::StatsOpts {
+                    since: parsed.get("since"),
+                    group_by: parsed.get("group-by"),
+                    as_json: parsed.flag("json"),
                 },
             ))
         }
