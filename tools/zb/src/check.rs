@@ -738,12 +738,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
 
     let row_for = |asset: &Option<String>| -> Option<&Value> {
         let a = asset.as_deref()?;
-        scope_rows.iter().find(|row| {
-            row.as_object()
-                .and_then(|o| o.get("asset"))
-                .and_then(|v| v.as_str())
-                == Some(a)
-        })
+        crate::price::match_scope_row(&scope_rows, a).0
     };
     let b1_row = row_for(&finding_asset)
         .or_else(|| row_for(&form_target))

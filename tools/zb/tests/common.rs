@@ -437,3 +437,105 @@ pub fn hunt_dir_glob(t: &T, suffix: &str) -> PathBuf {
         .min()
         .unwrap()
 }
+fn json_type_matches(name: &str, value: &Value) -> bool {
+    match name {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+/// Validate a value against the JSON Schema subset zb emits: type, enum,
+/// oneOf, anyOf, required, properties, items and additionalProperties.
+pub fn validate_json_schema(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+    if let Some(expected) = schema.get("type") {
+        let ok = match expected {
+            Value::String(name) => json_type_matches(name, value),
+            Value::Array(names) => names
+                .iter()
+                .any(|n| json_type_matches(n.as_str().unwrap_or_default(), value)),
+            _ => true,
+        };
+        if !ok {
+            return Err(format!("{}: expected {}, got {}", path, expected, value));
+        }
+    }
+    if let Some(values) = schema.get("enum").and_then(|v| v.as_array()) {
+        if !values.contains(value) {
+            return Err(format!("{}: {} is not in the enum", path, value));
+        }
+    }
+    if let Some(options) = schema.get("oneOf").and_then(|v| v.as_array()) {
+        let matched = options
+            .iter()
+            .filter(|option| validate_json_schema(option, value, path).is_ok())
+            .count();
+        if matched != 1 {
+            return Err(format!("{}: matched {} oneOf branches", path, matched));
+        }
+    }
+    if let Some(options) = schema.get("anyOf").and_then(|v| v.as_array()) {
+        if !options
+            .iter()
+            .any(|option| validate_json_schema(option, value, path).is_ok())
+        {
+            return Err(format!("{}: matched no anyOf branch", path));
+        }
+    }
+    if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
+        if let Some(obj) = value.as_object() {
+            for name in required {
+                let name = name.as_str().unwrap_or_default();
+                if !obj.contains_key(name) {
+                    return Err(format!("{}: missing required '{}'", path, name));
+                }
+            }
+        }
+    }
+    if let (Some(props), Some(obj)) = (
+        schema.get("properties").and_then(|v| v.as_object()),
+        value.as_object(),
+    ) {
+        for (name, child) in props {
+            if let Some(child_value) = obj.get(name) {
+                validate_json_schema(child, child_value, &format!("{}.{}", path, name))?;
+            }
+        }
+    }
+    if let (Some(items), Some(arr)) = (schema.get("items"), value.as_array()) {
+        for (index, item) in arr.iter().enumerate() {
+            validate_json_schema(items, item, &format!("{}[{}]", path, index))?;
+        }
+    }
+    if let Some(additional) = schema.get("additionalProperties") {
+        if let Some(obj) = value.as_object() {
+            let known: Vec<&String> = schema
+                .get("properties")
+                .and_then(|v| v.as_object())
+                .map(|m| m.keys().collect())
+                .unwrap_or_default();
+            for (name, child_value) in obj {
+                if known.contains(&name) {
+                    continue;
+                }
+                match additional {
+                    Value::Bool(false) => {
+                        return Err(format!("{}: unexpected property '{}'", path, name))
+                    }
+                    Value::Object(_) => validate_json_schema(
+                        additional,
+                        child_value,
+                        &format!("{}.{}", path, name),
+                    )?,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}

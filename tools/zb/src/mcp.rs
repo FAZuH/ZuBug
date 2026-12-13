@@ -247,7 +247,11 @@ static TOOLS: &[Tool] = &[
         str_opt("in", "--in", false),
         int_opt_nodefault("maxHits", "--max-hits"),
         bool_flag("json", "--json"),
-    ], Ann::Read, true),    tool("zb_ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
+    ], Ann::Read, true),
+    tool("zb_finding_price", "zb finding price: resolve one finding to its bounty price with the same resolver as finding list --with-price: match the asset to a scope row (exact, then wildcard, then org-level), apply the row's max severity cap and look the effective severity up in the program payout table. Unknowns stay unresolved with a reason; paid_90d is a signal only, never a price. Returns the resolution as JSON.", &["finding", "price"], &[
+        str_pos("ref", true),
+    ], Ann::Read, true),
+    tool("zb_ledger_search", "zb ledger search: case-insensitive substring search of the ledger; returns matches as a JSON array. With findings=true, also searches finding titles/fingerprints and hunt summaries (record files only, never .scratch or .git), returning hits with kind, ref, path, fields and record.", &["ledger", "search"], &[
         str_pos("text", true),
         str_opt("field", "--field", false),
         bool_flag("findings", "--findings"),
@@ -1067,8 +1071,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the seven CLI-only leaves (gc dedup, gc sweep, finding migrate, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 93);
-        assert_eq!(mcp_paths.len(), 86);
+        assert_eq!(cli_paths.len(), 94);
+        assert_eq!(mcp_paths.len(), 87);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);
