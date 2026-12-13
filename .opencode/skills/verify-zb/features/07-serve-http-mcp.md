@@ -44,7 +44,7 @@ Preconditions:
 ## Gotchas
 
 - The server is plain HTTP with a bearer token: keep it on loopback, a tailnet or behind a TLS terminator. `https` URLs are refused by the client side.
-- Every route needs the token, including loopback and MCP; there is no unauthenticated health endpoint. A `401` is intentionally empty and carries no `WWW-Authenticate`, so clients do not start OAuth discovery.
+- Every route needs the token, including loopback and MCP; there is no unauthenticated health endpoint. On `/mcp` a `401` is intentionally empty and carries no `WWW-Authenticate`, so clients do not start OAuth discovery; `/git` routes instead advertise `Basic realm="zb"` so git can offer the token as a Basic password.
 - The token must come from a `0600` file (`--token-file` or `server.token_file`), never argv. The probe passes it to `curl` through a header file for the same reason; do not retype these commands with the token inline.
 - `serve-probe` starts the server with an ephemeral port and `exec`s it in the background, so `$!` is the server itself and SIGTERM is handled in-process; a wrapper shell would take the signal, report `143` and orphan the server.
 - The stdio-to-HTTP bridge (`zb mcp proxy`) needs a live server plus a saved credential; this harness does not drive the bridge itself, only its two inputs (serve-probe and the credential roundtrip), so do not report it as verified here. Its end-to-end proof is the `mcp_proxy_bridges_stdio_to_the_http_endpoint` integration test in `tools/zb/tests/part24.rs`.
