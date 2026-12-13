@@ -147,8 +147,8 @@ Skills: @zubug-data, @zubug-workflow (templates), @zubug-scope, @hackerone-repor
 
 - Finding package path (generated report view, repro notes, evidence).
 - Program ref, for example `hackerone/example`.
-- Rules sources: `zb path --program <ref>` (`policy.md`, `program.json`
-  scope, `notes.md`), the platform format skill where relevant
+- Rules sources: `zb path --program <ref>` (`policy.md`, `notes.md`), the
+  scope from `zb program show <ref>`, the platform format skill where relevant
   (`hackerone-report-format`), and the bound gate check below. Read
   @zubug-workflow and `AGENTS.md` too.
 

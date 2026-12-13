@@ -2470,7 +2470,8 @@ pub fn cmd_lane_stats(store: &Store, opts: StatsOpts) -> Res<i32> {
 
 fn hunt_program_ref(store: &Store, hunt: &str) -> Option<String> {
     let path = store.root.join("hunts").join(hunt).join("hunt.json");
-    read_json(&path)
+    store
+        .read_record(&path)
         .ok()
         .and_then(|record| get_str(&record, "program"))
 }
@@ -2481,7 +2482,7 @@ fn lane_finding(record: &Value) -> Option<String> {
         .and_then(|source| get_str(source, "finding"))
 }
 
-/// Mirror a lane lifecycle event into the hunt program's events.jsonl so
+/// Mirror a lane lifecycle event into the hunt program's event log so
 /// existing command hooks and the Discord preset fire. The nonce never leaves
 /// the lane log: it is a fencing token, not something a hook payload needs.
 fn mirror_lane_event(

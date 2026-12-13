@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use rusqlite::{params, Connection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -104,6 +105,17 @@ fn walk_collect(dir: &Path, out: &mut Vec<PathBuf>) {
             walk_collect(&p, out);
         }
     }
+}
+
+/// Store record kinds addressed by their historical JSON paths.
+pub enum Rec {
+    Platform(String),
+    Vendor(String),
+    Program(String, String),
+    Hunt(String),
+    Finding(String, String, String),
+    Events(String),
+    Ledger,
 }
 
 pub struct T {
@@ -261,13 +273,304 @@ impl T {
     }
 
     pub fn write_json(&self, path: &Path, data: &Value) {
+        if self.has_db() {
+            if self.record_target(path).is_some() {
+                self.write_record(path, data);
+                return;
+            }
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, serde_json::to_string(data).unwrap()).unwrap();
     }
     pub fn read_json(&self, path: &Path) -> Value {
+        // Records live in the store database; a path outside the active
+        // store (a migrate backup, say) resolves against its own store.db.
+        if let Some(root) = self.store_root_for(path) {
+            if let Some(target) = Self::record_target_at(&root, path) {
+                return Self::read_record_at(&root, &target);
+            }
+        }
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// Closest ancestor of the path that holds a store database.
+    fn store_root_for(&self, path: &Path) -> Option<PathBuf> {
+        if path.starts_with(&self.root) && self.has_db() {
+            return Some(self.root.clone());
+        }
+        let mut current = path.parent();
+        while let Some(dir) = current {
+            if dir.join("store.db").is_file() && dir.join(".zubug").is_file() {
+                return Some(dir.to_path_buf());
+            }
+            current = dir.parent();
+        }
+        None
+    }
+
+    pub fn has_db(&self) -> bool {
+        self.root.join("store.db").is_file()
+    }
+
+    pub fn db(&self) -> Connection {
+        Self::db_at(&self.root)
+    }
+
+    fn db_at(root: &Path) -> Connection {
+        let conn = Connection::open(root.join("store.db")).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        conn
+    }
+
+    /// Mirror of the CLI's record-path mapping: the JSON files of the old
+    /// store are rows in SQLite now, addressed by the same virtual paths.
+    fn record_target(&self, path: &Path) -> Option<Rec> {
+        Self::record_target_at(&self.root, path)
+    }
+
+    fn record_target_at(root: &Path, path: &Path) -> Option<Rec> {
+        let rel = path.strip_prefix(root).ok()?;
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        match parts.as_slice() {
+            [a, b] if a == "platforms" => Some(Rec::Platform(b.strip_suffix(".json")?.to_string())),
+            [a, b] if a == "vendors" => Some(Rec::Vendor(b.strip_suffix(".json")?.to_string())),
+            [a, p, h, f] if a == "programs" && f == "program.json" => {
+                Some(Rec::Program(p.clone(), h.clone()))
+            }
+            [a, p, h, f] if a == "programs" && f == "events.jsonl" => {
+                Some(Rec::Events(format!("{}/{}", p, h)))
+            }
+            [a, name, f] if a == "hunts" && f == "hunt.json" => Some(Rec::Hunt(name.clone())),
+            [a, p, h, s, f] if a == "findings" && f == "finding.json" => {
+                Some(Rec::Finding(p.clone(), h.clone(), s.clone()))
+            }
+            [a] if a == "ledger.jsonl" => Some(Rec::Ledger),
+            _ => None,
+        }
+    }
+
+    fn record_query(target: &Rec) -> (String, Vec<String>) {
+        match target {
+            Rec::Platform(id) => (
+                "SELECT data FROM platforms WHERE id = ?1".to_string(),
+                vec![id.clone()],
+            ),
+            Rec::Vendor(id) => (
+                "SELECT data FROM vendors WHERE id = ?1".to_string(),
+                vec![id.clone()],
+            ),
+            Rec::Program(p, h) => (
+                "SELECT data FROM programs WHERE platform = ?1 AND handle = ?2".to_string(),
+                vec![p.clone(), h.clone()],
+            ),
+            Rec::Hunt(name) => (
+                "SELECT data FROM hunts WHERE name = ?1".to_string(),
+                vec![name.clone()],
+            ),
+            Rec::Finding(p, h, s) => (
+                "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3"
+                    .to_string(),
+                vec![p.clone(), h.clone(), s.clone()],
+            ),
+            Rec::Events(program) => (
+                "SELECT data FROM events WHERE program = ?1 ORDER BY seq".to_string(),
+                vec![program.clone()],
+            ),
+            Rec::Ledger => ("SELECT data FROM ledger ORDER BY seq".to_string(), vec![]),
+        }
+    }
+
+    pub fn read_record(&self, path: &Path) -> Value {
+        let target = self.record_target(path).expect("record path");
+        Self::read_record_at(&self.root, &target)
+    }
+
+    fn read_record_at(root: &Path, target: &Rec) -> Value {
+        let (sql, args) = Self::record_query(target);
+        let conn = Self::db_at(root);
+        match target {
+            Rec::Events(_) | Rec::Ledger => {
+                let mut stmt = conn.prepare(&sql).unwrap();
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .unwrap();
+                let lines: Vec<String> = rows.map(|r| r.unwrap()).collect();
+                serde_json::from_str(&format!("[{}]", lines.join(","))).unwrap()
+            }
+            _ => {
+                let text: String = conn
+                    .query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                serde_json::from_str(&text).unwrap()
+            }
+        }
+    }
+
+    pub fn record_exists(&self, path: &Path) -> bool {
+        if !self.has_db() {
+            return path.is_file();
+        }
+        let Some(target) = self.record_target(path) else {
+            return path.is_file();
+        };
+        match target {
+            Rec::Events(_) | Rec::Ledger => !self.read_record(path).as_array().unwrap().is_empty(),
+            _ => {
+                let (sql, args) = Self::record_query(&target);
+                self.db()
+                    .query_row(&sql, rusqlite::params_from_iter(args.iter()), |_| Ok(()))
+                    .is_ok()
+            }
+        }
+    }
+
+    pub fn write_record(&self, path: &Path, data: &Value) {
+        let text = serde_json::to_string_pretty(data).unwrap() + "\n";
+        self.write_record_text(path, &text);
+    }
+
+    /// Write raw (possibly invalid) record text, for corruption tests.
+    pub fn write_record_text(&self, path: &Path, raw: &str) {
+        let target = self.record_target(path).expect("record path");
+        let text = raw.to_string();
+        let conn = self.db();
+        match &target {
+            Rec::Platform(id) => {
+                conn.execute("INSERT INTO platforms (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data", params![id, text]).unwrap();
+            }
+            Rec::Vendor(id) => {
+                conn.execute("INSERT INTO vendors (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data", params![id, text]).unwrap();
+            }
+            Rec::Program(p, h) => {
+                conn.execute("INSERT INTO programs (platform, handle, data) VALUES (?1, ?2, ?3) ON CONFLICT(platform, handle) DO UPDATE SET data = excluded.data", params![p, h, text]).unwrap();
+            }
+            Rec::Hunt(name) => {
+                conn.execute("INSERT INTO hunts (name, data) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET data = excluded.data", params![name, text]).unwrap();
+            }
+            Rec::Finding(p, h, s) => {
+                conn.execute("INSERT INTO findings (platform, handle, slug, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(platform, handle, slug) DO UPDATE SET data = excluded.data", params![p, h, s, text]).unwrap();
+            }
+            Rec::Events(program) => {
+                conn.execute(
+                    "INSERT INTO events (program, data) VALUES (?1, ?2)",
+                    params![program, text],
+                )
+                .unwrap();
+            }
+            Rec::Ledger => {
+                conn.execute("INSERT INTO ledger (data) VALUES (?1)", params![text])
+                    .unwrap();
+            }
+        }
+    }
+
+    pub fn remove_record(&self, path: &Path) {
+        let target = self.record_target(path).expect("record path");
+        let conn = self.db();
+        match target {
+            Rec::Platform(id) => {
+                conn.execute("DELETE FROM platforms WHERE id = ?1", params![id])
+                    .unwrap();
+            }
+            Rec::Vendor(id) => {
+                conn.execute("DELETE FROM vendors WHERE id = ?1", params![id])
+                    .unwrap();
+            }
+            Rec::Program(p, h) => {
+                conn.execute(
+                    "DELETE FROM programs WHERE platform = ?1 AND handle = ?2",
+                    params![p, h],
+                )
+                .unwrap();
+            }
+            Rec::Hunt(name) => {
+                conn.execute("DELETE FROM hunts WHERE name = ?1", params![name])
+                    .unwrap();
+            }
+            Rec::Finding(p, h, s) => {
+                conn.execute(
+                    "DELETE FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+                    params![p, h, s],
+                )
+                .unwrap();
+            }
+            Rec::Events(program) => {
+                conn.execute("DELETE FROM events WHERE program = ?1", params![program])
+                    .unwrap();
+            }
+            Rec::Ledger => {
+                conn.execute("DELETE FROM ledger", []).unwrap();
+            }
+        }
+    }
+
+    /// Program event log as JSONL text (what the old events.jsonl held).
+    pub fn events_text(&self, program: &str) -> String {
+        let path = self
+            .root
+            .join("programs")
+            .join(program.split('/').next().unwrap_or(""))
+            .join(program.split('/').nth(1).unwrap_or(""))
+            .join("events.jsonl");
+        let events = self.read_record(&path);
+        let mut out = String::new();
+        for event in events.as_array().unwrap() {
+            out.push_str(&serde_json::to_string(event).unwrap());
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Raw stored text of a single record.
+    pub fn record_text(&self, path: &Path) -> String {
+        let target = self.record_target(path).expect("record path");
+        let (sql, args) = Self::record_query(&target);
+        self.db()
+            .query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    /// Append a raw event line (possibly invalid JSON), for corruption tests.
+    pub fn append_event_text(&self, program: &str, raw: &str) {
+        self.db()
+            .execute(
+                "INSERT INTO events (program, data) VALUES (?1, ?2)",
+                params![program, raw],
+            )
+            .unwrap();
+    }
+
+    /// Ledger rows as JSONL text.
+    pub fn ledger_text(&self) -> String {
+        let conn = self.db();
+        let mut stmt = conn
+            .prepare("SELECT data FROM ledger ORDER BY seq")
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        let mut out = String::new();
+        for row in rows {
+            let text = row.unwrap();
+            let value: Value = serde_json::from_str(&text).unwrap();
+            out.push_str(&serde_json::to_string(&value).unwrap());
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn ledger_len(&self) -> usize {
+        self.ledger_text().lines().count()
     }
     pub fn write_text(&self, path: &Path, text: &str) {
         if let Some(parent) = path.parent() {

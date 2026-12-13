@@ -410,21 +410,9 @@ pub fn cmd_status(store: &Store, since: Option<String>, as_json: bool) -> Res<i3
             }
         }
     }
-    let hunts: Vec<Value> = glob_rel(&store.root, "hunts/*/hunt.json")
-        .iter()
-        .filter(|p| p.is_file())
-        .map(|p| read_json(p))
-        .collect::<Res<Vec<_>>>()?;
-    let findings: Vec<Value> = glob_rel(&store.root, "findings/*/*/*/finding.json")
-        .iter()
-        .filter(|p| p.is_file())
-        .map(|p| read_json(p))
-        .collect::<Res<Vec<_>>>()?;
-    let programs: Vec<Value> = glob_rel(&store.root, "programs/*/*/program.json")
-        .iter()
-        .filter(|p| p.is_file())
-        .map(|p| read_json(p))
-        .collect::<Res<Vec<_>>>()?;
+    let hunts: Vec<Value> = store.list_records("hunt")?;
+    let findings: Vec<Value> = store.list_records("finding")?;
+    let programs: Vec<Value> = store.list_records("program")?;
     let open_hunts: Vec<Value> = hunts
         .iter()
         .filter(|h| get_str(h, "state").as_deref() == Some("open"))
@@ -652,15 +640,17 @@ pub fn cmd_path(
     if let Some(p) = &program {
         path = store.resolve_program(p)?.parent().unwrap().to_path_buf();
     } else if let Some(v) = &vendor {
-        path = store.vendor_file(v)?;
+        store.read_record(&store.vendor_file(v)?)?;
+        path = store.db_path();
     } else if let Some(p) = &platform {
-        path = store.platform_file(p)?;
+        store.read_record(&store.platform_file(p)?)?;
+        path = store.db_path();
     } else if let Some(h) = &hunt {
         path = store.load_hunt(h)?.0.parent().unwrap().to_path_buf();
     } else if let Some(f) = &finding {
         path = store.resolve_finding(f)?.parent().unwrap().to_path_buf();
     } else if ledger {
-        path = store.ledger_file();
+        path = store.db_path();
     } else {
         path = store.root.clone();
     }
@@ -724,11 +714,11 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
     let handle = check_component("handle", &handle_raw)?;
     let platform = check_component("platform", platform)?;
     let path = store.program_file(&platform, &handle)?;
-    let created = !path.is_file();
+    let created = !store.record_exists(&path);
     let mut record = if created {
         new_program(&platform, &handle, vec![])
     } else {
-        let existing = read_json(&path)?;
+        let existing = store.read_record(&path)?;
         ensure_object(&existing, &path, "program")?;
         existing
     };
@@ -872,7 +862,8 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
         return Ok("unchanged".to_string());
     }
     validate_record("program", &record)?;
-    save_json(&path, &record)?;
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| os_error_text(&e))?;
+    store.write_record(&path, &record)?;
     if policy_changed {
         atomic_write(&policy_path, policy_content.as_ref().unwrap())?;
     }

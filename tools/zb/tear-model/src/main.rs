@@ -264,10 +264,7 @@ impl ZbApp {
             .map(|errors| errors.len())
             .unwrap_or(usize::MAX);
         let program_path = self.root.join("programs/hackerone/acme/program.json");
-        self.program_name = std::fs::read_to_string(&program_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| {
+        self.program_name = read_record(&program_path).and_then(|value| {
                 value
                     .get("name")
                     .and_then(|name| name.as_str())
@@ -584,11 +581,17 @@ impl ZbConcurrentApp {
             .and_then(|errors| errors.as_array())
             .map(|errors| errors.len())
             .unwrap_or(usize::MAX);
-        self.ledger_count = std::fs::read_to_string(self.root.join("ledger.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count();
+        self.ledger_count = match rusqlite::Connection::open(self.root.join("store.db")) {
+            Ok(conn) => conn
+                .query_row("SELECT COUNT(*) FROM ledger", [], |row| row.get::<_, i64>(0))
+                .map(|count| count as usize)
+                .unwrap_or(0),
+            Err(_) => std::fs::read_to_string(self.root.join("ledger.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count(),
+        };
         Ok(())
     }
 
@@ -945,7 +948,70 @@ fn stdout_of(program: &str, args: &[&str], input: &str) -> Result<String, Failur
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Store root holding a path: the closest ancestor with a store.db.
+fn store_root_for(path: &Path) -> Option<PathBuf> {
+    let mut current = if path.is_dir() { Some(path) } else { path.parent() };
+    while let Some(dir) = current {
+        if dir.join("store.db").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+/// Record rows addressed by their historical store paths. Versions of the
+/// store before SQLite kept them as JSON files; anything else (lane records,
+/// artifacts) still is one.
+fn store_record(path: &Path) -> Option<Value> {
+    let root = store_root_for(path)?;
+    let rel = path.strip_prefix(&root).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    let conn = rusqlite::Connection::open(root.join("store.db")).ok()?;
+    let text: String = match parts.as_slice() {
+        [a, b] if a == "platforms" => conn
+            .query_row(
+                "SELECT data FROM platforms WHERE id = ?1",
+                [b.strip_suffix(".json")?],
+                |row| row.get(0),
+            )
+            .ok(),
+        [a, b] if a == "vendors" => conn
+            .query_row(
+                "SELECT data FROM vendors WHERE id = ?1",
+                [b.strip_suffix(".json")?],
+                |row| row.get(0),
+            )
+            .ok(),
+        [a, p, h, f] if a == "programs" && f == "program.json" => conn
+            .query_row(
+                "SELECT data FROM programs WHERE platform = ?1 AND handle = ?2",
+                rusqlite::params![p, h],
+                |row| row.get(0),
+            )
+            .ok(),
+        [a, name, f] if a == "hunts" && f == "hunt.json" => conn
+            .query_row("SELECT data FROM hunts WHERE name = ?1", [name], |row| row.get(0))
+            .ok(),
+        [a, p, h, s, f] if a == "findings" && f == "finding.json" => conn
+            .query_row(
+                "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+                rusqlite::params![p, h, s],
+                |row| row.get(0),
+            )
+            .ok(),
+        _ => None,
+    }?;
+    serde_json::from_str(&text).ok()
+}
+
 fn read_record(path: &Path) -> Option<Value> {
+    if let Some(value) = store_record(path) {
+        return Some(value);
+    }
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -961,17 +1027,51 @@ fn record_asset(path: &Path) -> (bool, Option<String>) {
     }
 }
 
-fn gate_check_lines(events_path: &Path) -> usize {
+/// Program event rows for a historical events.jsonl path (SQLite), or the
+/// file itself when it is not a store path.
+fn program_events(events_path: &Path) -> Vec<Value> {
+    if let Some(root) = store_root_for(events_path) {
+        if let Ok(rel) = events_path.strip_prefix(&root) {
+            let parts: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .collect();
+            if let [a, p, h, f] = parts.as_slice() {
+                if a == "programs" && f == "events.jsonl" {
+                    let Ok(conn) = rusqlite::Connection::open(root.join("store.db")) else {
+                        return vec![];
+                    };
+                    let mut stmt = match conn
+                        .prepare("SELECT data FROM events WHERE program = ?1 ORDER BY seq")
+                    {
+                        Ok(stmt) => stmt,
+                        Err(_) => return vec![],
+                    };
+                    let rows = stmt.query_map([format!("{}/{}", p, h)], |row| {
+                        row.get::<_, String>(0)
+                    });
+                    let Ok(rows) = rows else {
+                        return vec![];
+                    };
+                    return rows
+                        .flatten()
+                        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                        .collect();
+                }
+            }
+        }
+    }
     std::fs::read_to_string(events_path)
         .unwrap_or_default()
         .lines()
-        .filter(|line| {
-            serde_json::from_str::<Value>(line)
-                .ok()
-                .and_then(|v| v.get("event").and_then(|e| e.as_str()).map(str::to_owned))
-                .as_deref()
-                == Some("gate_check")
-        })
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn gate_check_lines(events_path: &Path) -> usize {
+    program_events(events_path)
+        .iter()
+        .filter(|event| event.get("event").and_then(|e| e.as_str()) == Some("gate_check"))
         .count()
 }
 
@@ -1812,14 +1912,16 @@ impl ZbGateApp {
         self.bravo_gate_events =
             gate_check_lines(&self.root.join("programs/hackerone/bravo/events.jsonl"));
         let finding_path = self.root.join("findings/hackerone/acme/x/finding.json");
-        self.finding_exists = finding_path.is_file();
-        self.finding_asset = read_record(&finding_path)
-            .and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
+        let finding = read_record(&finding_path);
+        self.finding_exists = finding.is_some();
+        self.finding_asset =
+            finding.and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
         match hunt_lane1_path(&self.root) {
             Some(path) => {
-                self.hunt_exists = path.is_file();
-                self.hunt_asset = read_record(&path)
-                    .and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
+                let hunt = read_record(&path);
+                self.hunt_exists = hunt.is_some();
+                self.hunt_asset =
+                    hunt.and_then(|v| v.get("asset").and_then(|a| a.as_str()).map(str::to_owned));
             }
             None => {
                 self.hunt_exists = false;

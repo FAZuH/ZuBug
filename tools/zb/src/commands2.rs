@@ -905,7 +905,7 @@ pub fn cmd_finding_fetch_blobs(
 ) -> Res<i32> {
     use std::process::Command;
     let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
-    if !dir.join("finding.json").is_file() {
+    if !store.record_exists(&dir.join("finding.json")) {
         return zb_err(format!(
             "fetch-blobs: finding {} not found locally ({}); run zb finding sync-setup {} first",
             reference,
@@ -962,6 +962,8 @@ const READY_STATES: &[&str] = &["reportable", "verified", "poc_verified"];
 const STATS_GROUPS: &[&str] = &["severity", "state", "program", "program,severity"];
 const SEARCH_IN_VALUES: &[&str] = &["meta", "reports"];
 const SEARCH_DEFAULT_MAX_HITS: i64 = 100;
+const SEARCH_MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+
 const FINDING_SEARCH_FIELDS: &[&str] = &[
     "id",
     "program",
@@ -993,11 +995,7 @@ fn finding_key(record: &Value) -> String {
 }
 
 fn load_finding_records(store: &Store) -> Res<Vec<Value>> {
-    glob_rel(&store.root, "findings/*/*/*/finding.json")
-        .iter()
-        .filter(|p| p.is_file())
-        .map(|p| read_json(p))
-        .collect()
+    store.list_records("finding")
 }
 
 fn severity_rank(level: &str) -> usize {
@@ -1173,15 +1171,19 @@ fn cmd_finding_search(
     if needle.is_empty() {
         return zb_err("finding search: text must not be empty");
     }
-    let mut paths: Vec<PathBuf> = vec![];
-    collect_record_files(&store.root.join("findings"), 2, "finding.json", &mut paths);
+    let mut paths: Vec<PathBuf> = store.record_paths("finding")?;
     paths.sort();
     let mut skipped: usize = 0;
     let mut hits: Vec<Value> = vec![];
     for path in &paths {
-        let Some(record) = read_search_record(path, &mut skipped) else {
+        let Ok(record) = store.read_record(path) else {
+            skipped += 1;
             continue;
         };
+        if compact_json(&record).len() > SEARCH_MAX_RECORD_BYTES {
+            skipped += 1;
+            continue;
+        }
         let mut fields = matched_search_fields(&record, FINDING_SEARCH_FIELDS, &None, &needle);
         if scope == "reports" {
             let dir = path.parent().unwrap_or(path);
@@ -1310,12 +1312,12 @@ fn finding_migrate(store: &Store, apply: bool) -> Res<i32> {
     }
     if let Some(lock) = lock.as_mut() {
         if !plan.entries.is_empty() {
-            let backup = migrate_backup(&store.root, lock)?;
+            let backup = migrate_backup(store, lock)?;
             println!("backup: {}", backup.display());
         }
     }
     for entry in &plan.entries {
-        save_json(&entry.path, &entry.record)?;
+        store.write_record(&entry.path, &entry.record)?;
     }
     println!(
         "summary: {} findings, {} changed, {} already typed, {} without a legacy severity ({} written)",
@@ -1330,14 +1332,11 @@ fn finding_migrate(store: &Store, apply: bool) -> Res<i32> {
 
 fn plan_finding_migration(store: &Store) -> Res<MigratePlan> {
     let mut plan = MigratePlan::default();
-    let mut paths = glob_rel(&store.root, "findings/*/*/*/finding.json");
+    let mut paths = store.record_paths("finding")?;
     paths.sort();
     for path in paths {
-        if !path.is_file() {
-            continue;
-        }
         plan.scanned += 1;
-        let record = read_json(&path)?;
+        let record = store.read_record(&path)?;
         let planned = plan_finding_record(store, &record)
             .map_err(|error| format!("{}: {}", path.display(), error))?;
         match planned {
@@ -1630,7 +1629,9 @@ fn refuse_active_lane_writers(store: &Store) -> Res<()> {
 /// Copy the whole store root next to itself before the first write, so a bad
 /// migration is one rename away from being undone. The lock is refreshed as
 /// the copy advances, so a multi-GiB backup never looks stale to a peer.
-fn migrate_backup(root: &Path, lock: &mut FileLock) -> Res<PathBuf> {
+fn migrate_backup(store: &Store, lock: &mut FileLock) -> Res<PathBuf> {
+    store.checkpoint()?;
+    let root = store.root.as_path();
     let name = root
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1646,16 +1647,32 @@ fn migrate_backup(root: &Path, lock: &mut FileLock) -> Res<PathBuf> {
         let _ = std::fs::remove_dir_all(&candidate);
         return Err(error);
     }
+    // The database is copied by SQLite, never by reading store.db while
+    // another process writes it: VACUUM INTO sees one consistent snapshot.
+    if let Err(error) = store.backup_db_to(&candidate.join(DB_NAME)) {
+        let _ = std::fs::remove_dir_all(&candidate);
+        return Err(error);
+    }
     Ok(candidate)
 }
 
 fn copy_store_tree(src: &Path, dst: &Path, lock: &mut FileLock) -> Res<()> {
+    copy_store_tree_at(src, dst, lock, true)
+}
+
+fn copy_store_tree_at(src: &Path, dst: &Path, lock: &mut FileLock, at_root: bool) -> Res<()> {
     std::fs::create_dir_all(dst).map_err(|e| os_error_text(&e))?;
     let entries = std::fs::read_dir(src).map_err(|e| os_error_text(&e))?;
     for entry in entries {
         lock.refresh()?;
         let entry = entry.map_err(|e| os_error_text(&e))?;
-        if entry.file_name().to_string_lossy() == MIGRATION_LOCK {
+        let entry_name = entry.file_name().to_string_lossy().to_string();
+        // Only the store's own database is copied by VACUUM INTO afterwards;
+        // an artifact inside a finding/program dir that happens to share the
+        // name is a normal file and stays in the backup.
+        if entry_name == MIGRATION_LOCK
+            || (at_root && (entry_name == DB_NAME || entry_name.starts_with("store.db-")))
+        {
             continue;
         }
         let from = entry.path();
@@ -1665,7 +1682,7 @@ fn copy_store_tree(src: &Path, dst: &Path, lock: &mut FileLock) -> Res<()> {
             let target = std::fs::read_link(&from).map_err(|e| os_error_text(&e))?;
             std::os::unix::fs::symlink(&target, &to).map_err(|e| os_error_text(&e))?;
         } else if file_type.is_dir() {
-            copy_store_tree(&from, &to, lock)?;
+            copy_store_tree_at(&from, &to, lock, false)?;
         } else if file_type.is_file() {
             copy_file_refreshing(&from, &to, lock)?;
         }
@@ -1735,7 +1752,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             store.resolve_program(&format!("{}/{}", platform, handle))?;
             let directory = store.finding_dir(&platform, &handle, &slug)?;
             let path = directory.join("finding.json");
-            if path.exists() {
+            if store.record_exists(&path) {
                 return zb_err(format!(
                     "finding already exists: {}/{}/{}",
                     platform, handle, slug
@@ -1805,7 +1822,8 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 ("flags", Value::Array(vec![])),
             ]);
             validate_record("finding", &record)?;
-            save_json(&path, &record)?;
+            std::fs::create_dir_all(&directory).map_err(|e| os_error_text(&e))?;
+            store.write_record(&path, &record)?;
             atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
             std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
             if let Err(exc) = finding_git_init(&directory) {
@@ -1829,7 +1847,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         a.push(Value::String(full_ref.clone()));
                     }
                     validate_record("hunt", &hr)?;
-                    save_json(hp, &hr)?;
+                    store.write_record(hp, &hr)?;
                 }
             }
             println!("{}", directory.display());
@@ -2049,7 +2067,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 }
                 crate::stages::validate_video_form_commands(&stage_dir, &record)?;
             }
-            save_json(&path, &record)?;
+            store.write_record(&path, &record)?;
             crate::stages::write_stage_views(&stage_views)?;
             let mut data = make_obj(vec![("fields", assignments.clone())]);
             let cur_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
@@ -2313,7 +2331,7 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "zb:finding",
         "title": "zb finding record",
-        "description": "One findings/<platform>/<handle>/<slug>/finding.json record. Unknown fields are tolerated by the reader.",
+        "description": "One finding record (the findings row addressed by findings/<platform>/<handle>/<slug>/finding.json). Unknown fields are tolerated by the reader.",
         "type": "object",
         "required": ["id", "program", "title", "state"],
         "properties": {
@@ -2513,68 +2531,6 @@ pub const LEDGER_OPTIONAL_FIELDS: &[&str] = &[
     "source",
 ];
 
-const SEARCH_MAX_RECORD_BYTES: u64 = 2 * 1024 * 1024;
-
-fn collect_record_files(dir: &Path, depth: usize, file: &str, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".scratch" || name == ".git" {
-            continue;
-        }
-        let path = entry.path();
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        if depth == 0 {
-            let candidate = path.join(file);
-            if candidate.is_file() {
-                out.push(candidate);
-            }
-        } else {
-            collect_record_files(&path, depth - 1, file, out);
-        }
-    }
-}
-
-fn read_search_record(path: &Path, skipped: &mut usize) -> Option<Value> {
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(_) => {
-            *skipped += 1;
-            return None;
-        }
-    };
-    if !meta.is_file() || meta.len() > SEARCH_MAX_RECORD_BYTES {
-        *skipped += 1;
-        return None;
-    }
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(_) => {
-            *skipped += 1;
-            return None;
-        }
-    };
-    let value: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => {
-            *skipped += 1;
-            return None;
-        }
-    };
-    if value.is_object() {
-        Some(value)
-    } else {
-        *skipped += 1;
-        None
-    }
-}
-
 fn matched_search_fields(
     record: &Value,
     searchable: &[&str],
@@ -2635,7 +2591,7 @@ fn search_prior_work(
 ) -> Res<()> {
     let mut hits: Vec<Value> = vec![];
     let mut skipped: usize = 0;
-    for (index, record) in read_jsonl(&store.ledger_file())?.iter().enumerate() {
+    for (index, record) in store.read_ledger()?.iter().enumerate() {
         let keys: Vec<String> = record
             .as_object()
             .map(|m| m.keys().cloned().collect())
@@ -2652,17 +2608,16 @@ fn search_prior_work(
             ));
         }
     }
-    let mut finding_paths = vec![];
-    collect_record_files(
-        &store.root.join("findings"),
-        2,
-        "finding.json",
-        &mut finding_paths,
-    );
+    let finding_paths = store.record_paths("finding")?;
     for path in &finding_paths {
-        let Some(record) = read_search_record(path, &mut skipped) else {
+        let Ok(record) = store.read_record(path) else {
+            skipped += 1;
             continue;
         };
+        if compact_json(&record).len() > SEARCH_MAX_RECORD_BYTES {
+            skipped += 1;
+            continue;
+        }
         let fields = matched_search_fields(&record, &["title", "fingerprint"], field, needle);
         if fields.is_empty() {
             continue;
@@ -2685,12 +2640,16 @@ fn search_prior_work(
             record,
         ));
     }
-    let mut hunt_paths = vec![];
-    collect_record_files(&store.root.join("hunts"), 0, "hunt.json", &mut hunt_paths);
+    let hunt_paths = store.record_paths("hunt")?;
     for path in &hunt_paths {
-        let Some(record) = read_search_record(path, &mut skipped) else {
+        let Ok(record) = store.read_record(path) else {
+            skipped += 1;
             continue;
         };
+        if compact_json(&record).len() > SEARCH_MAX_RECORD_BYTES {
+            skipped += 1;
+            continue;
+        }
         let fields = matched_search_fields(&record, &["summary"], field, needle);
         if fields.is_empty() {
             continue;
@@ -2890,7 +2849,7 @@ fn notify_eligibility(
             }
         }
     }
-    // Duplicate scan over the program-scoped events.jsonl (the file
+    // Duplicate scan over the program-scoped event log (the events rows
     // append_event writes). Exact-round dedup: an event counts only when
     // data.round equals the latest round; roundless legacy events never
     // block (notify-record always writes a round). When data.finding is
@@ -2903,11 +2862,10 @@ fn notify_eligibility(
         Ok((platform, handle)) => match store.program_dir(&platform, &handle) {
             Ok(program_dir) => {
                 let program_file = program_dir.join("program.json");
-                if !program_file.is_file() {
+                if !store.record_exists(&program_file) {
                     blockers.push(format!("program: program record not found at {} (needed to read/persist notify events)", program_file.display()));
                 } else {
-                    let events_path = program_dir.join("events.jsonl");
-                    match read_jsonl(&events_path) {
+                    match store.read_events(&program_ref) {
                         Ok(events) => {
                             for event in &events {
                                 if event.get("event").and_then(|v| v.as_str()) != Some("notify") {
@@ -2963,11 +2921,9 @@ fn notify_eligibility(
                                 }
                             }
                         }
-                        Err(e) => blockers.push(format!(
-                            "events: cannot read {}: {}",
-                            events_path.display(),
-                            e
-                        )),
+                        Err(e) => {
+                            blockers.push(format!("events: cannot read {}: {}", program_ref, e))
+                        }
                     }
                 }
             }
@@ -3081,7 +3037,7 @@ pub fn cmd_ledger(
             }
             validate_ledger(&record)?;
             refuse_secrets(&record)?;
-            append_jsonl(&store.ledger_file(), &record)?;
+            store.append_ledger(&record)?;
         }
         "search" => {
             let needle = text.unwrap().to_lowercase();
@@ -3090,7 +3046,7 @@ pub fn cmd_ledger(
                 return Ok(0);
             }
             let mut matches: Vec<Value> = vec![];
-            for record in read_jsonl(&store.ledger_file())? {
+            for record in store.read_ledger()? {
                 let keys: Vec<String> = record
                     .as_object()
                     .map(|m| m.keys().cloned().collect())
@@ -3240,7 +3196,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             );
         }
         validate_record("program", &record)?;
-        save_json(path, &record)?;
+        store.write_record(path, &record)?;
         append_event(
             store,
             Some(&reference),
@@ -3277,8 +3233,8 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
     }
 }
 
-fn ruled_out_reason(program_dir: &Path) -> Option<String> {
-    let events = read_jsonl(&program_dir.join("events.jsonl")).ok()?;
+fn ruled_out_reason(store: &Store, program: &str) -> Option<String> {
+    let events = store.read_events(program).ok()?;
     for event in events.iter().rev() {
         if get_str(event, "event").as_deref() != Some("ruled_out") {
             continue;
@@ -3436,7 +3392,7 @@ pub fn cmd_gate(
         get_str_or_empty(&record, "handle")
     );
     if get_str(&record, "state").as_deref() == Some("ineligible") {
-        let reason = ruled_out_reason(path.parent().unwrap())
+        let reason = ruled_out_reason(store, &reference)
             .unwrap_or_else(|| "(no reason recorded)".to_string());
         let checked_at = utc_now();
         let mut gate_record = make_obj(vec![
@@ -3448,7 +3404,7 @@ pub fn cmd_gate(
         }
         obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
         validate_record("program", &record)?;
-        save_json(&path, &record)?;
+        store.write_record(&path, &record)?;
         append_event(
             store,
             Some(&reference),
@@ -3579,7 +3535,7 @@ pub fn cmd_gate(
     }
     obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
     validate_record("program", &record)?;
-    save_json(&path, &record)?;
+    store.write_record(&path, &record)?;
     let mut event_data = make_obj(vec![
         ("result", Value::String(result.to_string())),
         (

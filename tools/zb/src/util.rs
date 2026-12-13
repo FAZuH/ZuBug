@@ -475,6 +475,7 @@ pub fn read_json(path: &Path) -> Res<Value> {
     }
 }
 
+#[allow(dead_code)]
 pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -484,6 +485,7 @@ pub fn read_jsonl(path: &Path) -> Res<Vec<Value>> {
     read_jsonl_text(path, &text)
 }
 
+#[allow(dead_code)]
 pub fn read_jsonl_text(path: &Path, text: &str) -> Res<Vec<Value>> {
     let mut records = vec![];
     for (idx, line) in text.lines().enumerate() {

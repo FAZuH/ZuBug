@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 use crate::git::git_line;
-use crate::store::{append_event, save_json, validate_record, Store};
+use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
 
 // Stage order is spaced (10/30/60) so a future stage slots in between
@@ -1396,10 +1396,11 @@ pub fn write_stage_views(views: &[(PathBuf, String)]) -> Res<()> {
     Ok(())
 }
 
-pub fn save_finding_stages(path: &Path, dir: &Path, record: &mut Value) -> Res<()> {
+pub fn save_finding_stages(store: &Store, path: &Path, record: &mut Value) -> Res<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
     let views = refresh_stage_views_except(dir, record, &[])?;
     validate_record("finding", record)?;
-    save_json(path, record)?;
+    store.write_record(path, record)?;
     write_stage_views(&views)
 }
 
@@ -1538,7 +1539,7 @@ pub fn cmd_compliance_set(store: &Store, params: ComplianceSetParams) -> Res<i32
             block.insert("verdict".to_string(), Value::String(verdict.clone()));
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "compliance");
     println!("{}", stage_path(&dir, "10_HUNTER_COMPLIANCE.md").display());
     Ok(0)
@@ -1633,7 +1634,7 @@ pub fn cmd_report_set(store: &Store, params: ReportSetParams) -> Res<i32> {
             }
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "report");
     println!("{}", stage_path(&dir, "10_HUNTER_REPORT.md").display());
     Ok(0)
@@ -1802,7 +1803,7 @@ pub fn cmd_poc_set(store: &Store, params: PocSetParams) -> Res<i32> {
             );
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "poc");
     println!("{}", stage_path(&dir, "30_POC.md").display());
     Ok(0)
@@ -1861,7 +1862,7 @@ pub fn cmd_poc_section(store: &Store, params: PocSectionParams) -> Res<i32> {
             .expect("sections object")
             .insert(params.section.clone(), Value::String(text));
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "poc");
     println!("{}", stage_path(&dir, "30_POC.md").display());
     Ok(0)
@@ -1912,7 +1913,7 @@ pub fn cmd_poc_checklist(store: &Store, params: PocChecklistParams) -> Res<i32> 
             item_obj.insert("evidence".to_string(), Value::String(ev.clone()));
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "poc");
     println!("{}", stage_path(&dir, "30_POC.md").display());
     Ok(0)
@@ -1939,7 +1940,7 @@ pub fn cmd_poc_verdict(store: &Store, params: PocVerdictParams) -> Res<i32> {
             block.insert("version_digest".to_string(), Value::String(v.clone()));
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "poc");
     println!("{}", stage_path(&dir, "30_POC.md").display());
     Ok(0)
@@ -2020,7 +2021,7 @@ pub fn cmd_receipt_set(store: &Store, params: ReceiptSetParams) -> Res<i32> {
             block.insert(key.to_string(), value);
         }
     }
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "draft_receipt");
     println!("{}", stage_path(&dir, "60_DRAFTER_RECEIPT.md").display());
     Ok(0)
@@ -2129,7 +2130,7 @@ pub fn cmd_video_set(store: &Store, params: VideoSetParams) -> Res<i32> {
         }
     }
     validate_video_form_commands(&dir, &record)?;
-    save_finding_stages(&path, &dir, &mut record)?;
+    save_finding_stages(store, &path, &mut record)?;
     log_stage(store, &record, "video");
     println!("{}", stage_path(&dir, "40_VIDEO_SCRIPT.md").display());
     Ok(0)
@@ -2490,7 +2491,7 @@ pub fn cmd_stages_generate(store: &Store, reference: String) -> Res<i32> {
     validate_video_form_commands(&dir, &record)?;
     let views = refresh_stage_views_except(&dir, &mut record, &[])?;
     validate_record("finding", &record)?;
-    save_json(&path, &record)?;
+    store.write_record(&path, &record)?;
     for (view_path, content) in &views {
         atomic_write(view_path, content)?;
         let label = view_path

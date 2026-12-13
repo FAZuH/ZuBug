@@ -185,8 +185,8 @@ A request is accepted only with an envelope carrying both:
 
 Refuse anything without both, and report the refusal in the receipt.
 
-1. Read the brief: `zb path --program <ref>`, then `program.json`,
-   `policy.md` and `notes.md` there (read what exists).
+1. Read the brief: `zb program show <ref>` for the record, then
+   `zb path --program <ref>` for `policy.md` and `notes.md` (read what exists).
 2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}` in the
    canonical layout only: one bare mirror per remote at
    `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per

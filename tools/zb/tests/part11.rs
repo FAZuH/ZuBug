@@ -14,11 +14,7 @@ fn clean_form() -> String {
 
 fn plant(t: &T, slug: &str) -> PathBuf {
     t.init();
-    if !t
-        .root
-        .join("programs/hackerone/acme/program.json")
-        .is_file()
-    {
+    if !t.record_exists(&t.root.join("programs/hackerone/acme/program.json")) {
         t.program("hackerone/acme", &[]);
     }
     t.zb_ok(&[
