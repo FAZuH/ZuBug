@@ -81,7 +81,7 @@ fn valid_video_block() -> Value {
         "boundary_step": format!("run attacker {}", FORM_CMD),
         "props": [],
         "scripted_exceptions": [],
-        "disclosures": ["Scripted input (record.sh)."],
+        "disclosures": ["Scripted input (zb video record)."],
         "duration_s": null,
         "frame_count": null
     })

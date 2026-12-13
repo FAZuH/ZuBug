@@ -81,7 +81,7 @@ anywhere outside the finding. The human reviewer opens only `FORM.md`,
 Keep parallel lanes disk-light through `zb gc`, never by hand. The
 orchestrator owns cleanup: no agent deletes store paths with `rm`, an
 editor or `git` (the one deletion exception is @zubug-data: `zb gc`
-and record.sh's raw rule). At a stage finish the orchestrator runs
+and `zb video record`'s raw rule). At a stage finish the orchestrator runs
 `zb gc plan --finding <finding>` (or `zb gc plan --hunt <hunt>`) scoped
 to the lane; candidates become deletable only at a terminal transition
 plus retention (see Recording stage state). Nine lanes once filled

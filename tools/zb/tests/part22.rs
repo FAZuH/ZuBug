@@ -45,8 +45,8 @@ fn make_repo(t: &T) -> PathBuf {
         "video\n",
     );
     t.write_text(
-        &repo.join("configs/skills/poc-video-production/scripts/check.sh"),
-        "#!/bin/sh\n",
+        &repo.join("configs/skills/poc-video-production/references/style.md"),
+        "style\n",
     );
     t.write_text(
         &repo.join("configs/skills/poc-video-production/references/checklist.md"),
