@@ -350,6 +350,19 @@ pub fn render_report(dir: &Path, record: &Value) -> String {
         "- CVSS vector (record): {}\n",
         get_str_or_empty(record, "cvss_vector")
     ));
+    if let Some(severity) = record.get("severity").filter(|value| value.is_object()) {
+        out.push_str(&format!(
+            "- Severity (record): {}\n",
+            compact_json(severity)
+        ));
+    }
+    if let Some(raw) = record
+        .get("severity_raw")
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty())
+    {
+        out.push_str(&format!("- Severity raw (record): {}\n", raw));
+    }
     out.push_str("\n## Duplicate search\n\n");
     out.push_str(&bstr(block, "duplicate_search"));
     out.push_str("\n\n## Remediation\n\n");

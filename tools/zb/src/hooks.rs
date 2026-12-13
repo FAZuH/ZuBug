@@ -572,6 +572,27 @@ struct DerivedSeverity {
 }
 
 fn derived_cvss(finding: &Value) -> Option<DerivedSeverity> {
+    if finding
+        .get("severity")
+        .and_then(|value| value.as_object())
+        .and_then(|obj| obj.get("type"))
+        .and_then(|value| value.as_str())
+        == Some("cvss")
+    {
+        let view = crate::severity::view(finding).ok()?;
+        view.score.as_f64()?;
+        let band = view
+            .band
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| view.level.clone());
+        return Some(DerivedSeverity {
+            score_text: python_str(&view.score),
+            severity_lower: band,
+            version: view.version.clone().unwrap_or_default(),
+            vector: view.vector.clone().unwrap_or_default(),
+        });
+    }
     let kind = get_str(finding, "severity_type")?;
     let version_hint = kind.strip_prefix("cvss-")?.to_string();
     let vector = get_str(finding, "cvss_vector").filter(|s| !s.trim().is_empty())?;
@@ -590,7 +611,12 @@ fn text_band_key(finding: &Value) -> Option<String> {
         Some(Value::String(s)) if s == "text" => {}
         _ => return None,
     }
-    let severity = get_str(finding, "severity")?.trim().to_lowercase();
+    let severity = match finding.get("severity") {
+        Some(Value::Object(obj)) if obj.get("type").and_then(|v| v.as_str()) == Some("text") => {
+            obj.get("value")?.as_str()?.trim().to_lowercase()
+        }
+        _ => get_str(finding, "severity")?.trim().to_lowercase(),
+    };
     if PAYOUT_BANDS.contains(&severity.as_str()) {
         Some(severity)
     } else {

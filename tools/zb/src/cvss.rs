@@ -1601,6 +1601,41 @@ pub fn score_cvss_vector(text: &str, version_flag: Option<&str>) -> Res<Value> {
     Ok(Value::Object(obj))
 }
 
+/// Canonical metric name for a case-insensitive input, if the version knows it.
+pub fn canonical_metric(version: &str, name: &str) -> Option<&'static str> {
+    metrics_for(version)?
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(n, _)| *n)
+}
+
+/// Allowed values for a metric, in canonical order.
+pub fn metric_values(version: &str, metric: &str) -> Option<&'static [&'static str]> {
+    metrics_for(version)?
+        .iter()
+        .find(|(n, _)| *n == metric)
+        .map(|(_, values)| *values)
+}
+
+/// Canonical value for a case-insensitive input, if the metric allows it.
+pub fn canonical_metric_value(version: &str, metric: &str, value: &str) -> Option<&'static str> {
+    metric_values(version, metric)?
+        .iter()
+        .find(|v| v.eq_ignore_ascii_case(value))
+        .cloned()
+}
+
+/// Parse a vector into its version and canonical metric values. The version
+/// prefix in the vector, when present, must match `version`.
+pub fn parse_vector(text: &str, version: Option<&str>) -> Res<(String, BTreeMap<String, String>)> {
+    parse_cvss_vector(text, version)
+}
+
+/// Rebuild the canonical vector string from parsed metric values.
+pub fn canonical_vector(version: &str, values: &BTreeMap<String, String>) -> String {
+    canonical_cvss_vector(version, values)
+}
+
 pub fn cmd_cvss(vector: String, version: Option<String>) -> Res<i32> {
     let payload = score_cvss_vector(&vector, version.as_deref())?;
     print_json(&payload);
