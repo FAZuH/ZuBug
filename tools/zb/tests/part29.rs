@@ -541,8 +541,8 @@ fn schema_prints_one_record_schema_or_all_three() {
     assert!(err.contains("price-resolution"), "{}", err);
 }
 
-fn matches_type(name: &str, value: &Value) -> bool {
-    match name {
+fn matches_type(name: &str, value: &Value) -> Result<bool, String> {
+    let matched = match name {
         "object" => value.is_object(),
         "array" => value.is_array(),
         "string" => value.is_string(),
@@ -550,17 +550,26 @@ fn matches_type(name: &str, value: &Value) -> bool {
         "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
         "boolean" => value.is_boolean(),
         "null" => value.is_null(),
-        _ => true,
-    }
+        other => return Err(format!("unknown schema type name '{}'", other)),
+    };
+    Ok(matched)
 }
 
-fn type_matches(expected: &Value, value: &Value) -> bool {
+fn type_matches(expected: &Value, value: &Value) -> Result<bool, String> {
     match expected {
         Value::String(name) => matches_type(name, value),
-        Value::Array(names) => names
-            .iter()
-            .any(|n| matches_type(n.as_str().unwrap_or_default(), value)),
-        _ => true,
+        Value::Array(names) => {
+            let mut any = false;
+            for name in names {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| format!("schema type name must be a string, got {}", name))?;
+                let matched = matches_type(name, value)?;
+                any = any || matched;
+            }
+            Ok(any)
+        }
+        _ => Ok(true),
     }
 }
 
@@ -568,7 +577,7 @@ fn type_matches(expected: &Value, value: &Value) -> bool {
 /// required, properties, items and additionalProperties (bool or schema).
 fn validate_schema(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
     if let Some(expected) = schema.get("type") {
-        if !type_matches(expected, value) {
+        if !type_matches(expected, value)? {
             return Err(format!("{}: expected {}, got {}", path, expected, value));
         }
     }
@@ -679,4 +688,195 @@ fn schema_validates_every_documented_example() {
         validate_schema(&schema, &example, &name)
             .unwrap_or_else(|e| panic!("docs example '{}' does not validate: {}", name, e));
     }
+}
+
+#[test]
+fn schema_accepts_the_nullable_legacy_fields_the_store_accepts() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for (slug, assignment) in [
+        ("null-type", "severity_type=null"),
+        ("null-level", "risk={\"level\":null}"),
+        ("empty-risk", "risk={}"),
+        ("null-reasons", "risk={\"reasons\":null}"),
+    ] {
+        new_finding(&t, "hackerone/acme", slug, slug);
+        set(&t, slug, &[assignment]);
+    }
+    let schema: Value =
+        serde_json::from_str(&t.zb_ok(&["schema", "finding"])).expect("schema JSON");
+    for slug in ["null-type", "null-level", "empty-risk", "null-reasons"] {
+        let record = t.read_json(
+            &t.root
+                .join(format!("findings/hackerone/acme/{}/finding.json", slug)),
+        );
+        validate_schema(&schema, &record, slug)
+            .unwrap_or_else(|e| panic!("stored {} does not validate: {}", slug, e));
+    }
+}
+
+#[test]
+fn schema_validator_rejects_an_unknown_type_name() {
+    let err = validate_schema(&json!({"type": "strng"}), &json!("x"), "x").unwrap_err();
+    assert!(err.contains("unknown schema type name 'strng'"), "{}", err);
+    let err = validate_schema(&json!({"type": ["string", "strng"]}), &json!("x"), "x").unwrap_err();
+    assert!(
+        err.contains("unknown schema type name 'strng'"),
+        "every name is checked, even after a match: {}",
+        err
+    );
+    let err = validate_schema(&json!({"type": ["string", "objekt"]}), &json!(1), "x").unwrap_err();
+    assert!(err.contains("unknown schema type name 'objekt'"), "{}", err);
+}
+
+#[test]
+fn list_asset_empty_string_is_no_filter() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/with",
+        "--title",
+        "With",
+        "--asset",
+        "api.acme.com",
+    ]);
+    new_finding(&t, "hackerone/acme", "without", "Without");
+
+    let mut got = ids(&list_json(&t, &["--asset", ""]));
+    got.sort();
+    assert_eq!(got, ["with", "without"], "empty TEXT filters nothing");
+}
+
+#[test]
+fn list_with_price_keeps_the_price_in_the_last_column() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "scope=[{\"asset\":\"*\",\"bounty\":true,\"submission\":true,\"payout_row\":\"Org\"}]",
+    ]);
+    new_finding(&t, "hackerone/acme", "plain", "Plain");
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/crit",
+        "--title",
+        "Crit",
+        "--asset",
+        "api.acme.com",
+    ]);
+    set_cvss(&t, "crit", V31_CRITICAL);
+
+    let text = t.zb_ok(&["finding", "list", "--with-price"]);
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 9, "price is always the 9th field: {}", line);
+        assert!(
+            fields[8] == "0" || fields[8] == "unresolved",
+            "price in the last field: {}",
+            line
+        );
+    }
+    let row = |id: &str| -> Vec<String> {
+        text.lines()
+            .find(|line| line.starts_with(&format!("hackerone/acme/{}\t", id)))
+            .unwrap_or_else(|| panic!("no row for {}", id))
+            .split('\t')
+            .map(str::to_string)
+            .collect()
+    };
+    let plain = row("plain");
+    assert_eq!((plain[6].as_str(), plain[7].as_str()), ("", ""));
+    assert_eq!(plain[8], "0");
+    let crit = row("crit");
+    assert_eq!(crit[6], "9.8");
+    assert_eq!(crit[7], "critical");
+    assert_eq!(crit[8], "unresolved");
+}
+
+#[test]
+fn list_with_price_covers_row_precedence_null_eligibility_and_missing_program() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "scope=[{\"asset\":\"*\",\"bounty\":true,\"submission\":true},{\"asset\":\"*.acme.com\",\"bounty\":true,\"submission\":true},{\"asset\":\"api.acme.com\",\"bounty\":null,\"submission\":null}]",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/wild",
+        "--title",
+        "Wild",
+        "--asset",
+        "web.acme.com",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/nulls",
+        "--title",
+        "Nulls",
+        "--asset",
+        "api.acme.com",
+    ]);
+    t.program("hackerone/ghost", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/ghost/orphan",
+        "--title",
+        "Orphan",
+        "--asset",
+        "api.ghost.com",
+    ]);
+    std::fs::remove_dir_all(t.root.join("programs/hackerone/ghost")).unwrap();
+
+    let records = list_json(&t, &["--with-price"]);
+    let by_id = |id: &str| -> Value {
+        records
+            .iter()
+            .find(|r| r["id"] == json!(id))
+            .unwrap_or_else(|| panic!("no {}", id))
+            .clone()
+    };
+    let wild = by_id("wild");
+    assert_eq!(
+        wild["price"]["asset_match"],
+        json!("wildcard"),
+        "the wildcard row beats the org row whatever the row order"
+    );
+    let nulls = by_id("nulls");
+    assert_eq!(
+        nulls["price"]["asset_match"],
+        json!("exact"),
+        "the exact row beats the wildcard row"
+    );
+    assert_eq!(nulls["price"]["bounty_eligible"], json!(true));
+    assert!(
+        nulls["price"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w
+                .as_str()
+                .unwrap()
+                .contains("does not state bounty/submission")),
+        "{}",
+        nulls["price"]
+    );
+    let orphan = by_id("orphan");
+    assert_eq!(orphan["price"]["source"], json!("no-program"));
+    assert_eq!(orphan["price"]["in_scope"], json!(false));
+    assert_eq!(orphan["price"]["signals"]["offers_bounties"], Value::Null);
 }
