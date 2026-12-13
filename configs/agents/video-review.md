@@ -147,6 +147,13 @@ FORM pin checked: <pin>
 1. <timestamp> <defect> <what to change>
 ```
 
+Review media is not retained by hand: the frame dirs, contact sheets
+and stills in the round directory are the `review-media` sweep
+category, removed only by `zb gc sweep --category review-media` after
+the record is terminal and retention elapses. Text rounds stay:
+`REVIEW.md` is never swept, and no reviewer deletes round files by
+hand.
+
 ## Return
 
 `PASS` or `REWORK` with the numbered defect list. `REWORK` goes back to
