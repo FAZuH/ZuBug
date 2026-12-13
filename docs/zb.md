@@ -157,6 +157,7 @@ zb import records .scratch/old-workspace.jsonl --json
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb mcp                                    # MCP server over stdio (see MCP server)
+zb mcp connect [--json]                   # register zb with the global OpenCode config + verify (idempotent)
 ```
 
 ### Policy fetch
@@ -299,17 +300,80 @@ Use the absolute path to the `zb` binary as `command` if `zb` is not on the
 client's PATH. Omit `--root ...` to let each child resolve the store from
 the server process's environment and working directory, as the CLI does.
 
+### Connecting OpenCode
+
+`zb mcp connect` registers this `zb` binary with OpenCode's global config
+and verifies the connection. The registered entry is `mcp.servers.zb` as
+`{"type": "local", "command": [<absolute path to this zb>, "mcp"],
+"environment": {"ZUBUG_DATA": <store>}}` — replacing any existing `zb`
+entry wholesale (including a remote or disabled one) and preserving every
+other key and server. Re-running is safe: after a successful run there
+is always exactly one `zb` entry. One legacy shape is checked rather
+than silently left behind: a direct `mcp.zb` entry (the pre-`servers`
+shape) is not removed by `opencode mcp add`, so if one is present in
+the edited or sibling config file, registration fails with an error
+naming that file — remove the direct `mcp.zb` entry (keep only
+`mcp.servers.zb`) and re-run; the direct fallback merge described
+below removes it itself. There is no `enabled` field: OpenCode v2 enables a local
+server by default. The `ZUBUG_DATA` pin is the store resolved at connect
+time (`--root`, then `$ZUBUG_DATA`, then the nearest `.zubug` workspace
+marker, then `~/.local/share/zubug`); re-run `zb mcp connect` after moving
+the store. No token or other secret is involved or read.
+
+When `opencode` is on PATH (the normal case), registration is delegated
+to OpenCode itself: `opencode mcp add --global
+--env ZUBUG_DATA=<store> zb -- <this zb> mcp`. That inherits OpenCode's
+own config discovery (`$OPENCODE_CONFIG_DIR`, else
+`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`;
+`OPENCODE_CONFIG` is ignored, as `mcp add` ignores it; an existing
+`opencode.jsonc` is edited in place when there is no `opencode.json`) and
+its JSONC handling: comments and trailing commas survive in either file
+shape. After delegating, the helper reads the edited config back
+(comment-tolerantly) and requires the expected local shape, and requires
+that no sibling config file (`opencode.json` next to `opencode.jsonc` or
+vice versa) holds a different `zb` entry — OpenCode reads such a sibling
+entry in preference, so `add` editing the other file would otherwise
+leave a shadowed remote or disabled entry. An `add` failure, timeout, or
+shape mismatch is an error (exit 1) naming the file to fix; there is no
+silent fallback once `opencode` has spoken.
+
+Only when `opencode` is absent from PATH does the helper merge the
+config directly (strict JSON only: it resolves the same config
+directory, prefers an existing `opencode.jsonc` over creating
+`opencode.json` when no `.json` exists there, writes atomically via temp
+file plus rename, and refuses — leaving the file untouched — a
+malformed, wrongly shaped, or JSONC config). Install OpenCode and re-run
+to register through it; JSONC configs are handled by delegation, not by
+the fallback. `--json` reports which path registered:
+`"registration": "opencode-add"` or `"direct-merge"`.
+
+After writing, when `opencode` is on PATH, the helper runs
+`opencode mcp list` (a few attempts with a short pause: a first run
+that only starts OpenCode's background service can list empty until
+its MCP servers finish loading) and reports whether `zb`
+shows as connected. Absent `opencode`, a failed listing, or a listing
+that does not show `zb` (for example a background service started before
+the config was written) warns but still exits 0: the written config is
+the durable artifact, and a restart or a re-run verifies it. A local
+stdio server needs no OAuth, so the helper never runs `opencode mcp auth`
+(it refuses local servers anyway); `opencode mcp logout` stays available
+for removing stored credentials of remote servers. `install.sh` runs
+the same helper best-effort for the installing user's OpenCode config
+after `zb init` — a missing `opencode` binary or a helper failure warns
+without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
+
 ### Tools, annotations, errors
 
 Parity is full: every `zb` command leaf is an MCP tool (`zb_path`,
-`zb_platform_add`, `zb_program_set`, ...), 57 tools in all, always listed.
-The only command without a tool is `zb mcp` itself. There is no server-side
+`zb_platform_add`, `zb_program_set`, ...), 58 tools in all, always listed.
+The only command without a tool is `zb mcp` itself (the server); its
+`connect` subcommand has the twin `zb_mcp_connect`. There is no server-side
 write gate or flag: the server lists everything, and each tool's
 annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `zb_import_records` (always, even for `dryRun`
 calls, because annotations are static) and for `zb_init`,
-`idempotentHint: true` only for `zb_vendor_set`, `zb_config_set` and
-`zb_finding_attach` (re-running it with the same files is a no-op;
+`idempotentHint: true` only for `zb_vendor_set`, `zb_config_set`,
+`zb_mcp_connect` and `zb_finding_attach` (re-running it with the same files is a no-op;
 `zb_program_set`, `zb_hunt_set` and `zb_finding_set` append a timestamped
 event on every call, so they are not idempotent), and
 `openWorldHint: true` only for `zb_policy_fetch`, the one tool that
@@ -571,7 +635,9 @@ the workspace pointer and links `zb` into `~/.local/bin` (add that directory
 to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
 workspace pointer only creates the store layout. If a release directory
 with the same id already exists, `install.sh` refuses before changing
-anything.
+anything. It then runs `zb mcp connect` best-effort for the installing
+user's OpenCode config (see Connecting OpenCode above);
+`ZB_SKIP_MCP_CONNECT=1` opts out.
 
 Release binaries are not published yet: until the maintainer uploads
 `zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
