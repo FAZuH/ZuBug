@@ -241,7 +241,7 @@ static TOOLS: &[Tool] = &[
     tool("zb_policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
         str_pos("program", true),
     ], Ann::Read, false),
-    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings} report. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
+    tool("zb_doctor", "zb doctor: validate the store and print a JSON {errors, warnings, info} report. Unknown finding risk codes are info only. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
     tool("zb_status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),
@@ -263,13 +263,15 @@ static TOOLS: &[Tool] = &[
         str_opt("pinReason", "--pin-reason", false),
     ], Ann::WriteIdempotent, true),
     tool("zb_gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
-    tool("zb_lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane; only parts=1 (a single lane) is supported until L4. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable). Prints the record path.", &["lane", "open"], &[
+    tool("zb_lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane into N part lanes (<kind>#i/N) sharing one parent; each part claims independently and the parent rolls up to done when every part is done. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable, canonicalized to the hunt dir). input records a store-relative file with its sha256 for materialize; output names a store-relative file submit writes back (both repeatable). Prints the record path(s).", &["lane", "open"], &[
         str_pos("hunt", true),
         str_opt("kind", "--kind", true),
         int_opt_nodefault("parts", "--parts"),
         str_opt("sourceEvent", "--source-event", false),
         str_opt("priority", "--priority", false),
         str_multi("requires", "--requires"),
+        str_multi("input", "--input"),
+        str_multi("output", "--output"),
     ], Ann::Write, false),
     tool("zb_lane_list", "zb lane list: list lane records as a JSON array, optionally filtered by kind, hunt or state. available keeps only lanes a claim could take now (free, or lease expired); mine keeps only lanes claimed by $ZB_AGENT_ID and adds expires_in_seconds/expiring. available and mine are mutually exclusive.", &["lane", "list"], &[
         str_opt("kind", "--kind", false),
@@ -303,6 +305,21 @@ static TOOLS: &[Tool] = &[
         str_opt("outcome", "--outcome", false),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
+    tool("zb_lane_materialize", "zb lane materialize: copy the lane's input manifest (store-relative path + sha256) out of the store into to, verifying every hash before writing anything and after each copy. Requires the claim nonce: a stale nonce or an expired lease is refused. Paths must be store-relative and resolve within the store.", &["lane", "materialize"], &[
+        str_pos("lane", true),
+        str_opt("nonce", "--nonce", true),
+        str_opt("to", "--to", true),
+    ], Ann::Write, false),
+    tool("zb_lane_submit", "zb lane submit: verify the lane's expected outputs from the from directory by hash and write them back into the store atomically under the lane lock, recording each output sha256 in the lane record. Requires the claim nonce: a stale nonce, a hash mismatch, a symlink target or a path outside the store is refused with nothing written.", &["lane", "submit"], &[
+        str_pos("lane", true),
+        str_opt("nonce", "--nonce", true),
+        str_opt("from", "--from", true),
+    ], Ann::Write, false),
+    tool("zb_lane_stats", "zb lane stats: aggregate lanes/events.jsonl into claims, completions (release outcome done), blocked (release outcome blocked), expired (expire events) and working time (release - claim), optionally grouped by agent, machine, kind or day and filtered to the last since duration (e.g. 7d). Prints a table, or a JSON array with json=true.", &["lane", "stats"], &[
+        str_opt("since", "--since", false),
+        str_opt("groupBy", "--group-by", false),
+        bool_flag("json", "--json"),
+    ], Ann::Read, true),
     tool("zb_watch_lane", "zb watch lane: block until a claimable lane appears - a lane in state open/parked with no claim, or one whose claim lease expired - then print its record (JSON). kind and hunt filter candidates. Without claim it only reads and waits; claim=true takes the claim atomically on wake with the same nonce/attempt fencing as zb lane claim (agent required, ttl optional), so the call is annotated as a write even though the claim is optional; losing the race to another watcher keeps watching. timeout is a duration; the CLI defaults to 10m but this MCP tool defaults to 60s so a synchronous server is not blocked for long - pass a larger timeout explicitly to wait longer. On timeout it exits with status 8 and no claim.", &["watch", "lane"], &[
         str_opt("kind", "--kind", false),
         str_opt("hunt", "--hunt", false),
@@ -1030,8 +1047,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the six CLI-only leaves (gc dedup, gc sweep, serve, mcp proxy, auth login, auth logout)"
         );
-        assert_eq!(cli_paths.len(), 86);
-        assert_eq!(mcp_paths.len(), 80);
+        assert_eq!(cli_paths.len(), 89);
+        assert_eq!(mcp_paths.len(), 83);
         for tool in TOOLS {
             let expected = format!("zb_{}", tool.prefix.join("_").replace('-', "_"));
             assert_eq!(tool.name, expected);

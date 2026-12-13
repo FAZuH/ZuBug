@@ -15,6 +15,7 @@ fn make_profile_repo(t: &T) -> PathBuf {
     for agent in [
         "critic.md",
         "video-review.md",
+        "poc-video.md",
         "review-desk.md",
         "hunter.md",
         "poc.md",
@@ -61,7 +62,7 @@ fn make_profile_repo(t: &T) -> PathBuf {
         &serde_json::to_string(&json!({
             "name": "reviewer",
             "files": ["AGENTS.md"],
-            "agents": ["critic.md", "video-review.md", "review-desk.md"],
+            "agents": ["critic.md", "video-review.md", "poc-video.md", "review-desk.md"],
             "commands": ["best-finding.md", "check-scope.md", "invalidate-finding.md"],
             "plugins": ["discord-notify.ts"],
             "skills": ["zubug-data", "poc-video-production"],
@@ -104,7 +105,12 @@ fn test_install_sh_reviewer_profile_links_only_reviewer_entries() {
         agents.is_dir() && !is_symlink(&agents),
         "agents is a real dir"
     );
-    for present in ["critic.md", "video-review.md", "review-desk.md"] {
+    for present in [
+        "critic.md",
+        "video-review.md",
+        "poc-video.md",
+        "review-desk.md",
+    ] {
         let link = agents.join(present);
         assert!(is_symlink(&link), "{} must be a managed symlink", present);
         assert!(link.exists(), "{} resolves into the release", present);
