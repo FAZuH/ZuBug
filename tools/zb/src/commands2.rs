@@ -1321,7 +1321,7 @@ fn search_prior_work(
     Ok(())
 }
 
-fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<String>) {
+pub(crate) fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<String>) {
     let mut blockers: Vec<String> = Vec::new();
     let review_root = dir.join(".scratch/video/review");
     let rd = match std::fs::read_dir(&review_root) {
@@ -1393,7 +1393,7 @@ fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<String>) {
     (best, blockers)
 }
 
-fn notify_review_verdict(text: &str) -> Option<String> {
+pub(crate) fn notify_review_verdict(text: &str) -> Option<String> {
     let first = text.lines().find(|line| !line.trim().is_empty())?;
     let rest = first.trim().strip_prefix("Verdict:")?;
     let token = rest.split_whitespace().next().unwrap_or("");
