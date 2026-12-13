@@ -332,7 +332,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,serve,auth,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -389,6 +389,8 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "notify-record"],
     &["video", "set"],
     &["finding", "list"],
+    &["finding", "stats"],
+    &["finding", "search"],
     &["ledger", "add"],
     &["ledger", "search"],
     &["policy", "show"],
@@ -408,6 +410,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["import", "policies"],
     &["import", "records"],
     &["doctor"],
+    &["schema"],
     &["config", "show"],
     &["config", "set"],
     &["status"],
@@ -565,6 +568,19 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             let parsed = parse_leaf(&rest, spec, leaf_help("doctor", "[--json]", ""))?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_doctor(&store, parsed.flag("json")))
+        }
+        "schema" => {
+            let parsed = parse_leaf(
+                &rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    "schema",
+                    "[finding|program|price-resolution]",
+                    "  Print JSON Schema for one record type, or an object of all three schemas when no type is given.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(1), &["record-type"])?;
+            zb(cmd_schema(parsed.pos.first().cloned()))
         }
         "status" => {
             let spec = Spec {
@@ -1260,8 +1276,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("finding", "list") => {
             let spec = Spec {
-                values: &["program", "state"],
-                bools: &["json", "with-report-id", "without-report-id"],
+                values: &["program", "state", "severity", "asset", "sort"],
+                bools: &[
+                    "json",
+                    "with-report-id",
+                    "without-report-id",
+                    "ready",
+                    "with-price",
+                ],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1269,7 +1291,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program PROGRAM] [--state STATE] [--with-report-id] [--without-report-id] [--json]",
+                    "[--program PROGRAM] [--state STATE] [--severity LEVEL] [--asset TEXT] [--sort ref|severity|state|program] [--ready] [--with-price] [--with-report-id] [--without-report-id] [--json]",
                     "",
                 ),
             )?;
@@ -1286,9 +1308,69 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 FindingParams {
                     program_filter: parsed.get("program"),
                     state_filter: parsed.get("state"),
+                    severity_filter: parsed.get("severity"),
+                    asset_filter: parsed.get("asset"),
+                    sort: parsed.get("sort"),
+                    ready: parsed.flag("ready"),
+                    with_price: parsed.flag("with-price"),
                     as_json: parsed.flag("json"),
                     with_report_id: parsed.flag("with-report-id"),
                     without_report_id: parsed.flag("without-report-id"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "stats") => {
+            let spec = Spec {
+                values: &["group-by"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--group-by severity|state|program|program,severity] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_finding(
+                store,
+                "stats",
+                FindingParams {
+                    group_by: parsed.get("group-by"),
+                    as_json: parsed.flag("json"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "search") => {
+            let spec = Spec {
+                values: &["in", "max-hits"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "text [--in meta|reports] [--max-hits N] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["text"])?;
+            let max_hits = parse_i64_opt(&parsed, "max-hits")?;
+            zb(cmd_finding(
+                store,
+                "search",
+                FindingParams {
+                    search_text: Some(parsed.pos[0].clone()),
+                    in_scope: parsed.get("in"),
+                    max_hits,
+                    as_json: parsed.flag("json"),
                     ..Default::default()
                 },
             ))

@@ -195,6 +195,15 @@ pub struct FindingParams {
     pub as_json: bool,
     pub with_report_id: bool,
     pub without_report_id: bool,
+    pub severity_filter: Option<String>,
+    pub asset_filter: Option<String>,
+    pub sort: Option<String>,
+    pub ready: bool,
+    pub with_price: bool,
+    pub group_by: Option<String>,
+    pub search_text: Option<String>,
+    pub in_scope: Option<String>,
+    pub max_hits: Option<i64>,
 }
 
 fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
@@ -759,6 +768,429 @@ pub fn cmd_finding_fetch_blobs(
     Ok(0)
 }
 
+const SEVERITY_LEVELS: &[&str] = &[
+    "critical",
+    "high",
+    "medium",
+    "low",
+    "informational",
+    "none",
+    "unknown",
+];
+const SORT_KEYS: &[&str] = &["ref", "severity", "state", "program"];
+const READY_STATES: &[&str] = &["reportable", "verified", "poc_verified"];
+const STATS_GROUPS: &[&str] = &["severity", "state", "program", "program,severity"];
+const SEARCH_IN_VALUES: &[&str] = &["meta", "reports"];
+const SEARCH_DEFAULT_MAX_HITS: i64 = 100;
+const FINDING_SEARCH_FIELDS: &[&str] = &[
+    "id",
+    "program",
+    "title",
+    "state",
+    "hunt",
+    "asset",
+    "cwe",
+    "severity",
+    "severity_raw",
+    "severity_type",
+    "cvss_vector",
+    "risk",
+    "report_id",
+    "duplicate_of",
+    "submitted",
+    "closed",
+    "payout",
+    "fingerprint",
+    "flags",
+];
+
+fn finding_key(record: &Value) -> String {
+    format!(
+        "{}/{}",
+        get_str_or_empty(record, "program"),
+        get_str_or_empty(record, "id")
+    )
+}
+
+fn load_finding_records(store: &Store) -> Res<Vec<Value>> {
+    glob_rel(&store.root, "findings/*/*/*/finding.json")
+        .iter()
+        .filter(|p| p.is_file())
+        .map(|p| read_json(p))
+        .collect()
+}
+
+fn severity_rank(level: &str) -> usize {
+    SEVERITY_LEVELS
+        .iter()
+        .position(|l| *l == level)
+        .unwrap_or(SEVERITY_LEVELS.len())
+}
+
+/// Derived severity level for filters, sorts and stats. Malformed severity
+/// data degrades to `unknown` here so one bad record never hides the rest;
+/// `zb doctor` reports it.
+fn derived_level(record: &Value) -> String {
+    crate::severity::view(record)
+        .map(|view| view.level)
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+fn derived_fields(record: &Value) -> (Value, Value, Option<Value>) {
+    match crate::severity::view(record) {
+        Ok(view) => {
+            let derived = record
+                .get("severity")
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+                .then(|| view.derived_json());
+            (view.score, view.band, derived)
+        }
+        Err(_) => (Value::Null, Value::Null, None),
+    }
+}
+
+fn sort_findings(records: &mut [Value], order: &str) {
+    records.sort_by_cached_key(|r| {
+        let reference = finding_key(r);
+        let primary = match order {
+            "severity" => format!("{:02}", severity_rank(&derived_level(r))),
+            "state" => get_str_or_empty(r, "state"),
+            "program" => get_str_or_empty(r, "program"),
+            _ => String::new(),
+        };
+        (primary, reference)
+    });
+}
+
+fn row_asset(row: &Value) -> String {
+    row.get("asset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Simple anchored glob for scope assets: `*` matches any run, every other
+/// character is literal. Matching is case-insensitive at the call site.
+fn asset_glob_match(pattern: &str, asset: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == asset;
+    }
+    let mut rest = asset;
+    if let Some(first) = parts.first() {
+        if !first.is_empty() {
+            let Some(stripped) = rest.strip_prefix(first) else {
+                return false;
+            };
+            rest = stripped;
+        }
+    }
+    for part in &parts[1..parts.len() - 1] {
+        if part.is_empty() {
+            continue;
+        }
+        let Some(pos) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[pos + part.len()..];
+    }
+    match parts.last() {
+        Some(last) if !last.is_empty() => rest.ends_with(last),
+        _ => true,
+    }
+}
+
+/// Minimal scope-row match behind `list --with-price`. #100 replaces this
+/// with the single resolver that applies payout tables, severity caps and
+/// signals; here a matched eligible row stays `unresolved`, never a guessed
+/// number.
+fn price_view(store: &Store, record: &Value) -> Value {
+    let asset = get_str(record, "asset").unwrap_or_default();
+    let program_ref = get_str(record, "program").unwrap_or_default();
+    let mut warnings: Vec<String> = vec![];
+    let mut asset_match = "none";
+    let mut row: Option<Value> = None;
+    if asset.trim().is_empty() {
+        warnings.push("finding has no asset".to_string());
+    } else if program_ref.is_empty() {
+        warnings.push("finding has no program".to_string());
+    } else {
+        match store.load_program(&program_ref) {
+            Err(_) => warnings.push(format!("no program record for {}", program_ref)),
+            Ok((_, program)) => {
+                let rows: Vec<Value> = program
+                    .get("scope")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let asset_lower = asset.to_lowercase();
+                row = rows
+                    .iter()
+                    .find(|r| row_asset(r).eq_ignore_ascii_case(&asset))
+                    .cloned();
+                if row.is_some() {
+                    asset_match = "exact";
+                } else {
+                    row = rows
+                        .iter()
+                        .find(|r| {
+                            let pattern = row_asset(r).to_lowercase();
+                            !pattern.is_empty()
+                                && pattern != "*"
+                                && pattern.contains('*')
+                                && asset_glob_match(&pattern, &asset_lower)
+                        })
+                        .cloned();
+                    if row.is_some() {
+                        asset_match = "wildcard";
+                    }
+                }
+                if row.is_none() {
+                    row = rows
+                        .iter()
+                        .find(|r| {
+                            let pattern = row_asset(r);
+                            pattern == "*" || pattern.is_empty()
+                        })
+                        .cloned();
+                    if row.is_some() {
+                        asset_match = "org";
+                    }
+                }
+            }
+        }
+    }
+    let in_scope = row.is_some();
+    let mut bounty_eligible = false;
+    let mut tier = Value::Null;
+    let mut cap = Value::Null;
+    let mut status = "not-eligible";
+    let mut band_low = Value::from(0);
+    let mut band_high = Value::from(0);
+    match &row {
+        Some(r) => {
+            let bounty = r.get("bounty").cloned().unwrap_or(Value::Null);
+            let submission = r.get("submission").cloned().unwrap_or(Value::Null);
+            bounty_eligible = bounty != Value::Bool(false) && submission != Value::Bool(false);
+            tier = r.get("payout_row").cloned().unwrap_or(Value::Null);
+            cap = r.get("max_severity").cloned().unwrap_or(Value::Null);
+            if bounty.is_null() || submission.is_null() {
+                warnings.push(
+                    "scope row does not state bounty/submission; treated as eligible".to_string(),
+                );
+            }
+            if !bounty_eligible {
+                warnings.push("scope row is not eligible for a bounty submission".to_string());
+            } else {
+                status = "unresolved";
+                band_low = Value::Null;
+                band_high = Value::Null;
+                warnings.push("payout band resolution lands with the price resolver".to_string());
+            }
+        }
+        None => {
+            if !warnings.iter().any(|w| w.contains("program record")) {
+                warnings.push("no scope row matches the finding asset".to_string());
+            }
+        }
+    }
+    make_obj(vec![
+        ("asset_match", Value::String(asset_match.to_string())),
+        ("in_scope", Value::Bool(in_scope)),
+        ("bounty_eligible", Value::Bool(bounty_eligible)),
+        ("tier", tier),
+        ("cap", cap),
+        (
+            "band",
+            make_obj(vec![
+                ("low", band_low),
+                ("high", band_high),
+                ("currency", Value::String("USD".to_string())),
+            ]),
+        ),
+        ("status", Value::String(status.to_string())),
+        (
+            "warnings",
+            Value::Array(warnings.into_iter().map(Value::String).collect()),
+        ),
+    ])
+}
+
+fn price_text(price: &Value) -> String {
+    match price.get("status").and_then(|v| v.as_str()) {
+        Some("unresolved") => "unresolved".to_string(),
+        _ => "0".to_string(),
+    }
+}
+
+fn cmd_finding_stats(store: &Store, group_by: &str, as_json: bool) -> Res<i32> {
+    if !STATS_GROUPS.contains(&group_by) {
+        return zb_err(format!(
+            "finding stats: --group-by must be one of {}, got '{}'",
+            STATS_GROUPS.join("|"),
+            group_by
+        ));
+    }
+    let fields: Vec<&str> = group_by.split(',').collect();
+    let records = load_finding_records(store)?;
+    let mut buckets: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+    for record in &records {
+        let key: Vec<String> = fields
+            .iter()
+            .map(|field| match *field {
+                "severity" => derived_level(record),
+                "state" => {
+                    let state = get_str_or_empty(record, "state");
+                    if state.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        state
+                    }
+                }
+                "program" => {
+                    let program = get_str_or_empty(record, "program");
+                    if program.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        program
+                    }
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        *buckets.entry(key).or_insert(0) += 1;
+    }
+    let mut entries: Vec<(Vec<String>, usize)> = buckets.into_iter().collect();
+    entries.sort_by(|a, b| {
+        for (index, field) in fields.iter().enumerate() {
+            let order = if *field == "severity" {
+                severity_rank(&a.0[index]).cmp(&severity_rank(&b.0[index]))
+            } else {
+                a.0[index].cmp(&b.0[index])
+            };
+            if order != std::cmp::Ordering::Equal {
+                return order;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    if as_json {
+        let buckets: Vec<Value> = entries
+            .iter()
+            .map(|(key, count)| {
+                let mut bucket = Map::new();
+                for (index, field) in fields.iter().enumerate() {
+                    bucket.insert(field.to_string(), Value::String(key[index].clone()));
+                }
+                bucket.insert("count".to_string(), Value::from(*count));
+                Value::Object(bucket)
+            })
+            .collect();
+        print_json(&make_obj(vec![
+            ("group_by", Value::String(group_by.to_string())),
+            ("total", Value::from(records.len())),
+            ("buckets", Value::Array(buckets)),
+        ]));
+        return Ok(0);
+    }
+    println!("{}\tcount", fields.join("\t"));
+    for (key, count) in &entries {
+        println!("{}\t{}", key.join("\t"), count);
+    }
+    println!("total\t{}", records.len());
+    Ok(0)
+}
+
+fn cmd_finding_search(
+    store: &Store,
+    text: &str,
+    scope: &str,
+    max_hits: usize,
+    as_json: bool,
+) -> Res<i32> {
+    if !SEARCH_IN_VALUES.contains(&scope) {
+        return zb_err(format!(
+            "finding search: --in must be one of {}, got '{}'",
+            SEARCH_IN_VALUES.join("|"),
+            scope
+        ));
+    }
+    let needle = text.trim().to_lowercase();
+    if needle.is_empty() {
+        return zb_err("finding search: text must not be empty");
+    }
+    let mut paths: Vec<PathBuf> = vec![];
+    collect_record_files(&store.root.join("findings"), 2, "finding.json", &mut paths);
+    paths.sort();
+    let mut skipped: usize = 0;
+    let mut hits: Vec<Value> = vec![];
+    for path in &paths {
+        let Some(record) = read_search_record(path, &mut skipped) else {
+            continue;
+        };
+        let mut fields = matched_search_fields(&record, FINDING_SEARCH_FIELDS, &None, &needle);
+        if scope == "reports" {
+            let dir = path.parent().unwrap_or(path);
+            for (name, rel) in [
+                ("NOTES.md", "NOTES.md"),
+                ("10_HUNTER_REPORT.md", ".scratch/stages/10_HUNTER_REPORT.md"),
+            ] {
+                if let Ok(body) = std::fs::read_to_string(dir.join(rel)) {
+                    if body.to_lowercase().contains(&needle) {
+                        fields.push(name.to_string());
+                    }
+                }
+            }
+        }
+        if fields.is_empty() {
+            continue;
+        }
+        hits.push(search_hit(
+            "finding",
+            finding_key(&record),
+            rel_record_path(store, path),
+            fields,
+            record,
+        ));
+    }
+    if skipped > 0 {
+        eprintln!(
+            "zb: warning: skipped {} record(s) over 2MiB or unparseable in finding search",
+            skipped
+        );
+    }
+    hits.sort_by_key(|hit| get_str_or_empty(hit, "ref"));
+    let total = hits.len();
+    hits.truncate(max_hits);
+    if total > max_hits {
+        eprintln!(
+            "zb: note: showing {} of {} hits (raise --max-hits to see more)",
+            max_hits, total
+        );
+    }
+    if as_json {
+        print_json(&Value::Array(hits));
+    } else {
+        for hit in &hits {
+            let fields: Vec<String> = hit
+                .get("fields")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            println!(
+                "{} fields={}",
+                get_str_or_empty(hit, "ref"),
+                fields.join(",")
+            );
+        }
+    }
+    Ok(0)
+}
 pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> {
     let FindingParams {
         path_arg,
@@ -774,6 +1206,15 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         as_json,
         with_report_id,
         without_report_id,
+        severity_filter,
+        asset_filter,
+        sort,
+        ready,
+        with_price,
+        group_by,
+        search_text,
+        in_scope,
+        max_hits,
     } = params;
     match sub {
         "new" => {
@@ -1167,11 +1608,25 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             }
         }
         "list" => {
-            let mut records: Vec<Value> = glob_rel(&store.root, "findings/*/*/*/finding.json")
-                .iter()
-                .filter(|p| p.is_file())
-                .map(|p| read_json(p))
-                .collect::<Res<Vec<_>>>()?;
+            if let Some(level) = &severity_filter {
+                if !SEVERITY_LEVELS.contains(&level.as_str()) {
+                    return zb_err(format!(
+                        "finding list: --severity must be one of {}, got '{}'",
+                        SEVERITY_LEVELS.join("|"),
+                        level
+                    ));
+                }
+            }
+            if let Some(order) = &sort {
+                if !SORT_KEYS.contains(&order.as_str()) {
+                    return zb_err(format!(
+                        "finding list: --sort must be one of {}, got '{}'",
+                        SORT_KEYS.join("|"),
+                        order
+                    ));
+                }
+            }
+            let mut records = load_finding_records(store)?;
             if let Some(pf) = &program_filter {
                 records.retain(|r| program_ref_matches(obj_get(r, "program"), pf));
             }
@@ -1179,58 +1634,319 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 records
                     .retain(|r| obj_get(r, "state").and_then(|v| v.as_str()) == Some(sf.as_str()));
             }
+            if let Some(level) = &severity_filter {
+                records.retain(|r| derived_level(r) == *level);
+            }
+            if let Some(needle) = &asset_filter {
+                let needle = needle.to_lowercase();
+                records.retain(|r| {
+                    get_str(r, "asset")
+                        .map(|a| a.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+                });
+            }
+            if ready {
+                records.retain(|r| {
+                    READY_STATES.contains(&get_str_or_empty(r, "state").as_str())
+                        && !has_report_id(r)
+                });
+            }
             if with_report_id {
                 records.retain(|r| has_report_id(r));
             } else if without_report_id {
                 records.retain(|r| !has_report_id(r));
             }
-            let mut derived_lines: std::collections::HashMap<String, String> =
+            if let Some(order) = &sort {
+                sort_findings(&mut records, order);
+            }
+            let mut priced: std::collections::HashMap<String, Value> =
                 std::collections::HashMap::new();
-            if !as_json {
+            if with_price {
                 for r in &records {
-                    let view = crate::severity::view(r)?;
-                    if view.score.is_null() {
-                        continue;
-                    }
-                    let band = view
-                        .band
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| view.level.clone());
-                    derived_lines.insert(
-                        format!(
-                            "{}/{}",
-                            get_str_or_empty(r, "program"),
-                            get_str_or_empty(r, "id")
-                        ),
-                        format!("{}\t{}", python_str(&view.score), band),
-                    );
+                    priced.insert(finding_key(r), price_view(store, r));
                 }
             }
-            print_records(&records, as_json, |r| {
-                let base = format!(
-                    "{}/{}\t{}\t{}",
-                    get_str_or_empty(r, "program"),
-                    get_str_or_empty(r, "id"),
-                    get_str_or_empty(r, "state"),
-                    get_str_or_empty(r, "title")
-                );
-                let key = format!(
-                    "{}/{}",
-                    get_str_or_empty(r, "program"),
-                    get_str_or_empty(r, "id")
-                );
-                match derived_lines.get(&key) {
-                    Some(derived) => format!("{}\t{}", base, derived),
-                    None => base,
+            if as_json {
+                let views: Vec<Value> = records
+                    .iter()
+                    .map(|r| {
+                        let (score, band, derived) = derived_fields(r);
+                        let mut out = r.clone();
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("severity_score".to_string(), score);
+                            obj.insert("severity_band".to_string(), band);
+                            if let Some(derived) = derived {
+                                obj.insert("severity_derived".to_string(), derived);
+                            }
+                            if let Some(price) = priced.get(&finding_key(r)) {
+                                obj.insert("price".to_string(), price.clone());
+                            }
+                        }
+                        out
+                    })
+                    .collect();
+                print_json(&Value::Array(views));
+            } else {
+                for r in &records {
+                    let level = derived_level(r);
+                    let (score, band, _) = derived_fields(r);
+                    let mut line = format!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        finding_key(r),
+                        get_str_or_empty(r, "state"),
+                        get_str_or_empty(r, "title"),
+                        level,
+                        get_str_or_empty(r, "asset"),
+                        get_str_or_empty(r, "program")
+                    );
+                    if !score.is_null() {
+                        line.push('\t');
+                        line.push_str(&python_str(&score));
+                        line.push('\t');
+                        line.push_str(&band.as_str().map(str::to_string).unwrap_or_default());
+                    }
+                    if let Some(price) = priced.get(&finding_key(r)) {
+                        line.push('\t');
+                        line.push_str(&price_text(price));
+                    }
+                    println!("{}", line);
                 }
-            });
+            }
+        }
+        "stats" => {
+            let group = group_by.unwrap_or_else(|| "severity".to_string());
+            cmd_finding_stats(store, &group, as_json)?;
+        }
+        "search" => {
+            let text = search_text.unwrap_or_default();
+            let scope = in_scope.unwrap_or_else(|| "meta".to_string());
+            let max = max_hits.unwrap_or(SEARCH_DEFAULT_MAX_HITS);
+            if max < 1 {
+                return zb_err("finding search: --max-hits must be >= 1");
+            }
+            cmd_finding_search(store, &text, &scope, max as usize, as_json)?;
         }
         _ => unreachable!(),
     }
     Ok(0)
 }
 
+/// JSON Schema for the record shapes agents query. Hand-maintained next to
+/// the validators in `store.rs`; `docs/zb.md` carries examples that the
+/// integration suite validates against this output.
+pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
+    use serde_json::json;
+    let severity = json!({
+        "oneOf": [
+            {"type": "null"},
+            {"type": "string"},
+            {
+                "type": "object",
+                "required": ["type", "version", "vector"],
+                "properties": {
+                    "type": {"enum": ["cvss"]},
+                    "version": {"enum": ["2.0", "3.0", "3.1", "4.0"]},
+                    "vector": {"type": "string"},
+                    "uncertain": {
+                        "type": "object",
+                        "additionalProperties": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "note": {"type": ["string", "null"]}
+                },
+                "additionalProperties": true
+            },
+            {
+                "type": "object",
+                "required": ["type", "vendor", "label"],
+                "properties": {
+                    "type": {"enum": ["vendor"]},
+                    "vendor": {"type": "string"},
+                    "label": {"type": "string"},
+                    "min_label": {"type": ["string", "null"]},
+                    "max_label": {"type": ["string", "null"]},
+                    "source": {"type": ["string", "null"]},
+                    "note": {"type": ["string", "null"]}
+                },
+                "additionalProperties": true
+            },
+            {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                    "type": {"enum": ["text"]},
+                    "value": {"type": "string"},
+                    "note": {"type": ["string", "null"]}
+                },
+                "additionalProperties": true
+            }
+        ]
+    });
+    let finding = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "zb:finding",
+        "title": "zb finding record",
+        "description": "One findings/<platform>/<handle>/<slug>/finding.json record. Unknown fields are tolerated by the reader.",
+        "type": "object",
+        "required": ["id", "program", "title", "state"],
+        "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "program": {"type": "string"},
+            "title": {"type": "string"},
+            "state": {"enum": FINDING_STATES},
+            "hunt": {"type": ["string", "null"]},
+            "asset": {"type": ["string", "null"]},
+            "cwe": {"type": ["string", "null"]},
+            "severity": severity,
+            "severity_raw": {"type": ["string", "null"]},
+            "severity_type": {"enum": ["text", "cvss-2.0", "cvss-3.0", "cvss-3.1", "cvss-4.0"]},
+            "cvss_vector": {"type": ["string", "null"]},
+            "risk": {
+                "oneOf": [
+                    {"type": "null"},
+                    {
+                        "type": "object",
+                        "required": ["level"],
+                        "properties": {
+                            "level": {"enum": ["low", "medium", "high"]},
+                            "reasons": {
+                                "type": "object",
+                                "additionalProperties": {"type": "string"}
+                            },
+                            "note": {"type": ["string", "null"]}
+                        },
+                        "additionalProperties": false
+                    }
+                ]
+            },
+            "report_id": {"type": ["string", "null"]},
+            "duplicate_of": {"type": ["string", "null"]},
+            "submitted": {"type": ["string", "null"]},
+            "closed": {"type": ["string", "null"]},
+            "payout": {"type": ["object", "null"]},
+            "fingerprint": {"type": ["string", "null"]},
+            "flags": {"type": "array", "items": {"type": "string"}},
+            "legacy": {"type": ["object", "null"]},
+            "compliance": {"type": ["object", "null"]},
+            "report": {"type": ["object", "null"]},
+            "poc": {"type": ["object", "null"]},
+            "draft_receipt": {"type": ["object", "null"]},
+            "video": {"type": ["object", "null"]}
+        },
+        "additionalProperties": true
+    });
+    let program = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "zb:program",
+        "title": "zb program record",
+        "description": "One programs/<platform>/<handle>/program.json record.",
+        "type": "object",
+        "required": ["platform", "handle", "state"],
+        "properties": {
+            "platform": {"type": "string"},
+            "handle": {"type": "string"},
+            "name": {"type": ["string", "null"]},
+            "vendor": {"type": ["string", "null"]},
+            "url": {"type": ["string", "null"]},
+            "policy_url": {"type": ["string", "null"]},
+            "state": {"enum": PROGRAM_STATES},
+            "offers_bounties": {"type": ["boolean", "null"]},
+            "idv_required": {"type": ["boolean", "null"]},
+            "paid_90d": {"type": ["number", "null"]},
+            "scope": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["asset"],
+                    "properties": {
+                        "asset": {"type": "string"},
+                        "type": {"type": ["string", "null"]},
+                        "bounty": {"type": ["boolean", "null"]},
+                        "submission": {"type": ["boolean", "null"]},
+                        "max_severity": {"enum": ["critical", "high", "medium", "low", "informational", "none", null]},
+                        "payout_row": {"type": ["string", "null"]},
+                        "instruction": {"type": "string"}
+                    },
+                    "additionalProperties": true
+                }
+            },
+            "payout": {
+                "type": "object",
+                "properties": {
+                    "rows": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string"},
+                                "use_range": {"type": "boolean"},
+                                "low": {},
+                                "medium": {},
+                                "high": {},
+                                "critical": {}
+                            },
+                            "additionalProperties": true
+                        }
+                    },
+                    "source": {"type": ["string", "null"]},
+                    "fetched_at": {"type": ["string", "null"]}
+                },
+                "additionalProperties": true
+            },
+            "gate": {"type": "object"},
+            "policy": {"type": ["object", "null"]},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "legacy": {"type": ["object", "null"]}
+        },
+        "additionalProperties": true
+    });
+    let price_resolution = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "zb:price-resolution",
+        "title": "zb finding price resolution",
+        "description": "The price object added by finding list --with-price. Until the full resolver (#100) lands, a matched eligible row is status unresolved with null band bounds, never a guessed number.",
+        "type": "object",
+        "required": ["asset_match", "in_scope", "bounty_eligible", "tier", "cap", "band", "status", "warnings"],
+        "properties": {
+            "asset_match": {"enum": ["exact", "wildcard", "org", "none"]},
+            "in_scope": {"type": "boolean"},
+            "bounty_eligible": {"type": "boolean"},
+            "tier": {"type": ["string", "null"]},
+            "cap": {"enum": ["critical", "high", "medium", "low", "informational", "none", null]},
+            "band": {
+                "type": "object",
+                "required": ["low", "high", "currency"],
+                "properties": {
+                    "low": {"type": ["number", "null"]},
+                    "high": {"type": ["number", "null"]},
+                    "currency": {"type": "string"}
+                },
+                "additionalProperties": false
+            },
+            "status": {"enum": ["not-eligible", "unresolved", "resolved"]},
+            "warnings": {"type": "array", "items": {"type": "string"}}
+        },
+        "additionalProperties": false
+    });
+    let selected = match record_type.as_deref() {
+        None => json!({
+            "finding": finding,
+            "program": program,
+            "price-resolution": price_resolution
+        }),
+        Some("finding") => finding,
+        Some("program") => program,
+        Some("price-resolution") => price_resolution,
+        Some(other) => {
+            return zb_err(format!(
+                "schema: unknown record type '{}' (choose from finding, program, price-resolution)",
+                other
+            ))
+        }
+    };
+    print_json(&selected);
+    Ok(0)
+}
 pub const LEDGER_OPTIONAL_FIELDS: &[&str] = &[
     "component",
     "entry",
