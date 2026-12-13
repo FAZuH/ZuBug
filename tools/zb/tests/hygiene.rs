@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-13 (324 entries, 9 agents including
+// captured from the tree on 2026-12-13 (348 entries, 9 agents including
 // review-desk.md with no permissions block). Hunter's `zb finding *` allow
 // is a known deferred hole (spec ticket 07 / B24); this snapshot encodes
 // current state only -- update it in the same change as any intentional
@@ -639,6 +639,14 @@ shell | zb wiki note show* | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
+write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow

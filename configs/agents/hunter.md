@@ -158,6 +158,30 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
+  - action: write
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/stages/**"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/stages/**"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC.md"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md"
+    effect: deny
 ---
 
 One lane, one program surface. You are the hunter: you prove or disprove a
@@ -191,6 +215,10 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
   repository docs, the program page, or an issue. Otherwise separate proven
   behaviour from inferred intent.
 - Shared browser and scratch rules: AGENTS.md.
+- Generated views are zb-owned, never hand-written: `.scratch/stages/` and
+  the legacy `POC.md`, `POC-RECEIPT.md`, `DRAFT-RECEIPT.md` are denied to
+  your write/edit tools. The denies come after the `.scratch/**` allow
+  because the last matching rule wins: never reorder them above it.
 - A reflected URL, an error message, or a theoretical path is not a finding.
   Require a demonstrated boundary crossing with negative controls.
 - Hand off a PoC candidate with exact repro notes. The `poc` agent hardens and
