@@ -228,22 +228,22 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "zb_wiki_status", "arguments": {}}),
+            json!({"name": "wiki_status", "arguments": {}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "zb_wiki_note_add", "arguments": {"slug": "idor", "text": "mcp note roundtrip"}}),
+            json!({"name": "wiki_note_add", "arguments": {"slug": "idor", "text": "mcp note roundtrip"}}),
         ),
         req_line(
             json!(5),
             "tools/call",
-            json!({"name": "zb_wiki_note_show", "arguments": {"slug": "idor"}}),
+            json!({"name": "wiki_note_show", "arguments": {"slug": "idor"}}),
         ),
         req_line(
             json!(6),
             "tools/call",
-            json!({"name": "zb_wiki_search", "arguments": {"query": "needle-idor"}}),
+            json!({"name": "wiki_search", "arguments": {"query": "needle-idor"}}),
         ),
     ];
     {
@@ -270,16 +270,16 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
         .expect("tools array");
     assert_eq!(tools.len(), 87, "full parity tool count");
     for name in [
-        "zb_wiki_status",
-        "zb_wiki_init",
-        "zb_wiki_pull",
-        "zb_wiki_list",
-        "zb_wiki_show",
-        "zb_wiki_search",
-        "zb_wiki_note_add",
-        "zb_wiki_note_list",
-        "zb_wiki_note_show",
-        "zb_wiki_note_remove",
+        "wiki_status",
+        "wiki_init",
+        "wiki_pull",
+        "wiki_list",
+        "wiki_show",
+        "wiki_search",
+        "wiki_note_add",
+        "wiki_note_list",
+        "wiki_note_show",
+        "wiki_note_remove",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == json!(name)),
