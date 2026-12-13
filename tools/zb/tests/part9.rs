@@ -823,7 +823,7 @@ fn cvss_finding_list_text_shows_computed_line() {
         "{}",
         out
     );
-    assert_eq!(line_for("hackerone/acme/plain").split('\t').count(), 3);
+    assert_eq!(line_for("hackerone/acme/plain").split('\t').count(), 6);
 }
 
 #[test]
@@ -843,7 +843,7 @@ fn legacy_record_without_severity_fields_unchanged() {
     assert_eq!(shown["severity_band"], Value::Null);
     let out = t.zb_ok(&["finding", "list"]);
     let line = out.lines().next().expect("one list line");
-    assert_eq!(line.split('\t').count(), 3);
+    assert_eq!(line.split('\t').count(), 6);
     let (code, out, _err) = t.run(&["doctor"]);
     assert_eq!(code, 0, "{}", out);
     assert!(!out.contains("severity"), "{}", out);
