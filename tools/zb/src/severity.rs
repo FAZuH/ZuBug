@@ -109,7 +109,7 @@ fn validate_cvss(obj: &Map<String, Value>) -> Res<Vec<String>> {
     let version = req_string(obj, "version")?;
     if !CVSS_VERSIONS.contains(&version.as_str()) {
         return zb_err(format!(
-            "finding: severity.version must be one of {} (CVSS 3.1 is scored; other versions are accepted but unscored)",
+            "finding: severity.version must be one of {} (CVSS 3.1 and 4.0 are scored; other versions are accepted but unscored)",
             CVSS_VERSIONS.join(", ")
         ));
     }
@@ -380,16 +380,16 @@ fn view_cvss_typed(obj: &Map<String, Value>) -> Res<SeverityView> {
     };
     let canonical = cvss::canonical_vector(&parsed_version, &values);
     view.vector = Some(canonical.clone());
-    if parsed_version != "3.1" {
+    if !matches!(parsed_version.as_str(), "3.1" | "4.0") {
         view.warnings.push(format!(
-            "CVSS {} scoring is not implemented yet; level is unknown (CVSS 3.1 is scored)",
+            "CVSS {} scoring is not implemented; level is unknown (CVSS 3.1 and 4.0 are scored)",
             parsed_version
         ));
         return Ok(view);
     }
     let (uncertain, mut warnings) =
         uncertain_entries(&parsed_version, &values, obj.get("uncertain"))?;
-    let center_payload = cvss::score_cvss_vector(&canonical, Some("3.1"))?;
+    let center_payload = cvss::score_cvss_vector(&canonical, Some(&parsed_version))?;
     let center_tenths = tenths(&center_payload);
     let center_band = center_payload
         .get("severity")
@@ -410,8 +410,8 @@ fn view_cvss_typed(obj: &Map<String, Value>) -> Res<SeverityView> {
         for (metric, value) in combo {
             combo_values.insert(metric.clone(), value.clone());
         }
-        let combo_vector = cvss::canonical_vector("3.1", &combo_values);
-        let payload = cvss::score_cvss_vector(&combo_vector, Some("3.1"))?;
+        let combo_vector = cvss::canonical_vector(&parsed_version, &combo_values);
+        let payload = cvss::score_cvss_vector(&combo_vector, Some(&parsed_version))?;
         let score = tenths(&payload);
         if score < min.0 {
             min = (score, combo_vector.clone());
@@ -736,10 +736,102 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_version_is_unknown_with_a_warning() {
+    fn published_cvss40_vectors_score_and_level() {
+        // FIRST CVSS v4.0 specification and examples document scores.
+        let cases = [
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+                10.0,
+                "critical",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N",
+                0.0,
+                "none",
+            ),
+            (
+                "CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N",
+                0.0,
+                "none",
+            ),
+            (
+                "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+                7.3,
+                "high",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N",
+                8.3,
+                "high",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N/CR:H/IR:L/AR:L/MAV:N/MAC:H/MVC:H/MVI:L/MVA:L",
+                8.1,
+                "high",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+                7.7,
+                "high",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U",
+                5.2,
+                "medium",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+                9.3,
+                "critical",
+            ),
+            (
+                "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+                8.7,
+                "high",
+            ),
+        ];
+        for (vector, score, level) in cases {
+            let view = view(&cvss_record("4.0", vector, json!({}))).unwrap();
+            assert_eq!(view.score.as_f64(), Some(score), "{}", vector);
+            assert_eq!(view.level, level, "{}", vector);
+            assert_eq!(view.min_score.as_f64(), Some(score), "{}", vector);
+            assert_eq!(view.max_score.as_f64(), Some(score), "{}", vector);
+            assert_eq!(view.min_vector, view.max_vector, "{}", vector);
+            assert!(view.warnings.is_empty(), "{}: {:?}", vector, view.warnings);
+        }
+    }
+
+    #[test]
+    fn cvss40_uncertain_range_bounds_the_center() {
+        let vector = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N";
+        let record = cvss_record("4.0", vector, json!({"PR": ["N", "L"], "E": ["A", "U"]}));
+        let view = view(&record).unwrap();
+        assert_eq!(view.score.as_f64(), Some(9.3));
+        assert_eq!(view.min_score.as_f64(), Some(6.3));
+        assert_eq!(view.max_score.as_f64(), Some(9.3));
+        let center = cvss::parse_vector(vector, Some("4.0")).unwrap().1;
+        for bound in [&view.min_vector, &view.max_vector] {
+            let text = bound.as_str().unwrap();
+            let values = cvss::parse_vector(text, Some("4.0")).unwrap().1;
+            for (metric, value) in &values {
+                if metric != "PR" && metric != "E" {
+                    assert_eq!(
+                        Some(value),
+                        center.get(metric),
+                        "{} differs on {}",
+                        text,
+                        metric
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unscored_version_is_unknown_with_a_warning() {
         let record = cvss_record(
-            "4.0",
-            "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+            "3.0",
+            "CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
             json!({}),
         );
         let view = view(&record).unwrap();
