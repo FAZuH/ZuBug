@@ -41,6 +41,9 @@ permissions:
   - action: skill
     resource: "zubug-scope"
     effect: allow
+  - action: skill
+    resource: "hunter-wiki"
+    effect: allow
   - action: write
     resource: "{{ZUBUG_DATA}}/findings/**/FORM.md"
     effect: allow
@@ -126,6 +129,27 @@ permissions:
     resource: "zb hunt *"
     effect: allow
   - action: shell
+    resource: "zb wiki status*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki list*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki show*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki search*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki note add*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki note list*"
+    effect: allow
+  - action: shell
+    resource: "zb wiki note show*"
+    effect: allow
+  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -139,7 +163,8 @@ permissions:
 One lane, one program surface. You are the hunter: you prove or disprove a
 hypothesis and hand off a package. You do not file, submit, or negotiate.
 
-Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope.
+Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
+@hunter-wiki (load its index, then only the class files your task assigns).
 
 ## Start
 

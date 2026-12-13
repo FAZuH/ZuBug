@@ -598,6 +598,7 @@ skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
 skill | zubug-scope | allow
+skill | hunter-wiki | allow
 write | {{ZUBUG_DATA}}/findings/**/FORM.md | allow
 edit | {{ZUBUG_DATA}}/findings/**/FORM.md | allow
 write | {{ZUBUG_DATA}}/findings/**/NOTES.md | allow
@@ -626,6 +627,13 @@ shell | zb gate check * | allow
 shell | zb ledger * | allow
 shell | zb finding * | allow
 shell | zb hunt * | allow
+shell | zb wiki status* | allow
+shell | zb wiki list* | allow
+shell | zb wiki show* | allow
+shell | zb wiki search* | allow
+shell | zb wiki note add* | allow
+shell | zb wiki note list* | allow
+shell | zb wiki note show* | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
