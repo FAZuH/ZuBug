@@ -4,6 +4,7 @@ mod commands2;
 mod cvss;
 mod doctor;
 mod evidence;
+mod gc;
 mod git;
 mod import_records;
 mod install_init;
@@ -25,6 +26,7 @@ use commands2::*;
 use cvss::*;
 use doctor::*;
 use evidence::*;
+use gc::*;
 use import_records::*;
 use install_init::*;
 use misc::*;
@@ -322,7 +324,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,config,status,workspace,cvss,wiki,mcp,gc} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -416,6 +418,9 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["wiki", "note", "show"],
     &["wiki", "note", "remove"],
     &["mcp", "connect"],
+    &["gc", "plan"],
+    &["gc", "dedup"],
+    &["gc", "sweep"],
 ];
 
 const EMPTY_SPEC: Spec = Spec {
@@ -1745,6 +1750,89 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.flag("dry-run"),
                 parsed.flag("update"),
                 parsed.get("src-root"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "plan") => {
+            let spec = Spec {
+                values: &["retention-days", "min-bytes", "finding", "hunt"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--min-bytes N] [--retention-days N] [--finding REF] [--hunt REF] [--json]", "  --min-bytes N         dedup counting floor in bytes (default 5000000)\n  --retention-days N    override gc.retention_days for this run\n  --finding REF         scope sweep candidates to one finding\n  --hunt REF            scope sweep candidates to one hunt\n  --json                print the plan as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let min_bytes = parse_i64_opt(&parsed, "min-bytes")?;
+            let min_bytes = match min_bytes {
+                Some(n) if n >= 0 => Some(n as u64),
+                Some(_) => {
+                    return Err(ParseErr::Error(
+                        "argument --min-bytes: must be a non-negative integer".to_string(),
+                    ))
+                }
+                None => None,
+            };
+            zb(cmd_gc_plan(
+                store,
+                min_bytes,
+                parse_i64_opt(&parsed, "retention-days")?,
+                parsed.get("finding"),
+                parsed.get("hunt"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "dedup") => {
+            let spec = Spec {
+                values: &["min-bytes"],
+                bools: &["json", "dry-run"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--min-bytes N] [--dry-run] [--json]", "  --min-bytes N         dedup floor in bytes (default 5000000)\n  --dry-run             report groups without hardlinking\n  --json                print the dedup report as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let min_bytes = parse_i64_opt(&parsed, "min-bytes")?;
+            let min_bytes = match min_bytes {
+                Some(n) if n >= 0 => Some(n as u64),
+                Some(_) => {
+                    return Err(ParseErr::Error(
+                        "argument --min-bytes: must be a non-negative integer".to_string(),
+                    ))
+                }
+                None => None,
+            };
+            zb(cmd_gc_dedup(
+                store,
+                min_bytes,
+                parsed.flag("dry-run"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "sweep") => {
+            let spec = Spec {
+                values: &["retention-days", "finding", "hunt"],
+                bools: &["json", "approved-only", "dry-run"],
+                multis: &["category"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--category NAME] [--approved-only] [--dry-run] [--retention-days N] [--finding REF] [--hunt REF] [--json]", "  --category NAME       sweep category (repeatable or comma-list; required unless --approved-only)\n  --approved-only       sweep only gc.sweep_categories from config\n  --dry-run             print paths and bytes, delete nothing\n  --retention-days N    override gc.retention_days for this run\n  --finding REF         scope the sweep to one finding\n  --hunt REF            scope the sweep to one hunt\n  --json                print the sweep report as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_sweep(
+                store,
+                parsed.all("category"),
+                parsed.flag("approved-only"),
+                parsed.flag("dry-run"),
+                parse_i64_opt(&parsed, "retention-days")?,
+                parsed.get("finding"),
+                parsed.get("hunt"),
                 parsed.flag("json"),
             ))
         }

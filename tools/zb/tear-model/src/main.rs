@@ -112,6 +112,13 @@ pub enum ZbAction {
     GateBoundHunt,
     GateBoundCrossProgram,
     GateUnbound,
+    GcSetupFinding,
+    GcTerminateFinding,
+    GcPlan,
+    GcDedup,
+    GcSweepDryRun,
+    GcSweepBuild,
+    GcSweepNoCategory,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +131,16 @@ pub struct ZbReply {
     pub bound_asset_present: Option<bool>,
     pub events_unchanged: Option<bool>,
     pub bravo_events_unchanged: Option<bool>,
+    pub gc_plan_unchanged: Option<bool>,
+    pub gc_dup_groups: Option<i64>,
+    pub gc_dedup_reclaimed: Option<i64>,
+    pub gc_second_reclaimed: Option<i64>,
+    pub gc_inode_equal: Option<bool>,
+    pub gc_bytes_preserved: Option<bool>,
+    pub gc_build_exists: Option<bool>,
+    pub gc_sentinel_exists: Option<bool>,
+    pub gc_evidence_exists: Option<bool>,
+    pub gc_refused: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -307,7 +324,14 @@ impl Host for ZbHost {
             | ZbAction::GateBoundFinding
             | ZbAction::GateBoundHunt
             | ZbAction::GateBoundCrossProgram
-            | ZbAction::GateUnbound => {
+            | ZbAction::GateUnbound
+            | ZbAction::GcSetupFinding
+            | ZbAction::GcTerminateFinding
+            | ZbAction::GcPlan
+            | ZbAction::GcDedup
+            | ZbAction::GcSweepDryRun
+            | ZbAction::GcSweepBuild
+            | ZbAction::GcSweepNoCategory => {
                 let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
                 app.refresh()?;
                 return Ok(reply);
@@ -710,7 +734,14 @@ impl Test for ZbConcurrentTest {
             | ZbAction::GateBoundFinding
             | ZbAction::GateBoundHunt
             | ZbAction::GateBoundCrossProgram
-            | ZbAction::GateUnbound => {
+            | ZbAction::GateUnbound
+            | ZbAction::GcSetupFinding
+            | ZbAction::GcTerminateFinding
+            | ZbAction::GcPlan
+            | ZbAction::GcDedup
+            | ZbAction::GcSweepDryRun
+            | ZbAction::GcSweepBuild
+            | ZbAction::GcSweepNoCategory => {
                 w.send("zb", action);
             }
         }
@@ -908,6 +939,275 @@ fn apply_gate(
         bravo_events_unchanged: Some(gate_check_lines(&bravo_events) == bravo_before),
         ..Default::default()
     })
+}
+
+fn gc_run(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, Failure> {
+    let cache = trial.join("cache");
+    let _ = std::fs::create_dir_all(&cache);
+    Command::new(zb)
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env("HOME", home)
+        .env("ZUBUG_DATA", "")
+        .env("ZUBUG_CACHE", &cache)
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .current_dir(trial)
+        .output()
+        .map_err(|e| Failure::assert("zb-run", format!("failed to run zb {args:?}: {e}")))
+}
+
+fn gc_ok(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    name: &str,
+    args: &[&str],
+) -> Result<String, Failure> {
+    let out = gc_run(zb, root, home, trial, args)?;
+    if !out.status.success() {
+        return Err(Failure::assert(
+            name.to_owned(),
+            format!(
+                "zb {args:?} exited {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+const GC_DUP_BYTES: &[u8] = b"tear-dup-bytes-1234567890";
+const GC_REF: &str = "hackerone/acme/gcbug";
+
+fn gc_finding_dir(root: &Path) -> PathBuf {
+    root.join("findings/hackerone/acme/gcbug")
+}
+
+fn gc_plant(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            Failure::assert("gc-plant", format!("create {}: {e}", parent.display()))
+        })?;
+    }
+    std::fs::write(path, bytes)
+        .map_err(|e| Failure::assert("gc-plant", format!("write {}: {e}", path.display())))
+}
+
+fn gc_snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Ok(md) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if md.file_type().is_symlink() {
+                continue;
+            }
+            if md.is_dir() {
+                walk(&path, root, out);
+            } else if md.is_file() {
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| path.display().to_string());
+                out.push((rel, std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let mut out = vec![];
+    if root.is_dir() {
+        walk(root, root, &mut out);
+    }
+    out.sort();
+    out
+}
+
+fn gc_inode_equal(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    (ma.dev(), ma.ino()) == (mb.dev(), mb.ino())
+}
+
+fn gc_reply_fields(root: &Path) -> ZbReply {
+    let dir = gc_finding_dir(root);
+    ZbReply {
+        gc_build_exists: Some(dir.join(".scratch/node_modules/pkg/index.js").is_file()),
+        gc_sentinel_exists: Some(dir.join(".scratch/node_modules/REPORT.md").is_file()),
+        gc_evidence_exists: Some(dir.join(".scratch/evidence/payload.txt").is_file()),
+        ..Default::default()
+    }
+}
+
+fn apply_gc(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+    action: &ZbAction,
+) -> Result<ZbReply, Failure> {
+    match action {
+        ZbAction::GcSetupFinding => {
+            gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "finding-new",
+                &["finding", "new", GC_REF, "--title", "Gc bug"],
+            )?;
+            let dir = gc_finding_dir(root);
+            gc_plant(
+                &dir.join(".scratch/node_modules/pkg/index.js"),
+                b"build-output-bytes",
+            )?;
+            gc_plant(&dir.join(".scratch/node_modules/REPORT.md"), b"keep me\n")?;
+            gc_plant(&dir.join("REPORT.md"), b"# report\n")?;
+            gc_plant(&dir.join(".scratch/evidence/payload.txt"), b"evidence\n")?;
+            gc_plant(&dir.join(".scratch/video/raw.mp4"), b"raw\n")?;
+            gc_plant(&dir.join(".scratch/video/final.mp4"), b"final\n")?;
+            gc_plant(&dir.join(".scratch/payload/dup-a.bin"), GC_DUP_BYTES)?;
+            gc_plant(&dir.join(".scratch/captures/dup-b.bin"), GC_DUP_BYTES)?;
+            Ok(gc_reply_fields(root))
+        }
+        ZbAction::GcTerminateFinding => {
+            gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "finding-set-terminal",
+                &["finding", "set", GC_REF, "state=submitted"],
+            )?;
+            Ok(gc_reply_fields(root))
+        }
+        ZbAction::GcPlan => {
+            let before = gc_snapshot(root);
+            let text = gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "gc-plan",
+                &["gc", "plan", "--min-bytes", "1", "--json"],
+            )?;
+            let after = gc_snapshot(root);
+            let plan: Value = serde_json::from_str(&text).map_err(|e| {
+                Failure::assert("gc-plan-json", format!("gc plan --json is not JSON: {e}"))
+            })?;
+            let dup_groups = plan
+                .get("duplicates")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len() as i64);
+            let mut reply = gc_reply_fields(root);
+            reply.gc_plan_unchanged = Some(before == after);
+            reply.gc_dup_groups = dup_groups;
+            Ok(reply)
+        }
+        ZbAction::GcDedup => {
+            let run_dedup = |label: &str| -> Result<i64, Failure> {
+                let text = gc_ok(
+                    zb,
+                    root,
+                    home,
+                    trial,
+                    label,
+                    &["gc", "dedup", "--min-bytes", "1", "--json"],
+                )?;
+                let report: Value = serde_json::from_str(&text).map_err(|e| {
+                    Failure::assert("gc-dedup-json", format!("gc dedup --json is not JSON: {e}"))
+                })?;
+                Ok(report
+                    .get("reclaimed_bytes")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(-1))
+            };
+            let first = run_dedup("gc-dedup")?;
+            let second = run_dedup("gc-dedup-again")?;
+            let dir = gc_finding_dir(root);
+            let a = dir.join(".scratch/payload/dup-a.bin");
+            let b = dir.join(".scratch/captures/dup-b.bin");
+            let preserved = std::fs::read(&a)
+                .map(|v| v == GC_DUP_BYTES)
+                .unwrap_or(false)
+                && std::fs::read(&b)
+                    .map(|v| v == GC_DUP_BYTES)
+                    .unwrap_or(false);
+            let mut reply = gc_reply_fields(root);
+            reply.gc_dedup_reclaimed = Some(first);
+            reply.gc_second_reclaimed = Some(second);
+            reply.gc_inode_equal = Some(gc_inode_equal(&a, &b));
+            reply.gc_bytes_preserved = Some(preserved);
+            Ok(reply)
+        }
+        ZbAction::GcSweepDryRun => {
+            gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "gc-sweep-dry",
+                &[
+                    "gc",
+                    "sweep",
+                    "--category",
+                    "build",
+                    "--dry-run",
+                    "--retention-days",
+                    "0",
+                ],
+            )?;
+            Ok(gc_reply_fields(root))
+        }
+        ZbAction::GcSweepBuild => {
+            gc_ok(
+                zb,
+                root,
+                home,
+                trial,
+                "gc-sweep-build",
+                &[
+                    "gc",
+                    "sweep",
+                    "--category",
+                    "build",
+                    "--retention-days",
+                    "0",
+                ],
+            )?;
+            Ok(gc_reply_fields(root))
+        }
+        ZbAction::GcSweepNoCategory => {
+            let out = gc_run(
+                zb,
+                root,
+                home,
+                trial,
+                &["gc", "sweep", "--retention-days", "0"],
+            )?;
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            let mut reply = gc_reply_fields(root);
+            reply.gc_refused = Some(!out.status.success() && stderr.contains("build"));
+            Ok(reply)
+        }
+        _ => Ok(ZbReply::default()),
+    }
 }
 
 fn apply_action(
@@ -1130,6 +1430,15 @@ fn apply_action(
                 &["gate", "check", "acme", "--json"],
                 None,
             );
+        }
+        ZbAction::GcSetupFinding
+        | ZbAction::GcTerminateFinding
+        | ZbAction::GcPlan
+        | ZbAction::GcDedup
+        | ZbAction::GcSweepDryRun
+        | ZbAction::GcSweepBuild
+        | ZbAction::GcSweepNoCategory => {
+            return apply_gc(zb, root, home, trial, action);
         }
     }
     Ok(ZbReply::default())
@@ -1539,11 +1848,323 @@ impl Test for ZbGateTest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZbGcSnap {
+    pub doctor_errors: usize,
+    pub build_exists: bool,
+    pub sentinel_exists: bool,
+    pub evidence_exists: bool,
+    pub inode_equal: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbGcState {
+    pub platform_added: bool,
+    pub program_added: bool,
+    pub finding_created: bool,
+    pub terminated: bool,
+    pub dedup_done: bool,
+    pub swept: bool,
+}
+
+pub struct ZbGcApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    doctor_errors: usize,
+    build_exists: bool,
+    sentinel_exists: bool,
+    evidence_exists: bool,
+    inode_equal: bool,
+}
+
+impl ZbGcApp {
+    fn refresh(&mut self) -> Result<(), Failure> {
+        let text = run_ok_zb(
+            &self.zb,
+            &self.root,
+            &self.home,
+            &self.trial,
+            "doctor",
+            &["doctor", "--json"],
+        )?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            Failure::assert("doctor-json", format!("doctor --json is not JSON: {e}"))
+        })?;
+        self.doctor_errors = value
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .map(|e| e.len())
+            .unwrap_or(usize::MAX);
+        let dir = gc_finding_dir(&self.root);
+        self.build_exists = dir.join(".scratch/node_modules/pkg/index.js").is_file();
+        self.sentinel_exists = dir.join(".scratch/node_modules/REPORT.md").is_file();
+        self.evidence_exists = dir.join(".scratch/evidence/payload.txt").is_file();
+        self.inode_equal = gc_inode_equal(
+            &dir.join(".scratch/payload/dup-a.bin"),
+            &dir.join(".scratch/captures/dup-b.bin"),
+        );
+        Ok(())
+    }
+}
+
+pub struct ZbGcHost;
+
+impl Host for ZbGcHost {
+    type App = ZbGcApp;
+    type Action = ZbAction;
+    type Reply = ZbReply;
+    type Snap = ZbGcSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbGcApp, Failure> {
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        let mut app = ZbGcApp {
+            zb,
+            root,
+            trial,
+            home,
+            doctor_errors: 0,
+            build_exists: false,
+            sentinel_exists: false,
+            evidence_exists: false,
+            inode_equal: false,
+        };
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "zb-init",
+            &["init"],
+        )?;
+        app.refresh()?;
+        Ok(app)
+    }
+
+    fn act(&self, app: &mut ZbGcApp, action: ZbAction, _ctx: &HostCtx) -> Result<ZbReply, Failure> {
+        let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
+        app.refresh()?;
+        Ok(reply)
+    }
+
+    fn observe(&self, app: &ZbGcApp, _ctx: &HostCtx) -> Option<ZbGcSnap> {
+        Some(ZbGcSnap {
+            doctor_errors: app.doctor_errors,
+            build_exists: app.build_exists,
+            sentinel_exists: app.sentinel_exists,
+            evidence_exists: app.evidence_exists,
+            inode_equal: app.inode_equal,
+        })
+    }
+
+    fn close(&self, app: ZbGcApp, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+/// GC invariants against the real zb binary: plan writes nothing,
+/// dedup preserves bytes on one inode and reclaims 0 on rerun, and
+/// sweep of the build category deletes build output while keep-list
+/// sentinels (a REPORT.md inside the swept dir, evidence payloads)
+/// survive. Plant proof in the lane report: dropping REPORT.md from
+/// the keep-list fails the sweep reply and check invariants.
+pub struct ZbGcTest;
+
+impl Test for ZbGcTest {
+    type State = ZbGcState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-gc".to_owned(),
+            description: Some(
+                "zb gc plan no-write, dedup inode, and sweep keep-list against the real zb binary"
+                    .to_owned(),
+            ),
+            max_steps: Some(14),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbGcHost)
+    }
+
+    fn state(&self) -> ZbGcState {
+        ZbGcState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbGcState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.platform_added {
+            return vec![Choice::exact(ZbAction::PlatformAdd)];
+        }
+        if !w.state.program_added {
+            return vec![Choice::exact(ZbAction::ProgramAdd)];
+        }
+        if !w.state.finding_created {
+            return vec![Choice::exact(ZbAction::GcSetupFinding)];
+        }
+        let mut choices = vec![Choice::exact(ZbAction::GcPlan).weight(2)];
+        if !w.state.terminated {
+            choices.push(Choice::exact(ZbAction::GcTerminateFinding).weight(2));
+        } else {
+            if !w.state.dedup_done {
+                choices.push(Choice::exact(ZbAction::GcDedup).weight(2));
+            }
+            if !w.state.swept {
+                choices.push(Choice::exact(ZbAction::GcSweepDryRun));
+                choices.push(Choice::exact(ZbAction::GcSweepBuild).weight(2));
+                choices.push(Choice::exact(ZbAction::GcSweepNoCategory));
+            }
+        }
+        choices
+    }
+
+    fn act(&self, w: &mut World<'_, ZbGcState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::PlatformAdd => w.state.platform_added = true,
+            ZbAction::ProgramAdd => w.state.program_added = true,
+            ZbAction::GcSetupFinding => w.state.finding_created = true,
+            ZbAction::GcTerminateFinding => w.state.terminated = true,
+            ZbAction::GcDedup => w.state.dedup_done = true,
+            ZbAction::GcSweepBuild => w.state.swept = true,
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        _w: &mut World<'_, ZbGcState>,
+        sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let action: ZbAction = serde_json::from_value(sent.action.clone()).map_err(|e| {
+            Failure::assert(
+                "reply-decode",
+                format!("sent action is not a ZbAction: {e}"),
+            )
+        })?;
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert("gc-reply-decode", format!("gc reply is not a ZbReply: {e}"))
+        })?;
+        match action {
+            ZbAction::GcPlan => {
+                expect_eq!(
+                    "gc-plan-writes-nothing",
+                    parsed.gc_plan_unchanged,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-plan-sees-duplicates",
+                    matches!(parsed.gc_dup_groups, Some(n) if n >= 1),
+                    true
+                );
+            }
+            ZbAction::GcDedup => {
+                expect_eq!(
+                    "gc-dedup-reclaims-once",
+                    matches!(parsed.gc_dedup_reclaimed, Some(n) if n > 0),
+                    true
+                );
+                expect_eq!("gc-dedup-idempotent", parsed.gc_second_reclaimed, Some(0));
+                expect_eq!("gc-dedup-one-inode", parsed.gc_inode_equal, Some(true));
+                expect_eq!(
+                    "gc-dedup-preserves-bytes",
+                    parsed.gc_bytes_preserved,
+                    Some(true)
+                );
+            }
+            ZbAction::GcSweepDryRun => {
+                expect_eq!(
+                    "gc-sweep-dry-run-keeps-build",
+                    parsed.gc_build_exists,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-sweep-dry-run-keeps-sentinel",
+                    parsed.gc_sentinel_exists,
+                    Some(true)
+                );
+            }
+            ZbAction::GcSweepBuild => {
+                expect_eq!(
+                    "gc-sweep-deletes-build",
+                    parsed.gc_build_exists,
+                    Some(false)
+                );
+                expect_eq!(
+                    "gc-sweep-keeps-sentinel",
+                    parsed.gc_sentinel_exists,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-sweep-keeps-evidence",
+                    parsed.gc_evidence_exists,
+                    Some(true)
+                );
+            }
+            ZbAction::GcSweepNoCategory => {
+                expect_eq!(
+                    "gc-sweep-no-category-refused",
+                    parsed.gc_refused,
+                    Some(true)
+                );
+                expect_eq!(
+                    "gc-sweep-refusal-keeps-build",
+                    parsed.gc_build_exists,
+                    Some(true)
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbGcState>) -> Result<(), Failure> {
+        let app = w.app::<ZbGcApp>("zb");
+        expect_eq!("doctor-clean", app.doctor_errors, 0);
+        if w.state.finding_created {
+            expect_eq!("gc-sentinel-survives", app.sentinel_exists, true);
+            expect_eq!("gc-evidence-survives", app.evidence_exists, true);
+            expect_eq!(
+                "gc-build-presence-matches-model",
+                app.build_exists,
+                !w.state.swept
+            );
+        }
+        if w.state.dedup_done {
+            expect_eq!("gc-dedup-inode-in-check", app.inode_equal, true);
+        }
+        Ok(())
+    }
+}
+
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
         Box::new(ZbTest),
         Box::new(ZbConcurrentTest),
         Box::new(ZbGateTest),
+        Box::new(ZbGcTest),
     ];
     if let Err(err) = serve_tests(tests) {
         eprintln!("zb tear host error: {err}");

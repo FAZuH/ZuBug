@@ -461,19 +461,22 @@ pub fn cmd_hunt(
                 .and_then(|d| d.file_name())
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
+            let hunt_state = state.unwrap_or_else(|| "open".to_string());
+            let hunt_closed = if is_terminal_hunt_state(&hunt_state) {
+                Value::String(utc_today())
+            } else {
+                Value::Null
+            };
             let record = make_obj(vec![
                 ("id", Value::String(slug)),
                 ("date", Value::String(hunt_date)),
                 ("program", Value::String(format!("{}/{}", platform, handle))),
                 ("asset", opt_str(&asset)),
                 ("pin", opt_str(&pin)),
-                (
-                    "state",
-                    Value::String(state.unwrap_or_else(|| "open".to_string())),
-                ),
+                ("state", Value::String(hunt_state)),
                 ("batch", opt_str(&batch)),
                 ("started", Value::String(utc_now())),
-                ("closed", Value::Null),
+                ("closed", hunt_closed),
                 ("findings", Value::Array(vec![])),
                 ("summary", Value::Null),
             ]);
@@ -508,7 +511,17 @@ pub fn cmd_hunt(
                 }
             }
             let old_state = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
+            let old_state_str = old_state.as_str().map(|s| s.to_string());
             apply_assignments(&mut record, &assignments)?;
+            apply_terminal_stamp(
+                &mut record,
+                "hunt",
+                old_state_str.as_deref(),
+                assignments
+                    .as_object()
+                    .map(|m| m.contains_key("closed"))
+                    .unwrap_or(false),
+            )?;
             validate_record("hunt", &record)?;
             save_json(&path, &record)?;
             if value_is_truthy(assignments.as_object().and_then(|m| m.get("asset"))) {

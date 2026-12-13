@@ -31,6 +31,81 @@ pub const FINDING_STATES: &[&str] = &[
     "stale",
 ];
 pub const LEDGER_VERDICTS: &[&str] = &["finding", "rejected", "duplicate", "provisional"];
+pub const FINDING_TERMINAL_STATES: &[&str] = &[
+    "submitted",
+    "duplicate",
+    "informative",
+    "not_applicable",
+    "resolved",
+    "stale",
+];
+pub const HUNT_TERMINAL_STATES: &[&str] =
+    &["closed-positive", "closed-negative", "closed-duplicate"];
+
+pub fn is_terminal_finding_state(state: &str) -> bool {
+    FINDING_TERMINAL_STATES.contains(&state)
+}
+
+pub fn is_terminal_hunt_state(state: &str) -> bool {
+    HUNT_TERMINAL_STATES.contains(&state)
+}
+
+pub fn is_terminal_state(kind: &str, state: &str) -> bool {
+    match kind {
+        "hunt" => is_terminal_hunt_state(state),
+        "finding" => is_terminal_finding_state(state),
+        _ => false,
+    }
+}
+
+pub fn terminal_date(record: &Value, kind: &str) -> Option<chrono::NaiveDate> {
+    let state = get_str(record, "state")?;
+    if !is_terminal_state(kind, &state) {
+        return None;
+    }
+    let closed = get_str(record, "closed")?;
+    let first10: String = closed.chars().take(10).collect();
+    parse_date_strict(&first10).ok()
+}
+
+pub fn apply_terminal_stamp(
+    record: &mut Value,
+    kind: &str,
+    old_state: Option<&str>,
+    explicit_closed: bool,
+) -> Res<()> {
+    if explicit_closed {
+        return Ok(());
+    }
+    let new_state = get_str(record, "state").unwrap_or_default();
+    let was_terminal = old_state
+        .map(|s| is_terminal_state(kind, s))
+        .unwrap_or(false);
+    let now_terminal = is_terminal_state(kind, &new_state);
+    if now_terminal && !was_terminal {
+        obj_mut(record)?.insert("closed".to_string(), Value::String(utc_today()));
+    } else if !now_terminal && was_terminal {
+        obj_mut(record)?.insert("closed".to_string(), Value::Null);
+    }
+    Ok(())
+}
+
+pub fn retention_eligible_after(
+    terminal: chrono::NaiveDate,
+    retention_days: i64,
+) -> Option<chrono::NaiveDate> {
+    terminal.checked_add_signed(chrono::Duration::days(retention_days))
+}
+
+pub fn retention_elapsed(
+    today: chrono::NaiveDate,
+    terminal: chrono::NaiveDate,
+    retention_days: i64,
+) -> bool {
+    retention_eligible_after(terminal, retention_days)
+        .map(|after| today >= after)
+        .unwrap_or(false)
+}
 pub const SCOPE_MAX_SEVERITIES: &[&str] =
     &["critical", "high", "informational", "low", "medium", "none"];
 pub const FLAG_MAX_CHARS: usize = 160;
@@ -334,6 +409,9 @@ fn field_type(kind: &str, field: &str) -> Option<(fn(&Value) -> bool, &'static s
         ("finding", "poc") => Some((is_dict_or_null, "an object or null")),
         ("finding", "draft_receipt") => Some((is_dict_or_null, "an object or null")),
         ("finding", "video") => Some((is_dict_or_null, "an object or null")),
+        ("finding", "closed") => {
+            Some((is_date_or_datetime_or_null, "an ISO date, datetime or null"))
+        }
         _ => None,
     }
 }
@@ -385,6 +463,7 @@ const FIELD_ORDER: &[(&str, &[&str])] = &[
             "poc",
             "draft_receipt",
             "video",
+            "closed",
         ],
     ),
 ];
