@@ -435,12 +435,13 @@ fn lane_list_mine_reports_expiry_and_needs_agent_identity() {
     ))
     .unwrap();
     assert_eq!(other, json!([]));
-    let (code, _, err) = t.run_env(
+    // Filters compose: a live claim is not available, an expired one is.
+    let (code, out, err) = t.run_env(
         &["lane", "list", "--mine", "--available"],
         &[("ZB_AGENT_ID", "a/video")],
     );
-    assert_eq!(code, 1);
-    assert!(err.contains("cannot be combined"), "{}", err);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(out.trim(), "", "a live claim is not available");
     lease_seconds_from_now(&t, &hunt, "video", 5);
     let mine: Value = serde_json::from_str(&t.zb_ok_env(
         &["lane", "list", "--mine", "--json"],
@@ -449,7 +450,27 @@ fn lane_list_mine_reports_expiry_and_needs_agent_identity() {
     .unwrap();
     assert_eq!(mine[0]["expiring"], json!(true));
     let text = t.zb_ok_env(&["lane", "list", "--mine"], &[("ZB_AGENT_ID", "a/video")]);
-    assert!(text.contains("EXPIRING"), "{}", text);
+    let columns: Vec<&str> = text.trim_end().split('\t').collect();
+    assert_eq!(columns.len(), 14, "{}", text);
+    assert_eq!(columns[12], "1", "expiring column: {}", text);
+    lease_seconds_from_now(&t, &hunt, "video", -5);
+    let expired: Value = serde_json::from_str(&t.zb_ok_env(
+        &[
+            "lane",
+            "list",
+            "--agent",
+            "a/video",
+            "--available",
+            "--json",
+        ],
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(
+        expired.as_array().unwrap().len(),
+        1,
+        "--agent A --available finds A's expired claim"
+    );
 }
 
 #[test]

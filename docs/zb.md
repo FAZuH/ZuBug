@@ -114,7 +114,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
 | event row (events table) | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
-| lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null) |
+| lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null), `focus` (string or null), `title` (string or null), `handoff` (`{note*, by*, at*}` or null) |
 | lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
@@ -230,11 +230,11 @@ zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
 zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2
 zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
 
-zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --priority, --requires, --source-event, --parts N, --input, --output
-zb lane list [--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]
+zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
+zb lane list [--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]
 zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>[#<i>/<n>]
-zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
-zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
+zb lane claim <lane> --agent ID [--focus F] [--ttl 2h] [--session S] [--json]
+zb lane heartbeat <lane> --nonce N [--focus F] [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
 zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
 zb lane materialize <lane> --nonce N --to DIR   # copy the input manifest out, hash-verified
 zb lane submit <lane> --nonce N --from DIR      # verify and write the outputs back
@@ -1599,7 +1599,10 @@ Both components are validated, so a lane id can never traverse outside
 reserved, so a kind cannot end that way.
 
 `zb lane open <hunt> --kind K` creates the record in state `open` with
-`claim: null`. `--priority normal|high|low`, `--requires <lane>`
+`claim: null`. `--focus F` stores a short area slug (`[a-z0-9][a-z0-9-]*`,
+max 48 chars, trimmed and lowercased; an invalid value is refused) and
+`--title T` a single trimmed line (blank stores null; immutable in the
+MVP). `--priority normal|high|low`, `--requires <lane>`
 (repeatable; canonicalized to the hunt directory, so `lane1/poc` and
 `<resolved-hunt>/poc` name the same lane), `--source-event E` (an event
 name, or a JSON object `{event, finding, ts}`), `--input PATH` and
@@ -1625,10 +1628,37 @@ note) and, when every part is done, rolls the parent up to `done` with
 `zb lane list --available` and `zb watch lane` skip split parents, since
 their parts are the claimable work.
 
-`zb lane list` filters by `--kind`, `--hunt`, `--state`, `--available`
-(claimable right now) or `--mine` (claimed by `$ZB_AGENT_ID`, which must be
-set; it adds `expires_in_seconds` and `expiring`). `zb lane show <lane>`
-prints a summary, or the full record with `--json`.
+### The work board
+
+`zb lane list` is the shared work board. All filters compose with AND and
+none excludes another: `--kind`, `--hunt`, `--state` (the stored state),
+`--agent A` (the claim names A, even an expired one), `--program P` (the
+hunt's program; a bare handle matches its `platform/handle` ref), `--focus F`
+(exact match after trimming and lowercasing), `--available` (claimable right
+now) and `--mine` (claimed by `$ZB_AGENT_ID`, which must be set). So
+`--agent A --available` finds A's expired, reclaimable claim.
+
+The text board is one tab-separated line per lane with 14 fixed fields in
+this order, `-` for absent values: lane id, stored state, holder
+(`agent@machine attempt N`), display state (`expired` when a claim's lease
+passed on a claimed/working lane, `split` for a parts parent, else the stored
+state), program, focus, focus overlap, priority, title, last activity, available,
+expires in seconds, expiring, board note. The board note is the handoff note,
+else the progress note, else the result note, else `k/N done` for a split
+parent. Claimable lanes sort first (priority `high`, `normal`, `low`, then
+lane id); everything else follows in lane-id order.
+
+`--json` keeps every stored field and adds `program`, `available`,
+`display_state`, `last_activity_at` (the newest of the record's own
+timestamps: created, claim heartbeat, progress, result, handoff - the event
+log is never scanned), `expires_in_seconds`/`expiring` for every claimed
+lane, `focus_overlap` and the split parent's `parts: {done, total}`.
+`focus_overlap` is advisory only: it is true when another agent holds a
+live claimed/working lane on the same program with the same normalised focus.
+
+`zb lane show <lane>` prints a summary (adding `program:`, `focus:`,
+`title:` and `handoff:` lines when present), or the full record with
+`--json`.
 
 ### Claims, fencing and expiry
 
@@ -1642,7 +1672,9 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
   the lane is unclaimed in state `open` or `parked`, or when the current
   lease has expired. `done` and `cancelled` lanes are never claimable. The
   claim records the agent, machine, session, user, a fresh random `nonce`,
-  an `attempt`, `lease_until = now + ttl` and `ttl_seconds`. TTL accepts
+  an `attempt`, `lease_until = now + ttl` and `ttl_seconds`; `--focus F`
+  overwrites the stored focus. A claim clears progress and result but
+  preserves a handoff note. TTL accepts
   `2h`, `30m`, `90s`, `1d` or plain seconds, at most 30 days (a larger
   value is refused, including a configured default); the default comes from
   config.
@@ -1656,17 +1688,24 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
 - **heartbeat** renews the lease to `now + ttl` (the claim's ttl when
   `--ttl` is omitted), optionally records progress (`--phase`,
   `--percent 0-100`, `--note`) and moves `claimed` to `working`.
+  `--focus F` corrects the stored focus mid-work. The first progress
+  heartbeat clears a handoff note; a focus-only or lease-only heartbeat
+  leaves it.
 - **release** clears the claim and sets the lane `done`, `parked` or
-  `blocked` with a `result`; without `--outcome` the lane goes back to
-  `open` so another agent can take it.
+  `blocked` with a `result` (clearing any handoff); without `--outcome` the
+  lane goes back to `open` so another agent can take it: `--note` is stored
+  as `handoff {note, by, at}` with progress and result cleared, and without
+  a note (or with a blank one) the handoff is cleared too.
 - **Expiry is lazy**: an expired lease is treated as free, and the takeover
   writes an `expire` event and increments `attempt`, fencing the old
   holder. A heartbeat on an expired but not-yet-taken claim still renews it
-  when the nonce matches.
+  when the nonce matches (the holder may self-recover before anyone else
+  claims); after a takeover the old nonce is fenced forever, even if its
+  lease would not yet have mattered to it.
 - **Expiry warning**: within `min(ttl/4, 900s)` of `lease_until`,
   heartbeat prints `expires_in_seconds` and `expiring=true` plus a WARNING
   line, and appends exactly one `expiring` event per attempt. `show` and
-  `list --mine` report the same two fields.
+  every board row report the same two fields.
 
 Every mutation appends one line to `lanes/events.jsonl`
 (`{ts, lane, hunt, kind, action, agent, machine, nonce, attempt, data}`).
