@@ -2778,9 +2778,15 @@ pub(crate) fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<St
     (best, blockers)
 }
 
+/// The verdict line anywhere in REVIEW.md: reviewers often put a heading
+/// before it, so the first non-empty line is not the contract.
 pub(crate) fn notify_review_verdict(text: &str) -> Option<String> {
-    let first = text.lines().find(|line| !line.trim().is_empty())?;
-    let rest = first.trim().strip_prefix("Verdict:")?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.to_ascii_lowercase().starts_with("verdict:"))?;
+    let lower = line.to_ascii_lowercase();
+    let rest = lower.strip_prefix("verdict:")?;
     let token = rest.split_whitespace().next().unwrap_or("");
     Some(token.to_uppercase())
 }
@@ -2792,11 +2798,15 @@ fn notify_eligibility(
     round_arg: Option<i64>,
 ) -> (Vec<String>, Option<u64>) {
     let mut blockers: Vec<String> = Vec::new();
+    // The workflow can notify right after the video PASS, before the
+    // orchestrator records `verified`; any post-PoC state is eligible.
+    const NOTIFY_STATES: &[&str] = &["poc_verified", "verified", "draft", "reportable"];
     let state = get_str_or_empty(record, "state");
-    if state != "verified" {
+    if !NOTIFY_STATES.contains(&state.as_str()) {
         blockers.push(format!(
-            "state: finding state is '{}', expected 'verified'",
-            state
+            "state: finding state is '{}', expected one of {}",
+            state,
+            NOTIFY_STATES.join(", ")
         ));
     }
     match record.get("poc") {
@@ -2808,7 +2818,7 @@ fn notify_eligibility(
                 .get("verdict")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            if verdict != "PASS" {
+            if !verdict.trim().eq_ignore_ascii_case("PASS") {
                 blockers.push(format!("poc verdict is '{}', expected PASS", verdict));
             }
         }
@@ -2846,7 +2856,7 @@ fn notify_eligibility(
                         round_num, other
                     )),
                     None => blockers.push(format!(
-                        "video-review round {} REVIEW.md first non-empty line is not a 'Verdict:' line (expected 'Verdict: PASS')",
+                        "video-review round {} REVIEW.md has no 'Verdict:' line (expected 'Verdict: PASS')",
                         round_num
                     )),
                 },
@@ -2858,12 +2868,22 @@ fn notify_eligibility(
             }
         }
     }
-    // Duplicate scan over the program-scoped event log (the events rows
-    // append_event writes). Exact-round dedup: an event counts only when
-    // data.round equals the latest round; roundless legacy events never
-    // block (notify-record always writes a round). When data.finding is
-    // present it must equal the full ref; the top-level slug counts only
-    // when data.finding is absent.
+    blockers.extend(notify_duplicate_blockers(store, record, latest_round));
+    (blockers, latest_round)
+}
+
+/// Duplicate scan over the program-scoped event log (the events rows
+/// append_event writes). Exact-round dedup: an event counts only when
+/// data.round equals the latest round; roundless legacy events never
+/// block (notify-record always writes a round). When data.finding is
+/// present it must equal the full ref; the top-level slug counts only
+/// when data.finding is absent.
+fn notify_duplicate_blockers(
+    store: &Store,
+    record: &Value,
+    latest_round: Option<u64>,
+) -> Vec<String> {
+    let mut blockers: Vec<String> = Vec::new();
     let program_ref = get_str(record, "program").unwrap_or_default();
     let finding_id = get_str_or_empty(record, "id");
     let full_ref = format!("{}/{}", program_ref, finding_id);
@@ -2946,7 +2966,7 @@ fn notify_eligibility(
             program_ref
         )),
     }
-    (blockers, latest_round)
+    blockers
 }
 
 pub fn cmd_finding_notify_check(store: &Store, reference: String, round: Option<i64>) -> Res<i32> {
@@ -2973,10 +2993,55 @@ pub fn cmd_finding_notify_check(store: &Store, reference: String, round: Option<
     }
 }
 
-pub fn cmd_finding_notify_record(store: &Store, reference: String, round: Option<i64>) -> Res<i32> {
+pub fn cmd_finding_notify_record(
+    store: &Store,
+    reference: String,
+    round: Option<i64>,
+    sent: bool,
+) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let (blockers, latest) = notify_eligibility(store, &dir, &record, round);
+    let (blockers, latest) = if sent {
+        // The ping already left: record it for dedupe without re-running the
+        // eligibility gate, but never twice for one round.
+        let round_num = match round {
+            Some(r) if r >= 0 => Some(r as u64),
+            Some(_) => {
+                return zb_err(format!(
+                    "notify-record refused for {}:\n- round: --round must be >= 0",
+                    reference
+                ))
+            }
+            None => {
+                let (latest, round_blockers) = notify_latest_review(&dir);
+                if !round_blockers.is_empty() {
+                    return zb_err(format!(
+                        "notify-record refused for {}:\n- {}",
+                        reference,
+                        round_blockers.join("\n- ")
+                    ));
+                }
+                latest.map(|(n, _)| n)
+            }
+        };
+        let Some(round_num) = round_num else {
+            return zb_err(format!(
+                "notify-record refused for {}:\n- round: --sent needs --round N when there is no video-review round",
+                reference
+            ));
+        };
+        let dupes = notify_duplicate_blockers(store, &record, Some(round_num));
+        if !dupes.is_empty() {
+            return zb_err(format!(
+                "notify-record refused for {}:\n- {}",
+                reference,
+                dupes.join("\n- ")
+            ));
+        }
+        (Vec::new(), Some(round_num))
+    } else {
+        notify_eligibility(store, &dir, &record, round)
+    };
     if !blockers.is_empty() {
         return zb_err(format!(
             "notify-record refused for {}:\n- {}",

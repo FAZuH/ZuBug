@@ -346,9 +346,14 @@ No item may be skipped. A missing item is a blocking defect.
 ## Notifications
 
 Notify once per finding+round, gated by `finding_notify_check(ref: <ref>)`
-(state verified, PoC PASS, latest video-review PASS, no prior notify for
-the round — it names any blocker). Sequence: notify-check -> call
-`discord-notify` -> `finding_notify_record(ref: <ref>)`. Never claim a
+(post-PoC state, PoC PASS, latest video-review PASS, no prior notify for
+the round — it names any blocker). The video-review contract it reads is
+`.scratch/video/review/<round>/REVIEW.md` with a `Verdict: PASS` line
+(keep it first), written by the video-review agent. Sequence: notify-check
+-> call `discord-notify` -> `finding_notify_record(ref: <ref>)`. A ping
+that already left without a record is recovered with
+`finding_notify_record(ref: <ref>, sent: true, round: <round>)`: it skips
+the gate, never double-records, and stops a resend. Never claim a
 submission. Include the estimated band when known; when it is not
 recorded locally, omit the band segment instead of sending a placeholder.
 

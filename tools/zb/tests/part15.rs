@@ -249,21 +249,28 @@ fn notify_dedup_matching_rules() {
 }
 
 #[test]
-fn notify_verdict_must_be_first_line() {
+fn notify_verdict_line_found_after_a_heading() {
     let t = T::new();
     let dir = plant(&t);
     t.zb_ok(&[
         "finding",
         "set",
         "x",
-        "state=verified",
+        "state=poc_verified",
         &format!("poc={}", poc_block("PASS")),
     ]);
-    write_review(&dir, "01", "Round failed badly.\nVerdict: PASS\n");
-    let (code, _o, err) = check(&t, &[]);
-    assert_ne!(code, 0, "later-line Verdict must not count");
-    assert!(err.contains("Verdict"), "first-line blocker: {}", err);
-    // Malformed verdict token on the first line blocks named too.
+    write_review(
+        &dir,
+        "01",
+        "# Round 01\n\nChecked all sections.\n\nVerdict: PASS\n",
+    );
+    let (code, out, err) = check(&t, &[]);
+    assert_eq!(
+        code, 0,
+        "workflow-emitted fields must pass: poc_verified state and Verdict after a heading: {} {}",
+        out, err
+    );
+    // Malformed verdict token blocks named.
     let t2 = T::new();
     let dir2 = plant(&t2);
     t2.zb_ok(&[
@@ -281,6 +288,41 @@ fn notify_verdict_must_be_first_line() {
         "malformed token blocker: {}",
         err
     );
+}
+
+#[test]
+fn notify_record_sent_recovers_an_already_sent_ping() {
+    let t = T::new();
+    let dir = plant(&t);
+    write_review(&dir, "01", "Verdict: REWORK\n");
+    let (code, _o, err) = check(&t, &[]);
+    assert_ne!(code, 0, "the gate still blocks the normal path: {}", err);
+    let (code, out, err) = t.run(&["finding", "notify-record", "x", "--sent"]);
+    assert_eq!(
+        code, 0,
+        "--sent records an already-sent ping: {} {}",
+        out, err
+    );
+    assert_eq!(notify_lines(&t).len(), 1, "one notify event appended");
+    let (code, _o, err) = t.run(&["finding", "notify-record", "x", "--sent"]);
+    assert_ne!(code, 0, "--sent never records the same round twice");
+    assert!(err.contains("duplicate"), "{}", err);
+    assert_eq!(notify_lines(&t).len(), 1);
+    // An explicit round works with no review directory at all.
+    let t2 = T::new();
+    plant(&t2);
+    let (code, out, err) = t2.run(&["finding", "notify-record", "x", "--sent", "--round", "3"]);
+    assert_eq!(
+        code, 0,
+        "explicit round without a review dir: {} {}",
+        out, err
+    );
+    // ...but --sent with no round and no review dir refuses.
+    let t3 = T::new();
+    plant(&t3);
+    let (code, _o, err) = t3.run(&["finding", "notify-record", "x", "--sent"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("--round"), "{}", err);
 }
 
 #[test]
