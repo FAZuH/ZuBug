@@ -452,6 +452,7 @@ pub struct ScanParams {
     pub out_dir: String,
     pub patterns: Option<String>,
     pub every: Option<String>,
+    pub scale: Option<String>,
 }
 
 pub fn cmd_video_scan(p: ScanParams) -> Res<i32> {
@@ -615,6 +616,49 @@ fn clear_ocr(dir: &Path) {
     }
 }
 
+fn scan_scale(text: Option<&str>) -> Res<f64> {
+    let Some(text) = text else { return Ok(2.0) };
+    let scale: f64 = text
+        .parse()
+        .map_err(|_| "--scale takes a number".to_string())?;
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err("--scale takes a positive number".to_string());
+    }
+    Ok(scale)
+}
+
+fn scan_filter(every: &str, scale: f64) -> String {
+    if scale == 1.0 {
+        format!("fps=1/{}", every)
+    } else {
+        format!("fps=1/{},scale=iw*{}:ih*{}", every, scale, scale)
+    }
+}
+
+/// What the OCR output in one out-dir was made from: resuming is only safe
+/// while the video and the extraction parameters are unchanged.
+fn scan_fingerprint(video: &Path, every: &str, scale: f64) -> String {
+    let (len, mtime) = match fs::metadata(video) {
+        Ok(md) => (
+            md.len(),
+            md.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        ),
+        Err(_) => (0, 0),
+    };
+    format!(
+        "v1|{}|{}|{}|{}|{}",
+        video.display(),
+        len,
+        mtime,
+        every,
+        scale
+    )
+}
+
 fn scan_inner(p: &ScanParams) -> Res<i32> {
     let video = PathBuf::from(&p.video);
     if !video.is_file() {
@@ -632,9 +676,24 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
     let every: f64 = every_text
         .parse()
         .map_err(|_| "--every takes seconds".to_string())?;
+    if !(every.is_finite() && every > 0.0) {
+        return Err("--every takes seconds".to_string());
+    }
+    let scale = scan_scale(p.scale.as_deref())?;
     let out = PathBuf::from(&p.out_dir);
     let ocr = out.join("ocr");
     fs::create_dir_all(&ocr).map_err(|e| os_error_text(&e))?;
+    // One scan per out-dir: a second concurrent scan must not clear or race the first.
+    let _lock = acquire_file_lock(&out.join(".scan.lock"), "video scan", FILE_LOCK_STALE_SECS)?;
+    let fingerprint = scan_fingerprint(&video, &every_text, scale);
+    let fingerprint_path = ocr.join(".params");
+    let resume = fs::read_to_string(&fingerprint_path)
+        .map(|saved| saved == fingerprint)
+        .unwrap_or(false);
+    if !resume {
+        clear_ocr(&ocr);
+    }
+    fs::write(&fingerprint_path, &fingerprint).map_err(|e| os_error_text(&e))?;
     fs::write(out.join("hits.txt"), "").map_err(|e| os_error_text(&e))?;
     let patterns = scan_patterns(p.patterns.as_deref())?;
     let mut hits: Vec<String> = vec![];
@@ -648,12 +707,11 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
     check("metadata", &metadata, &patterns, &mut hits);
     let mut skipped = false;
     if tool_path("tesseract").is_some() {
-        clear_ocr(&ocr);
         let pattern = ocr.join("%04d.png");
         let out_status = Command::new("ffmpeg")
             .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
             .arg(&video)
-            .args(["-vf", &format!("fps=1/{},scale=iw*2:ih*2", every_text)])
+            .args(["-vf", &scan_filter(&every_text, scale)])
             .arg(&pattern)
             .status()
             .map_err(|e| {
@@ -673,18 +731,9 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
             .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("png"))
             .collect();
         pngs.sort();
+        let mut scanned = 0usize;
+        let mut resumed = 0usize;
         for png in &pngs {
-            let base = png.with_extension("");
-            let status = Command::new("tesseract")
-                .arg(png)
-                .arg(&base)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map_err(|e| os_error_text(&e))?;
-            if !status.success() {
-                return Err(format!("tesseract failed on {}", png.display()));
-            }
             let n = png
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -693,8 +742,50 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
             let number: u64 = n
                 .parse()
                 .map_err(|_| format!("unexpected OCR frame name: {}", n))?;
+            let txt = ocr.join(format!("{}.txt", n));
+            if txt.is_file() {
+                resumed += 1;
+            } else {
+                // Tesseract writes only on success: a frame is complete when its
+                // .txt exists, so an interrupted scan resumes where it stopped.
+                let tmp = ocr.join(format!(".tmp-{}", n));
+                let tmp_txt = tmp.with_extension("txt");
+                let mut last = String::new();
+                let mut done = false;
+                for attempt in 1..=3 {
+                    let status = Command::new("tesseract")
+                        .arg(png)
+                        .arg(&tmp)
+                        .env("OMP_THREAD_LIMIT", "1")
+                        .env("OMP_NUM_THREADS", "1")
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    match status {
+                        Ok(s) if s.success() => {
+                            done = true;
+                            break;
+                        }
+                        Ok(s) => last = format!("exit {}", s),
+                        Err(e) => last = os_error_text(&e),
+                    }
+                    let _ = fs::remove_file(&tmp_txt);
+                    if attempt < 3 {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+                if !done {
+                    return Err(format!(
+                        "tesseract failed on {} after 3 attempts ({})",
+                        png.display(),
+                        last
+                    ));
+                }
+                fs::rename(&tmp_txt, &txt).map_err(|e| os_error_text(&e))?;
+                scanned += 1;
+            }
             let t = (number as f64 - 1.0) * every;
-            let text = fs::read_to_string(base.with_extension("txt")).unwrap_or_default();
+            let text = fs::read_to_string(&txt).unwrap_or_default();
             check(
                 &format!("frame ~{:.1}s (ocr/{}.txt)", t, n),
                 &text,
@@ -702,7 +793,12 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
                 &mut hits,
             );
         }
-        println!("OCR: {} frames", pngs.len());
+        println!(
+            "OCR: {} frames ({} scanned, {} resumed)",
+            pngs.len(),
+            scanned,
+            resumed
+        );
     } else {
         skipped = true;
         println!("OCR: skipped (tesseract not found)");
