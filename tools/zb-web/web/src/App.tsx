@@ -946,7 +946,6 @@ function ProgramsView({ search }: { search: string }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead className="hidden sm:table-cell">Platform/Handle</TableHead>
                   <TableHead>State</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">Scope</TableHead>
                   <TableHead>Bounties</TableHead>
@@ -963,9 +962,6 @@ function ProgramsView({ search }: { search: string }) {
                       >
                         {s(p.name)}
                       </Link>
-                    </TableCell>
-                    <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={(s(p.platform) + "/" + s(p.handle)) || undefined}>
-                      {s(p.platform)}/{s(p.handle)}
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", programStateClass(s(p.state)))}>
@@ -988,7 +984,7 @@ function ProgramsView({ search }: { search: string }) {
                 ))}
                 {items.length === 0 && (
                   <EmptyFiltersRow
-                    colSpan={5}
+                    colSpan={4}
                     filtered={filtersActive}
                     filteredText="No programs match those filters."
                     emptyText="No programs yet."
