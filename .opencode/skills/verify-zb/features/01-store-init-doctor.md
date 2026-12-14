@@ -4,7 +4,7 @@ A user creates a fresh `zb` store with a bare `zb init`, asks `zb` where the sto
 
 ## Sub-features
 
-- `store-init` creates the store marker, the data layout and the empty ledger in a store that does not exist yet.
+- `store-init` creates the store marker and the data layout in a store that does not exist yet.
 - `store-path` prints the pinned store root.
 - `store-doctor` reports zero errors (exit 0) on a fresh store; warnings are allowed.
 
@@ -24,7 +24,7 @@ Preconditions:
 - **Doctor initialises and passes.** Run `scripts/control-zb doctor "$RUN"`. Every check prints `PASS`: the resolved binary path, `--help` exit 0 mentioning `mcp`, `init` exit 0 against the empty store, `doctor: 0 errors, ...` with exit 0, and the MCP probe. `<run>/evidence/doctor.log` holds the captured output.
 - **Init explicitly.** Run `scripts/control-zb zb "$RUN" -- init`. Exit code `0` and stdout is the run store path. Rerunning it is safe.
 - **Path confirms the pin.** Run `scripts/control-zb zb "$RUN" -- path`. Exit code `0` and stdout is exactly `<run>/instance/store`.
-- **Layout side effect.** List `<run>/instance/store`. It contains `.zubug` (the store marker), `platforms/`, `vendors/`, `programs/`, `hunts/`, `findings/`, `archive/` and an empty `ledger.jsonl`.
+- **Layout side effect.** List `<run>/instance/store`. After init it contains only `.zubug` (the store marker), `programs/`, `hunts/`, `findings/`, `archive/` and `store.db` — init does not create `platforms/`, `vendors/` or `ledger.jsonl`.
 - **Doctor clean from a second view.** Run `scripts/control-zb zb "$RUN" -- doctor --json`. Exit code `0` and the JSON `errors` array is empty (`warnings` may include `no workspace configured`).
 - **Proof.** The `zb-NNN.log` evidence files show the `init`, `path` and `doctor --json` commands with exit code `0` each.
 
@@ -33,6 +33,6 @@ Preconditions:
 - Bare `zb init` (no DIR argument) on a store with no workspace pointer creates no workspace, no `config.json` workspace pointer and no `configs/current` release symlink; it only writes the store layout. (With a pointer recorded, bare `init` instead re-runs workspace setup from the installed release.) Doctor on such a store-only install therefore warns `no workspace configured` instead of erroring; warnings are not failures, but do not "fix" them by pointing the run at a real workspace.
 - Per-invocation `--root` wins first in store resolution (then a non-empty `$ZUBUG_DATA`, then the nearest `.zubug` ancestor walk, then `~/.local/share/zubug`; `ZUBUG_CACHE` plays no part in root resolution at all). The gotcha is only that later unflagged commands rely on the pinned environment: without the pinned `HOME` and emptied `ZUBUG_DATA`, an unflagged call can walk up to a `.zubug` ancestor or fall back to the real `~/.local/share/zubug`. Drive only through `scripts/control-zb zb`, which pins all of it on every call.
 - `doctor` (the harness check) initialises the run store when it is uninitialised, so the first `doctor` run is also the feature's init proof. The explicit `init` bullet reruns idempotently; assert its exit 0 and printed store path, not a "created" message.
-- Bare `zb init` rejects only a workspace-role marker: a `.zubug` marker saying `role: workspace` fails with `... is a workspace, not a store`. A non-empty directory without that marker is not rejected on this path; bare `init` adds the store marker, layout and empty `ledger.jsonl` to it in place. The non-empty adoption rejection (`workspace directory must be empty`, or `... is not empty and has no workspace marker; pass it as DIR to adopt it or run zb workspace move`) lives on the workspace path only (a `DIR` argument or a recorded workspace pointer), never on bare store init. This journey still starts from the empty dir `new-run` made, so its layout assertions stay exact.
+- Bare `zb init` rejects only a workspace-role marker: a `.zubug` marker saying `role: workspace` fails with `... is a workspace, not a store`. A non-empty directory without that marker is not rejected on this path; bare `init` adds the store marker and layout to it in place. The non-empty adoption rejection (`workspace directory must be empty`, or `... is not empty and has no workspace marker; pass it as DIR to adopt it or run zb workspace move`) lives on the workspace path only (a `DIR` argument or a recorded workspace pointer), never on bare store init. This journey still starts from the empty dir `new-run` made, so its layout assertions stay exact.
 - Payout-warning coverage: `doctor` warns `payout band not recorded` only when `state=open` && `offers_bounties=true` && `payout.rows` is not a non-empty array && `payout.fetched_at` is falsy. A band-less fetched payout (`rows: []` plus a truthy `fetched_at`) counts as recorded and does not warn; non-open states and `offers_bounties` not true are exempt.
 - Ineligible-exemption coverage: a program with `state=ineligible` is exempt from the `no policy.md` warning; every other state without `policy.md` warns. Do not seed an `ineligible` program in this fresh-store journey to chase the warning away.

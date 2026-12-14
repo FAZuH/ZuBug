@@ -71,6 +71,29 @@ directory (repo rule: never write there). Launch is complete when `doctor`
 passes: the binary resolves, `--help` exits 0 and mentions `mcp`, the run
 store initialises and doctors clean, and the MCP probe answers.
 
+### Agent workspaces (parallel agents)
+
+An agent that needs its own isolated store in parallel creates a named
+workspace instead of a run (`<name>` is a caller-chosen name matching
+`^[a-z][a-z0-9-]{0,62}$`; see features/09-agent-workspaces.md):
+
+```bash
+scripts/control-zb build   # once
+WS=$(scripts/control-zb ws-create <name>)
+eval "$(scripts/control-zb ws-env <name>)"
+scripts/control-zb zb "$WS" -- <args...>   # or drive the binary with the eval'd env
+scripts/control-zb ws-remove <name>        # your own name only, when done
+```
+
+`ws-create` makes `target/verify-ws/<name>/instance/{store,home,workspace,cache}`
+plus `evidence/` and prints the workspace path. `ws-env` prints eval-safe
+exports pinning `HOME`, `ZUBUG_DATA` (the workspace store) and
+`ZUBUG_CACHE` to it. A workspace path works unchanged wherever a run path
+does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`), so parallel
+agents drive separate workspaces without interfering. `ws-remove <name>`
+removes only that name's `instance/` and keeps its `evidence/`, exactly as
+`cleanup` does for a run; the run model above is unchanged.
+
 ## Doctor
 
 ```bash
@@ -190,8 +213,11 @@ scripts/control-zb cleanup "$RUN"
 ```
 
 `cleanup` removes only `<run>/instance/` (store, home and any workspace the
-run created) and keeps `<run>/evidence/` untouched; it refuses a run dir
-outside `target/verify-runs/`. There is no process to kill: `zb serve` is
+run created; the tree is first chmodded `u+w` without following symlinks,
+since an installed release under it is read-only) and keeps
+`<run>/evidence/` untouched; it refuses a run dir outside
+`target/verify-runs/` or a direct child of
+`target/verify-ws/`. There is no process to kill: `zb serve` is
 stopped by `serve-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
 EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
 name. After cleanup, confirm `evidence/` still
@@ -230,6 +256,15 @@ throughout). `--help` prints the same list.
   `<run>/evidence/gc-*`.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
+- `scripts/control-zb ws-create <name>`: create
+  `target/verify-ws/<name>/instance/{store,home,workspace,cache}` plus
+  `evidence/`; print the workspace path.
+- `scripts/control-zb ws-list`: list live agent workspaces
+  (`<name>\t<path>` per line, sorted).
+- `scripts/control-zb ws-env <name>`: print eval-safe exports pinning
+  `HOME`, `ZUBUG_DATA` and `ZUBUG_CACHE` to workspace `<name>`.
+- `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
+  `instance/` (and any stray `.opencode`); keep `evidence/`.
 
 Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
 transcript (the probe fails loudly if `python3` is missing rather than
@@ -249,9 +284,10 @@ guessing at the JSON), and `curl` for `serve-probe`.
   `$ZUBUG_DATA`, then the nearest `.zubug` ancestor (a workspace marker
   redirects to its store), then `~/.local/share/zubug`.
 - Bare `zb init` (no DIR argument) on a store with no workspace pointer
-  in `config.json` is store-only: it writes the `.zubug` store marker, the
-  `platforms/ vendors/ programs/ hunts/ findings/ archive/` layout and an
-  empty `ledger.jsonl`, then stops. With a workspace pointer recorded (or
+  in `config.json` is store-only: it writes only the `.zubug` store marker,
+  `programs/ hunts/ findings/ archive/` and `store.db`, then stops
+  (init does not create `platforms/`, `vendors/` or `ledger.jsonl`).
+  With a workspace pointer recorded (or
   a DIR argument) it instead takes the workspace-setup path from the
   installed release, and fails with `no installed release ... run
   install.sh first` when there is none (feature 05).
