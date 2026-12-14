@@ -777,6 +777,33 @@ pub fn validate_record(kind: &str, data: &Value) -> Res<()> {
                         ));
                     }
                 }
+                for flag in ["archived", "exclude_archived"] {
+                    if let Some(v) = row_obj.get(flag) {
+                        if !v.is_null() && !v.is_boolean() {
+                            return zb_err(format!(
+                                "program: scope[{}].{} must be a boolean or null",
+                                index, flag
+                            ));
+                        }
+                    }
+                }
+                if let Some(excluded) = row_obj.get("excluded_assets") {
+                    let ok = excluded.is_null()
+                        || excluded
+                            .as_array()
+                            .map(|items| {
+                                items.iter().all(|item| {
+                                    item.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false);
+                    if !ok {
+                        return zb_err(format!(
+                            "program: scope[{}].excluded_assets must be a list of non-empty strings or null",
+                            index
+                        ));
+                    }
+                }
             }
         }
     }

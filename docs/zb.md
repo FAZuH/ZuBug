@@ -109,7 +109,7 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 |---|---|
 | platform | `id*`, `name*`, `url`, `notes` |
 | vendor | `id*`, `name*`, `domains[]`, `programs[]` (program refs) |
-| program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
+| program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction, archived, exclude_archived, excluded_assets[]}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
@@ -486,7 +486,9 @@ org-level row (`*` or an empty asset); the first row at a level wins,
 matching is case-insensitive, and there are no fuzzy matches. A row with
 `bounty` or `submission` false is not eligible (band 0); `null` counts as
 eligible with a warning. `gate check` and `check finding` apply the
-same exact -> wildcard -> org precedence.
+same exact -> wildcard -> org precedence. Archived rows
+(`archived: true`) never match; they stay in the record only so
+`gate check` exclusions can see the asset is archived.
 
 `effective_severity = min(derived severity level, row max_severity)`: the
 cap wins when it is less severe, with a warning. The band is
@@ -1158,6 +1160,32 @@ any event is written, naming both values. Without `--asset-from`,
 `--asset` alone (or no asset at all) keeps the previous behavior. The MCP
 `gate_check` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
+
+Scope-row exclusions apply to asset-bound `gate check` only (price
+resolution, the submission snapshot, and `check finding` ignore
+them), after precedence selects the row: an `excluded_assets` entry
+on that row matching the tested asset (case-insensitive exact or
+`*` glob), or `exclude_archived: true` on that row when the tested
+asset has an exact `archived: true` scope row, BLOCKs the check
+with a reason naming the row and the matched exclusion. There is
+no fall-through to another row. Rows without these fields behave
+as before; an unbound check likewise counts only live rows with
+`bounty: true`. Set the fields with `program set <ref> scope=[...]`
+(the `program_set` tool takes the same `kv`); clear by omitting a
+field or setting it null. The exact `archived: true` row supplies
+only the archived fact — alone it never blocks; `exclude_archived:`
+`true` itself must sit on the precedence-selected row (typically
+the org or wildcard row that matched). A tested repo with no exact
+scope row of its own: name it in the selected row's
+`excluded_assets`, or add its exact
+`archived: true` row and set `exclude_archived: true` on the
+selected row. A HackerOne policy fetch records `archived: true`
+from `archived_at` and keeps those rows; derivation of
+`offers_bounties` ignores them. Only the HackerOne fetch populates
+`archived`; Bugcrowd brief/official fetches produce none, and
+existing records gain archived rows only on their next policy
+fetch — otherwise set `archived: true` rows manually or use
+`excluded_assets`.
 
 ## Garbage collection (`zb gc`)
 

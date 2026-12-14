@@ -225,7 +225,7 @@ fn test_program_scope_caps_validation() {
 }
 
 #[test]
-fn test_import_policy_maps_scope_caps_and_skips_archived() {
+fn test_import_policy_maps_scope_caps_and_keeps_archived_flagged() {
     let t = T::new();
     t.init();
     let fixture = t.tmp.join("policies2");
@@ -239,10 +239,12 @@ fn test_import_policy_maps_scope_caps_and_skips_archived() {
     assert!(out.contains("acme.json: created"), "{}", out);
     let record = t.read_json(&t.root.join("programs/hackerone/acme/program.json"));
     let scope = record["scope"].as_array().unwrap();
-    assert_eq!(scope.len(), 1);
+    assert_eq!(scope.len(), 2);
     assert_eq!(scope[0]["submission"], false);
     assert_eq!(scope[0]["max_severity"], "high");
     assert!(scope[0]["payout_row"].is_null());
+    assert_eq!(scope[1]["asset"], "old.acme.com");
+    assert_eq!(scope[1]["archived"], true);
 }
 
 #[test]
