@@ -172,6 +172,23 @@ limit reached`), so launch deliberately:
 - **Capacity is a user-visible fact.** When lanes die for quota, say so
   (`parked: N lanes, free-tier limit`) instead of silently refilling.
 
+## Multi-machine load
+
+Every machine claims from the one shared board; there is no central
+scheduler, so balancing is a claim-time policy:
+
+- Before launching or claiming, read `lane_load` (`zb lane load`): live
+  claims per machine, split into working and claimed, plus expired. Prefer
+  the machine with fewer live lanes and never push one past its cap (the
+  hunt shape's lane caps, and one heavy video/GPU lane per machine).
+- Affinity: a lane whose inputs or program already live on a machine
+  should be claimed there - no re-download, same cache.
+- Fairness: leases rebalance. An expired claim is claimable anywhere;
+  never steal a live claim, and release a lane you cannot work as
+  `parked` with a note instead of letting its lease run out.
+- Live load is `lane_load`; `zb lane stats --group-by machine` is the
+  historical distribution for the same machines.
+
 ## Repo-based lanes
 
 Before a hunter is spawned on a repository, run
