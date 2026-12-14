@@ -389,14 +389,15 @@ else
   "$CURRENT_BIN" init
 fi
 
-# 6. Best-effort: register this zb binary with the installing user's
-# OpenCode config so hunt sessions can call zb MCP tools right away.
-# Same code path as the standalone "zb mcp connect" command; a missing
-# opencode binary or a helper failure warns but never fails the install.
+# 6. Best-effort: register this zb binary in the workspace's project
+# OpenCode config (.opencode/opencode.json) so hunt sessions can call
+# zb MCP tools right away. Same code path as the standalone
+# "zb mcp connect --workspace <ws>" command; a missing opencode binary
+# or a helper failure warns but never fails the install.
 # Opt out with ZB_SKIP_MCP_CONNECT=1.
 if [ "${ZB_SKIP_MCP_CONNECT:-}" != "1" ]; then
-  if ! "$CURRENT_BIN" mcp connect; then
-    printf 'warning: zb mcp connect failed; OpenCode MCP registration skipped (rerun: zb mcp connect)\n' >&2
+  if ! "$CURRENT_BIN" mcp connect --workspace "$WORKSPACE"; then
+    printf 'warning: zb mcp connect failed; OpenCode MCP registration skipped (rerun: zb mcp connect --workspace %s)\n' "$WORKSPACE" >&2
   fi
 fi
 

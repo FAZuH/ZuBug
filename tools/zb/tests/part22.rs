@@ -301,11 +301,15 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
     let t = T::new();
     t.init();
     let config_dir = isolated_config_dir(&t);
-    let config_s = config_dir.display().to_string();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let empty = empty_path_dir(&t);
     let (code, out, err) = t.run_env(
         &[
             "mcp",
             "connect",
+            "--workspace",
+            &ws.display().to_string(),
             "--remote",
             "reviewer@hunt-host",
             "--remote-store",
@@ -313,13 +317,22 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
             "--json",
         ],
         &[
-            ("PATH", &empty_path_dir(&t)),
-            ("OPENCODE_CONFIG_DIR", &config_s),
+            ("PATH", &empty),
+            ("OPENCODE_CONFIG_DIR", &config_dir.display().to_string()),
         ],
     );
     assert_eq!(code, 0, "{} {}", out, err);
-    let config = t.read_json(&config_dir.join("opencode.json"));
-    let entry = &config["mcp"]["servers"]["zb"];
+    assert!(
+        !config_dir.join("opencode.json").exists(),
+        "connect must never write the global config dir"
+    );
+    let config = t.read_json(&ws.join(".opencode/opencode.json"));
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one zb entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
     assert_eq!(entry["type"], "local");
     assert_eq!(
         entry["command"],
@@ -336,6 +349,7 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
     );
     let report: Value = serde_json::from_str(&out).expect("json report");
     assert_eq!(report["registration"], "direct-merge");
+    assert_eq!(report["server"], name.as_str());
     assert_eq!(report["remote"], "reviewer@hunt-host");
     assert_eq!(report["store"], "/srv/zubug-store");
     assert_eq!(
@@ -349,11 +363,12 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
 }
 
 #[test]
-fn test_mcp_connect_remote_delegates_ssh_argv_to_opencode() {
+fn test_mcp_connect_remote_writes_project_entry_without_delegating_to_opencode() {
     let t = T::new();
     t.init();
     let config_dir = isolated_config_dir(&t);
-    let config_s = config_dir.display().to_string();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
     let bin_dir = t.tmp.join("fake-bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let log = t.tmp.join("opencode-argv.log");
@@ -361,7 +376,7 @@ fn test_mcp_connect_remote_delegates_ssh_argv_to_opencode() {
     t.write_text(
         &fake,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = mcp ] && [ \"$2\" = add ]; then\n  printf '%s\\n' \"$@\" > '{}'\n  while [ \"$1\" != -- ]; do shift; done\n  shift\n  cmd=\"$1\"; shift\n  dest=\"$1\"; shift\n  remote=\"$1\"\n  printf '{{\"mcp\":{{\"servers\":{{\"zb\":{{\"type\":\"local\",\"command\":[\"%s\",\"%s\",\"%s\"]}}}}}}}}\\n' \"$cmd\" \"$dest\" \"$remote\" > '{}/opencode.json'\nfi\n",
+            "#!/bin/sh\nif [ \"$1\" = mcp ] && [ \"$2\" = add ]; then\n  printf '%s\\n' \"$@\" > '{}'\n  printf delegated > '{}/opencode.json'\nfi\n",
             log.display(),
             config_dir.display()
         ),
@@ -373,6 +388,8 @@ fn test_mcp_connect_remote_delegates_ssh_argv_to_opencode() {
         &[
             "mcp",
             "connect",
+            "--workspace",
+            &ws.display().to_string(),
             "--remote",
             "reviewer@hunt-host",
             "--remote-store",
@@ -381,28 +398,27 @@ fn test_mcp_connect_remote_delegates_ssh_argv_to_opencode() {
         ],
         &[
             ("PATH", &bin_dir.display().to_string()),
-            ("OPENCODE_CONFIG_DIR", &config_s),
+            ("OPENCODE_CONFIG_DIR", &config_dir.display().to_string()),
         ],
     );
     assert_eq!(code, 0, "{} {}", out, err);
-    let recorded = fs::read_to_string(&log).unwrap();
-    assert_eq!(
-        recorded.lines().collect::<Vec<_>>(),
-        vec![
-            "mcp",
-            "add",
-            "--global",
-            "zb",
-            "--",
-            "ssh",
-            "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store zb mcp",
-        ],
-        "opencode must receive the ssh-wrapped command with no --env flag"
+    assert!(
+        !log.exists(),
+        "registration must not delegate to opencode mcp add"
     );
-    let config = t.read_json(&config_dir.join("opencode.json"));
+    assert!(
+        !config_dir.join("opencode.json").exists(),
+        "global config dir must stay untouched"
+    );
+    let config = t.read_json(&ws.join(".opencode/opencode.json"));
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one zb entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
     assert_eq!(
-        config["mcp"]["servers"]["zb"]["command"],
+        entry["command"],
         json!([
             "ssh",
             "reviewer@hunt-host",
@@ -410,7 +426,8 @@ fn test_mcp_connect_remote_delegates_ssh_argv_to_opencode() {
         ])
     );
     let report: Value = serde_json::from_str(&out).expect("json report");
-    assert_eq!(report["registration"], "opencode-add");
+    assert_eq!(report["registration"], "direct-merge");
+    assert_eq!(report["server"], name.as_str());
 }
 
 #[test]
@@ -424,4 +441,357 @@ fn test_mcp_connect_remote_requires_remote_store() {
     let (code, _out, err) = t.run(&["mcp", "connect", "--remote-store", "/srv/zubug"]);
     assert_ne!(code, 0);
     assert!(err.contains("--remote"), "{}", err);
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in fs::read_dir(&current).expect("read sentinel dir") {
+            let entry = entry.expect("sentinel entry");
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn test_mcp_connect_refuses_jsonc_only_workspace_without_creating_json() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    let jsonc = ws.join(".opencode/opencode.jsonc");
+    let sentinel = "{\"theme\": \"dark\"}\n";
+    t.write_text(&jsonc, sentinel);
+    let empty = empty_path_dir(&t);
+    let (code, _out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty)],
+    );
+    assert_ne!(code, 0, "jsonc-only workspace must be refused");
+    assert!(err.contains("opencode.jsonc"), "{}", err);
+    assert!(
+        !ws.join(".opencode/opencode.json").exists(),
+        "no json may be created beside a jsonc"
+    );
+    assert_eq!(fs::read_to_string(&jsonc).unwrap(), sentinel);
+}
+
+#[test]
+fn test_mcp_connect_refuses_jsonc_when_json_also_exists_and_leaves_both_untouched() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    let project = ws.join(".opencode/opencode.json");
+    let jsonc = ws.join(".opencode/opencode.jsonc");
+    let json_sentinel = "{\"theme\": \"dark\"}\n";
+    let jsonc_sentinel = "{ // comment\n\"theme\": \"light\"\n}";
+    t.write_text(&project, json_sentinel);
+    t.write_text(&jsonc, jsonc_sentinel);
+    let empty = empty_path_dir(&t);
+    let (code, _out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty)],
+    );
+    assert_ne!(
+        code, 0,
+        "jsonc sibling must be refused even when json exists"
+    );
+    assert!(err.contains("opencode.jsonc"), "{}", err);
+    assert_eq!(fs::read_to_string(&project).unwrap(), json_sentinel);
+    assert_eq!(fs::read_to_string(&jsonc).unwrap(), jsonc_sentinel);
+}
+
+#[test]
+fn test_mcp_connect_refuses_opencode_symlink_escaping_the_workspace() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let outside = t.tmp.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join(".opencode")).unwrap();
+    let empty = empty_path_dir(&t);
+    let (code, _out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty)],
+    );
+    assert_ne!(code, 0, "escaping .opencode symlink must be refused");
+    assert!(err.contains(".opencode"), "{}", err);
+    assert!(
+        !outside.join("opencode.json").exists(),
+        "the escape target must stay untouched"
+    );
+}
+
+#[test]
+fn test_mcp_connect_writes_suffixed_entry_to_project_config_and_dedupes_on_rerun() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let ws_s = ws.display().to_string();
+    let empty = empty_path_dir(&t);
+    let sentinel_xdg = t.tmp.join("sentinel-xdg");
+    let sentinel_oc = t.tmp.join("sentinel-opencode");
+    let sentinel_xdg_s = sentinel_xdg.display().to_string();
+    let sentinel_oc_s = sentinel_oc.display().to_string();
+    let env = [
+        ("PATH", empty.as_str()),
+        ("XDG_CONFIG_HOME", sentinel_xdg_s.as_str()),
+        ("OPENCODE_CONFIG_DIR", sentinel_oc_s.as_str()),
+    ];
+    let args = ["mcp", "connect", "--workspace", &ws_s, "--json"];
+    let (code, out, err) = t.run_env(&args, &env);
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(
+        !sentinel_xdg.exists(),
+        "XDG sentinel dir must never be created"
+    );
+    assert!(
+        !sentinel_oc.exists(),
+        "OPENCODE_CONFIG_DIR sentinel must never be created"
+    );
+    let project = fs::canonicalize(&ws)
+        .unwrap()
+        .join(".opencode/opencode.json");
+    let config = t.read_json(&project);
+    let mcp = config["mcp"].as_object().expect("mcp object");
+    assert_eq!(mcp.len(), 1, "only servers, no direct zb keys: {}", config);
+    assert!(mcp.contains_key("servers"));
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one server entry: {}", config);
+    let name = servers.keys().next().unwrap().clone();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
+    let suffix = &name[3..];
+    assert_eq!(suffix.len(), 8, "eight-char suffix: {}", name);
+    assert!(
+        suffix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "lowercase hex suffix: {}",
+        name
+    );
+    let entry = &config["mcp"]["servers"][&name];
+    assert_eq!(entry["type"], "local");
+    assert_eq!(entry["command"], json!([zb_bin(), "mcp"]));
+    assert_eq!(
+        entry["environment"]["ZUBUG_DATA"],
+        t.root.display().to_string()
+    );
+    let entry_before = entry.clone();
+    let report: Value = serde_json::from_str(&out).expect("json report");
+    assert_eq!(report["config"], project.display().to_string());
+    assert_eq!(report["server"], name);
+    assert_eq!(report["registration"], "direct-merge");
+
+    let (code, out, err) = t.run_env(&args, &env);
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(
+        !sentinel_xdg.exists(),
+        "XDG sentinel dir must never be created"
+    );
+    assert!(
+        !sentinel_oc.exists(),
+        "OPENCODE_CONFIG_DIR sentinel must never be created"
+    );
+    let config = t.read_json(&project);
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(
+        servers.len(),
+        1,
+        "rerun keeps exactly one entry: {}",
+        config
+    );
+    assert_eq!(
+        servers.keys().next().unwrap().clone(),
+        name,
+        "rerun reuses the same suffixed key"
+    );
+    assert_eq!(
+        servers[&name], entry_before,
+        "rerun rewrites the same entry"
+    );
+}
+
+#[test]
+fn test_mcp_connect_prunes_stale_zb_keys_and_preserves_unrelated_servers() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    let project = ws.join(".opencode/opencode.json");
+    let unrelated = json!({"type": "local", "command": ["/bin/true"], "sentinel": true});
+    let backup = json!({"type": "local", "command": ["/bin/backup"], "sentinel": "backup"});
+    let backup_direct = json!({"command": "/bin/backup-direct", "sentinel": "backup-direct"});
+    t.write_json(
+        &project,
+        &json!({
+            "theme": "dark",
+            "mcp": {
+                "zb": {"command": "/old/zb", "args": ["mcp"]},
+                "zb-1": {"command": "/older/zb", "args": ["mcp"]},
+                "zb-1a2b3c4d": {"command": "/direct-suffixed/zb", "args": ["mcp"]},
+                "zb-backup": backup_direct.clone(),
+                "servers": {
+                    "zb": {"type": "remote", "url": "https://example.invalid/mcp"},
+                    "zb-1": {"type": "local", "command": ["/stale/zb", "mcp"]},
+                    "zb-2": {"type": "local", "command": ["/stale2/zb", "mcp"]},
+                    "zb-deadbeef": {"type": "local", "command": ["/other-ws/zb", "mcp"]},
+                    "zb-ABCDEF12": {"type": "local", "command": ["/upper/zb", "mcp"]},
+                    "zb-backup": backup.clone(),
+                    "other": unrelated.clone(),
+                },
+            },
+        }),
+    );
+    let empty = empty_path_dir(&t);
+    let (code, out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty)],
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    let config = t.read_json(&project);
+    assert_eq!(config["theme"], "dark");
+    assert_eq!(
+        config["mcp"]["servers"]["other"], unrelated,
+        "unrelated server must survive untouched"
+    );
+    assert_eq!(
+        config["mcp"]["servers"]["zb-backup"], backup,
+        "zb-backup is not an owned shape and must survive"
+    );
+    assert_eq!(
+        config["mcp"]["zb-backup"], backup_direct,
+        "direct zb-backup must survive too"
+    );
+    let mcp = config["mcp"].as_object().expect("mcp object");
+    let mut mcp_keys: Vec<&String> = mcp.keys().collect();
+    mcp_keys.sort();
+    assert_eq!(
+        mcp_keys,
+        vec!["servers", "zb-backup"],
+        "every direct zb-family key pruned, survivors kept: {}",
+        config
+    );
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    for stale in ["zb", "zb-1", "zb-2", "zb-deadbeef", "zb-ABCDEF12"] {
+        assert!(
+            !servers.contains_key(stale),
+            "stale {} pruned: {}",
+            stale,
+            config
+        );
+    }
+    assert_eq!(
+        servers.len(),
+        3,
+        "new entry plus other plus zb-backup only: {}",
+        config
+    );
+    let new_keys: Vec<&String> = servers
+        .keys()
+        .filter(|key| *key != "other" && *key != "zb-backup")
+        .collect();
+    assert_eq!(new_keys.len(), 1, "exactly one new entry: {}", config);
+    let name = new_keys[0].clone();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
+    let suffix = &name[3..];
+    assert_eq!(suffix.len(), 8, "eight-char suffix: {}", name);
+    assert!(
+        suffix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "lowercase hex suffix: {}",
+        name
+    );
+    let entry = &servers[&name];
+    assert_eq!(entry["command"], json!([zb_bin(), "mcp"]));
+    assert_eq!(
+        entry["environment"]["ZUBUG_DATA"],
+        t.root.display().to_string()
+    );
+    let report: Value = serde_json::from_str(&out).expect("json report");
+    assert_eq!(report["server"], name);
+    assert_eq!(report["registration"], "direct-merge");
+}
+
+#[test]
+fn test_mcp_connect_defaults_to_cwd_and_writes_nothing_to_global_dirs() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let sentinel_xdg = t.tmp.join("sentinel-xdg");
+    let sentinel_oc = t.tmp.join("sentinel-opencode");
+    t.write_text(
+        &sentinel_xdg.join("opencode/opencode.json"),
+        "{\"sentinel\":true}\n",
+    );
+    t.write_text(&sentinel_oc.join("opencode.json"), "{\"sentinel\":true}\n");
+    let before_xdg = files_under(&sentinel_xdg);
+    let before_oc = files_under(&sentinel_oc);
+    let empty = empty_path_dir(&t);
+    let (code, out, err) = t.run_opts(
+        &["mcp", "connect", "--json"],
+        true,
+        Some(&ws),
+        &[
+            ("PATH", &empty),
+            ("XDG_CONFIG_HOME", &sentinel_xdg.display().to_string()),
+            ("OPENCODE_CONFIG_DIR", &sentinel_oc.display().to_string()),
+        ],
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    let project = fs::canonicalize(&ws)
+        .unwrap()
+        .join(".opencode/opencode.json");
+    assert!(project.is_file(), "cwd workspace gets the project config");
+    assert_eq!(
+        fs::read_to_string(sentinel_xdg.join("opencode/opencode.json")).unwrap(),
+        "{\"sentinel\":true}\n",
+        "XDG global config must be untouched"
+    );
+    assert_eq!(
+        fs::read_to_string(sentinel_oc.join("opencode.json")).unwrap(),
+        "{\"sentinel\":true}\n",
+        "OPENCODE_CONFIG_DIR config must be untouched"
+    );
+    assert_eq!(files_under(&sentinel_xdg), before_xdg);
+    assert_eq!(files_under(&sentinel_oc), before_oc);
 }

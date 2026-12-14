@@ -210,6 +210,78 @@ fn test_reexec_init_from_old_release_binary() {
 }
 
 #[test]
+fn test_install_sh_without_skip_registers_workspace_project_config_only() {
+    let mut t = T::new();
+    let repo = t.make_repo();
+    let workspace = t.tmp.join("ws");
+    let fake_bin = t.tmp.join("fake-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_opencode = fake_bin.join("opencode");
+    t.write_text(&fake_opencode, "#!/bin/sh\nexit 0\n");
+    let mut perms = fs::metadata(&fake_opencode).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_opencode, perms).unwrap();
+    let path_var = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let sentinel_xdg = t.tmp.join("sentinel-xdg");
+    let sentinel_oc = t.tmp.join("sentinel-opencode");
+    let (code, out, err) = t.install_sh_env(
+        &repo,
+        &[workspace.to_str().unwrap()],
+        &[
+            ("ZB_SKIP_MCP_CONNECT", ""),
+            ("PATH", &path_var),
+            ("XDG_CONFIG_HOME", &sentinel_xdg.display().to_string()),
+            ("OPENCODE_CONFIG_DIR", &sentinel_oc.display().to_string()),
+        ],
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(
+        out.contains("zb MCP server registered"),
+        "step 6 must actually run mcp connect: {}",
+        out
+    );
+    let project = workspace.join(".opencode/opencode.json");
+    let config = t.read_json(&project);
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed name: {}", name);
+    let suffix = &name[3..];
+    assert_eq!(suffix.len(), 8, "eight-char suffix: {}", name);
+    assert!(
+        suffix
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "lowercase hex suffix: {}",
+        name
+    );
+    assert_eq!(entry["type"], "local");
+    let command = entry["command"].as_array().expect("command array");
+    assert_eq!(command.len(), 2, "{}", entry);
+    assert!(
+        command[0].as_str().unwrap().ends_with("/bin/zb"),
+        "{}",
+        entry
+    );
+    assert_eq!(command[1], "mcp");
+    assert_eq!(
+        fs::canonicalize(entry["environment"]["ZUBUG_DATA"].as_str().unwrap()).unwrap(),
+        t.resolve(&t.root)
+    );
+    assert!(!sentinel_xdg.exists(), "XDG sentinel must never be created");
+    assert!(
+        !sentinel_oc.exists(),
+        "OPENCODE_CONFIG_DIR sentinel must never be created"
+    );
+}
+
+#[test]
 fn test_install_sh_first_install_dir_must_be_empty() {
     let mut t = T::new();
     let repo = t.make_repo();
