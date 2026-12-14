@@ -26,6 +26,12 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: webfetch
+    resource: "*"
+    effect: allow
+  - action: websearch
+    resource: "*"
+    effect: allow
   - action: skill
     resource: "zubug-hunting"
     effect: allow

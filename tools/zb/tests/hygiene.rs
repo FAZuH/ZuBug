@@ -611,6 +611,8 @@ read | *.env.* | ask
 read | *.env.example | allow
 glob | * | allow
 grep | * | allow
+webfetch | * | allow
+websearch | * | allow
 skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
@@ -639,6 +641,9 @@ shell | npm * | allow
 shell | docker * | allow
 shell | file * | allow
 shell | strings * | allow
+shell | bash * | allow
+shell | go version* | allow
+shell | git clone * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
@@ -653,6 +658,9 @@ edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 zb_* | * | deny
 zb_path | * | allow
 zb_program_show | * | allow
+zb_program_list | * | allow
+zb_policy_show | * | allow
+zb_status | * | allow
 zb_gate_check | * | allow
 zb_hunt_show | * | allow
 zb_hunt_list | * | allow
@@ -752,6 +760,8 @@ read | *.env.* | ask
 read | *.env.example | allow
 glob | * | allow
 grep | * | allow
+webfetch | * | allow
+websearch | * | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
 skill | hackerone-report-format | allow
@@ -776,6 +786,9 @@ shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | diff * | allow
+shell | bash * | allow
+shell | go version* | allow
+shell | git clone * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -787,6 +800,9 @@ shell | zb import * | deny
 zb_* | * | deny
 zb_path | * | allow
 zb_program_show | * | allow
+zb_program_list | * | allow
+zb_policy_show | * | allow
+zb_status | * | allow
 zb_finding_show | * | allow
 zb_gate_check | * | allow
 zb_ledger_search | * | allow
@@ -806,6 +822,8 @@ read | *.env.* | ask
 read | *.env.example | allow
 glob | * | allow
 grep | * | allow
+webfetch | * | allow
+websearch | * | allow
 skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
