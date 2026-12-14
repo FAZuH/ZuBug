@@ -809,13 +809,65 @@ fn test_ineligible_set_requires_reason_and_records_ruled_out() {
 }
 
 #[test]
-fn test_ineligible_reason_without_ineligible_is_refused() {
+fn test_reason_with_non_ineligible_state_is_recorded() {
     let t = T::new();
     t.init();
-    t.program("hackerone/acme", &[]);
-    let (code, _o, err) = t.run(&["program", "set", "acme", "state=open", "--reason", "x"]);
+    t.program("hackerone/acme", &[("state", "open")]);
+    let path = t.root.join("programs/hackerone/acme/program.json");
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "state=paused",
+        "name=Acme",
+        "--reason",
+        "  scope narrowed by vendor  ",
+    ]);
+    let record = t.read_json(&path);
+    assert_eq!(record["state"], "paused");
+    assert_eq!(record["name"], "Acme");
+    let events: Vec<Value> = t
+        .events_text("hackerone/acme")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let last = events.last().unwrap();
+    assert_eq!(last["event"], "program_set");
+    assert_eq!(last["data"]["reason"], "scope narrowed by vendor");
+    assert_eq!(last["data"]["state_from"], "open");
+    assert_eq!(last["data"]["state_to"], "paused");
+}
+
+#[test]
+fn test_reason_must_not_be_empty() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    let path = t.root.join("programs/hackerone/acme/program.json");
+    let (code, _o, err) = t.run(&["program", "set", "acme", "state=paused", "--reason", "  "]);
     assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("only valid with state=ineligible"), "{}", err);
+    assert!(err.contains("--reason must not be empty"), "{}", err);
+    assert_eq!(t.read_json(&path)["state"], "open");
+}
+
+#[test]
+fn test_secret_reason_is_refused_before_the_record_is_written() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    let path = t.root.join("programs/hackerone/acme/program.json");
+    let (code, _o, err) = t.run(&[
+        "program",
+        "set",
+        "acme",
+        "state=paused",
+        "--reason",
+        "sk-abcdefgh12345678",
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("secret-looking"), "{}", err);
+    assert_eq!(t.read_json(&path)["state"], "open");
+    assert_eq!(t.events_text("hackerone/acme"), "");
 }
 
 #[test]
