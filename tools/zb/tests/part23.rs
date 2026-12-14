@@ -367,6 +367,63 @@ fn expired_lease_is_claimable_and_fences_the_old_holder() {
 }
 
 #[test]
+fn lane_load_groups_claims_by_machine() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "poc"]);
+    let video = format!("{}/video", hunt);
+    let poc = format!("{}/poc", hunt);
+    t.zb_ok(&["lane", "claim", &video, "--agent", "a/video", "--ttl", "1h"]);
+    t.zb_ok(&["lane", "claim", &poc, "--agent", "b/poc", "--ttl", "1h"]);
+    // One claim moves to another machine; the other records progress.
+    edit_record(&t, &hunt, "poc", |value| {
+        value["claim"]["machine"] = json!("m2")
+    });
+    edit_record(&t, &hunt, "video", |value| {
+        let claimed = (chrono::Utc::now() - chrono::Duration::seconds(60))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        value["claim"]["claimed_at"] = json!(claimed);
+        value["claim"]["heartbeat_at"] = json!(claimed);
+        value["progress"] = json!({
+            "updated_at": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        });
+    });
+    let rows: Value = serde_json::from_str(&t.zb_ok(&["lane", "load", "--json"])).unwrap();
+    let rows = rows.as_array().unwrap();
+    let m2 = rows.iter().find(|r| r["machine"] == json!("m2")).unwrap();
+    assert_eq!(m2["live"], json!(1));
+    assert_eq!(m2["claimed"], json!(1));
+    assert_eq!(m2["working"], json!(0));
+    let other: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["machine"] != json!("m2"))
+        .collect();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0]["live"], json!(1));
+    assert_eq!(other[0]["working"], json!(1));
+    // An expired claim is counted apart and does not load the machine.
+    lease_seconds_from_now(&t, &hunt, "poc", -5);
+    let rows: Value = serde_json::from_str(&t.zb_ok(&["lane", "load", "--json"])).unwrap();
+    let m2 = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["machine"] == json!("m2"))
+        .unwrap();
+    assert_eq!(m2["live"], json!(0));
+    assert_eq!(m2["expired"], json!(1));
+    let text = t.zb_ok(&["lane", "load"]);
+    assert!(
+        text.starts_with("machine\tlive\tworking\tclaimed\texpired\n"),
+        "{}",
+        text
+    );
+    assert!(text.contains("m2\t0\t0\t0\t1"), "{}", text);
+}
+
+#[test]
 fn expiry_warning_fires_once_per_attempt() {
     let t = T::new();
     let hunt = setup(&t);
@@ -784,7 +841,7 @@ fn mcp_lane_twins_cover_every_leaf() {
     assert_eq!(code, 0, "{}", stderr);
     assert_eq!(responses.len(), 6, "notification stays silent");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 88);
+    assert_eq!(tools.len(), 89);
     for name in [
         "lane_open",
         "lane_list",

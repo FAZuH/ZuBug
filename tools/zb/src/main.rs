@@ -452,6 +452,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "registry", "list"],
     &["lane", "open"],
     &["lane", "list"],
+    &["lane", "load"],
     &["lane", "show"],
     &["lane", "claim"],
     &["lane", "heartbeat"],
@@ -2338,6 +2339,29 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     focus: parsed.get("focus"),
                     available: parsed.flag("available"),
                     mine: parsed.flag("mine"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "load") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--json]",
+                    "  --json                print per-machine rows as JSON\nper machine: live claims split into working and claimed, expired claims counted apart\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_load(
+                store,
+                crate::lane::LoadOpts {
                     as_json: parsed.flag("json"),
                 },
             ))

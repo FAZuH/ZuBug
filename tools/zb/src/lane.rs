@@ -2976,6 +2976,77 @@ pub fn cmd_lane_stats(store: &Store, opts: StatsOpts) -> Res<i32> {
     Ok(0)
 }
 
+// ---------------------------------------------------------------- load
+
+pub struct LoadOpts {
+    pub as_json: bool,
+}
+
+/// Per-machine live lane load: one row per machine named by a claim (plus
+/// `-` for claims without one), live claims split into working and claimed,
+/// and expired claims counted apart because their lane is claimable again.
+pub fn machine_load(records: &[Value], now: chrono::DateTime<chrono::Utc>) -> Vec<Value> {
+    let mut rows: std::collections::BTreeMap<String, [i64; 4]> = Default::default();
+    for record in records {
+        let Some(claim) = record.get("claim").filter(|c| !c.is_null()) else {
+            continue;
+        };
+        let machine = get_str(claim, "machine")
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "-".to_string());
+        let row = rows.entry(machine).or_default();
+        match display_state(record, false, now).as_str() {
+            "working" => {
+                row[0] += 1;
+                row[1] += 1;
+            }
+            "claimed" => {
+                row[0] += 1;
+                row[2] += 1;
+            }
+            "expired" => row[3] += 1,
+            // A leftover claim on a done/blocked/cancelled lane is not load.
+            _ => {}
+        }
+    }
+    rows.into_iter()
+        .map(|(machine, [live, working, claimed, expired])| {
+            make_obj(vec![
+                ("machine", Value::String(machine)),
+                ("live", Value::from(live)),
+                ("working", Value::from(working)),
+                ("claimed", Value::from(claimed)),
+                ("expired", Value::from(expired)),
+            ])
+        })
+        .collect()
+}
+
+pub fn cmd_lane_load(store: &Store, opts: LoadOpts) -> Res<i32> {
+    let (records, malformed) = lane_records(store);
+    for bad in &malformed {
+        eprintln!("zb lane load: {}", bad);
+    }
+    let records: Vec<Value> = records.into_iter().map(|(_, record)| record).collect();
+    let rows = machine_load(&records, now_utc());
+    if opts.as_json {
+        print_json(&Value::Array(rows));
+        return Ok(0);
+    }
+    println!("machine\tlive\tworking\tclaimed\texpired");
+    for row in &rows {
+        println!(
+            "{}\t{}\t{}\t{}\t{}",
+            row["machine"].as_str().unwrap_or("-"),
+            row["live"],
+            row["working"],
+            row["claimed"],
+            row["expired"]
+        );
+    }
+    Ok(0)
+}
+
 // ---------------------------------------------------------------- program mirror
 
 pub(crate) fn hunt_program_ref(store: &Store, hunt: &str) -> Option<String> {
