@@ -500,6 +500,223 @@ fn test_gate_asset_bounty_false_is_blocked() {
         .any(|r| r.as_str().unwrap().contains("does not have bounty true")));
 }
 
+#[test]
+fn test_gate_asset_excluded_assets_on_org_row_blocks() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "*", "bounty": true, "excluded_assets": ["org-alpha/sub-repo"]}]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "BLOCKED");
+    let reasons: Vec<String> = payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("excluded_assets") && r.contains("org-alpha/sub-repo")),
+        "{:?}",
+        reasons
+    );
+}
+
+#[test]
+fn test_gate_asset_excluded_wildcard_row_does_not_fall_through_to_org() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([
+            {"asset": "*.example.com", "bounty": true, "excluded_assets": ["api.example.com"]},
+            {"asset": "*", "bounty": true}
+        ]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "api.example.com",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "BLOCKED");
+    let reasons: Vec<String> = payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("excluded_assets")
+            && r.contains("*.example.com")
+            && r.contains("api.example.com")),
+        "{:?}",
+        reasons
+    );
+}
+
+#[test]
+fn test_gate_asset_archived_excluded_on_org_row_blocks() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([
+            {"asset": "*", "bounty": true, "exclude_archived": true},
+            {"asset": "org-alpha/sub-repo", "bounty": true, "archived": true}
+        ]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "BLOCKED");
+    let reasons: Vec<String> = payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("archived")
+            && r.contains("exclude_archived")
+            && r.contains("org-alpha/sub-repo")),
+        "{:?}",
+        reasons
+    );
+}
+
+#[test]
+fn test_gate_asset_nonmatching_exclusions_pass() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "*", "bounty": true, "exclude_archived": true, "excluded_assets": ["org-alpha/other"]}]),
+    );
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["result"],
+        "PASS"
+    );
+}
+
+#[test]
+fn test_gate_asset_legacy_org_row_without_exclusion_fields_passes() {
+    let t = T::new();
+    make_ready_scope(&t, json!([{"asset": "*", "bounty": true}]));
+    let (code, out, err) = t.run(&[
+        "gate",
+        "check",
+        "org-alpha",
+        "--asset",
+        "org-alpha/sub-repo",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["result"],
+        "PASS"
+    );
+}
+
+#[test]
+fn test_gate_unbound_archived_only_scope_blocks() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "org-alpha/sub-repo", "bounty": true, "archived": true}]),
+    );
+    let (code, out, err) = t.run(&["gate", "check", "org-alpha", "--json"]);
+    assert_eq!(code, 2, "{}", err);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["result"], "BLOCKED");
+    let reasons: Vec<String> = payload["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("no scope row with bounty true")),
+        "{:?}",
+        reasons
+    );
+}
+
+#[test]
+fn test_program_set_scope_exclusion_fields_validate_and_clear() {
+    let t = T::new();
+    let directory = make_ready_scope(
+        &t,
+        json!([{"asset": "*", "bounty": true, "exclude_archived": true, "excluded_assets": ["org-alpha/sub-repo"]}]),
+    );
+    let record = t.read_json(&directory.join("program.json"));
+    assert_eq!(record["scope"][0]["exclude_archived"], json!(true));
+    assert_eq!(
+        record["scope"][0]["excluded_assets"],
+        json!(["org-alpha/sub-repo"])
+    );
+
+    for (scope, needle) in [
+        (
+            "[{\"asset\":\"*\",\"bounty\":true,\"exclude_archived\":\"yes\"}]",
+            "exclude_archived",
+        ),
+        (
+            "[{\"asset\":\"*\",\"bounty\":true,\"archived\":\"yes\"}]",
+            "archived",
+        ),
+        (
+            "[{\"asset\":\"*\",\"bounty\":true,\"excluded_assets\":[123]}]",
+            "excluded_assets",
+        ),
+    ] {
+        let (code, _out, err) =
+            t.run(&["program", "set", "org-alpha", &format!("scope={}", scope)]);
+        assert_ne!(code, 0, "{}", needle);
+        assert!(err.contains(needle), "{} in {}", needle, err);
+    }
+
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "scope=[{\"asset\":\"*\",\"bounty\":true,\"exclude_archived\":null,\"excluded_assets\":null}]",
+    ]);
+    let record = t.read_json(&directory.join("program.json"));
+    assert_eq!(record["scope"][0]["exclude_archived"], Value::Null);
+    assert_eq!(record["scope"][0]["excluded_assets"], Value::Null);
+}
+
 fn gate_events(directory: &Path) -> Vec<u8> {
     fs::read(directory.join("events.jsonl")).unwrap_or_default()
 }

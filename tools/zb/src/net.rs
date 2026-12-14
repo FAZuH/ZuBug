@@ -518,7 +518,7 @@ pub fn map_scopes(structured: Option<&Value>, payout_rows: &[Value]) -> Vec<Valu
         else {
             continue;
         };
-        if asset.is_empty() || value_is_truthy(node.get("archived_at")) {
+        if asset.is_empty() {
             continue;
         }
         let bounty_v = node
@@ -550,7 +550,7 @@ pub fn map_scopes(structured: Option<&Value>, payout_rows: &[Value]) -> Vec<Valu
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        scopes.push(make_obj(vec![
+        let mut row = make_obj(vec![
             ("asset", Value::String(asset)),
             (
                 "type",
@@ -561,7 +561,13 @@ pub fn map_scopes(structured: Option<&Value>, payout_rows: &[Value]) -> Vec<Valu
             ("max_severity", max_severity),
             ("payout_row", payout_row_for_scope(&node, payout_rows)),
             ("instruction", Value::String(instruction)),
-        ]));
+        ]);
+        if value_is_truthy(node.get("archived_at")) {
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("archived".to_string(), Value::Bool(true));
+            }
+        }
+        scopes.push(row);
     }
     scopes
 }
@@ -598,16 +604,20 @@ pub fn payout_value(source: &str, rows: Vec<Value>, fetched_at: &str) -> Value {
 }
 
 pub fn derive_offers_bounties(scopes: &[Value]) -> Option<bool> {
-    if scopes.is_empty() {
+    let live: Vec<&Value> = scopes
+        .iter()
+        .filter(|s| !crate::price::row_is_archived(s))
+        .collect();
+    if live.is_empty() {
         return None;
     }
-    if scopes
+    if live
         .iter()
         .any(|s| s.get("bounty") == Some(&Value::Bool(true)))
     {
         return Some(true);
     }
-    if scopes
+    if live
         .iter()
         .all(|s| s.get("bounty") == Some(&Value::Bool(false)))
     {
@@ -1443,7 +1453,12 @@ mod tests {
             .map(|r| (r["asset"].as_str().unwrap().to_string(), r.clone()))
             .collect();
         let keys: Vec<&str> = scopes.keys().map(|k| k.as_str()).collect();
-        assert_eq!(keys, vec!["core.example.com", "docs.example.com"]);
+        assert_eq!(
+            keys,
+            vec!["core.example.com", "docs.example.com", "old.example.com"]
+        );
+        assert_eq!(scopes["old.example.com"]["archived"], true);
+        assert!(scopes["core.example.com"].get("archived").is_none());
         assert_eq!(scopes["core.example.com"]["payout_row"], "Core");
         assert_eq!(scopes["core.example.com"]["max_severity"], "high");
         assert_eq!(scopes["core.example.com"]["submission"], true);
@@ -1564,6 +1579,22 @@ mod tests {
         apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
         assert!(record["scope"][0]["bounty"].is_null());
         assert_eq!(record["offers_bounties"], true);
+    }
+
+    #[test]
+    fn apply_h1_team_keeps_offers_flag_when_only_archived_rows_earn_bounty() {
+        let mut record = new_program("hackerone", "acme", vec![]);
+        let team = json!({
+            "handle": "acme",
+            "submission_state": "open",
+            "offers_bounties": false,
+            "structured_scopes": {"edges": [
+                edge(json!({"asset_identifier": "old.example.com", "eligible_for_bounty": true, "archived_at": "2026-01-01T00:00:00Z"})),
+            ]}
+        });
+        apply_h1_team(&mut record, &team, Some("2026-12-12T00:00:00Z"));
+        assert_eq!(record["scope"][0]["archived"], true);
+        assert_eq!(record["offers_bounties"], false);
     }
 
     fn bugcrowd_brief_fixture() -> Value {

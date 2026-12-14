@@ -28,6 +28,16 @@ for that platform.
   wildcard row or the org-level row covers it, and the exact row wins first.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
+- The matched row can exclude the tested asset, in `gate_check`
+  only: an `excluded_assets` entry on the matched row matching it,
+  or `exclude_archived: true` on the matched row (typically the
+  org/wildcard row) when the tested asset's own exact row is
+  `archived: true`. The exact archived row supplies the archived
+  fact only — alone it never blocks. Exclusion BLOCKs with the
+  reason recorded on the event, with no fall-through to another
+  row. Translate a row instruction that excludes assets into these
+  fields with `program_set` (`scope=[...]`) instead of relying on
+  reading the instruction at gate time.
 
 ## Live source wins
 
