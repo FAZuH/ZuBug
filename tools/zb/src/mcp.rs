@@ -308,6 +308,9 @@ static TOOLS: &[Tool] = &[
         str_pos("lane", true),
         bool_flag("json", "--json"),
     ], Ann::Read, false),
+    tool("lane_load", "zb lane load: per-machine live lane load as rows of {machine, live, working, claimed, expired}. Live claims are split by display state; expired claims are counted apart because their lane is claimable again. A leftover claim on a done/blocked lane is not load. The text form is a header plus one tab-separated row per machine.", &["lane", "load"], &[
+        bool_flag("json", "--json"),
+    ], Ann::Read, false),
     tool("lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. focus overwrites the stored board focus ([a-z0-9][a-z0-9-]*, max 48). The claim preserves a handoff note and clears progress/result. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
         str_pos("lane", true),
         str_opt("agent", "--agent", true),
@@ -1095,8 +1098,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 100);
-        assert_eq!(mcp_paths.len(), 88);
+        assert_eq!(cli_paths.len(), 101);
+        assert_eq!(mcp_paths.len(), 89);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);

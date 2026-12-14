@@ -238,6 +238,7 @@ zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
 
 zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
 zb lane list [--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]
+zb lane load [--json]                    # live claims per machine (working/claimed/expired)
 zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>[#<i>/<n>]
 zb lane claim <lane> --agent ID [--focus F] [--ttl 2h] [--session S] [--json]
 zb lane heartbeat <lane> --nonce N [--focus F] [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
@@ -1797,6 +1798,18 @@ time, paired per lane, nonce and attempt). `--since` keeps events newer
 than the duration (`7d`, `24h`, `90m`); `--group-by` splits the totals by
 the claim's agent, machine, kind or calendar day. Without it there is one
 total row.
+
+### Load
+
+`zb lane load [--json]` reports the live board per machine: for every
+machine named by a claim (and `-` for claims without one) the number of
+live claims split into `working` and `claimed`, plus `expired` claims,
+which are counted apart because their lane is claimable again. A
+leftover claim on a done/blocked lane is not load. The text form is a
+header plus one tab-separated row per machine; `--json` is an array of
+`{machine, live, working, claimed, expired}`. With several machines
+claiming from one board this is the live counterpart of
+`zb lane stats --group-by machine`.
 
 ### Watching (`zb watch`)
 
