@@ -410,3 +410,39 @@ if [ "${ZB_SKIP_WIKI_INIT:-}" != "1" ]; then
     printf 'warning: zb wiki init failed; wiki clone skipped (rerun: zb wiki init)\n' >&2
   fi
 fi
+
+# 8. Scaffold the Discord notification secrets directory with a README so a
+# missing webhook is a documented setup step instead of a silent dead
+# channel. Never overwrites an existing file, never creates a key. Opt out
+# with ZB_SKIP_DISCORD_SECRETS=1.
+if [ "${ZB_SKIP_DISCORD_SECRETS:-}" != "1" ]; then
+  CONFIG_ROOT="${XDG_CONFIG_HOME:-${HOME:-}/.config}"
+  if [ "$CONFIG_ROOT" = "/.config" ]; then
+    printf 'warning: HOME and XDG_CONFIG_HOME are unset; Discord secrets scaffold skipped\n' >&2
+  else
+    SECRETS_DIR="$CONFIG_ROOT/zubug/secrets/discord"
+    if [ ! -d "$SECRETS_DIR" ]; then
+      (umask 077 && mkdir -p "$SECRETS_DIR")
+    fi
+    if [ ! -e "$SECRETS_DIR/README.md" ]; then
+      cat > "$SECRETS_DIR/README.md" <<'DISCORD_README'
+# Discord notifications
+
+discord-notify reads its webhook from this directory. Agents call it for
+user-requested pings (account, tool, sudo, vault needs).
+
+Create notify.key here (mode 0600) with two lines:
+
+1. the Discord webhook URL (https://discord.com/api/webhooks/...)
+2. the numeric Discord user ID to mention
+
+    touch notify.key && chmod 600 notify.key
+    $EDITOR notify.key
+
+Never commit the key, print it, or paste it into a transcript.
+DISCORD_NOTIFY_SECRETS_FILE overrides the location. Without the file,
+notifications fail, and the plugin error names this directory.
+DISCORD_README
+    fi
+  fi
+fi
