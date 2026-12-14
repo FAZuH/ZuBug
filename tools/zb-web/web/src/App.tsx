@@ -3670,15 +3670,6 @@ export default function App() {
     }
   }
   const agentList = [...agentMachines.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const expiringSoon = (liveLanes ?? [])
-    .filter(
-      (l) =>
-        typeof l.expires_in_seconds === "number" &&
-        Number(l.expires_in_seconds) > 0 &&
-        expiryInfo(l) !== null,
-    )
-    .sort((a, b) => Number(a.expires_in_seconds) - Number(b.expires_in_seconds))
-    .slice(0, 3);
   const statsText = liveStrip
     ? liveStrip.claimable + " claimable"
     : liveErr
@@ -3802,23 +3793,6 @@ export default function App() {
                     {agentList.length > 5 && (
                       <li className="font-mono text-[11px] text-muted-foreground">+{agentList.length - 5} more</li>
                     )}
-                  </ul>
-                )}
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Eyebrow>Expiring soonest</Eyebrow>
-                {expiringSoon.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">Nothing expiring soon.</p>
-                ) : (
-                  <ul className="flex flex-col gap-1">
-                    {expiringSoon.map((lane, i) => (
-                      <li key={i} className="flex items-baseline justify-between gap-4">
-                        <span className="font-mono text-[11px] break-all">{s(lane.program) || s(lane.lane) || "-"}</span>
-                        <span className="font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
-                          {expiryInfo(lane)?.text}
-                        </span>
-                      </li>
-                    ))}
                   </ul>
                 )}
               </div>
