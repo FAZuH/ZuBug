@@ -1,5 +1,6 @@
 use serde_json::{Map, Value};
 
+use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
 
@@ -224,20 +225,23 @@ pub fn cmd_program(
                 return zb_err("--reason must not be empty");
             }
             let new_state_str = new_state.as_str().unwrap_or("").to_string();
-            if new_state_str == "ineligible" {
-                if reason.is_none() && old_state.as_str() != Some("ineligible") {
-                    return zb_err("state=ineligible requires --reason TEXT");
-                }
-            } else if reason.is_some() {
-                return zb_err("--reason is only valid with state=ineligible");
+            if new_state_str == "ineligible"
+                && reason.is_none()
+                && old_state.as_str() != Some("ineligible")
+            {
+                return zb_err("state=ineligible requires --reason TEXT");
             }
-            store.write_record(&path, &record)?;
             let mut data_map = Map::new();
             data_map.insert("fields".to_string(), assignments.clone());
             if new_state != old_state {
                 data_map.insert("state_from".to_string(), old_state.clone());
                 data_map.insert("state_to".to_string(), new_state.clone());
             }
+            if let Some(r) = &reason_trimmed {
+                data_map.insert("reason".to_string(), Value::String(r.clone()));
+            }
+            refuse_secrets(&Value::Object(data_map.clone()))?;
+            store.write_record(&path, &record)?;
             let prog_ref = format!(
                 "{}/{}",
                 get_str_or_empty(&record, "platform"),
