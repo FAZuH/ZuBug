@@ -254,7 +254,7 @@ static TOOLS: &[Tool] = &[
         str_opt("field", "--field", false),
         bool_flag("findings", "--findings"),
     ], Ann::Read, true),
-    tool("policy_show", "zb policy show: print the policy snapshot path and metadata for a program.", &["policy", "show"], &[
+    tool("policy_show", "zb policy show: print the policy snapshot path, metadata and policy body for a program.", &["policy", "show"], &[
         str_pos("program", true),
     ], Ann::Read, false),
     tool("doctor", "zb doctor: validate the store and print a JSON {errors, warnings, info} report. Unknown finding risk codes are info only. A store with errors is a tool error whose text is that report.", &["doctor"], &[], Ann::Read, true),
