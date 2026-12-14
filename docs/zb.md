@@ -298,6 +298,9 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
 2. The public engagement brief JSON: the engagement page is fetched with a
    browser user agent, the brief-version document path is read from its
    `data-api-endpoints` attribute, and that JSON is fetched unauthenticated.
+   The brief lists in-scope target *groups*, not hostnames, so a hostname
+   gate check may find no scope row after a brief-only fetch (the fetch
+   warns); a Bugcrowd token gives target-level scope rows.
 3. The generic text fetch (`--url` or `policy_url`), unchanged. `--url` always
    uses the generic route.
 
