@@ -10,14 +10,14 @@
 - `serve-sse` streams `notifications/zb_event` on `GET /mcp` with `Accept: text/event-stream` when a program's `events.jsonl` grows, plus keepalive comments.
 - `serve-shutdown` exits `0` on `SIGTERM` or `SIGINT`.
 - `auth-credential` saves (`zb auth login`), lists (`zb auth status`) and removes (`zb auth logout`) the client token at mode `0600`.
-- `mcp-connect-http` registers the stdio proxy (`zb mcp proxy --url <url>`) with OpenCode so the token never lands in `opencode.json`.
+- `mcp-connect-http` registers the stdio proxy (`zb mcp proxy --url <url>`) in the workspace project config (`<workspace>/.opencode/opencode.json`, under the suffixed `zb-<hash>` server name) so the token never lands in `opencode.json`.
 
 ## How to get to it (user POV)
 
 - Start the server: `zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token`, or preconfigure `server.bind`, `server.port` and `server.token_file` with `zb config set` and run plain `zb serve`.
 - Talk MCP over HTTP: POST JSON-RPC messages to `http://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>`, and subscribe to the same URL with `Accept: text/event-stream`.
 - Save the client credential: `zb auth login --url http://127.0.0.1:8765` (token on stdin or `--token-file`), inspect it with `zb auth status`, remove it with `zb auth logout`.
-- Register the proxy with OpenCode: `zb mcp connect --http http://127.0.0.1:8765`; the client then runs `zb mcp proxy --url http://127.0.0.1:8765`.
+- Register the proxy with OpenCode: `zb mcp connect --workspace <workspace> --http http://127.0.0.1:8765`; the client then runs `zb mcp proxy --url http://127.0.0.1:8765`.
 
 ## Driving it with scripts/control-zb
 
@@ -38,7 +38,7 @@ Preconditions:
   `... -- auth logout --url http://127.0.0.1:8765` removes it and a second `auth status --json` shows no entry.
   Between the calls, `<run>/instance/home/.config/zubug/credentials.json` is mode `0600` inside a `0700` directory.
 - **Registration.**
-  `scripts/control-zb zb "$RUN" -- mcp connect --http http://127.0.0.1:8765 --json` exits `0`; the zb entry in `<run>/instance/home/.config/opencode/opencode.json` is `{"type":"local","command":[<zb binary>,"mcp","proxy","--url","http://127.0.0.1:8765/mcp"]}` and the file contains no token.
+  `scripts/control-zb zb "$RUN" -- mcp connect --workspace "$RUN/instance/workspace" --http http://127.0.0.1:8765 --json` exits `0` with `"registration": "direct-merge"` and `"server"` naming the suffixed key. Read the project file directly (not `opencode mcp list`, whose merged global+project listing can false-positive a same-named global entry): `<run>/instance/workspace/.opencode/opencode.json` holds exactly one server under `mcp.servers.zb-<8 hex>`, its entry is `{"type":"local","command":[<zb binary>,"mcp","proxy","--url","http://127.0.0.1:8765/mcp"]}`, and the file contains no token. The run home's global config location (`instance/home/.config/opencode/`) gains no `opencode.json` from registration.
 - **Proof.** Keep `serve-assertions.txt`, `serve.log`, `serve.out`, `serve-sse.log` and the `serve-http-*.json` responses.
 
 ## Gotchas
@@ -48,5 +48,5 @@ Preconditions:
 - The token must come from a `0600` file (`--token-file` or `server.token_file`), never argv. The probe passes it to `curl` through a header file for the same reason; do not retype these commands with the token inline.
 - `serve-probe` starts the server with an ephemeral port and `exec`s it in the background, so `$!` is the server itself and SIGTERM is handled in-process; a wrapper shell would take the signal, report `143` and orphan the server.
 - The stdio-to-HTTP bridge (`zb mcp proxy`) needs a live server plus a saved credential; this harness does not drive the bridge itself, only its two inputs (serve-probe and the credential roundtrip), so do not report it as verified here. Its end-to-end proof is the `mcp_proxy_bridges_stdio_to_the_http_endpoint` integration test in `tools/zb/tests/part24.rs`.
-- With `opencode` on `PATH` the registration is delegated to it (`"registration": "opencode-add"` in the `--json` report); without it zb merges the entry itself (`direct-merge`). Both end in the same secret-free entry.
+- Registration always writes the workspace project config directly (`"registration": "direct-merge"` in the `--json` report); zb never delegates to `opencode mcp add` and never writes the global config. A sibling `opencode.jsonc` in the workspace `.opencode` directory makes connect fail before writing anything, rather than risk OpenCode reading a shadowed zb entry from it.
 - `zb serve` and `zb mcp proxy` are long-running and have no MCP twin; `zb auth login`/`logout` are CLI-only too, while `zb auth status` is the `auth_status` tool (feature 04).

@@ -225,6 +225,8 @@ impl T {
         let mut cmd = Command::new(zb_bin());
         cmd.args(&argv)
             .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("OPENCODE_CONFIG_DIR", self.home.join(".config/opencode"))
             .env("ZUBUG_DATA", "")
             .env("ZUBUG_CACHE", "")
             .env("USER", "tester")
@@ -673,6 +675,9 @@ impl T {
             .env("ZUBUG_CACHE", "")
             .env("USER", "tester")
             .env("ZB_BINARY_PATH", zb_bin())
+            .env("ZB_SKIP_MCP_CONNECT", "1")
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("OPENCODE_CONFIG_DIR", self.home.join(".config/opencode"))
             .env("ZB_SKIP_WIKI_INIT", "1")
             .env("FAZUH_AGENT_HOME", &agent)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

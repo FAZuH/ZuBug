@@ -22,7 +22,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 87 tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 87 tools, path, one SSE event), SIGTERM exit 0
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
-  cleanup <run>          remove <run>/instance only; keep evidence/ (no server exists to kill)
+  cleanup <run>          remove <run>/instance and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
 USAGE
 }
 
@@ -86,7 +86,7 @@ inside_verify_runs() {
 pinned_env() {
   local home=$1
   shift
-  env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$@"
+  env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" OPENCODE_CONFIG_DIR="$home/.config/opencode" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$@"
 }
 
 binary_missing_reason() {
@@ -502,7 +502,7 @@ cmd_serve_probe() {
   : >"$log"
   (
     CDPATH= cd -- "$run" || exit 127
-    exec env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" ZUBUG_DATA= ZUBUG_CACHE= USER=tester \
+    exec env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" OPENCODE_CONFIG_DIR="$home/.config/opencode" ZUBUG_DATA= ZUBUG_CACHE= USER=tester \
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
   ) >"$run/evidence/serve.out" 2>"$log" &
@@ -812,8 +812,9 @@ cmd_cleanup() {
     return 1
   fi
   rm -rf -- "$run/instance" || return 1
+  rm -rf -- "$run/.opencode"
   if [ -d "$run/evidence" ]; then
-    printf 'cleanup: removed %s/instance; evidence kept at %s/evidence\n' "$run" "$run"
+    printf 'cleanup: removed %s/instance and any %s/.opencode; evidence kept at %s/evidence\n' "$run" "$run" "$run"
     return 0
   fi
   printf 'error: evidence missing after cleanup: %s/evidence\n' "$run" >&2
