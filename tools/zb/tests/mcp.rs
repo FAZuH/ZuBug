@@ -477,6 +477,55 @@ fn mcp_gate_asset_from_finding_passes() {
 }
 
 #[test]
+fn mcp_policy_show_returns_policy_body() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    let directory = t.root.join("programs/hackerone/acme");
+    let body = "# Acme policy\n\nOnly test api.acme.com.\n";
+    let fetched_at = utc_now();
+    let sha = policy_text_sha256("# Acme policy\n\nOnly test api.acme.com.");
+    t.write_text(
+        &directory.join("policy.md"),
+        &format!(
+            "---\nsource: test\nfetched_at: {}\nsha256: {}\n---\n\n{}",
+            fetched_at, sha, body
+        ),
+    );
+    let policy = json!({"fetched_at": fetched_at, "source": "test", "sha256": sha});
+    t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "policy_show", "arguments": {"program": "acme"}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let text = responses[0]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("policy text");
+    let expected = format!(
+        "path: {}\nsource: test\nfetched_at: {}\nsha256: {}\n\n{}\n",
+        directory.join("policy.md").display(),
+        fetched_at,
+        sha,
+        "# Acme policy\n\nOnly test api.acme.com."
+    );
+    assert_eq!(text, expected, "metadata followed by the exact policy body");
+    assert!(
+        !text.contains("---"),
+        "front matter is not echoed: {}",
+        text
+    );
+}
+
+#[test]
 fn mcp_write_tool_then_cli_read_roundtrip() {
     let t = T::new();
     t.init();
