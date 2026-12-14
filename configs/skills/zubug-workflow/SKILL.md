@@ -90,7 +90,7 @@ plus retention (see Recording stage state). Nine lanes once filled
 ### Finding history
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
-`NOTES.md`, `.gitignore` and the `POC.mp4` symlink
+`NOTES.md`, `finding.json`, `.gitignore` and the `POC.mp4` symlink
 (git stores the link, not the video). `.scratch/` and `attachments/`
 symlinks are never tracked. The hunting-host copy is canonical: sync by
 native git: `finding_sync_setup(ref: <ref>, host: <ssh-alias>)` clones or
@@ -109,10 +109,13 @@ record mirror exists.
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),
-  commit it then with `finding_commit(ref: <ref>, kind: "form|notes|video")`
-  (title/body provenance is code-generated; `--title` owns intent after
-  the enforced prefix, `--note` adds one `note:` line). Not mid-edit,
-  and not batched to the end of a round.
+  commit it then with
+  `finding_commit(ref: <ref>, kind: "form|notes|video|finding")`
+  (`finding` is for a legacy on-disk `finding.json`). `--kind` only
+  labels the commit message: staging is always the whitelist, so it does
+  not scope what is committed. Title/body provenance is code-generated;
+  `--title` owns intent after the enforced prefix, `--note` adds one
+  `note:` line. Not mid-edit, and not batched to the end of a round.
 
 - Never `FORM.vN.md` or other backup copies (`check_finding` B16 warns;
   `git -C "$d" log -p FORM.md` is the history).
