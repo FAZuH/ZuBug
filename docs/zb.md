@@ -312,17 +312,22 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
-`.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and
+`.gitignore`: only `FORM.md`, `NOTES.md`, `finding.json`, `.gitignore` and
 the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
+`finding.json` is a legacy on-disk record file: in the SQLite store the
+finding record is a row in `store.db` and is never written into the finding
+directory.
 Git-init also sets `receive.denyCurrentBranch=updateInstead` on the repo.
 Without git
 it warns and still creates the finding;
 `finding git-init` adds the repo later. `finding commit <ref> --kind
-form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
+form|notes|video|finding [--round N] [--title T] [--note T]` stages the whitelist
 (fixed identity `zubug`, gpgsign off), refuses `FORM.vN.md` backups and
 empty commits, and writes a code-generated body (kind, finding ref,
 `form-pin` from the shared pin helper, staged files, round, optional
-`note:` line); `--round` is valid only with `--kind video`.
+`note:` line); `--round` is valid only with `--kind video`. `--kind` only
+labels the commit subject prefix and body: staging is always the whitelist
+(`git add -A`), so the kind does not scope what is committed.
 `zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
 when a git repo is present: the dirty warning fires only once the repo has
 a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
