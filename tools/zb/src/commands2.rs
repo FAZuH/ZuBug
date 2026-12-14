@@ -1926,6 +1926,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                     .and_then(|v| v.as_array())
                     .map(|a| {
                         a.iter()
+                            .filter(|r| !crate::price::row_is_archived(r))
                             .filter_map(|r| r.as_object())
                             .filter_map(|o| o.get("asset").cloned())
                             .collect()
@@ -2415,7 +2416,10 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
                         "submission": {"type": ["boolean", "null"]},
                         "max_severity": {"enum": ["critical", "high", "medium", "low", "informational", "none", null]},
                         "payout_row": {"type": ["string", "null"]},
-                        "instruction": {"type": "string"}
+                        "instruction": {"type": "string"},
+                        "archived": {"type": ["boolean", "null"]},
+                        "exclude_archived": {"type": ["boolean", "null"]},
+                        "excluded_assets": {"type": ["array", "null"], "items": {"type": "string"}}
                     },
                     "additionalProperties": true
                 }
@@ -3490,12 +3494,16 @@ pub fn cmd_gate(
                 "scope row for asset '{}' does not have bounty true",
                 tested
             )),
-            Some(_) => {}
+            Some(row) => {
+                if let Some(reason) = crate::price::scope_row_exclusion(row, &scope, tested) {
+                    reasons.push(reason);
+                }
+            }
         }
-    } else if !scope
-        .iter()
-        .any(|r| r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true)))
-    {
+    } else if !scope.iter().any(|r| {
+        !crate::price::row_is_archived(r)
+            && r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true))
+    }) {
         reasons.push("no scope row with bounty true".to_string());
     }
     let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);

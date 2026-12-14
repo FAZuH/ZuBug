@@ -54,20 +54,29 @@ fn asset_glob_match(pattern: &str, asset: &str) -> bool {
     }
 }
 
+pub fn row_is_archived(row: &Value) -> bool {
+    row.get("archived") == Some(&Value::Bool(true))
+}
+
 /// Match one asset to scope rows. Precedence: exact asset, then a wildcard
 /// pattern (`*` glob, not the bare org row), then the org-level row (`*` or
-/// an empty asset). No fuzzy matches; the first row at a level wins.
+/// an empty asset). No fuzzy matches; the first live row at a level wins.
+/// Archived rows (archived: true) never match: they stay in the record
+/// only so gate exclusions can see that the asset is archived.
 pub fn match_scope_row<'a>(rows: &'a [Value], asset: &str) -> (Option<&'a Value>, &'static str) {
     let asset = asset.trim().to_lowercase();
     if asset.is_empty() {
         return (None, "none");
     }
     for row in rows {
-        if row_asset(row) == asset {
+        if !row_is_archived(row) && row_asset(row) == asset {
             return (Some(row), "exact");
         }
     }
     for row in rows {
+        if row_is_archived(row) {
+            continue;
+        }
         let pattern = row_asset(row);
         if pattern.is_empty() || pattern == "*" || !pattern.contains('*') {
             continue;
@@ -77,12 +86,55 @@ pub fn match_scope_row<'a>(rows: &'a [Value], asset: &str) -> (Option<&'a Value>
         }
     }
     for row in rows {
+        if row_is_archived(row) {
+            continue;
+        }
         let pattern = row_asset(row);
         if pattern == "*" || pattern.is_empty() {
             return (Some(row), "org");
         }
     }
     (None, "none")
+}
+
+/// Why a selected scope row excludes the tested asset, or None when it does
+/// not. excluded_assets entries match like scope patterns (case-insensitive,
+/// '*' glob). The archived exclusion fires when the tested asset has an
+/// exact archived:true row in the same scope list. Legacy rows without
+/// these fields never exclude.
+pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<String> {
+    let tested = asset.trim().to_lowercase();
+    let row_asset_name = row
+        .get("asset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if let Some(Value::Array(entries)) = row.get("excluded_assets") {
+        for entry in entries {
+            let Some(original) = entry.as_str() else {
+                continue;
+            };
+            let pattern = original.trim().to_lowercase();
+            if !pattern.is_empty() && asset_glob_match(&pattern, &tested) {
+                return Some(format!(
+                    "scope row '{}' excludes tested asset '{}' via excluded_assets entry '{}'",
+                    row_asset_name, asset, original
+                ));
+            }
+        }
+    }
+    if row.get("exclude_archived") == Some(&Value::Bool(true))
+        && rows
+            .iter()
+            .any(|r| row_is_archived(r) && row_asset(r) == tested)
+    {
+        return Some(format!(
+            "scope row '{}' excludes archived tested asset '{}' via exclude_archived",
+            row_asset_name, asset
+        ));
+    }
+    None
 }
 
 fn opt<'a>(v: &'a Value, key: &str) -> &'a Value {
