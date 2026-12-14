@@ -1966,7 +1966,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("video", "scan") => {
             let spec = Spec {
-                values: &["patterns", "every"],
+                values: &["patterns", "every", "scale"],
                 bools: &[],
                 multis: &[],
             };
@@ -1975,8 +1975,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "<video> <out-dir> [--patterns <file>] [--every S]",
-                    "check the file name, container and stream metadata and the OCR text of one frame every S seconds (default 2) against forbidden patterns: built-ins (home paths, session IDs, tailnet and LAN addresses, hostname, user name) plus one extended regex per line of <file>; writes ocr/<n>.png, ocr/<n>.txt and hits.txt; exit 0 clean, 1 hits, 2 OCR skipped (tesseract missing), 3 error\n",
+                    "<video> <out-dir> [--patterns <file>] [--every S] [--scale F]",
+                    "check the file name, container and stream metadata and the OCR text of one frame every S seconds (default 2) against forbidden patterns: built-ins (home paths, session IDs, tailnet and LAN addresses, hostname, user name) plus one extended regex per line of <file>; OCR frames are upscaled F times (default 2, 1 = native resolution); writes ocr/<n>.png, ocr/<n>.txt and hits.txt; resumable (finished frames are kept) and locked per out-dir; exit 0 clean, 1 hits, 2 OCR skipped (tesseract missing), 3 error\n",
                 ),
             )?;
             check_pos_count(&parsed, 2, Some(2), &["video", "out-dir"])?;
@@ -1985,6 +1985,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 out_dir: parsed.pos[1].clone(),
                 patterns: parsed.get("patterns"),
                 every: parsed.get("every"),
+                scale: parsed.get("scale"),
             }))
         }
         ("video", "fillcheck") => {
