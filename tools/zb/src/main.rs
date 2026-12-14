@@ -374,6 +374,7 @@ pub(crate) const CLI_LEAVES: &[&[&str]] = &[
     &["program", "show"],
     &["program", "set"],
     &["program", "list"],
+    &["program", "repo-check"],
     &["hunt", "add"],
     &["hunt", "show"],
     &["hunt", "set"],
@@ -952,6 +953,33 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 None,
                 parsed.get("platform"),
                 parsed.get("state"),
+                parsed.flag("json"),
+            ))
+        }
+        ("program", "repo-check") => {
+            let spec = Spec {
+                values: &["program"],
+                bools: &["offline", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "repo --program REF [--offline] [--json]",
+                    "  repo              owner/repo, github.com/owner/repo or a GitHub URL\n  --program REF     program whose scope rows and policy snapshot are checked\n  --offline         skip the GitHub API check\n  --json            print the result as JSON\nexit 0 eligible, 1 ineligible, 2 unknown",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["repo"])?;
+            let program = parsed
+                .get("program")
+                .ok_or_else(|| ParseErr::Error("argument --program: required".to_string()))?;
+            zb(cmd_repo_check(
+                store,
+                program,
+                parsed.pos[0].clone(),
+                parsed.flag("offline"),
                 parsed.flag("json"),
             ))
         }

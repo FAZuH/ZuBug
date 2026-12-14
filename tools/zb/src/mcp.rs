@@ -398,6 +398,12 @@ static TOOLS: &[Tool] = &[
         kv_field("kv", true),
         str_opt("reason", "--reason", false),
     ], Ann::Write, false),
+    tool("program_repo_check", "zb program repo-check: pre-lane repository eligibility from the program's machine-readable scope rows (archived, excluded_assets, submission=false) plus the live GitHub archived/disabled/private flags. Read-only network call to api.github.com unless offline=true. Exit 0 eligible, 1 ineligible, 2 unknown.", &["program", "repo-check"], &[
+        str_pos("repo", true),
+        str_opt("program", "--program", true),
+        bool_flag("offline", "--offline"),
+        bool_flag("json", "--json"),
+    ], Ann::Read, false),
     tool("hunt_add", "zb hunt add: create a hunt for a program. A leading YYYY-MM-DD- in the slug is stripped once before the hunt date is prefixed.", &["hunt", "add"], &[
         str_pos("slug", true),
         str_opt("program", "--program", true),
@@ -1089,8 +1095,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 99);
-        assert_eq!(mcp_paths.len(), 87);
+        assert_eq!(cli_paths.len(), 100);
+        assert_eq!(mcp_paths.len(), 88);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);

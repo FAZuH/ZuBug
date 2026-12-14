@@ -126,6 +126,41 @@ pub fn http_get_with_headers(
     http_request_full(url, None, None, headers, user_agent.unwrap_or(USER_AGENT))
 }
 
+pub const GITHUB_API_BASE_DEFAULT: &str = "https://api.github.com";
+
+/// Metadata for one GitHub repository, or None when it is not publicly
+/// visible (404). GITHUB_TOKEN or GH_TOKEN raises the rate limit when set;
+/// ZB_GITHUB_API_BASE overrides the base URL (tests).
+pub fn github_repo_meta(owner: &str, repo: &str) -> Res<Option<Value>> {
+    let base = std::env::var("ZB_GITHUB_API_BASE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| GITHUB_API_BASE_DEFAULT.to_string());
+    let url = format!("{}/repos/{}/{}", base.trim_end_matches('/'), owner, repo);
+    let token = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GH_TOKEN")
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+        });
+    let auth = token.map(|t| format!("Bearer {}", t.trim()));
+    let mut headers: Vec<(&str, &str)> = vec![("Accept", "application/vnd.github+json")];
+    if let Some(a) = &auth {
+        headers.push(("Authorization", a));
+    }
+    match http_get_with_headers(&url, &headers, None) {
+        Ok(body) => {
+            let parsed: Value = serde_json::from_str(&body)
+                .map_err(|e| format!("github returned invalid JSON: {}", e))?;
+            Ok(Some(parsed))
+        }
+        Err(e) if e.starts_with("HTTP 404") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn validated_https_url(url: &str) -> Res<String> {
     let trimmed = url.trim();
     let invalid = || "discord webhook URL is invalid".to_string();

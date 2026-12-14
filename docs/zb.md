@@ -153,6 +153,11 @@ zb program set example offers_bounties=true 'tags=["web"]' gate.state=pass
 zb program set example state=ineligible --reason "team rejects all reports"
 zb program list --platform hackerone --state open
 zb program list --state ineligible
+# Pre-lane repo eligibility: scope rows (archived, excluded_assets,
+# submission) plus the GitHub archived/disabled/private flags.
+# Exit 0 eligible, 1 ineligible, 2 unknown.
+zb program repo-check github.com/example/tool --program example
+zb program repo-check https://github.com/example/tool --program example --offline
 
 zb hunt add lane1 --program example --asset api.example.com --pin abc123
 zb hunt add lane2 --program example --date 2000-01-01 --batch batch-a
@@ -1223,6 +1228,22 @@ from `archived_at` and keeps those rows; derivation of
 existing records gain archived rows only on their next policy
 fetch — otherwise set `archived: true` rows manually or use
 `excluded_assets`.
+
+`zb program repo-check <repo> --program <ref>` is the same eligibility
+test for a GitHub repository before a lane is spawned on it. The repo
+reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
+it is tested as `github.com/owner/repo`, then as the org-level
+`github.com/owner` (an org scope row authorizes its repos). Exit 0
+`eligible` (a scope row covers it and, online, GitHub reports it public
+and live), 1 `ineligible` (archived scope row or repo, `excluded_assets`,
+`submission: false`, or a private/disabled/missing repo), 2 `unknown`
+(no scope row matches, or GitHub was unreachable - read the printed policy
+mentions, never treat it as eligible). The GitHub call is
+`https://api.github.com/repos/<owner>/<repo>`; `GITHUB_TOKEN` or
+`GH_TOKEN` raises its rate limit, `ZB_GITHUB_API_BASE` overrides the base
+URL, and `--offline` skips it. Any line of the program's `policy.md` that
+mentions `owner/repo` is printed with its line number (the prose
+out-of-scope lists are not judged). `--json` prints the result object.
 
 ## Garbage collection (`zb gc`)
 
