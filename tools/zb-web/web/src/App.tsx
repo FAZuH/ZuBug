@@ -486,7 +486,7 @@ function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-6 py-2">
       <dt className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground pt-0.5">{label}</dt>
-      <dd className="min-w-0 text-right text-sm">{children}</dd>
+      <dd className="min-w-0 text-right text-sm [overflow-wrap:anywhere]">{children}</dd>
     </div>
   );
 }
@@ -597,7 +597,7 @@ function LaneCard({ lane, elapsedSeconds }: { lane: AnyObj; elapsedSeconds: numb
   const noteTruncated = note.length > NOTE_LIMIT;
   const noteShown = expanded || !noteTruncated ? note : note.slice(0, NOTE_LIMIT) + "…";
   return (
-    <Card className={cn("gap-0 py-0 shadow-none", group === "claimable" && "border-emerald-500/30")}>
+    <Card className={cn("min-w-0 gap-0 py-0 shadow-none", group === "claimable" && "border-emerald-500/30")}>
       <div className="flex flex-col gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", laneGroupBadgeClass(group))}>
@@ -611,8 +611,9 @@ function LaneCard({ lane, elapsedSeconds }: { lane: AnyObj; elapsedSeconds: numb
           {priority && (
             <Badge
               variant="outline"
+              title={priority}
               className={cn(
-                "font-mono text-[11px] whitespace-normal",
+                "max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all",
                 priority === "high"
                   ? "border-orange-500/40 bg-orange-500/10 text-orange-300"
                   : "text-muted-foreground"
@@ -626,7 +627,7 @@ function LaneCard({ lane, elapsedSeconds }: { lane: AnyObj; elapsedSeconds: numb
             <Badge
               variant="outline"
               className={cn(
-                "font-mono text-[11px] whitespace-normal tabular-nums",
+                "max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all tabular-nums",
                 expiry.level === "urgent" &&
                   "border-red-500/50 bg-red-500/20 text-red-200",
                 expiry.level === "soon" &&
@@ -639,25 +640,25 @@ function LaneCard({ lane, elapsedSeconds }: { lane: AnyObj; elapsedSeconds: numb
           )}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[15px] font-semibold tracking-tight">{s(lane.program) || "(no program)"}</span>
+          <span className="min-w-0 text-[15px] font-semibold tracking-tight break-all" title={s(lane.program) || undefined}>{s(lane.program) || "(no program)"}</span>
           {s(lane.focus) && (
-            <Badge variant="secondary" className="font-mono text-[11px] whitespace-normal">
+            <Badge variant="secondary" title={s(lane.focus)} className="max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all">
               {s(lane.focus)}
             </Badge>
           )}
         </div>
         {s(lane.title) ? (
-          <p className="text-sm leading-snug text-foreground/90">{s(lane.title)}</p>
+          <p className="text-sm leading-snug break-words text-foreground/90">{s(lane.title)}</p>
         ) : (
           <p className="font-mono text-xs break-all text-muted-foreground">{s(lane.lane) || s(lane.id)}</p>
         )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground">
-          <span>{agentOf(lane) ? "agent " + agentOf(lane) : "unclaimed"}</span>
+          <span className="min-w-0 break-all">{agentOf(lane) ? "agent " + agentOf(lane) : "unclaimed"}</span>
           {s(lane.lane) && s(lane.title) && <span className="break-all">{s(lane.lane)}</span>}
         </div>
         {note && (
           <div className="border-l-2 border-zinc-700 pl-2.5">
-            <p className="text-xs leading-relaxed text-muted-foreground">{noteShown}</p>
+            <p className="text-xs leading-relaxed break-words text-muted-foreground">{noteShown}</p>
             {noteTruncated && (
               <button
                 type="button"
@@ -749,7 +750,7 @@ function Board() {
           <ViewTitle>Board</ViewTitle>
           <p className="mt-1 text-sm text-muted-foreground">Loading lanes…</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <Skeleton key={i} className="h-36 w-full" />
           ))}
@@ -791,7 +792,7 @@ function Board() {
             {groups[g.key].length === 0 ? (
               <p className="text-sm text-muted-foreground">{g.empty}</p>
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {groups[g.key].map((lane, i) => (
                   <LaneCard key={i} lane={lane} elapsedSeconds={elapsedSeconds} />
                 ))}
@@ -957,12 +958,13 @@ function ProgramsView({ search }: { search: string }) {
                     <TableCell className="font-medium whitespace-normal">
                       <Link
                         to={`/programs/${enc(s(p.platform))}/${enc(s(p.handle))}`}
-                        className="hover:text-primary hover:underline underline-offset-2"
+                        title={s(p.name) || undefined}
+                        className="break-all hover:text-primary hover:underline underline-offset-2"
                       >
                         {s(p.name)}
                       </Link>
                     </TableCell>
-                    <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">
+                    <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={(s(p.platform) + "/" + s(p.handle)) || undefined}>
                       {s(p.platform)}/{s(p.handle)}
                     </TableCell>
                     <TableCell>
@@ -1075,7 +1077,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
           {s(detail.platform)}/{s(detail.handle)}
         </p>
       </div>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="gap-0 py-0 shadow-none">
           <CardHeader className="pt-5">
             <Eyebrow>Meta</Eyebrow>
@@ -1094,7 +1096,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
                 {tags.length > 0 ? (
                   <span className="flex flex-wrap justify-end gap-1.5">
                     {tags.map((t, i) => (
-                      <Badge key={i} variant="secondary" className="font-mono text-[11px] whitespace-normal">
+                      <Badge key={i} variant="secondary" title={s(t) || undefined} className="max-w-full font-mono text-[11px] whitespace-normal break-all">
                         {s(t)}
                       </Badge>
                     ))}
@@ -1106,7 +1108,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
               {s(detail.vendor) && <MetaRow label="Vendor">{s(detail.vendor)}</MetaRow>}
               {s(detail.url) && (
                 <MetaRow label="URL">
-                  <span className="block max-w-56 font-mono text-xs text-muted-foreground">{linkify(s(detail.url))}</span>
+                  <span className="block max-w-56 font-mono text-xs break-all text-muted-foreground">{linkify(s(detail.url))}</span>
                 </MetaRow>
               )}
             </dl>
@@ -1150,7 +1152,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
                             </Badge>
                           )}
                           {e && s(e.payout_row) && (
-                            <span className="font-mono text-[11px] text-muted-foreground">{s(e.payout_row)}</span>
+                            <span className="block max-w-48 font-mono text-[11px] break-all text-right text-muted-foreground">{s(e.payout_row)}</span>
                           )}
                         </span>
                       </li>
@@ -1368,12 +1370,12 @@ function FindingsView({ search }: { search: string }) {
                         </Badge>
                       </TableCell>
                       <TableCell className="max-w-[420px] font-medium whitespace-normal">
-                        <Link to={href.to} state={href.state} className="hover:text-primary hover:underline underline-offset-2">
+                        <Link to={href.to} state={href.state} className="break-all hover:text-primary hover:underline underline-offset-2">
                           {s(f.title ?? f.id)}
                         </Link>
                       </TableCell>
-                      <TableCell className="hidden font-mono text-xs break-all text-muted-foreground sm:table-cell">{s(f.program)}</TableCell>
-                      <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">{s(f.cwe) || "—"}</TableCell>
+                      <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
+                      <TableCell className="hidden max-w-[180px] font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
                     </TableRow>
                   );
                 })}
@@ -1467,7 +1469,7 @@ function FindingDetailView({
       <div className="flex flex-col gap-4">
         <BackLink to="/findings">Findings</BackLink>
         <p className="sr-only">Loading finding…</p>
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <Skeleton className="h-80 w-full" />
           <div className="flex flex-col gap-4 lg:col-span-2">
             <Skeleton className="h-48 w-full" />
@@ -1590,7 +1592,7 @@ function FindingDetailView({
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="gap-0 py-0 shadow-none">
           <CardHeader className="pt-5">
             <Eyebrow>Meta</Eyebrow>
@@ -1619,7 +1621,7 @@ function FindingDetailView({
               )}
               {cwe && (
                 <MetaRow label="CWE">
-                  <span className="font-mono text-xs">{cwe}</span>
+                  <span className="font-mono text-xs break-all">{cwe}</span>
                 </MetaRow>
               )}
               {s(detail.hunt) && (
@@ -1641,7 +1643,7 @@ function FindingDetailView({
               )}
               {scalarText(detail.payout) && (
                 <MetaRow label="Payout">
-                  <span className="text-sm tabular-nums">{s(detail.payout)}</span>
+                  <span className="text-sm break-all tabular-nums">{s(detail.payout)}</span>
                 </MetaRow>
               )}
               {s(detail.report_id) && (
@@ -1651,12 +1653,12 @@ function FindingDetailView({
               )}
               {s(detail.submitted) && (
                 <MetaRow label="Submitted">
-                  <span className="font-mono text-xs whitespace-nowrap">{s(detail.submitted)}</span>
+                  <span className="font-mono text-xs break-all">{s(detail.submitted)}</span>
                 </MetaRow>
               )}
               {s(detail.closed) && (
                 <MetaRow label="Closed">
-                  <span className="font-mono text-xs whitespace-nowrap">{s(detail.closed)}</span>
+                  <span className="font-mono text-xs break-all">{s(detail.closed)}</span>
                 </MetaRow>
               )}
               {duplicateOf && (
@@ -1685,7 +1687,7 @@ function FindingDetailView({
                 {narrative.map((sec) => (
                   <section key={sec.label} className="flex flex-col gap-1.5">
                     <h2 className="text-sm font-semibold tracking-tight">{sec.label}</h2>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground/90">{sec.value}</p>
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground/90">{sec.value}</p>
                   </section>
                 ))}
               </CardContent>
@@ -1822,7 +1824,7 @@ function HuntsView({ search }: { search: string }) {
           {label}
         </span>
       </span>
-      <span className="mt-2 block text-2xl font-semibold tracking-tight tabular-nums">{count.toLocaleString()}</span>
+      <span className="mt-2 block text-2xl font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">{count.toLocaleString()}</span>
     </button>
   );
 
@@ -1990,6 +1992,12 @@ function SeriesChart({
   const labelIdx = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])].filter(
     (i) => i >= 0 && i < points.length,
   );
+  const axisLabel = (t: number): string => {
+    const compact = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+    if (Math.abs(t) >= 1e9) return compact(t / 1e9) + "B";
+    if (Math.abs(t) >= 1e6) return compact(t / 1e6) + "M";
+    return String(t);
+  };
   const ariaLabel =
     title +
     ": " + total + " in the last " + points.length + " days" +
@@ -2017,7 +2025,7 @@ function SeriesChart({
                 <g key={t}>
                   <line x1={padL} x2={W - padR} y1={yOf(t)} y2={yOf(t)} className="stroke-zinc-800" strokeWidth={1} />
                   <text x={padL - 6} y={yOf(t) + 3} textAnchor="end" fontSize={10} fill="currentColor">
-                    {t}
+                    {axisLabel(t)}
                   </text>
                 </g>
               ))}
@@ -2154,7 +2162,7 @@ function OverviewView() {
         </div>
         <p className="sr-only">Loading overview statistics…</p>
         <Skeleton className="h-64 w-full" />
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Skeleton className="h-64 w-full" />
           <Skeleton className="h-64 w-full" />
         </div>
@@ -2211,7 +2219,7 @@ function OverviewView() {
           <Card key={c.label} className="gap-0 py-0 shadow-none">
             <CardContent className="p-4">
               <Eyebrow>{c.label}</Eyebrow>
-              <p className="mt-1.5 text-2xl font-semibold tabular-nums">{c.value}</p>
+              <p className="mt-1.5 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{c.value}</p>
               {c.sub && <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{c.sub}</p>}
             </CardContent>
           </Card>
@@ -2224,7 +2232,7 @@ function OverviewView() {
           points={eventsSeries.points}
           variant="area"
         />
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <SeriesChart
             title="Findings submitted per day"
             subline={"Submitted dates, last 30 days (" + findingsSeries.dated + " of " + findingsSeries.total + " findings dated)"}
@@ -2239,7 +2247,7 @@ function OverviewView() {
           />
         </div>
       </div>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-0 py-0 shadow-none">
           <CardHeader className="pt-5">
             <Eyebrow>Recent findings</Eyebrow>
@@ -2257,7 +2265,7 @@ function OverviewView() {
                       : "/findings";
                   return (
                     <li key={i} className="flex flex-col gap-1 py-2.5">
-                      <Link to={to} className="font-medium underline-offset-2 hover:text-primary hover:underline">
+                      <Link to={to} className="min-w-0 font-medium break-all underline-offset-2 hover:text-primary hover:underline">
                         {s(f.title ?? f.slug) || "(untitled)"}
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
@@ -2289,7 +2297,7 @@ function OverviewView() {
                   <li key={i} className="flex flex-col gap-1 py-2.5">
                     <Link
                       to={"/hunts?q=" + enc(huntSlug(h))}
-                      className="font-medium underline-offset-2 hover:text-primary hover:underline"
+                      className="min-w-0 font-medium break-all underline-offset-2 hover:text-primary hover:underline"
                     >
                       {s(h.id ?? h.name) || "(unnamed hunt)"}
                     </Link>
@@ -2298,7 +2306,7 @@ function OverviewView() {
                       <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", huntStateClass(s(h.state)))}>
                         {s(h.state) || "-"}
                       </Badge>
-                      {huntDate(h) && <span className="font-mono text-[11px] text-muted-foreground">{huntDate(h)}</span>}
+                      {huntDate(h) && <span className="font-mono text-[11px] break-all text-muted-foreground">{huntDate(h)}</span>}
                       {s(h.asset) && <span className="font-mono text-[11px] break-all text-muted-foreground">{s(h.asset)}</span>}
                     </div>
                   </li>
@@ -2628,8 +2636,8 @@ function ActiveView() {
         const ds = s(lane.display_state ?? lane.state);
         return (
           <li key={i} className="flex flex-col gap-0.5 py-2">
-            <span className="text-sm font-medium">{s(lane.program) || s(lane.lane) || "(no program)"}</span>
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="text-sm font-medium break-all">{s(lane.program) || s(lane.lane) || "(no program)"}</span>
+            <span className="font-mono text-[11px] break-all text-muted-foreground">
               {[s(lane.focus), agentOf(lane) ? "agent " + agentOf(lane) : "unclaimed", ds || "-", expiry ? expiry.text : "-"]
                 .filter(Boolean)
                 .join(" · ")}
@@ -2646,10 +2654,10 @@ function ActiveView() {
         const href = findingHref(f);
         return (
           <li key={i} className="py-2">
-            <Link to={href.to} state={href.state} className="text-sm font-medium underline-offset-2 hover:text-primary hover:underline">
+            <Link to={href.to} state={href.state} className="text-sm font-medium break-all underline-offset-2 hover:text-primary hover:underline">
               {s(f.title ?? f.slug ?? f.id)}
             </Link>
-            <span className="ml-2 font-mono text-[11px] text-muted-foreground">{s(f.program)}</span>
+            <span className="ml-2 font-mono text-[11px] break-all text-muted-foreground">{s(f.program)}</span>
           </li>
         );
       })}
@@ -2660,10 +2668,10 @@ function ActiveView() {
     <ul className="flex flex-col divide-y divide-border">
       {items.map((h, i) => (
         <li key={i} className="flex flex-col gap-0.5 py-2">
-          <Link to={"/hunts?q=" + enc(huntSlug(h))} className="text-sm font-medium underline-offset-2 hover:text-primary hover:underline">
+          <Link to={"/hunts?q=" + enc(huntSlug(h))} className="min-w-0 text-sm font-medium break-all underline-offset-2 hover:text-primary hover:underline">
             {s(h.id ?? h.name) || "(unnamed hunt)"}
           </Link>
-          <span className="font-mono text-[11px] text-muted-foreground">
+          <span className="font-mono text-[11px] break-all text-muted-foreground">
             {[s(h.state), huntDate(h)].filter(Boolean).join(" · ")}
           </span>
         </li>
@@ -3222,7 +3230,7 @@ function ActiveView() {
       </section>
 
       {lanes === null ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <Skeleton key={i} className="h-36 w-full" />
           ))}
@@ -3242,7 +3250,7 @@ function ActiveView() {
           {sec.laneList.length === 0 ? (
             <p className="text-sm text-muted-foreground">{sec.empty}</p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {sec.laneList.map((lane, i) => (
                 <LaneCard key={i} lane={lane} elapsedSeconds={elapsedSeconds} />
               ))}
@@ -3429,11 +3437,11 @@ function EventsView({ search }: { search: string }) {
                         {eventTime(s(ev.ts))}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="font-mono text-[11px] whitespace-normal">{s(ev.event) || "-"}</Badge>
+                        <Badge variant="outline" title={s(ev.event) || undefined} className="max-w-full font-mono text-[11px] whitespace-normal break-all">{s(ev.event) || "-"}</Badge>
                       </TableCell>
-                      <TableCell className="hidden font-mono text-xs break-all sm:table-cell">{s(ev.actor) || "-"}</TableCell>
-                      <TableCell className="hidden md:table-cell">{programCell(s(ev.program))}</TableCell>
-                      <TableCell>{findingCell(s(ev.finding))}</TableCell>
+                      <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all sm:table-cell" title={s(ev.actor) || undefined}>{s(ev.actor) || "-"}</TableCell>
+                      <TableCell className="hidden max-w-[220px] whitespace-normal md:table-cell">{programCell(s(ev.program))}</TableCell>
+                      <TableCell className="max-w-[260px] whitespace-normal">{findingCell(s(ev.finding))}</TableCell>
                       <TableCell>
                         <Button
                           type="button"
@@ -3786,8 +3794,8 @@ export default function App() {
                   <ul className="flex flex-col gap-1">
                     {agentList.slice(0, 5).map(([agent, machine]) => (
                       <li key={agent} className="flex items-baseline justify-between gap-4">
-                        <span className="font-mono text-[11px] break-all">{agent}</span>
-                        <span className="font-mono text-[11px] whitespace-nowrap text-muted-foreground">{machine || "-"}</span>
+                        <span className="min-w-0 font-mono text-[11px] break-all" title={agent}>{agent}</span>
+                        <span className="min-w-0 font-mono text-[11px] break-all text-right text-muted-foreground" title={machine || undefined}>{machine || "-"}</span>
                       </li>
                     ))}
                     {agentList.length > 5 && (
