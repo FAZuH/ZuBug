@@ -2755,7 +2755,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Novel and approved to test? Duplicate or rejected candidates stop at X1.
+              Duplicate or rejected candidates stop at X1.
             </p>
             {dialogSection(
               "Closed-duplicate hunts (proxy)",
@@ -2776,7 +2776,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Mission approved? A refused mission creates no record, so there is nothing to list.
+              A refused mission creates no record, so there is nothing to list.
             </p>
             {proxyNote("No feed exists for this decision.")}
           </div>
@@ -2784,9 +2784,6 @@ function ActiveView() {
       case "hunter":
         return (
           <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              The hunter packages the finding, FORM.md, NOTES.md, and a PoC candidate.
-            </p>
             {dialogSection(
               "Provisional findings (proxy)",
               provisionalQ.feed === null ? (
@@ -2875,7 +2872,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Approval obtained? Yes re-runs PoC. Denied discards at X4. Denied outcomes are not recorded anywhere, so there is no list to show.
+              Denied outcomes are not recorded anywhere, so there is no list to show.
             </p>
             {byStateCount(huntsByState, "blocked") !== null &&
               proxyNote(
@@ -2918,7 +2915,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              READY? Yes proceeds to user review. No loops back through Rework to Hunter, PoC, or Video depending on the finding.
+              Yes proceeds to user review. No loops back through Rework to Hunter, PoC, or Video depending on the finding.
             </p>
             {byStateCount(findingsByState, "reportable") !== null &&
               proxyNote(
@@ -2931,7 +2928,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              User review: submit? A decline discards at X5 and is not recorded.
+              A decline discards at X5 and is not recorded.
             </p>
             {proxyNote("No feed exists for this decision.")}
           </div>
@@ -2958,7 +2955,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Rework re-runs Hunter, PoC, or Video depending on the finding after a Ready “no”. The loop itself is not counted anywhere.
+              Re-runs Hunter, PoC, or Video depending on the finding. The loop itself is not counted anywhere.
             </p>
             {proxyNote("No feed exists for rework entries; consult the lane and finding lists for the current state.")}
           </div>
@@ -2994,7 +2991,7 @@ function ActiveView() {
         return (
           <div className="flex flex-col gap-3">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Verdict FAIL or no impact: the finding is discarded here.
+              The finding is discarded here.
             </p>
             {dialogSection(
               "Closed-negative hunts (proxy)",
@@ -3014,7 +3011,7 @@ function ActiveView() {
       case "x4":
         return (
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Approval denied: the finding is discarded. Denied outcomes are not recorded, so there is no list to show.
+            The finding is discarded. Denied outcomes are not recorded, so there is no list to show.
           </p>
         );
       case "x5":
@@ -3142,8 +3139,6 @@ function ActiveView() {
                           </button>
                           <span className="hidden text-center font-mono text-[9px] leading-tight text-muted-foreground sm:block" aria-hidden="true">
                             {row.exit.name}
-                            <br />
-                            {row.exit.edge}
                           </span>
                         </>
                       ) : (
@@ -3166,16 +3161,10 @@ function ActiveView() {
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm font-semibold tracking-tight">{st.label}</span>
-                        {st.sub && <span className="block text-[11px] leading-tight text-muted-foreground">{st.sub}</span>}
-                        {tally && <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground tabular-nums sm:hidden">{tally} {st.filterLabel}</span>}
+                        {tally && <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground tabular-nums sm:hidden">{tally}</span>}
                       </span>
                       <span className="hidden w-40 shrink-0 text-right sm:block" aria-hidden="true">
-                        {tally && (
-                          <>
-                            <span className="block text-base font-semibold tabular-nums">{tally}</span>
-                            <span className="block font-mono text-[10px] text-muted-foreground">{st.filterLabel}</span>
-                          </>
-                        )}
+                        {tally && <span className="block text-base font-semibold tabular-nums">{tally}</span>}
                       </span>
                     </button>
 
@@ -3213,17 +3202,9 @@ function ActiveView() {
               })}
             </div>
 
-            <p className="max-w-3xl text-xs text-muted-foreground">
-              Video self-loop: “checklist fail (max 2)” — video loops back on itself up to twice before it stops progressing. Stage counts name their feed on the row; ticks mean no verified feed exists for that stage yet.
+            <p className="max-w-3xl text-[11px] text-muted-foreground" aria-label="Legend">
+              <span aria-hidden="true">●</span> items · <span aria-hidden="true">○</span> clear · <span aria-hidden="true">✓</span> no-feed · <span aria-hidden="true">◆</span> gate · <span aria-hidden="true">✕</span> exit
             </p>
-
-            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground" aria-label="Legend">
-              <li><span aria-hidden="true" className="mr-1 inline-block size-2.5 rounded-full bg-emerald-400" />Feed returns items</li>
-              <li><span aria-hidden="true" className="mr-1 inline-block size-2.5 rounded-full border-2 border-emerald-300" />Feed checked, empty</li>
-              <li><span aria-hidden="true" className="mr-1 inline-block font-mono">✓</span>No verified feed</li>
-              <li><span aria-hidden="true" className="mr-1 inline-block size-2.5 rotate-45 border border-amber-400" />Decision gate</li>
-              <li><span aria-hidden="true" className="mr-1 inline-block size-2.5 rounded-full border border-red-400" />Exit</li>
-            </ul>
 
             {srSummary}
           </>
