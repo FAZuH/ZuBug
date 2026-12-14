@@ -5,8 +5,9 @@ description: >-
   rework caps, receipts and templates, state machines, and the pre-review
   evidence gate. Use when orchestrating a hunt, routing lanes, reading a
   receipt, handling rework, or resuming work.
-  Triggers: orchestrate a hunt, route lanes, pipeline, rework, receipts,
-  finding states, resume a hunt.
+  Triggers: orchestrate a hunt, route lanes, wave preflight, dead lane,
+  no-text death, checkpoint, pipeline, rework, receipts, finding states,
+  resume a hunt.
 ---
 
 # ZuBug workflow
@@ -150,6 +151,50 @@ record mirror exists.
   the environment session; the hunter never addresses environment directly.
 - The user's finding review runs in `review-desk` (primary), not here: it ranks
   and explains findings; the user decides and submits.
+
+## Waves
+
+A wave is a batch of lanes launched together. The free tier has a hard usage
+limit and kills every lane of an over-subscribed wave at once (`Free usage
+limit reached`), so launch deliberately:
+
+- **Preflight.** Before a wave: count live lanes (`lane_list` state
+  `claimed` plus `working`) against the caps (3 vendors, 10 hunting lanes
+  per vendor across both machines), read `status()` for blocked items, and
+  check the previous wave's outcome. A wave that ended in a quota error is
+  not relaunched until the user says quota is back: park its lanes and
+  report. The last wave's outcome is the only capacity signal; when it is
+  unknown, start small.
+- **Graduated launch.** Start 3 lanes, wait for one receipt, then expand. On
+  the first quota error stop launching immediately: release every lane that
+  has not started as `parked` with the error in the note, leave running
+  ones alone, and report the count. Never retry-loop a wave.
+- **Capacity is a user-visible fact.** When lanes die for quota, say so
+  (`parked: N lanes, free-tier limit`) instead of silently refilling.
+
+## Session health
+
+A lane that completes without text and without artifacts is dead, never a
+success:
+
+- A receipt carries `STATE`, one line, and evidence paths. No text means no
+  receipt: never record stage state from it, and never count it as a
+  finished lane.
+- Release its lane `blocked` with the note `no-text death (attempt N)` and
+  retry once in a fresh session with the same handoff. A second no-text death
+  parks the lane and goes to the user.
+- An expired lease is handled the same way: `lane_list` shows `expired`;
+  re-claim or park it, never leave it counted as running.
+
+## Checkpointing
+
+A dead lane must lose at most one step:
+
+- After every completed step, append one line to `.scratch/progress.md`
+  (`<step> -> <artifact>; next: <step>`) and send
+  `lane_heartbeat(phase: <stage>, note: <step>)`.
+- Resume a retried lane from `progress.md` and the artifacts it names, not
+  from the old session's context.
 
 ## Video feedback from the user
 
