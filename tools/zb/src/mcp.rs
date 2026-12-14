@@ -282,9 +282,11 @@ static TOOLS: &[Tool] = &[
         str_opt("pinReason", "--pin-reason", false),
     ], Ann::WriteIdempotent, true),
     tool("gc_registry_list", "zb gc registry list: list cache-clone registry entries (path, kind, remote, remote_hash, head, owners, last_use, pinned) as JSON from <cache>/registry.json; an absent registry lists empty. Read-only.", &["gc", "registry", "list"], &[], Ann::Read, true),
-    tool("lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. parts splits the lane into N part lanes (<kind>#i/N) sharing one parent; each part claims independently and the parent rolls up to done when every part is done. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable, canonicalized to the hunt dir). input records a store-relative file with its sha256 for materialize; output names a store-relative file submit writes back (both repeatable). Prints the record path(s).", &["lane", "open"], &[
+    tool("lane_open", "zb lane open: create an open lane <hunt>/<kind> under <store>/lanes/<hunt>/<kind>.json (schema v1, atomic write). Kind is [a-z0-9-]+. focus is a board area slug ([a-z0-9][a-z0-9-]*, max 48, normalised); title is a one-line card title (immutable in the MVP). parts splits the lane into N part lanes (<kind>#i/N) sharing one parent; each part claims independently and the parent rolls up to done when every part is done. sourceEvent is an event name or a JSON object {event, finding, ts}. requires names lanes this one depends on (repeatable, canonicalized to the hunt dir). input records a store-relative file with its sha256 for materialize; output names a store-relative file submit writes back (both repeatable). Prints the record path(s).", &["lane", "open"], &[
         str_pos("hunt", true),
         str_opt("kind", "--kind", true),
+        str_opt("focus", "--focus", false),
+        str_opt("title", "--title", false),
         int_opt_nodefault("parts", "--parts"),
         str_opt("sourceEvent", "--source-event", false),
         str_opt("priority", "--priority", false),
@@ -292,33 +294,38 @@ static TOOLS: &[Tool] = &[
         str_multi("input", "--input"),
         str_multi("output", "--output"),
     ], Ann::Write, false),
-    tool("lane_list", "zb lane list: list lane records as a JSON array, optionally filtered by kind, hunt or state. available keeps only lanes a claim could take now (free, or lease expired); mine keeps only lanes claimed by $ZB_AGENT_ID and adds expires_in_seconds/expiring. available and mine are mutually exclusive.", &["lane", "list"], &[
+    tool("lane_list", "zb lane list: the work board, as a JSON array of lane records plus derived fields (program from the hunt, display_state, available, record-derived last_activity_at, expires_in_seconds/expiring for claimed lanes, focus_overlap, parts rollup) and stored focus/title/handoff. All filters compose with AND: kind, hunt, state (stored), agent (claim names the agent, even an expired claim), program (the hunt's program), focus (normalised exact match), available (claimable now), mine (claimed by $ZB_AGENT_ID). Rows sort claimable first (priority high/normal/low, then lane id), the rest by lane id. The text form is 14 fixed tab-separated columns.", &["lane", "list"], &[
         str_opt("kind", "--kind", false),
         str_opt("hunt", "--hunt", false),
         str_opt("state", "--state", false),
+        str_opt("agent", "--agent", false),
+        str_opt("program", "--program", false),
+        str_opt("focus", "--focus", false),
         bool_flag("available", "--available"),
         bool_flag("mine", "--mine"),
     ], Ann::Read, true),
-    tool("lane_show", "zb lane show: print one lane record; json=true prints the full record with expires_in_seconds/expiring when claimed.", &["lane", "show"], &[
+    tool("lane_show", "zb lane show: print one lane record; json=true prints the full record with expires_in_seconds/expiring when claimed. The text form adds program/focus/title/handoff lines when present.", &["lane", "show"], &[
         str_pos("lane", true),
         bool_flag("json", "--json"),
     ], Ann::Read, false),
-    tool("lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
+    tool("lane_claim", "zb lane claim: take an exclusive leased claim on a lane for agent (nonce + increasing attempt). A free lane in state open/parked or a lane whose lease expired is claimable; an expired holder is fenced out. focus overwrites the stored board focus ([a-z0-9][a-z0-9-]*, max 48). The claim preserves a handoff note and clears progress/result. ttl is a duration like 2h/30m/90s (default from config lanes.default_ttl_seconds). Prints the claim, as JSON with json=true.", &["lane", "claim"], &[
         str_pos("lane", true),
         str_opt("agent", "--agent", true),
+        str_opt("focus", "--focus", false),
         str_opt("ttl", "--ttl", false),
         str_opt("session", "--session", false),
         bool_flag("json", "--json"),
     ], Ann::Write, false),
-    tool("lane_heartbeat", "zb lane heartbeat: renew the claim lease for nonce (stale nonce is refused with claim lost (fenced)), optionally recording progress phase/percent/note. Prints expires_in_seconds and expiring; inside the warning window min(ttl/4, 900s) it warns and appends one expiring event per attempt.", &["lane", "heartbeat"], &[
+    tool("lane_heartbeat", "zb lane heartbeat: renew the claim lease for nonce (stale nonce is refused with claim lost (fenced)), optionally recording progress phase/percent/note and correcting the board focus. The first progress heartbeat clears a handoff note; focus-only and lease-only heartbeats leave it. Prints expires_in_seconds and expiring; inside the warning window min(ttl/4, 900s) it warns and appends one expiring event per attempt.", &["lane", "heartbeat"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
+        str_opt("focus", "--focus", false),
         str_opt("ttl", "--ttl", false),
         str_opt("phase", "--phase", false),
         int_opt_nodefault("percent", "--percent"),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted; the note is stored with the result.", &["lane", "release"], &[
+    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted. With an outcome the note is stored with the result and any handoff is cleared; without one, progress/result are cleared and a note becomes the card's handoff {note, by, at} for the next holder (no note clears it).", &["lane", "release"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("outcome", "--outcome", false),
