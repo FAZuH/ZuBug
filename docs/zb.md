@@ -227,7 +227,8 @@ zb video record --check .scratch/video/video-commands.txt   # parse: panes, cove
 zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
 zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
 zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
-zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2
+zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2 --scale 2
+#   ^ resumable: finished frames are kept; --scale 1 scans at native resolution
 zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
 
 zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
