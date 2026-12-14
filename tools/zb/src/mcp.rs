@@ -386,7 +386,7 @@ static TOOLS: &[Tool] = &[
         str_opt("policyUrl", "--policy-url", false),
         str_opt("state", "--state", false),
     ], Ann::Write, false),
-    tool("program_set", "zb program set: set key=value fields on a program record. The CLI requires reason when setting state=ineligible.", &["program", "set"], &[
+    tool("program_set", "zb program set: set key=value fields on a program record. An optional --reason is recorded in the event; changing to state=ineligible requires one.", &["program", "set"], &[
         str_pos("ref", true),
         kv_field("kv", true),
         str_opt("reason", "--reason", false),
