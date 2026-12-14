@@ -691,12 +691,16 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
     t.init();
     let config_dir = t.tmp.join("opencode-config");
     fs::create_dir_all(&config_dir).unwrap();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
     let empty_path = t.tmp.join("empty-path");
     fs::create_dir_all(&empty_path).unwrap();
     let (code, out, err) = t.run_env(
         &[
             "mcp",
             "connect",
+            "--workspace",
+            &ws.display().to_string(),
             "--http",
             "http://127.0.0.1:8765",
             "--json",
@@ -707,8 +711,18 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
         ],
     );
     assert_eq!(code, 0, "{} {}", out, err);
-    let config = t.read_json(&config_dir.join("opencode.json"));
-    let entry = &config["mcp"]["servers"]["zb"];
+    assert!(
+        !config_dir.join("opencode.json").exists(),
+        "global config dir must stay untouched"
+    );
+    let project = ws.join(".opencode/opencode.json");
+    let config = t.read_json(&project);
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one zb entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
     assert_eq!(entry["type"], json!("local"));
     assert_eq!(
         entry["command"],
@@ -721,11 +735,12 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
         ])
     );
     assert!(entry.get("environment").is_none());
-    let text = fs::read_to_string(config_dir.join("opencode.json")).unwrap();
+    let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["url"], json!("http://127.0.0.1:8765/mcp"));
     assert_eq!(report["registration"], json!("direct-merge"));
+    assert_eq!(report["server"].as_str(), Some(name.as_str()));
 
     let (code, _out, err) = t.run_env(
         &["mcp", "connect", "--http", "https://127.0.0.1:8765"],
