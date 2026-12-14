@@ -386,11 +386,16 @@ function sevBadgeClass(bucket: string): string {
   }
 }
 
-function SeverityBadge({ label, bucket }: { label: string; bucket: string }) {
+function SeverityBadge({ label, bucket, score, vector }: { label: string; bucket: string; score?: string; vector?: string }) {
+  const display = score ? label + " · " + score : label;
   return (
-    <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal break-words", sevBadgeClass(bucket))}>
-      <span className="sr-only">severity {bucket}: {label}</span>
-      <span aria-hidden="true">{label}</span>
+    <Badge
+      variant="outline"
+      title={vector || label}
+      className={cn("max-w-44 font-mono text-[11px] whitespace-nowrap", sevBadgeClass(bucket))}
+    >
+      <span className="sr-only">severity {bucket}: {display}</span>
+      <span aria-hidden="true" className="min-w-0 truncate">{display}</span>
     </Badge>
   );
 }
@@ -1349,11 +1354,13 @@ function FindingsView({ search }: { search: string }) {
                   const norm = normalizedOf(f);
                   const label = s(norm.label) || s(f.severity_raw) || "-";
                   const bucket = s(norm.bucket) || "unknown";
+                  const score = typeof norm.score === "number" ? norm.score.toFixed(1) : undefined;
+                  const vector = s(norm.vector) || undefined;
                   const href = findingHref(f);
                   return (
                     <TableRow key={i}>
                       <TableCell>
-                        <SeverityBadge label={label} bucket={bucket} />
+                        <SeverityBadge label={label} bucket={bucket} score={score} vector={vector} />
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(f.state)))}>
@@ -1573,7 +1580,7 @@ function FindingDetailView({
           {s(detail.title ?? detail.id)}
         </h1>
         <div className="flex flex-wrap items-center gap-2">
-          <SeverityBadge label={s(norm.label) || s(detail.severity_raw ?? detail.severity) || "-"} bucket={bucket} />
+          <SeverityBadge label={s(norm.label) || s(detail.severity_raw ?? detail.severity) || "-"} bucket={bucket} score={typeof norm.score === "number" ? norm.score.toFixed(1) : undefined} vector={s(norm.vector) || cvssVector || undefined} />
           <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(detail.state)))}>
             {s(detail.state) || "-"}
           </Badge>
@@ -1591,7 +1598,7 @@ function FindingDetailView({
           <CardContent className="pb-5">
             <dl className="divide-y divide-border">
               <MetaRow label="Severity">
-                <SeverityBadge label={s(norm.label) || s(detail.severity_raw ?? detail.severity) || "-"} bucket={bucket} />
+                <SeverityBadge label={s(norm.label) || s(detail.severity_raw ?? detail.severity) || "-"} bucket={bucket} score={typeof norm.score === "number" ? norm.score.toFixed(1) : undefined} vector={s(norm.vector) || cvssVector || undefined} />
               </MetaRow>
               <MetaRow label="State">
                 <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(detail.state)))}>
@@ -2254,7 +2261,7 @@ function OverviewView() {
                         {s(f.title ?? f.slug) || "(untitled)"}
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
-                        <SeverityBadge label={s(sev.label) || "-"} bucket={s(sev.bucket) || "unknown"} />
+                        <SeverityBadge label={s(sev.label) || "-"} bucket={s(sev.bucket) || "unknown"} score={typeof sev.score === "number" ? sev.score.toFixed(1) : undefined} vector={s(sev.vector) || undefined} />
                         <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(f.state)))}>
                           {s(f.state) || "-"}
                         </Badge>
@@ -3107,6 +3114,9 @@ function ActiveView() {
                 </span>
               )}
             </div>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Working counts claimed lanes with progress reported. Active hunting on a claimed lane does not change this until progress is recorded.
+            </p>
 
             <div
               ref={diagramRef}
