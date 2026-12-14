@@ -197,7 +197,7 @@ zb ledger search "cache poisoning" --findings --json
 #   skipped with one stderr note naming the count.
 #   Receipt example: zb ledger search "cache poisoning" --findings --json
 
-zb policy show example                     # policy.md path and metadata
+zb policy show example                     # policy.md path, metadata and policy body
 zb policy fetch example                    # platform route when no --url (see Policy fetch)
 zb policy fetch example --url https://example.com/policy
 
