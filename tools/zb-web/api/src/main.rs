@@ -1251,6 +1251,17 @@ fn cvss_label(version: Option<&str>, vector: Option<&str>) -> String {
     }
 }
 
+fn cvss_normalized(version: Option<&str>, vector: Option<&str>, bucket: &str) -> Value {
+    let mut out = json!({ "label": bucket, "bucket": bucket });
+    if let Some(vec) = vector {
+        if let Some(tenths) = score_cvss(vec, version) {
+            out["score"] = json!(tenths as f64 / 10.0);
+        }
+    }
+    out["vector"] = json!(cvss_label(version, vector));
+    out
+}
+
 fn normalize_severity(v: &Value) -> Value {
     match v {
         Value::Null => json!({ "label": "unknown", "bucket": "unknown" }),
@@ -1290,10 +1301,7 @@ fn normalize_severity(v: &Value) -> Value {
                             .unwrap_or("unknown"),
                         _ => "unknown",
                     };
-                    return json!({
-                        "label": cvss_label(version.as_deref(), vector.as_deref()),
-                        "bucket": bucket,
-                    });
+                    return cvss_normalized(version.as_deref(), vector.as_deref(), bucket);
                 }
             }
             if let Some(sc) = score_of(obj) {
@@ -1309,10 +1317,7 @@ fn normalize_severity(v: &Value) -> Value {
             }
             if let Some(vec) = severity_str_field(obj, &["vector"]) {
                 let version = severity_str_field(obj, &["version"]);
-                return json!({
-                    "label": cvss_label(version.as_deref(), Some(&vec)),
-                    "bucket": "unknown",
-                });
+                return cvss_normalized(version.as_deref(), Some(&vec), "unknown");
             }
             json!({ "label": "unknown", "bucket": "unknown" })
         }
@@ -1346,10 +1351,7 @@ fn normalize_record_severity(record: &Value) -> Value {
                 let bucket = score_cvss(&vec, Some(version))
                     .map(bucket_for_tenths)
                     .unwrap_or("unknown");
-                return json!({
-                    "label": cvss_label(Some(version), Some(&vec)),
-                    "bucket": bucket,
-                });
+                return cvss_normalized(Some(version), Some(&vec), bucket);
             }
         }
     }
@@ -3154,6 +3156,30 @@ mod severity_tests {
             assert_eq!(normalized["bucket"], json!("unknown"), "{severity}");
             assert!(!normalized["label"].as_str().unwrap_or("").is_empty(), "{severity}");
         }
+    }
+
+    #[test]
+    fn cvss_severity_label_is_bucket_word_with_score_and_vector() {
+        let vector = "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N";
+        let typed = normalize_severity(&json!({"type": "cvss", "version": "3.1", "vector": vector}));
+        assert_eq!(typed["bucket"], json!("medium"));
+        assert_eq!(typed["label"], json!("medium"));
+        assert_eq!(typed["score"], json!(5.5));
+        assert_eq!(typed["vector"], json!(vector));
+        let legacy = normalize_record_severity(&json!({
+            "severity": null,
+            "severity_type": "cvss-3.1",
+            "cvss_vector": vector,
+        }));
+        assert_eq!(legacy["bucket"], json!("medium"));
+        assert_eq!(legacy["label"], json!("medium"));
+        assert_eq!(legacy["score"], json!(5.5));
+        assert_eq!(legacy["vector"], json!(vector));
+        let fallback = normalize_severity(&json!({"vector": vector}));
+        assert_eq!(fallback["bucket"], json!("unknown"));
+        assert_eq!(fallback["label"], json!("unknown"));
+        assert_eq!(fallback["score"], json!(5.5));
+        assert_eq!(fallback["vector"], json!(vector));
     }
 
     #[test]
