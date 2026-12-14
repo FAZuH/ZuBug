@@ -3098,6 +3098,16 @@ pub fn cmd_policy(store: &Store, sub: &str, program_ref: String, url: Option<Str
                 "sha256: {}",
                 meta.get("sha256").and_then(|v| v.as_str()).unwrap_or(empty)
             );
+            match std::fs::read_to_string(&policy_path) {
+                Ok(snapshot) => {
+                    let body = policy_snapshot_body(&normalize_policy_snapshot(&snapshot));
+                    if !body.is_empty() {
+                        println!();
+                        println!("{}", body);
+                    }
+                }
+                Err(error) => eprintln!("policy body unavailable: {}", error),
+            }
         }
         "fetch" => {
             fetch_policy(store, &path, record, url)?;
@@ -3257,6 +3267,57 @@ fn ruled_out_reason(store: &Store, program: &str) -> Option<String> {
     None
 }
 
+fn normalize_policy_snapshot(text: &str) -> String {
+    let bom = char::from_u32(0xFEFF).unwrap();
+    let nl = char::from_u32(10).unwrap();
+    let cr = char::from_u32(13).unwrap();
+    let mut normalized = text.to_string();
+    if let Some(stripped) = normalized.strip_prefix(bom) {
+        normalized = stripped.to_string();
+    }
+    normalized
+        .replace(&format!("{}{}", cr, nl), &nl.to_string())
+        .replace(cr, &nl.to_string())
+}
+
+fn policy_snapshot_front_matter_sha(normalized: &str) -> Option<String> {
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.is_empty() || lines[0] != "---" {
+        return None;
+    }
+    let close_idx = (1..lines.len()).find(|&i| lines[i] == "---")?;
+    let mut front_sha: Option<String> = None;
+    for line in &lines[1..close_idx] {
+        if let Some(rest) = line.strip_prefix("sha256:") {
+            let v = rest.trim();
+            front_sha = if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            };
+        }
+    }
+    front_sha
+}
+
+fn policy_snapshot_body(normalized: &str) -> String {
+    let nl = '\n';
+    let lines: Vec<&str> = normalized.split(nl).collect();
+    let mut body = normalized.to_string();
+    if !lines.is_empty() && lines[0] == "---" {
+        if let Some(close_idx) = (1..lines.len()).find(|&i| lines[i] == "---") {
+            body = lines[close_idx + 1..].join(&nl.to_string());
+            if let Some(stripped) = body.strip_prefix(nl) {
+                body = stripped.to_string();
+            }
+        }
+    }
+    if body.ends_with(nl) {
+        body.pop();
+    }
+    body
+}
+
 pub fn policy_snapshot_hashes(
     policy_path: &Path,
 ) -> (Option<String>, Option<String>, Option<&'static str>) {
@@ -3264,46 +3325,16 @@ pub fn policy_snapshot_hashes(
         Ok(b) => b,
         Err(_) => return (None, None, Some("unreadable")),
     };
-    let text_owned: String = match String::from_utf8(bytes) {
+    let text = match String::from_utf8(bytes) {
         Ok(t) => t,
         Err(_) => return (None, None, Some("utf8")),
     };
-    let bom = char::from_u32(0xFEFF).unwrap();
-    let nl = char::from_u32(10).unwrap();
-    let cr = char::from_u32(13).unwrap();
-    let mut text = text_owned;
-    if let Some(stripped) = text.strip_prefix(bom) {
-        text = stripped.to_string();
-    }
-    let normalized = text
-        .replace(&format!("{}{}", cr, nl), &nl.to_string())
-        .replace(cr, &nl.to_string());
-    let lines: Vec<&str> = normalized.split(nl).collect();
-    let mut front_sha: Option<String> = None;
-    let mut body_text: String = normalized.clone();
-    if !lines.is_empty() && lines[0] == "---" {
-        let closing = (1..lines.len()).find(|&i| lines[i] == "---");
-        if let Some(close_idx) = closing {
-            for line in &lines[1..close_idx] {
-                if let Some(rest) = line.strip_prefix("sha256:") {
-                    let v = rest.trim();
-                    front_sha = if v.is_empty() {
-                        None
-                    } else {
-                        Some(v.to_string())
-                    };
-                }
-            }
-            body_text = lines[close_idx + 1..].join(&nl.to_string());
-            if let Some(stripped) = body_text.strip_prefix(nl) {
-                body_text = stripped.to_string();
-            }
-        }
-    }
-    if body_text.ends_with(nl) {
-        body_text.pop();
-    }
-    (front_sha, Some(policy_text_sha256(&body_text)), None)
+    let normalized = normalize_policy_snapshot(&text);
+    (
+        policy_snapshot_front_matter_sha(&normalized),
+        Some(policy_text_sha256(&policy_snapshot_body(&normalized))),
+        None,
+    )
 }
 
 fn bound_program_matches(record_program: Option<&Value>, wanted: &str) -> bool {
