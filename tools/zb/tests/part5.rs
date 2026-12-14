@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 fn make_src(t: &T) -> PathBuf {
     let src = t.tmp.join("src");
@@ -203,10 +204,73 @@ fn test_import_records_conflict_then_update() {
     assert!(err.contains("use --update"), "{}", err);
     let program = t.root.join("programs/hackerone/acme/program.json");
     assert_eq!(t.read_json(&program)["name"], "Changed");
-    let (code, out, err) = import_records(&t, &entries(), &["--src-root", &src_s, "--update"]);
+    // --update alone refuses to clobber the newer local program_set event.
+    let (code, _out, err) = import_records(&t, &entries(), &["--src-root", &src_s, "--update"]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(
+        err.contains("local writes to hackerone/acme are newer"),
+        "{}",
+        err
+    );
+    assert!(err.contains("use --force"), "{}", err);
+    assert_eq!(t.read_json(&program)["name"], "Changed");
+    // --force is the explicit overwrite.
+    let (code, out, err) = import_records(
+        &t,
+        &entries(),
+        &["--src-root", &src_s, "--update", "--force"],
+    );
     assert_eq!(code, 0, "{}", err);
     assert!(out.contains("program: 0 created, 1 updated"), "{}", out);
     assert_eq!(t.read_json(&program)["name"], "Acme");
+}
+
+#[test]
+fn test_import_records_update_refuses_file_newer_than_source() {
+    let t = T::new();
+    t.init();
+    let src = make_src(&t);
+    let src_s = src.display().to_string();
+    import_records(&t, &entries(), &["--src-root", &src_s]);
+    let form = t.root.join("findings/hackerone/acme/cache-poison/FORM.md");
+    t.write_text(&form, "edited\n");
+    // Age the import file so the edited destination is provably newer.
+    let path = write_lines(&t, &entries());
+    let past = SystemTime::now() - Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let path_s = path.to_str().unwrap().to_string();
+    let (code, _o, err) = t.run(&[
+        "import",
+        "records",
+        &path_s,
+        "--src-root",
+        &src_s,
+        "--update",
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(
+        err.contains("modified after the import file was written"),
+        "{}",
+        err
+    );
+    assert!(err.contains("use --force"), "{}", err);
+    assert_eq!(fs::read_to_string(&form).unwrap(), "edited\n");
+    let (code, _o, err) = t.run(&[
+        "import",
+        "records",
+        &path_s,
+        "--src-root",
+        &src_s,
+        "--update",
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(fs::read_to_string(&form).unwrap(), "form text\n");
 }
 
 #[test]

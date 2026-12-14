@@ -1,6 +1,8 @@
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::commands::link_finding;
 use crate::net::*;
@@ -760,7 +762,95 @@ fn plan_events(store: &Store, program: &str, events: &[Value]) -> (Vec<Value>, i
     (appended, unchanged)
 }
 
-fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<Plan> {
+/// Timestamps that decide whether an --update may overwrite a destination.
+struct ImportGuard {
+    /// Newest event timestamp in the import file: the export's content
+    /// watermark. The file's own mtime is not used for records - an export
+    /// regenerated from a stale store is freshly written but knows nothing
+    /// newer than its events.
+    source_watermark: Option<DateTime<Utc>>,
+    /// mtime of the import file, for artifact files (they carry no content
+    /// watermark).
+    source_mtime: Option<SystemTime>,
+    /// --force: overwrite even when the destination looks newer.
+    force: bool,
+}
+
+fn parse_event_ts(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = value?.as_str()?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
+}
+
+/// Newest event timestamp across every line of the import file.
+fn import_source_watermark(entries: &[(usize, Value)]) -> Option<DateTime<Utc>> {
+    let mut newest: Option<DateTime<Utc>> = None;
+    for (_line, entry) in entries {
+        let Some(events) = entry.get("events").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for event in events {
+            let ts = parse_event_ts(event.get("ts"));
+            if ts.is_some_and(|t| newest.map_or(true, |n| t > n)) {
+                newest = ts;
+            }
+        }
+    }
+    newest
+}
+
+fn latest_event_ts(store: &Store, program: &str) -> Res<Option<DateTime<Utc>>> {
+    let mut newest: Option<DateTime<Utc>> = None;
+    for event in store.read_events(program)? {
+        let ts = parse_event_ts(event.get("ts"));
+        if ts.is_some_and(|t| newest.map_or(true, |n| t > n)) {
+            newest = ts;
+        }
+    }
+    Ok(newest)
+}
+
+/// Why an --update must not overwrite a record, if local writes under its
+/// program are newer than the import file's newest event.
+fn local_writes_after(
+    store: &Store,
+    kind: &str,
+    record: &Value,
+    guard: &ImportGuard,
+    cache: &mut HashMap<String, Option<DateTime<Utc>>>,
+) -> Res<Option<String>> {
+    let Some(source) = guard.source_watermark else {
+        return Ok(None);
+    };
+    let Some(program) = record_program_ref(kind, record) else {
+        return Ok(None);
+    };
+    let latest = match cache.get(&program) {
+        Some(cached) => *cached,
+        None => {
+            let latest = latest_event_ts(store, &program)?;
+            cache.insert(program.clone(), latest);
+            latest
+        }
+    };
+    Ok(match latest {
+        Some(local) if local > source => Some(format!(
+            "local writes to {} are newer (latest local event {}, import file newest event {}); re-export or use --force",
+            program,
+            local.format("%Y-%m-%dT%H:%M:%SZ"),
+            source.format("%Y-%m-%dT%H:%M:%SZ")
+        )),
+        _ => None,
+    })
+}
+
+fn plan_import(
+    store: &Store,
+    prepared: Vec<PreparedItem>,
+    update: bool,
+    guard: &ImportGuard,
+) -> Res<Plan> {
     let mut plan = Plan {
         kinds: BTreeMap::new(),
         files: BTreeMap::new(),
@@ -799,6 +889,7 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
     for row in store.read_ledger()? {
         ledger_rows.insert(ledger_identity(&row), row);
     }
+    let mut local_event_cache: HashMap<String, Option<DateTime<Utc>>> = HashMap::new();
     for item in prepared {
         let kind = item.kind.clone();
         let line = item.line;
@@ -884,15 +975,29 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
             let status = match existing {
                 None => "created".to_string(),
                 Some(ex) => {
+                    let rel = p
+                        .strip_prefix(&store.root)
+                        .map(|x| x.display().to_string())
+                        .unwrap_or_else(|_| p.display().to_string());
                     if ex == rec {
                         "unchanged".to_string()
                     } else if update {
-                        "updated".to_string()
+                        let newer = if guard.force {
+                            None
+                        } else {
+                            local_writes_after(store, &kind, &rec, guard, &mut local_event_cache)?
+                        };
+                        match newer {
+                            Some(why) => {
+                                plan.conflicts.push(format!(
+                                    "line {}: {} {} differs from the store and {}",
+                                    line, kind, rel, why
+                                ));
+                                "conflict".to_string()
+                            }
+                            None => "updated".to_string(),
+                        }
                     } else {
-                        let rel = p
-                            .strip_prefix(&store.root)
-                            .map(|x| x.display().to_string())
-                            .unwrap_or_else(|_| p.display().to_string());
                         plan.conflicts.push(format!(
                             "line {}: {} {} differs from the store (use --update)",
                             line, kind, rel
@@ -941,7 +1046,26 @@ fn plan_import(store: &Store, prepared: Vec<PreparedItem>, update: bool) -> Res<
                 if current == file.data {
                     "unchanged".to_string()
                 } else if update {
-                    "copied".to_string()
+                    let dest_newer = !guard.force
+                        && guard.source_mtime.is_some_and(|source| {
+                            std::fs::metadata(dest)
+                                .and_then(|m| m.modified())
+                                .map(|dest| dest > source)
+                                .unwrap_or(false)
+                        });
+                    if dest_newer {
+                        let rel = dest
+                            .strip_prefix(&store.root)
+                            .map(|x| x.display().to_string())
+                            .unwrap_or_else(|_| dest.display().to_string());
+                        plan.conflicts.push(format!(
+                            "line {}: file {} was modified after the import file was written (use --force)",
+                            line, rel
+                        ));
+                        "conflict".to_string()
+                    } else {
+                        "copied".to_string()
+                    }
                 } else {
                     let rel = dest
                         .strip_prefix(&store.root)
@@ -1113,6 +1237,7 @@ pub fn cmd_import_records(
     file_arg: String,
     dry_run: bool,
     update: bool,
+    force: bool,
     src_root_arg: Option<String>,
     as_json: bool,
 ) -> Res<i32> {
@@ -1128,6 +1253,13 @@ pub fn cmd_import_records(
         None => None,
     };
     let (entries, mut errors) = load_import_entries(&path)?;
+    let guard = ImportGuard {
+        source_watermark: import_source_watermark(&entries),
+        source_mtime: std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok()),
+        force,
+    };
     let (prepared_errors, prepared) = prepare_import_entries(store, entries, src_root.as_deref());
     errors.extend(prepared_errors);
     let errors: Vec<String> = errors.iter().map(|e| redact(e)).collect();
@@ -1148,7 +1280,7 @@ pub fn cmd_import_records(
         }
         return Ok(1);
     }
-    let plan = plan_import(store, prepared, update)?;
+    let plan = plan_import(store, prepared, update, &guard)?;
     print_import_summary(&plan, as_json, dry_run);
     if !as_json {
         for message in &plan.warnings {

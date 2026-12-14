@@ -2074,7 +2074,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         ("import", "records") => {
             let spec = Spec {
                 values: &["src-root"],
-                bools: &["dry-run", "update", "json"],
+                bools: &["dry-run", "update", "force", "json"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -2082,7 +2082,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "file [--dry-run] [--update] [--src-root PATH] [--json]",
+                    "file [--dry-run] [--update] [--force] [--src-root PATH] [--json]",
                     "",
                 ),
             )?;
@@ -2092,6 +2092,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.pos[0].clone(),
                 parsed.flag("dry-run"),
                 parsed.flag("update"),
+                parsed.flag("force"),
                 parsed.get("src-root"),
                 parsed.flag("json"),
             ))

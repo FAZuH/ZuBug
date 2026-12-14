@@ -574,10 +574,11 @@ static TOOLS: &[Tool] = &[
         str_pos("dir", true),
         str_opt_default("platform", "--platform", Def::S("hackerone")),
     ], Ann::Write, false),
-    tool("import_records", "zb import records: migrate records from a JSONL file. Annotated destructive even for dryRun=true (annotations are static); conflicts abort the run unless update=true.", &["import", "records"], &[
+    tool("import_records", "zb import records: migrate records from a JSONL file. Annotated destructive even for dryRun=true (annotations are static); conflicts abort the run unless update=true. With update, a record whose program has local events newer than the import file's newest event, or a file modified after the import file was written, is a conflict unless force=true.", &["import", "records"], &[
         str_pos("file", true),
         str_opt("srcRoot", "--src-root", false),
         bool_flag("update", "--update"),
+        bool_flag("force", "--force"),
         bool_flag("dryRun", "--dry-run"),
     ], Ann::DestructiveWrite, true),
     tool("config_set", "zb config set: set editable config keys from key=value pairs (workspace is managed by zb init and zb workspace move).", &["config", "set"], &[
