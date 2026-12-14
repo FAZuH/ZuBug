@@ -1679,8 +1679,10 @@ now) and `--mine` (claimed by `$ZB_AGENT_ID`, which must be set). So
 The text board is one tab-separated line per lane with 14 fixed fields in
 this order, `-` for absent values: lane id, stored state, holder
 (`agent@machine attempt N`), display state (`expired` when a claim's lease
-passed on a claimed/working lane, `split` for a parts parent, else the stored
-state), program, focus, focus overlap, priority, title, last activity, available,
+passed on a claimed/working lane, `split` for a parts parent, `working` for a
+claimed lane whose current claim carries activity recorded after the claim
+itself - a lease heartbeat, progress, result or handoff - and otherwise the
+stored state), program, focus, focus overlap, priority, title, last activity, available,
 expires in seconds, expiring, board note. The board note is the handoff note,
 else the progress note, else the result note, else `k/N done` for a split
 parent. Claimable lanes sort first (priority `high`, `normal`, `low`, then
