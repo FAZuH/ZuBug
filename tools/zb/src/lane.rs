@@ -1334,7 +1334,31 @@ fn display_state(record: &Value, split_parent: bool, now: chrono::DateTime<chron
     if split_parent {
         return "split".to_string();
     }
+    // Working is derived from recorded activity, not from an optional
+    // progress call: a claimed lane whose current claim carries any activity
+    // (lease heartbeat, progress, result or handoff) is being worked.
+    if state == "claimed" && has_claim_activity(record) {
+        return "working".to_string();
+    }
     state
+}
+
+/// Whether the record carries activity stamped after the current claim was
+/// taken. A fresh claim only holds its own timestamps (claimed_at ==
+/// heartbeat_at), so it stays "claimed" until something actually happens.
+fn has_claim_activity(record: &Value) -> bool {
+    let Some(claimed_at) = record_timestamp(record, &["claim", "claimed_at"]) else {
+        return false;
+    };
+    [
+        record_timestamp(record, &["claim", "heartbeat_at"]),
+        record_timestamp(record, &["progress", "updated_at"]),
+        record_timestamp(record, &["result", "at"]),
+        record_timestamp(record, &["handoff", "at"]),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|ts| ts > claimed_at)
 }
 
 fn available_now(record: &Value, split_parent: bool, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -3510,6 +3534,53 @@ mod tests {
         // A done lane with a leftover claim is not shown as expired work.
         record["state"] = json!("done");
         assert_eq!(display_state(&record, false, later), "done");
+    }
+
+    #[test]
+    fn display_state_derives_working_from_claim_activity() {
+        let now = now_utc();
+        let id = LaneId::base("lane1", "video");
+        let mut record = new_lane_record(&id, "normal", None, vec![], None);
+        record["state"] = json!("claimed");
+        record["claim"] = test_claim(now, "a/x", "n1", 600);
+        // Claimed with no activity since the claim: claimed, not working.
+        assert_eq!(display_state(&record, false, now), "claimed");
+        let after = fmt_ts(&(now + chrono::Duration::seconds(5)));
+        // Each activity kind stamped after the claim flips the display.
+        for (kind, stamp) in [
+            ("heartbeat", json!({"claim": {"heartbeat_at": after}})),
+            ("progress", json!({"progress": {"updated_at": after}})),
+            (
+                "result",
+                json!({"result": {"outcome": "blocked", "at": after}}),
+            ),
+            (
+                "handoff",
+                json!({"handoff": {"note": "n", "by": "a", "at": after}}),
+            ),
+        ] {
+            let mut active = record.clone();
+            for (key, value) in stamp.as_object().unwrap() {
+                if key == "claim" {
+                    active["claim"]["heartbeat_at"] = value["heartbeat_at"].clone();
+                } else {
+                    active[key] = value.clone();
+                }
+            }
+            assert_eq!(display_state(&active, false, now), "working", "{}", kind);
+            // Expiry wins over derived working, and a split parent stays split.
+            let later = now + chrono::Duration::seconds(601);
+            assert_eq!(display_state(&active, false, later), "expired", "{}", kind);
+            assert_eq!(display_state(&active, true, now), "split", "{}", kind);
+        }
+        // A handoff left by a previous attempt is older than the claim: no flip.
+        record["handoff"] =
+            json!({"note": "old", "by": "a", "at": fmt_ts(&(now - chrono::Duration::seconds(60)))});
+        assert_eq!(display_state(&record, false, now), "claimed");
+        // The old progress-call path still shows working (stored state).
+        record["state"] = json!("working");
+        record["handoff"] = Value::Null;
+        assert_eq!(display_state(&record, false, now), "working");
     }
 
     #[test]
