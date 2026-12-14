@@ -29,6 +29,12 @@ permissions:
   - action: grep
     resource: "*"
     effect: allow
+  - action: webfetch
+    resource: "*"
+    effect: allow
+  - action: websearch
+    resource: "*"
+    effect: allow
   - action: skill
     resource: "zubug-hunting"
     effect: allow
@@ -114,6 +120,15 @@ permissions:
     resource: "strings *"
     effect: allow
   - action: shell
+    resource: "bash *"
+    effect: allow
+  - action: shell
+    resource: "go version*"
+    effect: allow
+  - action: shell
+    resource: "git clone *"
+    effect: allow
+  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -153,6 +168,15 @@ permissions:
     resource: "*"
     effect: allow
   - action: zb_program_show
+    resource: "*"
+    effect: allow
+  - action: zb_program_list
+    resource: "*"
+    effect: allow
+  - action: zb_policy_show
+    resource: "*"
+    effect: allow
+  - action: zb_status
     resource: "*"
     effect: allow
   - action: zb_gate_check
