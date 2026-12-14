@@ -467,10 +467,17 @@ fn wake_on(
     ttl: i64,
 ) -> Res<Option<i32>> {
     if opts.claim {
-        match attempt_claim(store, id, agent, ttl, None) {
+        match attempt_claim(store, id, agent, ttl, None, None) {
             Ok(ClaimAttempt::Claimed(_)) => {
                 let (_, record) = load_lane_record(store, id)?;
-                print_lane_record(id, &record, chrono::Utc::now(), opts.as_json);
+                let program = hunt_program_ref(store, &id.hunt);
+                print_lane_record(
+                    id,
+                    &record,
+                    chrono::Utc::now(),
+                    opts.as_json,
+                    program.as_deref(),
+                );
                 return Ok(Some(0));
             }
             Ok(_) => return Ok(None),
@@ -482,7 +489,14 @@ fn wake_on(
     // read is not printed as if it were still available.
     match load_claimable_lane(store, id) {
         Ok(Some(record)) => {
-            print_lane_record(id, &record, chrono::Utc::now(), opts.as_json);
+            let program = hunt_program_ref(store, &id.hunt);
+            print_lane_record(
+                id,
+                &record,
+                chrono::Utc::now(),
+                opts.as_json,
+                program.as_deref(),
+            );
             Ok(Some(0))
         }
         Ok(None) => Ok(None),

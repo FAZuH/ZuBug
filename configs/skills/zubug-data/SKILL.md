@@ -114,6 +114,29 @@ the program's event log in `store.db`, which is append-only.
 
 `import_records` is operator-only: agents never run it.
 
+## Work board
+
+Lane cards (`lane_open`, `lane_list`, `lane_claim`, `lane_heartbeat`,
+`lane_release`) are the shared task board across agents and machines on one
+store. A card is claimed by one holder at a time; the claim, not the board
+snapshot, is the truth.
+
+- Read the board by program before posting or claiming:
+  `lane_list(program: "example")`. The text board is 14 fixed tab-separated
+  fields per card (lane, state, holder, display state, program, focus,
+  overlap, priority, title, last activity, available, expires in, expiring,
+  note) with claimable cards first.
+- Give a card a `focus` slug naming the area (`idor`, `poc-video`). Before
+  claiming, pick a focus complementary to the live cards on that program
+  instead of duplicating one: `focus_overlap=1` only warns that another
+  agent holds the same focus, it never blocks.
+- When a verified PoC needs a recording, post a `poc-video` card (title,
+  `sourceEvent`, `input`, `output`) without claiming it, and keep hunting on
+  your own card: the video worker claims it from the board.
+- Stopping mid-card: `lane_release(nonce: N, note: "...")` with no outcome.
+  The card returns to open with a handoff note; the next holder's first
+  progress heartbeat clears it.
+
 ## Never in the store
 
 No credentials, API keys, cookies, session IDs, OTPs, tokens, private keys or

@@ -2250,14 +2250,21 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("lane", "open") => {
             let spec = Spec {
-                values: &["kind", "parts", "source-event", "priority"],
+                values: &[
+                    "kind",
+                    "focus",
+                    "title",
+                    "parts",
+                    "source-event",
+                    "priority",
+                ],
                 bools: &[],
                 multis: &["requires", "input", "output"],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "hunt --kind KIND [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --parts N             split into N part lanes <kind>#i/N sharing one parent (each claims independently; the parent rolls up when all are done)\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable, canonicalized to the hunt dir)\n  --input PATH          store-relative file the lane needs; recorded with its sha256 (repeatable)\n  --output PATH         store-relative file the lane produces; submitted back by hash (repeatable)\n"),
+                leaf_help(&cmd_path, "hunt --kind KIND [--focus F] [--title T] [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --focus F             area slug for the board: [a-z0-9][a-z0-9-]*, max 48 chars\n  --title T             one-line card title (immutable; sentences belong in notes)\n  --parts N             split into N part lanes <kind>#i/N sharing one parent (each claims independently; the parent rolls up when all are done)\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable, canonicalized to the hunt dir)\n  --input PATH          store-relative file the lane needs; recorded with its sha256 (repeatable)\n  --output PATH         store-relative file the lane produces; submitted back by hash (repeatable)\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["hunt"])?;
             let kind = req_opt(&parsed, "kind")?;
@@ -2266,6 +2273,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 crate::lane::OpenOpts {
                     hunt: parsed.pos[0].clone(),
                     kind,
+                    focus: parsed.get("focus"),
+                    title: parsed.get("title"),
                     parts: parse_i64_opt(&parsed, "parts")?,
                     source_event: parsed.get("source-event"),
                     priority: parsed.get("priority"),
@@ -2277,14 +2286,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("lane", "list") => {
             let spec = Spec {
-                values: &["kind", "hunt", "state"],
+                values: &["kind", "hunt", "state", "agent", "program", "focus"],
                 bools: &["available", "mine", "json"],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--state S] [--available] [--mine] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --state S             only lanes in this state\n  --available           only lanes a claim could take right now\n  --mine                only lanes claimed by $ZB_AGENT_ID; adds expiry fields\n  --json                print records as JSON\n"),
+                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --state S             only lanes in this stored state\n  --agent A             only lanes whose claim names agent A (even an expired one)\n  --program P           only lanes whose hunt belongs to program P\n  --focus F             only lanes whose focus matches F (trimmed, lowercased)\n  --available           only lanes a claim could take right now\n  --mine                only lanes claimed by $ZB_AGENT_ID\n  --json                print records as JSON with derived board fields\n"),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(crate::lane::cmd_lane_list(
@@ -2293,6 +2302,9 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     kind: parsed.get("kind"),
                     hunt: parsed.get("hunt"),
                     state: parsed.get("state"),
+                    agent: parsed.get("agent"),
+                    program: parsed.get("program"),
+                    focus: parsed.get("focus"),
                     available: parsed.flag("available"),
                     mine: parsed.flag("mine"),
                     as_json: parsed.flag("json"),
@@ -2308,7 +2320,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "lane [--json]", "  --json                print the full record as JSON (with expiry fields when claimed)\n"),
+                leaf_help(&cmd_path, "lane [--json]", "  --json                print the full record as JSON (with expiry fields when claimed)\n  text adds program/focus/title/handoff lines when the lane has them\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["lane"])?;
             zb(crate::lane::cmd_lane_show(
@@ -2319,14 +2331,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("lane", "claim") => {
             let spec = Spec {
-                values: &["agent", "ttl", "session"],
+                values: &["agent", "focus", "ttl", "session"],
                 bools: &["json"],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "lane --agent ID [--ttl DURATION] [--session S] [--json]", "  --agent ID            agent identity taking the claim (required)\n  --ttl DURATION        lease length, e.g. 2h, 30m, 90s (default from config lanes.default_ttl_seconds)\n  --session S           session id recorded on the claim\n  --json                print the claim as JSON\n"),
+                leaf_help(&cmd_path, "lane --agent ID [--focus F] [--ttl DURATION] [--session S] [--json]", "  --agent ID            agent identity taking the claim (required)\n  --focus F             area slug to work: [a-z0-9][a-z0-9-]*, max 48 chars (overwrites the stored focus)\n  --ttl DURATION        lease length, e.g. 2h, 30m, 90s (default from config lanes.default_ttl_seconds)\n  --session S           session id recorded on the claim\n  --json                print the claim as JSON\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["lane"])?;
             let agent = req_opt(&parsed, "agent")?;
@@ -2335,6 +2347,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 crate::lane::ClaimOpts {
                     lane: parsed.pos[0].clone(),
                     agent,
+                    focus: parsed.get("focus"),
                     ttl: parsed.get("ttl"),
                     session: parsed.get("session"),
                     as_json: parsed.flag("json"),
@@ -2343,14 +2356,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("lane", "heartbeat") => {
             let spec = Spec {
-                values: &["nonce", "ttl", "phase", "percent", "note"],
+                values: &["nonce", "focus", "ttl", "phase", "percent", "note"],
                 bools: &[],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "lane --nonce N [--ttl DURATION] [--phase P] [--percent N] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --ttl DURATION        new lease length from now (default: the claim's ttl)\n  --phase P             progress phase, e.g. record, edit\n  --percent N           progress percent, 0-100\n  --note TEXT           progress note\n"),
+                leaf_help(&cmd_path, "lane --nonce N [--focus F] [--ttl DURATION] [--phase P] [--percent N] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --focus F             area slug to correct mid-work: [a-z0-9][a-z0-9-]*, max 48 chars (never clears a handoff)\n  --ttl DURATION        new lease length from now (default: the claim's ttl)\n  --phase P             progress phase, e.g. record, edit\n  --percent N           progress percent, 0-100\n  --note TEXT           progress note (the first progress heartbeat clears the handoff)\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["lane"])?;
             let nonce = req_opt(&parsed, "nonce")?;
@@ -2359,6 +2372,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 crate::lane::HeartbeatOpts {
                     lane: parsed.pos[0].clone(),
                     nonce,
+                    focus: parsed.get("focus"),
                     ttl: parsed.get("ttl"),
                     phase: parsed.get("phase"),
                     percent: parse_i64_opt(&parsed, "percent")?,
@@ -2375,7 +2389,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "lane --nonce N [--outcome done|parked|blocked] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --outcome OUTCOME     done, parked or blocked; omit to return the lane to open\n  --note TEXT           note stored with the result\n"),
+                leaf_help(&cmd_path, "lane --nonce N [--outcome done|parked|blocked] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --outcome OUTCOME     done, parked or blocked; omit to return the lane to open\n  --note TEXT           note stored with the result, or, with no outcome, the handoff note for the next holder\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["lane"])?;
             let nonce = req_opt(&parsed, "nonce")?;

@@ -1291,6 +1291,99 @@ fn mcp_lane_transfer_and_stats_roundtrip() {
     assert_eq!(stats[0]["completions"], json!(1));
 }
 #[test]
+fn mcp_lane_board_params_reach_the_board() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
+    let hunt_dir = t.zb_ok(&["path", "--hunt", "lane1"]).trim().to_string();
+    let hunt = Path::new(&hunt_dir)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let lane = format!("{}/video", hunt);
+
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "lane_open", "arguments": {
+                "hunt": "lane1",
+                "kind": "video",
+                "focus": "POC-Video",
+                "title": "  Record the PoC  ",
+            }}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "lane_claim", "arguments": {"lane": lane.clone(), "agent": "a/video", "focus": "idor", "json": true}}),
+        ),
+    ];
+    let (_code, responses, stderr) = run_mcp(&t, &lines);
+    for (index, response) in responses.iter().enumerate() {
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "call {}: {}: {}",
+            index + 1,
+            response,
+            stderr
+        );
+    }
+    let claim: Value = serde_json::from_str(&call_text(&responses[1])).expect("claim JSON");
+    let nonce = claim["nonce"].as_str().expect("claim nonce").to_string();
+
+    let lines = vec![
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "lane_heartbeat", "arguments": {"lane": lane.clone(), "nonce": nonce, "focus": "poc-video"}}),
+        ),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "lane_list", "arguments": {"program": "acme", "agent": "a/video", "focus": "poc-video"}}),
+        ),
+    ];
+    let (_code, responses, stderr) = run_mcp(&t, &lines);
+    for (index, response) in responses.iter().enumerate() {
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "call {}: {}: {}",
+            index + 3,
+            response,
+            stderr
+        );
+    }
+    let rows: Value = serde_json::from_str(&call_text(&responses[1])).expect("board JSON");
+    let rows = rows.as_array().expect("board array");
+    assert_eq!(
+        rows.len(),
+        1,
+        "all three filters select the lane: {}",
+        rows[0]
+    );
+    let row = &rows[0];
+    assert_eq!(row["lane"], json!(lane));
+    assert_eq!(row["focus"], json!("poc-video"), "heartbeat corrected it");
+    assert_eq!(row["title"], json!("Record the PoC"), "open trimmed it");
+    assert_eq!(
+        row["program"],
+        json!("hackerone/acme"),
+        "derived from the hunt"
+    );
+    assert_eq!(row["claim"]["agent"], json!("a/video"));
+    assert_eq!(
+        row["focus_overlap"],
+        json!(false),
+        "own focus never overlaps"
+    );
+}
+
+#[test]
 fn mcp_query_tools_call_stats_search_and_schema() {
     let t = T::new();
     t.init();

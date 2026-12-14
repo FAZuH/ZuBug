@@ -1,6 +1,7 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+use crate::commands::program_ref_matches;
 use crate::misc::load_config;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
@@ -40,6 +41,8 @@ pub const LANE_EXPIRY_WINDOW_CAP_SECONDS: i64 = 900;
 /// Upper bound for any lease: 30 days. Keeps chrono arithmetic in range and
 /// turns absurd TTLs into a clean error instead of a panic.
 pub const LANE_MAX_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Focus is a short area slug shared across the board, never a sentence.
+pub const LANE_FOCUS_MAX_CHARS: usize = 48;
 
 // ---------------------------------------------------------------- settings
 
@@ -242,6 +245,58 @@ fn canonical_lane_id(store: &Store, value: &str) -> Res<LaneId> {
         kind: id.kind,
         part: id.part,
     })
+}
+
+// ---------------------------------------------------------------- board fields
+
+fn focus_is_normalized(value: &str) -> bool {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    value.len() <= LANE_FOCUS_MAX_CHARS
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Focus is written normalised: trimmed, lowercased, then validated. It is
+/// one shared field per lane (poster intent, claimer intent, holder update),
+/// never a sentence - those belong in the title or a note.
+pub fn normalize_focus(value: &str) -> Res<String> {
+    let focus = value.trim().to_lowercase();
+    if !focus_is_normalized(&focus) {
+        return zb_err(format!(
+            "invalid focus: {} (allowed: [a-z0-9][a-z0-9-]*, max {} chars)",
+            mask_value_str(value.trim()),
+            LANE_FOCUS_MAX_CHARS
+        ));
+    }
+    Ok(focus)
+}
+
+/// Filters normalise the same way but leniently: a filter that no stored
+/// focus could match simply matches nothing.
+fn normalize_focus_filter(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+/// Text written into board fields goes through the same secret-refusal check
+/// as the event path, before anything is stored.
+fn refuse_board_text(field: &str, text: &str) -> Res<()> {
+    refuse_secrets(&make_obj(vec![(field, Value::String(text.to_string()))]))
+}
+
+/// A title is a single trimmed line; blank means no title.
+pub fn normalize_title(value: &str) -> Res<Option<String>> {
+    let title = value.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    if title.chars().any(|c| c.is_control()) {
+        return zb_err("--title must be a single line (sentences belong in notes)");
+    }
+    refuse_board_text("title", title)?;
+    Ok(Some(title.to_string()))
 }
 
 // ---------------------------------------------------------------- storage
@@ -482,6 +537,9 @@ fn new_lane_record(
         ("inputs", Value::Array(vec![])),
         ("outputs", Value::Array(vec![])),
         ("result", Value::Null),
+        ("focus", Value::Null),
+        ("title", Value::Null),
+        ("handoff", Value::Null),
     ])
 }
 
@@ -525,6 +583,30 @@ fn validate_lane_claim(claim: &Value) -> Res<()> {
     }
     for key in ["session", "user"] {
         require_opt_string(obj, key, "claim")?;
+    }
+    Ok(())
+}
+
+fn validate_lane_handoff(handoff: &Value) -> Res<()> {
+    let Some(obj) = handoff.as_object() else {
+        return zb_err("handoff must be an object or null");
+    };
+    match obj.get("note").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => {}
+        _ => return zb_err("handoff.note must be a non-empty string"),
+    }
+    match obj.get("by").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => {}
+        _ => return zb_err("handoff.by must be a non-empty string"),
+    }
+    let at = obj
+        .get("at")
+        .ok_or_else(|| "handoff.at is required".to_string())?;
+    require_timestamp(at, "handoff.at")?;
+    for key in obj.keys() {
+        if !["note", "by", "at"].contains(&key.as_str()) {
+            return zb_err(format!("handoff: unknown key {}", mask_value_str(key)));
+        }
     }
     Ok(())
 }
@@ -702,6 +784,35 @@ pub fn validate_lane_record(record: &Value) -> Res<()> {
             }
         }
     }
+    if let Some(focus) = obj.get("focus") {
+        match focus {
+            Value::Null => {}
+            Value::String(s) if focus_is_normalized(s) => {}
+            Value::String(_) => {
+                return zb_err(format!(
+                    "focus must be normalised: [a-z0-9][a-z0-9-]*, max {} chars",
+                    LANE_FOCUS_MAX_CHARS
+                ))
+            }
+            _ => return zb_err("focus must be a string or null"),
+        }
+    }
+    if let Some(title) = obj.get("title") {
+        match title {
+            Value::Null => {}
+            Value::String(s) => {
+                if s.trim().is_empty() || s != s.trim() || s.chars().any(|c| c.is_control()) {
+                    return zb_err("title must be a non-empty single line string or null");
+                }
+            }
+            _ => return zb_err("title must be a string or null"),
+        }
+    }
+    if let Some(handoff) = obj.get("handoff") {
+        if !handoff.is_null() {
+            validate_lane_handoff(handoff)?;
+        }
+    }
     Ok(())
 }
 
@@ -805,6 +916,8 @@ fn expiring_event_exists(store: &Store, id: &LaneId, attempt: i64) -> Res<bool> 
 pub struct OpenOpts {
     pub hunt: String,
     pub kind: String,
+    pub focus: Option<String>,
+    pub title: Option<String>,
     pub parts: Option<i64>,
     pub source_event: Option<String>,
     pub priority: Option<String>,
@@ -1039,6 +1152,14 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
         }
         Some(_) => return zb_err("lane open --parts must be a positive integer"),
     };
+    let focus = match &opts.focus {
+        Some(f) => Some(normalize_focus(f)?),
+        None => None,
+    };
+    let title = match &opts.title {
+        Some(t) => normalize_title(t)?,
+        None => None,
+    };
     let source_event = parse_source_event(opts.source_event)?;
     let mut requires: Vec<String> = vec![];
     for reference in opts.requires {
@@ -1111,6 +1232,12 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
                 .map(|p| Value::String(p.as_string()))
                 .unwrap_or(Value::Null),
         );
+        if let Some(focus) = &focus {
+            obj_mut(&mut record)?.insert("focus".to_string(), Value::String(focus.clone()));
+        }
+        if let Some(title) = &title {
+            obj_mut(&mut record)?.insert("title".to_string(), Value::String(title.clone()));
+        }
         if !inputs.is_empty() {
             obj_mut(&mut record)?.insert("inputs".to_string(), Value::Array(inputs.clone()));
         }
@@ -1141,15 +1268,254 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
     Ok(0)
 }
 
+// ---------------------------------------------------------------- board
+
+/// One lane as the board sees it: the stored record plus fields derived at
+/// read time. Nothing here is written back.
+#[derive(Clone, Debug)]
+pub struct BoardEntry {
+    pub record: Value,
+    pub id: LaneId,
+    pub program: Option<String>,
+    pub available: bool,
+    pub display_state: String,
+    pub last_activity_at: Option<String>,
+    pub expires_in_seconds: Option<i64>,
+    pub expiring: Option<bool>,
+    pub focus_overlap: bool,
+    pub parts: Option<(i64, i64)>,
+}
+
+fn record_timestamp(record: &Value, path: &[&str]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut value = record;
+    for key in path {
+        value = value.get(*key)?;
+    }
+    value.as_str().and_then(|s| parse_ts(s).ok())
+}
+
+/// Newest timestamp the record itself carries (created, claim heartbeat,
+/// progress, result, handoff). The event log stays the exact history; the
+/// board never scans it.
+pub fn last_activity_at(record: &Value) -> Option<String> {
+    [
+        record_timestamp(record, &["created_at"]),
+        record_timestamp(record, &["claim", "heartbeat_at"]),
+        record_timestamp(record, &["progress", "updated_at"]),
+        record_timestamp(record, &["result", "at"]),
+        record_timestamp(record, &["handoff", "at"]),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .map(|ts| fmt_ts(&ts))
+}
+
+/// A claim that is live right now: stored claimed/working and lease not passed.
+fn live_claim<'a>(record: &'a Value, now: chrono::DateTime<chrono::Utc>) -> Option<&'a Value> {
+    let claim = record.get("claim").filter(|c| !c.is_null())?;
+    let state = get_str(record, "state").unwrap_or_default();
+    if !matches!(state.as_str(), "claimed" | "working") {
+        return None;
+    }
+    if claim_expired(claim, now) {
+        return None;
+    }
+    Some(claim)
+}
+
+fn display_state(record: &Value, split_parent: bool, now: chrono::DateTime<chrono::Utc>) -> String {
+    let state = get_str(record, "state").unwrap_or_default();
+    if let Some(claim) = record.get("claim").filter(|c| !c.is_null()) {
+        if matches!(state.as_str(), "claimed" | "working") && claim_expired(claim, now) {
+            return "expired".to_string();
+        }
+    }
+    if split_parent {
+        return "split".to_string();
+    }
+    state
+}
+
+fn available_now(record: &Value, split_parent: bool, now: chrono::DateTime<chrono::Utc>) -> bool {
+    !split_parent && claim_eligible(record, now)
+}
+
+fn board_entry(
+    record: Value,
+    id: LaneId,
+    program: Option<String>,
+    split_parent: bool,
+    parts: Option<(i64, i64)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> BoardEntry {
+    let (expires_in_seconds, expiring) = match expiry_fields(&record, now) {
+        Some((expires_in, expiring)) => (Some(expires_in), Some(expiring)),
+        None => (None, None),
+    };
+    BoardEntry {
+        available: available_now(&record, split_parent, now),
+        display_state: display_state(&record, split_parent, now),
+        last_activity_at: last_activity_at(&record),
+        expires_in_seconds,
+        expiring,
+        program,
+        focus_overlap: false,
+        parts,
+        id,
+        record,
+    }
+}
+
+fn priority_rank(record: &Value) -> i64 {
+    match get_str(record, "priority")
+        .unwrap_or_else(|| "normal".to_string())
+        .as_str()
+    {
+        "high" => 0,
+        "normal" => 1,
+        _ => 2,
+    }
+}
+
+impl BoardEntry {
+    fn holder(&self) -> String {
+        match self.record.get("claim").filter(|c| !c.is_null()) {
+            Some(claim) => format!(
+                "{}@{} attempt {}",
+                get_str(claim, "agent").unwrap_or_default(),
+                get_str(claim, "machine").unwrap_or_default(),
+                claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0)
+            ),
+            None => "-".to_string(),
+        }
+    }
+
+    fn board_note(&self) -> String {
+        if let Some(note) = self.record.get("handoff").and_then(|h| get_str(h, "note")) {
+            return note;
+        }
+        if let Some(note) = self.record.get("progress").and_then(|p| get_str(p, "note")) {
+            return note;
+        }
+        if let Some(note) = self.record.get("result").and_then(|r| get_str(r, "note")) {
+            return note;
+        }
+        if let Some((done, total)) = self.parts {
+            return format!("{}/{} done", done, total);
+        }
+        "-".to_string()
+    }
+
+    /// Fixed 14 tab-separated columns, same order on every row, '-' for
+    /// absent values. Free text is flattened (every control char becomes a
+    /// space) so a note can never add a column or drive the terminal.
+    pub fn text_line(&self) -> String {
+        let field = |text: String| {
+            text.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+        };
+        [
+            self.id.as_string(),
+            get_str(&self.record, "state").unwrap_or_default(),
+            self.holder(),
+            self.display_state.clone(),
+            self.program.clone().unwrap_or_else(|| "-".to_string()),
+            get_str(&self.record, "focus").unwrap_or_else(|| "-".to_string()),
+            if self.focus_overlap { "1" } else { "0" }.to_string(),
+            get_str(&self.record, "priority").unwrap_or_else(|| "normal".to_string()),
+            get_str(&self.record, "title").unwrap_or_else(|| "-".to_string()),
+            self.last_activity_at
+                .clone()
+                .unwrap_or_else(|| "-".to_string()),
+            if self.available { "1" } else { "0" }.to_string(),
+            self.expires_in_seconds
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            if self.expiring.unwrap_or(false) {
+                "1"
+            } else {
+                "0"
+            }
+            .to_string(),
+            self.board_note(),
+        ]
+        .into_iter()
+        .map(field)
+        .collect::<Vec<String>>()
+        .join("\t")
+    }
+
+    /// Stored fields plus the derived board fields. Additive: nothing stored
+    /// is removed or renamed.
+    pub fn json_row(&self) -> Value {
+        let mut out = self.record.clone();
+        if let Some(obj) = out.as_object_mut() {
+            for key in ["focus", "title", "handoff"] {
+                obj.entry(key.to_string()).or_insert(Value::Null);
+            }
+            obj.insert(
+                "program".to_string(),
+                self.program
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert("available".to_string(), Value::Bool(self.available));
+            obj.insert(
+                "display_state".to_string(),
+                Value::String(self.display_state.clone()),
+            );
+            obj.insert(
+                "last_activity_at".to_string(),
+                self.last_activity_at
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert("focus_overlap".to_string(), Value::Bool(self.focus_overlap));
+            obj.insert(
+                "parts".to_string(),
+                match self.parts {
+                    Some((done, total)) => make_obj(vec![
+                        ("done", Value::from(done)),
+                        ("total", Value::from(total)),
+                    ]),
+                    None => Value::Null,
+                },
+            );
+            if let Some(expires_in) = self.expires_in_seconds {
+                obj.insert("expires_in_seconds".to_string(), Value::from(expires_in));
+                obj.insert(
+                    "expiring".to_string(),
+                    Value::Bool(self.expiring.unwrap_or(false)),
+                );
+            }
+        }
+        out
+    }
+}
+
 // ---------------------------------------------------------------- list
 
 pub struct ListOpts {
     pub kind: Option<String>,
     pub hunt: Option<String>,
     pub state: Option<String>,
+    pub agent: Option<String>,
+    pub program: Option<String>,
+    pub focus: Option<String>,
     pub available: bool,
     pub mine: bool,
     pub as_json: bool,
+}
+
+fn claim_agent(record: &Value) -> Option<String> {
+    record
+        .get("claim")
+        .filter(|c| !c.is_null())
+        .and_then(|c| get_str(c, "agent"))
 }
 
 fn require_agent_env() -> Res<String> {
@@ -1160,9 +1526,6 @@ fn require_agent_env() -> Res<String> {
 }
 
 pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
-    if opts.available && opts.mine {
-        return zb_err("lane list: --available and --mine cannot be combined");
-    }
     let kind = match &opts.kind {
         Some(k) => Some(check_lane_kind(k)?),
         None => None,
@@ -1184,6 +1547,9 @@ pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
         }
         None => None,
     };
+    let agent = opts.agent.as_ref().map(|a| a.trim().to_string());
+    let program = opts.program.as_ref().map(|p| p.trim().to_string());
+    let focus = opts.focus.as_deref().map(normalize_focus_filter);
     let mine_agent = if opts.mine {
         Some(require_agent_env()?)
     } else {
@@ -1193,93 +1559,143 @@ pub fn cmd_lane_list(store: &Store, opts: ListOpts) -> Res<i32> {
     for bad in &malformed {
         eprintln!("zb lane list: {}", bad);
     }
-    // A split parent is coordination only, never available work.
-    let split_parents: std::collections::BTreeSet<String> = records
-        .iter()
-        .filter_map(|(_, record)| get_str(record, "parent"))
-        .collect();
+    // A lane is a split parent when a part record names it: it is never
+    // claimable, and its parts roll up into one summary.
+    let mut split_parents: std::collections::BTreeSet<String> = Default::default();
+    let mut parts_map: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
+    for (_, record) in &records {
+        if let Some(parent) = get_str(record, "parent") {
+            split_parents.insert(parent.clone());
+            let entry = parts_map.entry(parent).or_insert((0, 0));
+            entry.1 += 1;
+            if get_str(record, "state").as_deref() == Some("done") {
+                entry.0 += 1;
+            }
+        }
+    }
+    // Hunt -> program join, cached once per hunt for this listing.
+    let mut programs: std::collections::BTreeMap<String, Option<String>> = Default::default();
+    for (_, record) in &records {
+        if let Some(hunt) = get_str(record, "hunt") {
+            if !programs.contains_key(&hunt) {
+                programs.insert(hunt.clone(), hunt_program_ref(store, &hunt));
+            }
+        }
+    }
     let now = now_utc();
-    let mut selected: Vec<Value> = vec![];
+    let mut entries: Vec<BoardEntry> = vec![];
     for (_, record) in records {
-        let id = match get_str(&record, "lane") {
-            Some(id) => parse_lane_id(&id)?,
-            None => continue,
+        let Some(lane) = get_str(&record, "lane") else {
+            continue;
         };
+        let id = parse_lane_id(&lane)?;
+        let program = programs.get(&id.hunt).cloned().flatten();
+        let parts = parts_map.get(&lane).copied();
+        entries.push(board_entry(
+            record,
+            id,
+            program,
+            split_parents.contains(&lane),
+            parts,
+            now,
+        ));
+    }
+    // Advisory focus overlap: (program, focus) held live by another agent.
+    let mut holdings: std::collections::BTreeMap<
+        (String, String),
+        std::collections::BTreeSet<String>,
+    > = Default::default();
+    for entry in &entries {
+        let Some(claim) = live_claim(&entry.record, now) else {
+            continue;
+        };
+        let (Some(program), Some(focus)) = (entry.program.clone(), get_str(&entry.record, "focus"))
+        else {
+            continue;
+        };
+        if focus.trim().is_empty() {
+            continue;
+        }
+        holdings
+            .entry((program, normalize_focus_filter(&focus)))
+            .or_default()
+            .insert(get_str(claim, "agent").unwrap_or_default());
+    }
+    for entry in &mut entries {
+        let Some(claim) = live_claim(&entry.record, now) else {
+            continue;
+        };
+        let (Some(program), Some(focus)) = (entry.program.clone(), get_str(&entry.record, "focus"))
+        else {
+            continue;
+        };
+        if focus.trim().is_empty() {
+            continue;
+        }
+        let key = (program, normalize_focus_filter(&focus));
+        let holder = get_str(claim, "agent").unwrap_or_default();
+        entry.focus_overlap = holdings
+            .get(&key)
+            .map(|agents| agents.iter().any(|other| other != &holder))
+            .unwrap_or(false);
+    }
+    // Every filter ANDs with the others; none excludes another.
+    entries.retain(|entry| {
         if let Some(k) = &kind {
-            if &id.kind != k {
-                continue;
+            if &entry.id.kind != k {
+                return false;
             }
         }
         if let Some(h) = &hunt {
-            if &id.hunt != h {
-                continue;
+            if &entry.id.hunt != h {
+                return false;
             }
         }
         if let Some(s) = &state {
-            if get_str(&record, "state").as_deref() != Some(s.as_str()) {
-                continue;
+            if get_str(&entry.record, "state").as_deref() != Some(s.as_str()) {
+                return false;
             }
         }
-        if opts.available
-            && (!claim_eligible(&record, now) || split_parents.contains(&id.as_string()))
-        {
-            continue;
+        if opts.available && !entry.available {
+            return false;
         }
-        if let Some(agent) = &mine_agent {
-            match record
-                .get("claim")
-                .filter(|c| !c.is_null())
-                .and_then(|c| get_str(c, "agent"))
-            {
-                Some(a) if &a == agent => {}
-                _ => continue,
+        for wanted in [mine_agent.as_ref(), agent.as_ref()].into_iter().flatten() {
+            match claim_agent(&entry.record) {
+                Some(holder) if &holder == wanted => {}
+                _ => return false,
             }
         }
-        selected.push(record);
-    }
-    selected.sort_by(|a, b| get_str(a, "lane").cmp(&get_str(b, "lane")));
+        if let Some(p) = &program {
+            let stored = entry.program.clone().map(Value::String);
+            if !program_ref_matches(stored.as_ref(), p) {
+                return false;
+            }
+        }
+        if let Some(f) = &focus {
+            match get_str(&entry.record, "focus") {
+                Some(stored) if &normalize_focus_filter(&stored) == f => {}
+                _ => return false,
+            }
+        }
+        true
+    });
+    // Claimable work first (priority high -> normal -> low, then lane id);
+    // everything else in lane-id order.
+    entries.sort_by(|a, b| match (a.available, b.available) {
+        (true, true) => priority_rank(&a.record)
+            .cmp(&priority_rank(&b.record))
+            .then_with(|| a.id.as_string().cmp(&b.id.as_string())),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a.id.as_string().cmp(&b.id.as_string()),
+    });
     if opts.as_json {
-        let out: Vec<Value> = selected
-            .iter()
-            .map(|r| {
-                if opts.mine {
-                    with_expiry(r, now)
-                } else {
-                    r.clone()
-                }
-            })
-            .collect();
+        let out: Vec<Value> = entries.iter().map(|entry| entry.json_row()).collect();
         print_json(&Value::Array(out));
         return Ok(0);
     }
-    for record in &selected {
-        let lane = get_str(record, "lane").unwrap_or_default();
-        let state = get_str(record, "state").unwrap_or_default();
-        let claim = record
-            .get("claim")
-            .filter(|c| !c.is_null())
-            .map(|c| {
-                format!(
-                    "{} attempt {}",
-                    get_str(c, "agent").unwrap_or_default(),
-                    c.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0)
-                )
-            })
-            .unwrap_or_else(|| "-".to_string());
-        if opts.mine {
-            if let Some((expires_in, expiring)) = expiry_fields(record, now) {
-                println!(
-                    "{}\t{}\t{}\texpires_in_seconds={}{}",
-                    lane,
-                    state,
-                    claim,
-                    expires_in,
-                    if expiring { "\tEXPIRING" } else { "" }
-                );
-                continue;
-            }
-        }
-        println!("{}\t{}\t{}", lane, state, claim);
+    for entry in &entries {
+        println!("{}", entry.text_line());
     }
     Ok(0)
 }
@@ -1291,6 +1707,7 @@ pub fn print_lane_record(
     record: &Value,
     now: chrono::DateTime<chrono::Utc>,
     as_json: bool,
+    program: Option<&str>,
 ) {
     if as_json {
         print_json(&with_expiry(record, now));
@@ -1299,6 +1716,9 @@ pub fn print_lane_record(
     println!("lane: {}", id.as_string());
     println!("hunt: {}", get_str(&record, "hunt").unwrap_or_default());
     println!("kind: {}", get_str(&record, "kind").unwrap_or_default());
+    if let Some(program) = program {
+        println!("program: {}", program);
+    }
     println!("state: {}", get_str(&record, "state").unwrap_or_default());
     println!(
         "priority: {}",
@@ -1322,6 +1742,12 @@ pub fn print_lane_record(
         }
         None => println!("claim: -"),
     }
+    if let Some(focus) = get_str(record, "focus") {
+        println!("focus: {}", focus);
+    }
+    if let Some(title) = get_str(record, "title") {
+        println!("title: {}", title);
+    }
     if let Some(progress) = record.get("progress").filter(|p| !p.is_null()) {
         println!(
             "progress: phase={} percent={} note={}",
@@ -1341,19 +1767,28 @@ pub fn print_lane_record(
             get_str(result, "note").unwrap_or_default()
         );
     }
+    if let Some(handoff) = record.get("handoff").filter(|h| !h.is_null()) {
+        println!(
+            "handoff: {} (by {}, {})",
+            get_str(handoff, "note").unwrap_or_default(),
+            get_str(handoff, "by").unwrap_or_default(),
+            get_str(handoff, "at").unwrap_or_default()
+        );
+    }
 }
 
 pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
     let id = canonical_lane_id(store, lane)?;
     let (_, record) = load_lane_record(store, &id)?;
     let now = now_utc();
+    let program = hunt_program_ref(store, &id.hunt);
     let parts = if id.part.is_none() {
         lane_parts_of(store, &id)?
     } else {
         vec![]
     };
     if parts.is_empty() {
-        print_lane_record(&id, &record, now, as_json);
+        print_lane_record(&id, &record, now, as_json, program.as_deref());
         return Ok(0);
     }
     let (done, total) = parts_summary(&parts);
@@ -1369,7 +1804,7 @@ pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
         print_json(&out);
         return Ok(0);
     }
-    print_lane_record(&id, &record, now, false);
+    print_lane_record(&id, &record, now, false, program.as_deref());
     println!("parts: {}/{} done", done, total);
     for (_, part) in &parts {
         println!(
@@ -1386,6 +1821,7 @@ pub fn cmd_lane_show(store: &Store, lane: &str, as_json: bool) -> Res<i32> {
 pub struct ClaimOpts {
     pub lane: String,
     pub agent: String,
+    pub focus: Option<String>,
     pub ttl: Option<String>,
     pub session: Option<String>,
     pub as_json: bool,
@@ -1447,6 +1883,7 @@ pub fn attempt_claim(
     agent: &str,
     ttl: i64,
     session: Option<String>,
+    focus: Option<&str>,
 ) -> Res<ClaimAttempt> {
     let settings = load_lane_settings(store)?;
     let (path, _) = load_lane_record(store, id)?;
@@ -1504,8 +1941,14 @@ pub fn attempt_claim(
     obj_mut(&mut record)?.insert("claim".to_string(), claim);
     obj_mut(&mut record)?.insert("state".to_string(), Value::String("claimed".to_string()));
     // A new attempt makes the previous attempt's result and progress stale.
+    // The handoff note is the one thing that survives: it belongs to the card
+    // until the next holder's first progress heartbeat or release.
     obj_mut(&mut record)?.insert("result".to_string(), Value::Null);
     obj_mut(&mut record)?.insert("progress".to_string(), Value::Null);
+    if let Some(focus) = focus {
+        obj_mut(&mut record)?.insert("focus".to_string(), Value::String(focus.to_string()));
+    }
+    validate_lane_record(&record)?;
     save_json(&path, &record)?;
     if let Some(old) = &previous {
         append_lane_event(
@@ -1582,7 +2025,11 @@ pub fn cmd_lane_claim(store: &Store, opts: ClaimOpts) -> Res<i32> {
         Some(t) => parse_ttl(&t)?,
         None => settings.default_ttl_seconds,
     };
-    match attempt_claim(store, &id, &agent, ttl, opts.session)? {
+    let focus = match &opts.focus {
+        Some(f) => Some(normalize_focus(f)?),
+        None => None,
+    };
+    match attempt_claim(store, &id, &agent, ttl, opts.session, focus.as_deref())? {
         ClaimAttempt::Claimed(outcome) => {
             if opts.as_json {
                 print_json(&claim_json(&outcome));
@@ -1649,6 +2096,7 @@ pub fn load_claimable_lane(store: &Store, id: &LaneId) -> Res<Option<Value>> {
 pub struct HeartbeatOpts {
     pub lane: String,
     pub nonce: String,
+    pub focus: Option<String>,
     pub ttl: Option<String>,
     pub phase: Option<String>,
     pub percent: Option<i64>,
@@ -1667,6 +2115,10 @@ pub fn cmd_lane_heartbeat(store: &Store, opts: HeartbeatOpts) -> Res<i32> {
             return zb_err("lane heartbeat --percent must be 0-100");
         }
     }
+    let focus = match &opts.focus {
+        Some(f) => Some(normalize_focus(f)?),
+        None => None,
+    };
     let (path, _) = load_lane_record(store, &id)?;
     let _lock = lock_lane(store, &id, &settings)?;
     let mut record = read_json(&path)?;
@@ -1708,8 +2160,14 @@ pub fn cmd_lane_heartbeat(store: &Store, opts: HeartbeatOpts) -> Res<i32> {
     obj_mut(&mut claim)?.insert("lease_until".to_string(), Value::String(lease.clone()));
     obj_mut(&mut claim)?.insert("ttl_seconds".to_string(), Value::from(ttl));
     obj_mut(&mut record)?.insert("claim".to_string(), claim);
+    if let Some(focus) = &focus {
+        // Focus-only heartbeats never touch the handoff note.
+        obj_mut(&mut record)?.insert("focus".to_string(), Value::String(focus.clone()));
+    }
     let progress_given = opts.phase.is_some() || opts.percent.is_some() || opts.note.is_some();
     if progress_given {
+        // The next holder has started: the handoff note has been read.
+        obj_mut(&mut record)?.insert("handoff".to_string(), Value::Null);
         // Merge into the current progress: --note must not null phase/percent.
         let mut progress = record
             .get("progress")
@@ -1739,6 +2197,7 @@ pub fn cmd_lane_heartbeat(store: &Store, opts: HeartbeatOpts) -> Res<i32> {
             obj_mut(&mut record)?.insert("state".to_string(), Value::String("working".to_string()));
         }
     }
+    validate_lane_record(&record)?;
     save_json(&path, &record)?;
     if expiring && !already_notified {
         append_lane_event(
@@ -1833,6 +2292,13 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
         }
         None => None,
     };
+    if outcome.is_none() {
+        // The handoff note is written into the record: refuse secrets before
+        // any write, exactly like the event path does.
+        if let Some(note) = &opts.note {
+            refuse_board_text("note", note)?;
+        }
+    }
     let (path, _) = load_lane_record(store, &id)?;
     let _lock = lock_lane(store, &id, &settings)?;
     let mut record = read_json(&path)?;
@@ -1866,13 +2332,30 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
                     ("at", Value::String(fmt_ts(&now))),
                 ]),
             );
+            // A finished attempt leaves no handoff behind.
+            obj_mut(&mut record)?.insert("handoff".to_string(), Value::Null);
         }
         None => {
             obj_mut(&mut record)?.insert("result".to_string(), Value::Null);
             // Back to open: the next attempt starts from a clean slate.
             obj_mut(&mut record)?.insert("progress".to_string(), Value::Null);
+            // A note becomes the card's handoff; without one the card is
+            // simply free again. A blank note is no handoff: handoff.note
+            // must be non-empty, and storing "" would make the record
+            // unreadable on every later read.
+            let note = opts.note.as_deref().filter(|n| !n.trim().is_empty());
+            let handoff = match note {
+                Some(note) => make_obj(vec![
+                    ("note", Value::String(note.to_string())),
+                    ("by", Value::String(agent.clone())),
+                    ("at", Value::String(fmt_ts(&now))),
+                ]),
+                None => Value::Null,
+            };
+            obj_mut(&mut record)?.insert("handoff".to_string(), handoff);
         }
     }
+    validate_lane_record(&record)?;
     save_json(&path, &record)?;
     append_lane_event(
         store,
@@ -1968,6 +2451,7 @@ fn roll_up_parent(
                 ("at", Value::String(fmt_ts(&now))),
             ]),
         );
+        validate_lane_record(&record)?;
         save_json(&parent_path, &record)?;
         append_lane_event(
             store,
@@ -2014,6 +2498,7 @@ fn roll_up_parent(
             ("updated_at", Value::String(fmt_ts(&now))),
         ]),
     );
+    validate_lane_record(&record)?;
     save_json(&parent_path, &record)?;
     Ok(())
 }
@@ -2265,6 +2750,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
         updated.push(entry);
     }
     obj_mut(&mut record)?.insert("outputs".to_string(), Value::Array(updated));
+    validate_lane_record(&record)?;
     save_json(&path, &record)?;
     append_lane_event(
         store,
@@ -2468,7 +2954,7 @@ pub fn cmd_lane_stats(store: &Store, opts: StatsOpts) -> Res<i32> {
 
 // ---------------------------------------------------------------- program mirror
 
-fn hunt_program_ref(store: &Store, hunt: &str) -> Option<String> {
+pub(crate) fn hunt_program_ref(store: &Store, hunt: &str) -> Option<String> {
     let path = store.root.join("hunts").join(hunt).join("hunt.json");
     store
         .read_record(&path)
@@ -2671,6 +3157,7 @@ pub fn lane_doctor_problems(root: &Path) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn lane_ids_reject_traversal_and_bad_tokens() {
@@ -2889,5 +3376,234 @@ mod tests {
             !claim_eligible(&record, later),
             "terminal lanes stay closed"
         );
+    }
+
+    fn test_claim(now: chrono::DateTime<chrono::Utc>, agent: &str, nonce: &str, ttl: i64) -> Value {
+        make_obj(vec![
+            ("agent", Value::String(agent.into())),
+            ("machine", Value::String("m1".into())),
+            ("nonce", Value::String(nonce.into())),
+            ("attempt", Value::from(1)),
+            ("claimed_at", Value::String(fmt_ts(&now))),
+            ("heartbeat_at", Value::String(fmt_ts(&now))),
+            (
+                "lease_until",
+                Value::String(lease_deadline(now, ttl).unwrap()),
+            ),
+            ("ttl_seconds", Value::from(ttl)),
+        ])
+    }
+
+    #[test]
+    fn focus_is_trimmed_lowercased_and_shape_checked() {
+        assert_eq!(normalize_focus("  IDOR ").unwrap(), "idor");
+        assert_eq!(normalize_focus("poc-video").unwrap(), "poc-video");
+        assert_eq!(normalize_focus("api2").unwrap(), "api2");
+        assert_eq!(
+            normalize_focus(&"a".repeat(LANE_FOCUS_MAX_CHARS))
+                .unwrap()
+                .len(),
+            48
+        );
+        assert_eq!(normalize_focus_filter(" IDOR "), "idor");
+        for bad in ["", "   ", "-idor", "id or", "idor_", "id/or", "idor!", "é"] {
+            assert!(normalize_focus(bad).is_err(), "{bad:?}");
+        }
+        let long = "a".repeat(LANE_FOCUS_MAX_CHARS + 1);
+        assert!(normalize_focus(&long).is_err(), "focus is capped");
+        let err = normalize_focus("-idor").err().unwrap();
+        assert!(err.contains("invalid focus"), "{}", err);
+    }
+
+    #[test]
+    fn title_is_one_trimmed_line_and_refuses_secrets() {
+        assert_eq!(
+            normalize_title("  IDOR on export  ").unwrap(),
+            Some("IDOR on export".into())
+        );
+        assert_eq!(normalize_title("   ").unwrap(), None);
+        for bad in ["two\nlines", "tab\there", "bell\u{7}"] {
+            assert!(normalize_title(bad).is_err(), "{bad:?}");
+        }
+        let err = normalize_title("token ghp_abcdefgh1234").err().unwrap();
+        assert!(
+            err.contains("refusing to write secret-looking data"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn old_records_read_as_absent_and_new_fields_validate() {
+        let id = LaneId::base("lane1", "video");
+        // A v1 record written before focus/title/handoff existed.
+        let old = new_lane_record(&id, "normal", None, vec![], None);
+        let mut old = old.as_object().unwrap().clone();
+        for key in ["focus", "title", "handoff"] {
+            old.remove(key);
+        }
+        let old = Value::Object(old);
+        validate_lane_record(&old).unwrap();
+        assert!(old.get("focus").is_none());
+        // Additive fields at their valid shapes.
+        let now = now_utc();
+        let mut good = old.clone();
+        good["focus"] = json!("idor");
+        good["title"] = json!("IDOR on export");
+        good["handoff"] = json!({"note": "next: export", "by": "a/x", "at": fmt_ts(&now)});
+        good["future_field"] = json!({"kept": true});
+        validate_lane_record(&good).unwrap();
+        // Invalid stored shapes are named, not silently ignored.
+        for (key, value) in [
+            ("focus", json!("IDOR")),
+            ("focus", json!("-idor")),
+            ("focus", json!(7)),
+            ("title", json!(" two ")),
+            ("title", json!("two\nlines")),
+            ("title", json!(false)),
+            ("handoff", json!({"by": "a/x", "at": fmt_ts(&now)})),
+            (
+                "handoff",
+                json!({"note": "n", "by": "", "at": fmt_ts(&now)}),
+            ),
+            ("handoff", json!({"note": "n", "by": "a/x", "at": "soon"})),
+            (
+                "handoff",
+                json!({"note": "n", "by": "a/x", "at": fmt_ts(&now), "x": 1}),
+            ),
+            ("handoff", json!("note")),
+        ] {
+            let mut bad = good.clone();
+            bad[key] = value.clone();
+            assert!(validate_lane_record(&bad).is_err(), "{}={}", key, value);
+        }
+    }
+
+    #[test]
+    fn last_activity_is_the_newest_record_timestamp() {
+        let id = LaneId::base("lane1", "video");
+        let mut record = new_lane_record(&id, "normal", None, vec![], None);
+        record["created_at"] = json!("2026-01-01T00:00:00Z");
+        assert_eq!(last_activity_at(&record).unwrap(), "2026-01-01T00:00:00Z");
+        record["progress"] = json!({"updated_at": "2026-01-02T00:00:00Z"});
+        record["result"] = json!({"outcome": "parked", "at": "2026-01-03T00:00:00Z"});
+        record["handoff"] = json!({"note": "n", "by": "a", "at": "2026-01-04T00:00:00Z"});
+        record["claim"] = json!({"heartbeat_at": "2026-01-02T12:00:00Z"});
+        assert_eq!(last_activity_at(&record).unwrap(), "2026-01-04T00:00:00Z");
+        // Unparseable timestamps are ignored rather than trusted.
+        record["handoff"]["at"] = json!("not a time");
+        assert_eq!(last_activity_at(&record).unwrap(), "2026-01-03T00:00:00Z");
+    }
+
+    #[test]
+    fn display_state_overlays_expired_and_split() {
+        let now = now_utc();
+        let id = LaneId::base("lane1", "video");
+        let mut record = new_lane_record(&id, "normal", None, vec![], None);
+        assert_eq!(display_state(&record, false, now), "open");
+        assert_eq!(display_state(&record, true, now), "split");
+        record["state"] = json!("working");
+        record["claim"] = test_claim(now, "a/x", "n1", 60);
+        assert_eq!(display_state(&record, false, now), "working");
+        let later = now + chrono::Duration::seconds(61);
+        assert_eq!(display_state(&record, false, later), "expired");
+        // A done lane with a leftover claim is not shown as expired work.
+        record["state"] = json!("done");
+        assert_eq!(display_state(&record, false, later), "done");
+    }
+
+    #[test]
+    fn board_note_prefers_handoff_then_progress_then_result_then_parts() {
+        let now = now_utc();
+        let id = LaneId::base("lane1", "video");
+        let mut entry = board_entry(
+            new_lane_record(&id, "normal", None, vec![], None),
+            id.clone(),
+            None,
+            false,
+            None,
+            now,
+        );
+        assert_eq!(entry.board_note(), "-");
+        entry.parts = Some((1, 3));
+        assert_eq!(entry.board_note(), "1/3 done");
+        entry.record["result"] = json!({"outcome": "parked", "note": "parked note"});
+        assert_eq!(entry.board_note(), "parked note");
+        entry.record["progress"] = json!({"note": "progress note"});
+        assert_eq!(entry.board_note(), "progress note");
+        entry.record["handoff"] = json!({"note": "handoff note", "by": "a", "at": fmt_ts(&now)});
+        assert_eq!(entry.board_note(), "handoff note");
+    }
+
+    #[test]
+    fn board_text_line_has_fourteen_fixed_columns() {
+        let now = now_utc();
+        let id = LaneId::base("lane1", "video");
+        let bare = board_entry(
+            new_lane_record(&id, "normal", None, vec![], None),
+            id.clone(),
+            None,
+            false,
+            None,
+            now,
+        );
+        let bare_line = bare.text_line();
+        let columns: Vec<&str> = bare_line.split('\t').collect();
+        assert_eq!(columns.len(), 14, "{:?}", columns);
+        assert_eq!(columns[0], "lane1/video");
+        assert_eq!(columns[1], "open");
+        assert_eq!(columns[2], "-");
+        assert_eq!(columns[3], "open");
+        assert_eq!(columns[4], "-");
+        assert_eq!(columns[10], "1");
+        assert_eq!(columns[11], "-");
+        assert_eq!(columns[13], "-");
+
+        let mut record = new_lane_record(&id, "high", None, vec![], None);
+        record["focus"] = json!("idor");
+        record["title"] = json!("IDOR on export");
+        record["state"] = json!("working");
+        record["claim"] = test_claim(now, "a/x", "n1", 60);
+        record["progress"] = json!({"note": "half\tway\u{1b}[31m\nred\u{7}"});
+        let entry = board_entry(record, id, Some("acme".into()), false, Some((1, 2)), now);
+        let line = entry.text_line();
+        let columns: Vec<&str> = line.split('\t').collect();
+        assert_eq!(columns.len(), 14, "{:?}", columns);
+        assert_eq!(columns[4], "acme");
+        assert_eq!(columns[5], "idor");
+        assert_eq!(columns[8], "IDOR on export");
+        assert!(parse_ts(columns[9]).is_ok(), "{}", columns[9]);
+        assert_eq!(columns[10], "0");
+        assert!(columns[11].parse::<i64>().unwrap() > 0);
+        assert_eq!(
+            columns[13], "half way [31m red ",
+            "every control char (tab, ESC, newline, BEL) becomes one space"
+        );
+        assert!(
+            columns.iter().all(|c| c.chars().all(|ch| !ch.is_control())),
+            "no control char survives: {:?}",
+            columns
+        );
+    }
+
+    #[test]
+    fn board_json_row_is_additive_and_carries_derived_fields() {
+        let now = now_utc();
+        let id = LaneId::base("lane1", "video");
+        let mut record = new_lane_record(&id, "normal", None, vec![], None);
+        record["future_field"] = json!({"kept": true});
+        let entry = board_entry(record, id, Some("acme".into()), false, None, now);
+        let row = entry.json_row();
+        assert_eq!(row["future_field"], json!({"kept": true}));
+        assert_eq!(row["focus"], Value::Null);
+        assert_eq!(row["title"], Value::Null);
+        assert_eq!(row["handoff"], Value::Null);
+        assert_eq!(row["program"], json!("acme"));
+        assert_eq!(row["available"], json!(true));
+        assert_eq!(row["display_state"], json!("open"));
+        assert_eq!(row["focus_overlap"], json!(false));
+        assert_eq!(row["parts"], Value::Null);
+        assert!(row["last_activity_at"].is_string());
+        assert!(row.get("expires_in_seconds").is_none());
     }
 }
