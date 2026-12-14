@@ -417,6 +417,110 @@ fn video_check_integration_ffprobe_clip_pass_and_tamper_fails() {
     assert_ne!(code, 0, "tampered duration_s must fail video-check");
     assert!(err.contains("duration"), "error names duration: {}", err);
 }
+fn png_size(path: &std::path::Path) -> (u32, u32) {
+    let bytes = fs::read(path).expect("read png");
+    (
+        u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
+        u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
+    )
+}
+
+#[test]
+fn video_scan_resumes_and_invalidates_on_parameter_change() {
+    if !tool_present("ffprobe") || !tool_present("ffmpeg") || !tool_present("tesseract") {
+        eprintln!("skipping video-scan integration: ffprobe/ffmpeg/tesseract not present");
+        return;
+    }
+    let t = T::new();
+    t.init();
+    let dir = t.tmp.join("scan-video");
+    fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("clip.mp4");
+    let gen = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=320x240:rate=10:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&video)
+        .output()
+        .expect("spawn ffmpeg generate");
+    assert!(
+        gen.status.success(),
+        "generate clip: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+    let out = dir.join("scan");
+    let video_arg = video.to_str().unwrap();
+    let out_arg = out.to_str().unwrap();
+
+    let (code, stdout, stderr) = t.run(&["video", "scan", video_arg, out_arg, "--every", "1"]);
+    assert_eq!(
+        code, 0,
+        "clean clip must pass: out={} err={}",
+        stdout, stderr
+    );
+    assert_eq!(
+        png_size(&out.join("ocr/0001.png")),
+        (640, 480),
+        "default scale doubles the frame"
+    );
+
+    // A finished frame is kept: a resumed run must not re-OCR it.
+    fs::write(out.join("ocr/0001.txt"), "SENTINEL").unwrap();
+    let (code, stdout, stderr) = t.run(&["video", "scan", video_arg, out_arg, "--every", "1"]);
+    assert_eq!(
+        code, 0,
+        "resumed scan must pass: out={} err={}",
+        stdout, stderr
+    );
+    assert!(
+        stdout.contains("resumed"),
+        "summary reports resumed frames: {}",
+        stdout
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("ocr/0001.txt")).unwrap(),
+        "SENTINEL",
+        "finished frame must be reused, not re-scanned"
+    );
+
+    // A parameter change invalidates the old OCR output.
+    let (code, _stdout, stderr) = t.run(&[
+        "video", "scan", video_arg, out_arg, "--every", "2", "--scale", "1",
+    ]);
+    assert_eq!(code, 0, "native scan must pass: {}", stderr);
+    assert_eq!(
+        png_size(&out.join("ocr/0001.png")),
+        (320, 240),
+        "--scale 1 is native resolution"
+    );
+    assert!(
+        !out.join("ocr/0003.png").exists(),
+        "stale frames from the old parameters are cleared"
+    );
+
+    // A second concurrent scan on the same out-dir is refused, not raced.
+    fs::write(out.join(".scan.lock"), std::process::id().to_string()).unwrap();
+    let (code, _stdout, stderr) = t.run(&["video", "scan", video_arg, out_arg, "--every", "1"]);
+    assert_eq!(code, 3, "concurrent scan must fail: {}", stderr);
+    assert!(
+        stderr.contains("another writer holds it"),
+        "lock error is named: {}",
+        stderr
+    );
+}
+
 #[test]
 fn generic_forged_video_hash_rejected_on_finding_set() {
     let t = T::new();
