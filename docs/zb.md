@@ -338,8 +338,12 @@ finding and hunt `set` appends an event to the owning program's event
 log (the `events` table in `store.db`); finding events carry
 `"finding": "<slug>"`.
 
-`state=ineligible` marks a real team that was checked and ruled out. It
-requires `--reason TEXT` and appends a `ruled_out` event holding the reason.
+`state=ineligible` marks a real team that was checked and ruled out.
+Changing to it requires `--reason TEXT` and appends a `ruled_out` event
+holding the reason. `program set` accepts `--reason TEXT` on any call (even
+one that changes nothing): the trimmed text is recorded as `reason` in the
+`program_set` event, and an empty reason is an error. `program add` does not
+accept `--reason`.
 
 `list` prints one tab-separated line per record. `--json` prints the full
 records as a JSON array. `--with-report-id` / `--without-report-id` filter
