@@ -223,14 +223,18 @@ fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
     out
 }
 
+const COMMIT_KINDS: &[&str] = &["form", "notes", "video", "finding"];
+
 fn resolve_commit_title(kind: &str, round: Option<i64>, title: Option<String>) -> Res<String> {
     let default_subject = match kind {
         "form" => "form: update FORM.md".to_string(),
         "notes" => "notes: update NOTES.md".to_string(),
         "video" => format!("video: v{}", round.unwrap_or(1)),
+        "finding" => "finding: update finding.json".to_string(),
         _ => {
             return zb_err(format!(
-                "finding commit: --kind must be form|notes|video, got '{}'",
+                "finding commit: --kind must be {}, got '{}'",
+                COMMIT_KINDS.join("|"),
                 kind
             ))
         }
@@ -254,7 +258,7 @@ fn resolve_commit_title(kind: &str, round: Option<i64>, title: Option<String>) -
                 return zb_err("finding commit: --title text after prefix must not be empty");
             }
             rest.to_string()
-        } else if ["form", "notes", "video"].contains(&head_lower.as_str()) {
+        } else if COMMIT_KINDS.contains(&head_lower.as_str()) {
             return zb_err(format!(
                 "finding commit: --title prefix '{}:' does not match --kind '{}'",
                 head, kind
@@ -303,9 +307,10 @@ pub fn cmd_finding_commit(
     title: Option<String>,
     note: Option<String>,
 ) -> Res<i32> {
-    if !matches!(kind, "form" | "notes" | "video") {
+    if !COMMIT_KINDS.contains(&kind) {
         return zb_err(format!(
-            "finding commit: --kind must be form|notes|video, got '{}'",
+            "finding commit: --kind must be {}, got '{}'",
+            COMMIT_KINDS.join("|"),
             kind
         ));
     }
