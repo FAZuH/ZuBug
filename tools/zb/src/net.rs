@@ -860,6 +860,12 @@ fn bugcrowd_brief_bands(group: &Value) -> ([BugcrowdBand; 5], bool) {
     (bands, any_end)
 }
 
+/// Bugcrowd target names arrive padded and with glob wildcards escaped;
+/// a scope row must be trimmed and matchable.
+fn clean_target(asset: &str) -> String {
+    asset.trim().replace("\\*", "*")
+}
+
 pub fn map_bugcrowd_brief(brief: &Value) -> (Vec<Value>, Vec<Value>, bool) {
     let data = brief.get("data").filter(|v| v.is_object()).unwrap_or(brief);
     let groups = data
@@ -897,15 +903,12 @@ pub fn map_bugcrowd_brief(brief: &Value) -> (Vec<Value>, Vec<Value>, bool) {
         for target in target_list.iter() {
             let uri = target.get("uri").and_then(|v| v.as_str()).unwrap_or("");
             let tname = target.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let asset = if !uri.is_empty() {
-                uri
-            } else if !tname.is_empty() {
-                tname
-            } else {
+            let asset = clean_target(if !uri.is_empty() { uri } else { tname });
+            if asset.is_empty() {
                 continue;
-            };
+            }
             scopes.push(make_obj(vec![
-                ("asset", Value::String(asset.to_string())),
+                ("asset", Value::String(asset)),
                 ("bounty", Value::Bool(*in_scope && offers)),
                 ("submission", Value::Bool(*in_scope)),
                 (
@@ -1060,7 +1063,7 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
     }
     let mut scopes: Vec<Value> = vec![];
     for item in in_items.iter() {
-        let asset = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let asset = clean_target(item.get("value").and_then(|v| v.as_str()).unwrap_or(""));
         if asset.is_empty() {
             continue;
         }
@@ -1074,19 +1077,19 @@ pub fn map_official(scope_json: &Value, brief_json: &Value) -> (Vec<Value>, Vec<
             _ => Value::Null,
         };
         scopes.push(make_obj(vec![
-            ("asset", Value::String(asset.to_string())),
+            ("asset", Value::String(asset)),
             ("bounty", Value::Bool(offers)),
             ("submission", Value::Bool(true)),
             ("payout_row", payout_row),
         ]));
     }
     for item in out_items.iter() {
-        let asset = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let asset = clean_target(item.get("value").and_then(|v| v.as_str()).unwrap_or(""));
         if asset.is_empty() {
             continue;
         }
         scopes.push(make_obj(vec![
-            ("asset", Value::String(asset.to_string())),
+            ("asset", Value::String(asset)),
             ("bounty", Value::Bool(false)),
             ("submission", Value::Bool(false)),
             ("payout_row", Value::Null),
@@ -1659,6 +1662,32 @@ mod tests {
             brief_version_path(r#"<div data-api-endpoints="{&quot;other&quot;:{}}"></div>"#),
             None
         );
+    }
+
+    #[test]
+    fn bugcrowd_targets_are_trimmed_and_unescaped() {
+        let brief = json!({"data": {"scope": [{
+            "name": "G",
+            "inScope": true,
+            "rewardRangeData": null,
+            "targets": [
+                {"name": " docs.example.com  ", "uri": ""},
+                {"name": "\\*.acme.com ", "uri": ""},
+                {"name": "   ", "uri": ""}
+            ]
+        }]}});
+        let (_rows, scopes, _offers) = map_bugcrowd_brief(&brief);
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0]["asset"], "docs.example.com");
+        assert_eq!(scopes[1]["asset"], "*.acme.com");
+        let scope = json!({
+            "in_scope": [{"value": " api.example.com ", "target_group_name": "G", "reward_range": null}],
+            "out_of_scope": [{"value": "\\*.old.example.com ", "target_group_name": "G"}]
+        });
+        let (_rows, scopes, _offers) = map_official(&scope, &json!({}));
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0]["asset"], "api.example.com");
+        assert_eq!(scopes[1]["asset"], "*.old.example.com");
     }
 
     #[test]
