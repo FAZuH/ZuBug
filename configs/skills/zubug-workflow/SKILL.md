@@ -98,7 +98,11 @@ adds the `host` remote and fetches; day-to-day sync is git
 fetch/pull/push (divergence shows as ahead/behind and normal merge
 conflicts). Untracked blobs (video target, `.scratch/evidence/`,
 evidence zips) move with `finding_fetch_blobs(ref: <ref>, host: <alias>)`;
-tracked files are never rsynced.
+tracked files are never rsynced. The record itself is not in the repo
+(`zb` writes no `finding.json` there; a leftover pre-SQLite one is never
+read): reviewers and clones read it from the shared store (the same
+store directory, or the `zb serve` / MCP endpoint), and no exported
+record mirror exists.
 
 - `finding_new` creates the repo. A finding without `.git/` gets it from
   `finding_git_init(ref: <ref>)` (safe to rerun).

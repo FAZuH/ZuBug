@@ -57,6 +57,14 @@ on the host that owns it and run `zb serve` there; other machines use the
 HTTP endpoint (see HTTP endpoint below), never the same directory over a
 mount.
 
+Records travel with the shared store, not with a finding repo: reviewers
+and clones point at the same store directory, or at the `zb serve` / MCP
+endpoint on the host that owns it. A finding git repo carries artifacts
+(`FORM.md`, `NOTES.md`, the `POC.mp4` symlink), not the record, so a
+fresh clone carries no record except a leftover pre-SQLite
+`finding.json`, which `zb` never reads. There is no exported record
+mirror.
+
 Durability: every connection runs with SQLite `synchronous=NORMAL` under
 WAL. A commit is not fsynced on its own, so a crash or power loss can lose
 the last commits, but the database is never left corrupt. This is not
