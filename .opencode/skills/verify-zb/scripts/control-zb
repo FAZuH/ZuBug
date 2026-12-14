@@ -5,6 +5,7 @@ ORIG_PWD=$PWD
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../../.." && pwd)
 RUNS_PARENT="$REPO_ROOT/target/verify-runs"
+WS_PARENT="$REPO_ROOT/target/verify-ws"
 BIN=""
 PROBE_SERVER_RC=0
 DOCTOR_LOG=""
@@ -22,7 +23,11 @@ Repo-local control surface for verifying zb (see SKILL.md).
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 87 tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 87 tools, path, one SSE event), SIGTERM exit 0
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
-  cleanup <run>          remove <run>/instance and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
+  cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
+  ws-create <name>       create target/verify-ws/<name>/instance/{store,home,workspace,cache} plus evidence/; print ws path
+  ws-list                list agent workspaces under target/verify-ws/ (one <name>\t<path> line each, sorted)
+  ws-env <name>          print eval-safe exports pinning HOME, store and cache to workspace <name>
+  ws-remove <name>       remove only workspace <name>'s instance/ (chmod u+w first) and any stray .opencode; keep evidence/
 USAGE
 }
 
@@ -74,13 +79,89 @@ canonical_path() {
   abs_path "$p"
 }
 
-inside_verify_runs() {
-  local canon=$1 parent
+inside_verify_area() {
+  local canon=$1 parent ws_parent rest
   parent=$(canonical_path "$RUNS_PARENT")
   case "$canon" in
     "$parent"/*) return 0 ;;
+  esac
+  ws_parent=$(canonical_path "$WS_PARENT")
+  case "$canon" in
+    "$ws_parent"/*)
+      rest=${canon#"$ws_parent"/}
+      case "$rest" in
+        ''|*/*) return 1 ;;
+        *) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
+validate_ws_name() {
+  local name=$1
+  case "$name" in
+    evidence|instance|verify-runs|verify-ws) return 1 ;;
+  esac
+  if [ ${#name} -lt 1 ] || [ ${#name} -gt 63 ]; then
+    return 1
+  fi
+  case "$name" in
+    [a-z]*) ;;
     *) return 1 ;;
   esac
+  case "$name" in
+    *[!a-z0-9-]*) return 1 ;;
+  esac
+  return 0
+}
+
+invalid_ws_name() {
+  printf 'error: invalid workspace name: %s (must match ^[a-z][a-z0-9-]{0,62}$)\n' "$1" >&2
+}
+
+require_ws() {
+  local name=$1 ws canon expected
+  if ! validate_ws_name "$name"; then
+    invalid_ws_name "$name"
+    return 1
+  fi
+  ws="$WS_PARENT/$name"
+  if [ -L "$ws" ]; then
+    printf 'error: refusing workspace %s: %s is a symlink\n' "$name" "$ws" >&2
+    return 1
+  fi
+  if [ ! -d "$ws" ]; then
+    printf 'error: no such workspace: %s (%s)\n' "$name" "$ws" >&2
+    return 1
+  fi
+  canon=$(canonical_path "$ws")
+  expected="$(canonical_path "$WS_PARENT")/$name"
+  if [ "$canon" != "$expected" ]; then
+    printf 'error: refusing workspace outside %s: %s\n' "$(canonical_path "$WS_PARENT")" "$canon" >&2
+    return 1
+  fi
+  if [ -L "$ws/instance" ] || [ -L "$ws/instance/store" ] || [ -L "$ws/instance/home" ] || [ -L "$ws/instance/workspace" ] || [ -L "$ws/instance/cache" ]; then
+    printf 'error: refusing workspace with symlinked instance, instance/store, instance/home, instance/workspace or instance/cache: %s\n' "$canon" >&2
+    return 1
+  fi
+  if [ -d "$ws/instance/store" ] && [ -d "$ws/instance/home" ] && [ -d "$ws/evidence" ]; then
+    printf '%s\n' "$canon"
+    return 0
+  fi
+  printf 'error: not a verify-zb workspace (need instance/store, instance/home, evidence): %s\n' "$canon" >&2
+  return 1
+}
+
+make_tree_writable() {
+  local tree=$1
+  if [ ! -d "$tree" ]; then
+    return 0
+  fi
+  if ! find "$tree" \( -type d -o -type f \) -exec chmod u+w {} +; then
+    printf 'error: refusing removal: could not chmod u+w under %s\n' "$tree" >&2
+    return 1
+  fi
 }
 
 pinned_env() {
@@ -115,12 +196,12 @@ next_zb_log() {
 require_run() {
   local run
   run=$(canonical_path "$(abs_path "$1")")
-  if ! inside_verify_runs "$run"; then
-    printf 'error: refusing run dir outside %s: %s\n' "$(canonical_path "$RUNS_PARENT")" "$run" >&2
+  if ! inside_verify_area "$run"; then
+    printf 'error: refusing run dir outside %s and %s: %s\n' "$(canonical_path "$RUNS_PARENT")" "$(canonical_path "$WS_PARENT")" "$run" >&2
     return 1
   fi
-  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ]; then
-    printf 'error: refusing run dir with symlinked instance, instance/store or instance/home: %s\n' "$run" >&2
+  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ] || [ -L "$run/instance/workspace" ] || [ -L "$run/instance/cache" ]; then
+    printf 'error: refusing run dir with symlinked instance, instance/store, instance/home, instance/workspace or instance/cache: %s\n' "$run" >&2
     return 1
   fi
   if [ -d "$run/instance/store" ] && [ -d "$run/instance/home" ] && [ -d "$run/evidence" ]; then
@@ -788,31 +869,137 @@ PY
   return 1
 }
 
+cmd_ws_create() {
+  local name ws
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  name=$1
+  if ! validate_ws_name "$name"; then
+    invalid_ws_name "$name"
+    return 2
+  fi
+  ws="$WS_PARENT/$name"
+  mkdir -p "$WS_PARENT" || return 1
+  if ! mkdir -- "$ws" 2>/dev/null; then
+    if [ -e "$ws" ] || [ -L "$ws" ]; then
+      printf 'error: workspace already exists: %s\n' "$ws" >&2
+    else
+      printf 'error: could not create workspace: %s\n' "$ws" >&2
+    fi
+    return 1
+  fi
+  if ! mkdir -p "$ws/instance/store" "$ws/instance/home" "$ws/instance/workspace" "$ws/instance/cache" "$ws/evidence"; then
+    rm -rf -- "$ws"
+    printf 'error: could not create workspace layout under %s\n' "$ws" >&2
+    return 1
+  fi
+  canonical_path "$ws"
+}
+
+cmd_ws_list() {
+  local entry name
+  if [ $# -ne 0 ]; then
+    usage >&2
+    return 2
+  fi
+  if [ ! -d "$WS_PARENT" ]; then
+    return 0
+  fi
+  {
+    for entry in "$WS_PARENT"/*; do
+      if [ -L "$entry" ] || [ ! -d "$entry" ]; then
+        continue
+      fi
+      name=${entry##*/}
+      if ! validate_ws_name "$name"; then
+        continue
+      fi
+      if [ -L "$entry/instance" ] || [ -L "$entry/instance/store" ] || [ -L "$entry/instance/home" ] || [ -L "$entry/instance/workspace" ] || [ -L "$entry/instance/cache" ]; then
+        continue
+      fi
+      if [ -d "$entry/instance/store" ] && [ -d "$entry/instance/home" ] && [ -d "$entry/evidence" ]; then
+        printf '%s\t%s\n' "$name" "$(canonical_path "$entry")"
+      fi
+    done
+  } | LC_ALL=C sort
+}
+
+cmd_ws_env() {
+  local name ws home
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  name=$1
+  if ! validate_ws_name "$name"; then
+    invalid_ws_name "$name"
+    return 2
+  fi
+  ws=$(require_ws "$name") || return 1
+  home="$ws/instance/home"
+  printf 'export HOME=%q\n' "$home"
+  printf 'export XDG_CONFIG_HOME=%q\n' "$home/.config"
+  printf 'export OPENCODE_CONFIG_DIR=%q\n' "$home/.config/opencode"
+  printf 'export ZUBUG_DATA=%q\n' "$ws/instance/store"
+  printf 'export ZUBUG_CACHE=%q\n' "$ws/instance/cache"
+  printf 'export USER=%q\n' "tester"
+  printf 'export GIT_CONFIG_GLOBAL=%q\n' "/dev/null"
+  printf 'export GIT_CONFIG_SYSTEM=%q\n' "/dev/null"
+}
+
+cmd_ws_remove() {
+  local name ws
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  name=$1
+  if ! validate_ws_name "$name"; then
+    invalid_ws_name "$name"
+    return 2
+  fi
+  ws=$(require_ws "$name") || return 1
+  if [ -L "$ws/.opencode" ]; then
+    printf 'error: refusing ws-remove: %s/.opencode is a symlink under %s\n' "$ws" "$ws" >&2
+    return 1
+  fi
+  make_tree_writable "$ws/instance" || return 1
+  make_tree_writable "$ws/.opencode" || return 1
+  rm -rf -- "$ws/instance" || { printf 'error: ws-remove: could not remove %s/instance\n' "$ws" >&2; return 1; }
+  rm -rf -- "$ws/.opencode" || { printf 'error: ws-remove: could not remove %s/.opencode\n' "$ws" >&2; return 1; }
+  if [ -d "$ws/evidence" ] && [ ! -e "$ws/instance" ]; then
+    printf 'ws-remove: removed %s/instance and any %s/.opencode; evidence kept at %s/evidence\n' "$ws" "$ws" "$ws"
+    return 0
+  fi
+  printf 'error: evidence missing after ws-remove: %s/evidence\n' "$ws" >&2
+  return 1
+}
+
 cmd_cleanup() {
-  local run parent
+  local run
   if [ $# -ne 1 ]; then
     usage >&2
     return 2
   fi
   run=$(canonical_path "$(abs_path "$1")")
-  parent=$(canonical_path "$RUNS_PARENT")
-  case "$run" in
-    "$parent"/*) ;;
-    *)
-      printf 'error: refusing cleanup outside %s: %s\n' "$parent" "$run" >&2
-      return 1
-      ;;
-  esac
+  if ! inside_verify_area "$run"; then
+    printf 'error: refusing cleanup outside %s and %s: %s\n' "$(canonical_path "$RUNS_PARENT")" "$(canonical_path "$WS_PARENT")" "$run" >&2
+    return 1
+  fi
   if [ ! -d "$run/evidence" ]; then
     printf 'error: not a verify-zb run dir (no evidence/): %s\n' "$run" >&2
     return 1
   fi
-  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ]; then
-    printf 'error: refusing cleanup: instance, instance/store or instance/home is a symlink under %s\n' "$run" >&2
+  if [ -L "$run/instance" ] || [ -L "$run/instance/store" ] || [ -L "$run/instance/home" ] || [ -L "$run/instance/workspace" ] || [ -L "$run/instance/cache" ]; then
+    printf 'error: refusing cleanup: instance, instance/store, instance/home, instance/workspace or instance/cache is a symlink under %s\n' "$run" >&2
     return 1
   fi
-  rm -rf -- "$run/instance" || return 1
-  rm -rf -- "$run/.opencode"
+  make_tree_writable "$run/instance" || return 1
+  make_tree_writable "$run/.opencode" || return 1
+  rm -rf -- "$run/instance" || { printf 'error: cleanup: could not remove %s/instance\n' "$run" >&2; return 1; }
+  rm -rf -- "$run/.opencode" || { printf 'error: cleanup: could not remove %s/.opencode\n' "$run" >&2; return 1; }
   if [ -d "$run/evidence" ]; then
     printf 'cleanup: removed %s/instance and any %s/.opencode; evidence kept at %s/evidence\n' "$run" "$run" "$run"
     return 0
@@ -834,6 +1021,10 @@ main() {
     serve-probe) shift; cmd_serve_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
+    ws-create) shift; cmd_ws_create "$@" ;;
+    ws-list) shift; cmd_ws_list "$@" ;;
+    ws-env) shift; cmd_ws_env "$@" ;;
+    ws-remove) shift; cmd_ws_remove "$@" ;;
     *)
       printf 'error: unknown subcommand: %s\n' "$cmd" >&2
       usage >&2
