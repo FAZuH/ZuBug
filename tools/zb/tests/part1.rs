@@ -717,6 +717,114 @@ fn test_program_set_scope_exclusion_fields_validate_and_clear() {
     assert_eq!(record["scope"][0]["excluded_assets"], Value::Null);
 }
 
+#[test]
+fn test_program_repo_check_scope_policy_and_github_offline() {
+    let t = T::new();
+    let directory = make_ready_scope(
+        &t,
+        json!([{"asset": "github.com/org-alpha", "bounty": true}]),
+    );
+    t.write_text(
+        &directory.join("policy.md"),
+        "---\nsource: test\n---\n\nOut of scope public repos: github.com/org-alpha/old-tool\n",
+    );
+    // An org-level scope row authorizes its repos; URL and scp forms normalize.
+    for repo in [
+        "github.com/org-alpha/sample",
+        "https://github.com/org-alpha/sample.git",
+        "git@github.com:org-alpha/sample.git",
+    ] {
+        let (code, out, err) = t.run(&[
+            "program",
+            "repo-check",
+            repo,
+            "--program",
+            "hackerone/org-alpha",
+            "--offline",
+        ]);
+        assert_eq!(code, 0, "{} {} {}", repo, out, err);
+        assert!(out.contains("verdict: ELIGIBLE"), "{} {}", repo, out);
+        assert!(
+            out.contains("(exact, tested github.com/org-alpha)"),
+            "{}",
+            out
+        );
+    }
+    // The policy snapshot mention is surfaced, not judged.
+    let (code, out, _err) = t.run(&[
+        "program",
+        "repo-check",
+        "github.com/org-alpha/old-tool",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{}", out);
+    let payload: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(payload["verdict"], "eligible");
+    assert!(payload["policy_mentions"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("github.com/org-alpha/old-tool"));
+    // No row at all is unknown, not ineligible.
+    let (code, out, _err) = t.run(&[
+        "program",
+        "repo-check",
+        "github.com/other/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 2, "{}", out);
+    assert!(out.contains("verdict: UNKNOWN"), "{}", out);
+    // An archived scope row blocks.
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "scope=[{\"asset\":\"github.com/org-alpha\",\"bounty\":true,\"archived\":true}]",
+    ]);
+    let (code, out, _err) = t.run(&[
+        "program",
+        "repo-check",
+        "github.com/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("verdict: INELIGIBLE"), "{}", out);
+    assert!(out.contains("archived"), "{}", out);
+    // An excluded asset blocks too.
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "scope=[{\"asset\":\"github.com/org-alpha\",\"bounty\":true,\"excluded_assets\":[\"github.com/org-alpha/sample\"]}]",
+    ]);
+    let (code, out, _err) = t.run(&[
+        "program",
+        "repo-check",
+        "github.com/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 1, "{}", out);
+    assert!(out.contains("excluded"), "{}", out);
+    // A bad reference is a parse error.
+    let (code, _out, err) = t.run(&[
+        "program",
+        "repo-check",
+        "not-a-repo",
+        "--program",
+        "hackerone/org-alpha",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("invalid"), "{}", err);
+}
+
 fn gate_events(directory: &Path) -> Vec<u8> {
     fs::read(directory.join("events.jsonl")).unwrap_or_default()
 }
