@@ -3122,10 +3122,6 @@ function ActiveView() {
                 </span>
               )}
             </div>
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Working counts claimed lanes with progress reported. Active hunting on a claimed lane does not change this until progress is recorded.
-            </p>
-
             <div
               ref={diagramRef}
               className="flow-diagram flex w-full max-w-3xl flex-col"
