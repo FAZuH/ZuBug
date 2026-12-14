@@ -246,7 +246,7 @@ zb doctor --json
 zb schema                                 # JSON Schema for finding, program and price-resolution
 zb schema finding                         # one record type (also program, price-resolution)
 zb mcp                                    # MCP server over stdio (see MCP server)
-zb mcp connect [--json]                   # register zb with the global OpenCode config + verify (idempotent)
+zb mcp connect [--json] [--workspace PATH]  # register suffixed zb in the project config + verify (idempotent)
 zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
 zb mcp proxy --url <url>                  # bridge stdio MCP to a zb serve HTTP endpoint (saved credential)
 zb serve [--bind ADDR] [--port N] [--token-file PATH]     # HTTP MCP server (see HTTP endpoint)
@@ -674,21 +674,37 @@ the server process's environment and working directory, as the CLI does.
 
 ### Connecting OpenCode
 
-`zb mcp connect` registers this `zb` binary with OpenCode's global config
-and verifies the connection. The registered entry is `mcp.servers.zb` as
+`zb mcp connect` registers this `zb` binary in the workspace's project
+OpenCode config — exactly `<workspace>/.opencode/opencode.json` — and
+verifies the connection. The workspace is `--workspace PATH` when
+given, otherwise the current directory. Bare `zb mcp connect` with no
+`--workspace` registers the current directory: run it from the
+workspace root, or pass `--workspace` (from a subdirectory it writes
+that subdirectory's `.opencode/opencode.json`). Connect never writes
+the global OpenCode config (`~/.config/opencode/opencode.json` and
+friends), so a test or install run cannot pollute it. (The verify
+step's `opencode mcp list` may read the global config through
+OpenCode's merged listing; nothing writes it.)
+
+The server name is suffixed per workspace: `zb-<hash>`, where `<hash>`
+is the first 8 hex characters of the sha256 of the canonical workspace
+path. Re-running for the same workspace overwrites the same key. The
+hash is 32 bits, so different workspaces could in principle collide:
+harmless, because each entry lives in its own workspace's project
+file and the suffix only has to dedupe within that file.
+The registered entry is `mcp.servers.zb-<hash>` as
 `{"type": "local", "command": [<absolute path to this zb>, "mcp"],
-"environment": {"ZUBUG_DATA": <store>}}` — replacing any existing `zb`
-entry wholesale (including a remote or disabled one) and preserving every
-other key and server. Re-running is safe: after a successful run there
-is always exactly one `zb` entry. One legacy shape is checked rather
-than silently left behind: a direct `mcp.zb` entry (the pre-`servers`
-shape) is not removed by `opencode mcp add`, so if one is present in
-the edited or sibling config file, registration fails with an error
-naming that file — remove the direct `mcp.zb` entry (keep only
-`mcp.servers.zb`) and re-run; the direct fallback merge described
-below removes it itself. There is no `enabled` field: OpenCode v2 enables a local
-server by default. The `ZUBUG_DATA` pin is the store resolved at connect
-time (`--root`, then `$ZUBUG_DATA`, then the nearest `.zubug` workspace
+"environment": {"ZUBUG_DATA": <store>}}` — replacing any existing
+entry under that name wholesale (including a remote or disabled one)
+and preserving every other key and server. On every write, stale zb
+entries in the project file are pruned: a legacy direct `mcp.zb`
+entry, a plain `mcp.servers.zb`, numeric `zb-<n>` overflow keys in
+either shape, and suffixed names belonging to other workspaces. After
+a successful run there is exactly one registered `zb-<hash>` entry
+(non-family servers such as `zb-backup` are preserved). There is no
+`enabled` field: OpenCode v2 enables a local server by default. The
+`ZUBUG_DATA` pin is the store resolved at connect time (`--root`, then
+`$ZUBUG_DATA`, then the nearest `.zubug` workspace
 marker, then `~/.local/share/zubug`); re-run `zb mcp connect` after moving
 the store. No token or other secret is involved or read.
 
@@ -705,53 +721,56 @@ The registered entry is a local server whose command is the ssh wrapper
 the remote login shell resolves `zb` from the remote user's PATH while
 `ZUBUG_DATA` is exported for that one command. `--remote-store` is required
 with `--remote` (a local store path need not exist on the remote host), and
-the path may not contain whitespace or shell metacharacters. Delegation passes
-`opencode mcp add --global zb -- ssh <dest> "ZUBUG_DATA=<store> zb mcp"`;
-without `opencode` the direct merge writes the same entry. The postcheck
-accepts exactly that ssh command shape. The same-host entry above stays the
-default: no `--remote` means a local stdio server.
+the path may not contain whitespace or shell metacharacters. The entry is
+written to the same project config under the workspace's suffixed name,
+and the readback postcheck accepts exactly that ssh command shape. The
+same-host entry above stays the default: no `--remote` means a local
+stdio server.
 
-When `opencode` is on PATH (the normal case), registration is delegated
-to OpenCode itself: `opencode mcp add --global
---env ZUBUG_DATA=<store> zb -- <this zb> mcp`. That inherits OpenCode's
-own config discovery (`$OPENCODE_CONFIG_DIR`, else
-`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`;
-`OPENCODE_CONFIG` is ignored, as `mcp add` ignores it; an existing
-`opencode.jsonc` is edited in place when there is no `opencode.json`) and
-its JSONC handling: comments and trailing commas survive in either file
-shape. After delegating, the helper reads the edited config back
-(comment-tolerantly) and requires the expected local shape, and requires
-that no sibling config file (`opencode.json` next to `opencode.jsonc` or
-vice versa) holds a different `zb` entry — OpenCode reads such a sibling
-entry in preference, so `add` editing the other file would otherwise
-leave a shadowed remote or disabled entry. An `add` failure, timeout, or
-shape mismatch is an error (exit 1) naming the file to fix; there is no
-silent fallback once `opencode` has spoken.
-
-Only when `opencode` is absent from PATH does the helper merge the
-config directly (strict JSON only: it resolves the same config
-directory, prefers an existing `opencode.jsonc` over creating
-`opencode.json` when no `.json` exists there, writes atomically via temp
-file plus rename, and refuses — leaving the file untouched — a
-malformed, wrongly shaped, or JSONC config). Install OpenCode and re-run
-to register through it; JSONC configs are handled by delegation, not by
-the fallback. `--json` reports which path registered:
-`"registration": "opencode-add"` or `"direct-merge"`.
+Registration always writes the exact project path directly, under a
+file lock — it never delegates to `opencode mcp add`. Delegating would
+depend on that command's cwd config discovery and file precedence,
+cannot prune stale entries, and cannot hold zb's lock across the
+edit; the direct write is deterministic. The merge is strict JSON:
+a missing or empty file starts from an empty object, while an
+unparsable (including JSONC) or wrongly shaped existing file is an
+error that leaves the file byte-for-byte untouched — there is no
+fallback to any other config file. A sibling `opencode.jsonc` in the
+target `.opencode` directory likewise fails the connect before
+anything is written, naming that file: OpenCode may read a zb entry
+from the `.jsonc` in preference, so zb refuses to write a possibly
+shadowed `.json` beside it. Convert or remove the `.jsonc`
+(including any zb entry it holds), then rerun. The write itself is
+atomic (temp file plus rename), and after writing, the helper reads the project
+config back and requires the expected suffixed entry with no stale
+zb keys remaining. `--json` reports the written path, server name,
+and `"registration": "direct-merge"`.
 
 After writing, when `opencode` is on PATH, the helper runs
-`opencode mcp list` (a few attempts with a short pause: a first run
-that only starts OpenCode's background service can list empty until
-its MCP servers finish loading) and reports whether `zb`
-shows as connected. Absent `opencode`, a failed listing, or a listing
-that does not show `zb` (for example a background service started before
-the config was written) warns but still exits 0: the written config is
-the durable artifact, and a restart or a re-run verifies it. A local
-stdio server needs no OAuth, so the helper never runs `opencode mcp auth`
-(it refuses local servers anyway); `opencode mcp logout` stays available
-for removing stored credentials of remote servers. `install.sh` runs
-the same helper best-effort for the installing user's OpenCode config
-after `zb init` — a missing `opencode` binary or a helper failure warns
-without failing the install — and `ZB_SKIP_MCP_CONNECT=1` opts out.
+`opencode mcp list` in the workspace (a few attempts with a short
+pause: a first run that only starts OpenCode's background service can
+list empty until its MCP servers finish loading) and reports whether
+the suffixed server shows as connected. Absent `opencode`, a failed
+listing, or a listing that does not show it (for example a background
+service started before the config was written) warns but still exits
+0: the written config is the durable artifact, and a restart or a
+re-run verifies it. A local stdio server needs no OAuth, so the helper
+never runs `opencode mcp auth` (it refuses local servers anyway);
+`opencode mcp logout` stays available for removing stored credentials
+of remote servers. `install.sh` runs the same helper best-effort with
+`--workspace <ws>` after `zb init` — a missing `opencode` binary or a
+helper failure warns without failing the install — and
+`ZB_SKIP_MCP_CONNECT=1` opts out.
+
+The cargo test harness keeps this path away from a developer's real
+global config: install tests run with `ZB_SKIP_MCP_CONNECT=1`, and
+the harness's standard zb subprocesses (`run_opts`, `install_sh_env`)
+run with `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR` pointed under
+the fake test HOME (individual tests may override both explicitly).
+A few tests spawn `zb` directly pinning only `HOME` (and at most
+`XDG_CONFIG_HOME`); none of those drive `mcp connect`. Either way,
+no test run writes MCP entries into the real
+`~/.config/opencode/opencode.json`.
 
 ### HTTP endpoint (zb serve)
 
@@ -838,8 +857,9 @@ with OpenCode instead of a direct server: the entry is
 "http://127.0.0.1:8765/mcp"]}`, and `zb mcp proxy --url <url>` reads the
 saved credential and forwards each stdio message to the HTTP endpoint,
 streaming server notifications back. The OpenCode config therefore never
-contains the token. The existing local and `--remote` registration paths
-are unchanged. Deployment-specific bind addresses belong in the
+contains the token. The entry lands in the same project config
+(`<workspace>/.opencode/opencode.json`) under the workspace's suffixed
+zb name, like the local and `--remote` entries. Deployment-specific bind addresses belong in the
 deployment's own store config, never in this repo.
 
 ### Tools, annotations, errors
@@ -1783,9 +1803,9 @@ the workspace pointer and links `zb` into `~/.local/bin` (add that directory
 to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
 workspace pointer only creates the store layout. If a release directory
 with the same id already exists, `install.sh` refuses before changing
-anything. It then runs `zb mcp connect` best-effort for the installing
-user's OpenCode config (see Connecting OpenCode above);
-`ZB_SKIP_MCP_CONNECT=1` opts out.
+anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
+for the workspace's project OpenCode config (`.opencode/opencode.json`;
+see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
 Every workspace gets the full pipeline: all agents, commands, plugins and
 skills from `configs/` are linked. `zb init` reconciles the managed links with
