@@ -3214,6 +3214,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             team = Some(t);
         } else if platform == "bugcrowd" && url.is_none() {
             let mut fetched_bc: Option<BugcrowdFetch> = None;
+            let mut from_brief = false;
             if let Some(token) = resolve_bugcrowd_token() {
                 let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
                 let base = if base_env.trim().is_empty() {
@@ -3228,10 +3229,16 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             if fetched_bc.is_none() {
                 if let Ok(f) = fetch_bugcrowd_brief(&handle) {
                     fetched_bc = Some(f);
+                    from_brief = true;
                 }
             }
             match fetched_bc {
                 Some(f) => {
+                    if from_brief {
+                        eprintln!(
+                            "warning: fetched the public Bugcrowd brief; its in-scope targets are group-level only, so a hostname gate check may find no scope row - set a Bugcrowd API token for target-level scope"
+                        );
+                    }
                     source = f.source.clone();
                     policy_text = html_to_text(&f.policy_text);
                     bugcrowd = Some(f);
