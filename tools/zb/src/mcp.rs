@@ -561,13 +561,14 @@ static TOOLS: &[Tool] = &[
     tool("finding_video_check", "zb finding video-check: assert the recorded take at .scratch/video/final.mp4 (1920x1080, 15 fps, h264, yuv420p, no audio, 20-60s, under 10000000 bytes, frames == round(duration*15) tolerance 1, full ffmpeg decode clean, POC.mp4 symlink exactly .scratch/video/final.mp4) and compare duration/frame count to the video block when set. Missing ffprobe/ffmpeg is a tool error, never a pass.", &["finding", "video-check"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
-    tool("finding_notify_check", "zb finding notify-check: read-only notify eligibility gate. Passes only when the finding state is verified, the poc block verdict is PASS, the latest video-review round (highest numeric dir under .scratch/video/review/, REVIEW.md first non-empty line 'Verdict: ...') is PASS, and the program event log has no prior notify event for this finding+round (exact-round matching only; roundless legacy events never block). Prints PASS with the round; blockers are named. Optional round must equal the latest round.", &["finding", "notify-check"], &[
+    tool("finding_notify_check", "zb finding notify-check: read-only notify eligibility gate. Passes only when the finding state is a post-PoC one (poc_verified, verified, draft, reportable), the poc block verdict is PASS (case-insensitive), the latest video-review round (highest numeric dir under .scratch/video/review/, any 'Verdict: ...' line in REVIEW.md) is PASS, and the program event log has no prior notify event for this finding+round (exact-round matching only; roundless legacy events never block). Prints PASS with the round; blockers are named. Optional round must equal the latest round.", &["finding", "notify-check"], &[
         str_pos("ref", true),
         int_opt_nodefault("round", "--round"),
     ], Ann::Read, false),
-    tool("finding_notify_record", "zb finding notify-record: re-runs the same eligibility gate as finding_notify_check and, on pass, appends exactly one dedup notify event (data carries finding ref + round) to the program event log. Sequence: notify-check, send via the notify plugin (outside zb), then notify-record; a prior notify for the same round refuses and appends nothing.", &["finding", "notify-record"], &[
+    tool("finding_notify_record", "zb finding notify-record: re-runs the same eligibility gate as finding_notify_check and, on pass, appends exactly one dedup notify event (data carries finding ref + round) to the program event log. Sequence: notify-check, send via the notify plugin (outside zb), then notify-record; a prior notify for the same round refuses and appends nothing. --sent records a notification that was already sent: it skips the eligibility gate but still refuses a duplicate round.", &["finding", "notify-record"], &[
         str_pos("ref", true),
         int_opt_nodefault("round", "--round"),
+        bool_flag("sent", "--sent"),
     ], Ann::Write, false),
     tool("import_policies", "zb import policies: create or update program records from a directory of policy JSON files; platform defaults to hackerone.", &["import", "policies"], &[
         str_pos("dir", true),

@@ -2035,19 +2035,20 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         ("finding", "notify-record") => {
             let spec = Spec {
                 values: &["round"],
-                bools: &[],
+                bools: &["sent"],
                 multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "ref [--round N]", "re-run the notify eligibility gate and append one dedup notify event on pass\n"),
+                leaf_help(&cmd_path, "ref [--round N] [--sent]", "re-run the notify eligibility gate and append one dedup notify event on pass; --sent records a notification that was already sent (skips the gate, a duplicate round still refuses)\n"),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_finding_notify_record(
                 store,
                 parsed.pos[0].clone(),
                 parse_i64_opt(&parsed, "round")?,
+                parsed.flag("sent"),
             ))
         }
         ("import", "policies") => {

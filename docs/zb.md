@@ -955,16 +955,19 @@ Three annotations deserve a second look:
   last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
 - Notify gate (message sending stays outside zb): `zb finding notify-check <ref> [--round N]`
   (`finding_notify_check`, read-only) passes only when the finding state is
-  `verified`, the poc verdict is PASS, the latest video-review round (highest
-  numeric dir under `.scratch/video/review/`; its `REVIEW.md` first
-  non-empty line `Verdict: ...`)
-  is PASS, and the program event log has no prior notify event for this
+  post-PoC (`poc_verified`, `verified`, `draft` or `reportable`), the poc
+  verdict is PASS, the latest video-review round (highest numeric dir under
+  `.scratch/video/review/`; any `Verdict: ...` line in its `REVIEW.md`) is
+  PASS, and the program event log has no prior notify event for this
   finding+round (exact-round matching only: roundless legacy events
   never block; when `data.finding` is present it must equal the full
   ref). Sequence:
   notify-check -> send via the notify plugin -> `zb finding notify-record <ref>`
   (`finding_notify_record`), which re-runs the gate and appends exactly one
   dedup notify event; a second record for the same round refuses.
+  `--sent` records a notification that already left (skips the gate, takes
+  `--round N` or the latest video-review round) so an old ping is not resent;
+  the duplicate check still applies.
 - `config_show` is read-only and returns the stored `config.json`.
   `workspace_check` is also read-only (verified: it writes nothing).
 - `init` has `destructiveHint: true`: it replaces workspace symlinks,

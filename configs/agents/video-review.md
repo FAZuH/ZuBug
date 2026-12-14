@@ -165,6 +165,9 @@ FORM pin checked: <pin>
 1. <timestamp> <defect> <what to change>
 ```
 
+The `Verdict:` line is read by the notify gate: keep it as the first line,
+one token after the colon (`PASS` or `REWORK`).
+
 Review media is not retained by hand: the frame dirs, contact sheets
 and stills in the round directory are the `review-media` sweep
 category, removed only by `zb gc sweep --category review-media` after
