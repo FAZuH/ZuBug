@@ -78,4 +78,4 @@ printf '%s\n__ZB_HTTP_CODE__:%s\n' "$body" "$code"
 - Bare handles (`acme`, `lane1`, `cache-poison`) resolve only when unique. In a store with two programs sharing a handle, bare refs are an error listing candidates; use the full `platform/handle` ref. This run store starts empty, so bare refs are safe here.
 - `finding new` also initialises a git repo inside the finding directory (whitelist `.gitignore`) and needs `git` on `PATH`; without git it warns and still creates the finding. `zb` never commits.
 - The `scope=[...]` value is parsed as JSON because it is valid JSON; an unquoted or re-wrapped variant changes the record. Replay the command literally.
-- `program set` appends a timestamped event to the program's `events.jsonl` on every call, so two runs of the same seed do not produce byte-identical stores. Assert fields, not whole files.
+- `program set` appends a timestamped event to the SQLite `events` table in `store.db` on every call (the program's `events.jsonl` is a never-read legacy file), so two runs of the same seed do not produce byte-identical stores. Assert fields, not whole files.
