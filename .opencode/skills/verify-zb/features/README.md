@@ -49,4 +49,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [GC plan, dedup, and sweep](./06-gc.md) covers `zb gc plan` no-write proof, `zb gc dedup` inode/hash checks, and `zb gc sweep` dry-run vs approved-only keep-list behavior via `gc-probe`.
 - [Lane claims, parts, media transfer and stats](./08-lane-claims.md) covers `zb lane open --parts`, independent part claims and parent rollup, `materialize`/`submit` with hash refusals, `stats` and a clean `doctor`.
 - [Lane watch and events](./07-lane-watch.md) covers `zb watch lane` (wake, claim race, timeout exit 8, forced polling) and the `zb watch events` byte cursor, follow stream and refusal of a mid-line offset.
-- [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (UNVERIFIED: code-read only, not yet executed; see the banner in that file.)
+- [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (Verified by literal replay.)
+- [Agent workspaces](./09-agent-workspaces.md) covers one-command isolated workspaces for parallel agents: `ws-create`/`ws-env`/`ws-list`/`ws-remove`, cross-workspace isolation proof, and evidence kept on remove.

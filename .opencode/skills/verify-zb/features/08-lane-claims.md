@@ -43,7 +43,7 @@ printf 'poc bytes v1' >"$STORE/findings/hackerone/acme/cache-poison/POC.mp4"
     --output findings/hackerone/acme/cache-poison/FORM.md \
     --output findings/hackerone/acme/cache-poison/.scratch/video/final.mp4
   ```
-  Prints three paths: `lanes/$HUNT/video.json`, `video-p1-2.json`, `video-p2-2.json`. `lane show "$HUNT/video" --json` has `"parts": {"done": 0, "total": 2}`; each part record has `"part": {"index": i, "total": 2}` and `"parent": "$HUNT/video"`.
+  Prints three store-root-prefixed paths: `$STORE/lanes/$HUNT/video.json`, `$STORE/lanes/$HUNT/video-p1-2.json`, `$STORE/lanes/$HUNT/video-p2-2.json`. `lane show "$HUNT/video" --json` has `"parts": {"done": 0, "total": 2}`; each part record has `"part": {"index": i, "total": 2}` and `"parent": "$HUNT/video"`.
 - **Claim parts independently.**
   ```bash
   N1=$(scripts/control-zb zb "$RUN" -- lane claim "$HUNT/video#1/2" --agent a/video --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["nonce"])')
@@ -89,7 +89,7 @@ printf 'poc bytes v1' >"$STORE/findings/hackerone/acme/cache-poison/POC.mp4"
 ## Gotchas
 
 - Lane ids in commands are `<hunt-component>/<kind>#<i>/<n>`, not `lane1/...`; the hunt component is the dated directory name from `zb path --hunt`.
-- `lane open --parts N` prints one path per created lane (parent first). A second open of the same kind is refused with `lane already exists` and creates nothing.
+- `lane open --parts N` prints one store-root-prefixed path per created lane (parent first). `--parts 1` collapses to a single non-part record (no parent/part split). A second open of the same kind is refused with `lane already exists` and creates nothing.
 - `materialize` and `submit` require the current claim nonce and a live lease; releasing the claim first makes the nonce stale.
-- Submit pins the recorded output hash: a later submit with different bytes is refused until a new claim/attempt. Re-materializing after a submit also fails (the store file no longer matches the input manifest).
+- Submit pins the recorded output hash, and it persists across new claims: a new claim clears only `result`/`progress`, never the recorded output hash, so a submit with different bytes stays refused even after reclaiming. Done parts are not claimable, so a completed part cannot be reopened to change its outputs either. Re-materializing after a submit also fails (the store file no longer matches the input manifest).
 - `--input` paths are store-relative and hashed at open time; edit the store file only after a fresh open.
