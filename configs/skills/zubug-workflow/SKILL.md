@@ -172,6 +172,24 @@ limit reached`), so launch deliberately:
 - **Capacity is a user-visible fact.** When lanes die for quota, say so
   (`parked: N lanes, free-tier limit`) instead of silently refilling.
 
+## Repo-based lanes
+
+Before a hunter is spawned on a repository, run
+`program_repo_check(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`
+(or `zb program repo-check` in a shell):
+
+- `eligible` - a scope row covers the repo and, online, GitHub reports it
+  public and live. Spawn.
+- `ineligible` - the printed blockers name the cause (archived scope row or
+  repo, `excluded_assets`, `submission: false`, private/disabled/missing
+  repo). Do not spawn the lane.
+- `unknown` - no scope row matches (program scope may be product-level) or
+  GitHub was unreachable. Read the printed policy mentions and decide from
+  the user's rules; never treat unknown as eligible.
+
+The poc verifier is not the place to discover that a repo is archived or out
+of scope - it burns the whole lane.
+
 ## Session health
 
 A lane that completes without text and without artifacts is dead, never a

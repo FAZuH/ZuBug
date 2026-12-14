@@ -940,3 +940,239 @@ pub fn cmd_import_policies(store: &Store, dir: String, platform: String) -> Res<
     }
     Ok(if failed { 1 } else { 0 })
 }
+
+/// owner/repo from owner/repo, github.com/owner/repo or a GitHub URL.
+fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
+    let mut s = raw.trim();
+    for prefix in [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+        "http://github.com/",
+        "github.com/",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest;
+            break;
+        }
+    }
+    let s = s.strip_suffix(".git").unwrap_or(s).trim_end_matches('/');
+    let mut parts = s.split('/');
+    let owner = parts.next().unwrap_or("");
+    let repo = parts.next().unwrap_or("");
+    for (label, part) in [("owner", owner), ("repository", repo)] {
+        let ok = !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !ok {
+            return zb_err(format!(
+                "invalid {} in repository reference: {:?} (expected owner/repo or a github.com URL)",
+                label,
+                raw.trim()
+            ));
+        }
+    }
+    Ok((owner.to_string(), repo.to_string()))
+}
+
+/// Pre-lane repository eligibility: the program's machine-readable scope
+/// rows (archived / excluded_assets / submission) plus the live GitHub
+/// archived flag. Exit 0 eligible, 1 ineligible, 2 unknown.
+pub fn cmd_repo_check(
+    store: &Store,
+    program_ref: String,
+    repo_arg: String,
+    offline: bool,
+    as_json: bool,
+) -> Res<i32> {
+    let (owner, repo) = parse_repo_ref(&repo_arg)?;
+    let asset = format!(
+        "github.com/{}/{}",
+        owner.to_lowercase(),
+        repo.to_lowercase()
+    );
+    let (path, program) = store.load_program(&program_ref)?;
+    let rows: Vec<Value> = program
+        .get("scope")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    // An org-level scope row (github.com/owner) authorizes its repos, so
+    // fall back to it when the full repo asset matches nothing.
+    let owner_asset = format!("github.com/{}", owner.to_lowercase());
+    let (matched, how, matched_asset) = match crate::price::match_scope_row(&rows, &asset) {
+        (Some(row), how) => (Some(row), how, asset.clone()),
+        (None, _) => match crate::price::match_scope_row(&rows, &owner_asset) {
+            (Some(row), how) => (Some(row), how, owner_asset.clone()),
+            (None, how) => (None, how, asset.clone()),
+        },
+    };
+    let mut blockers: Vec<String> = vec![];
+    let mut notes: Vec<String> = vec![];
+    let mut row_asset = Value::Null;
+    let mut matched_any = false;
+    // match_scope_row skips archived rows, so an exact archived row for the
+    // tested asset is checked separately: it still means ineligible.
+    for tested in [&asset, &owner_asset] {
+        for row in &rows {
+            let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
+            if crate::price::row_is_archived(row) && name.trim().to_lowercase() == *tested {
+                let blocker = format!("scope row {} is archived", name);
+                if !blockers.contains(&blocker) {
+                    blockers.push(blocker);
+                }
+            }
+        }
+    }
+    if let Some(row) = matched {
+        matched_any = true;
+        row_asset = row.get("asset").cloned().unwrap_or(Value::Null);
+        let name = row_asset.as_str().unwrap_or("");
+        notes.push(format!("scope row {} matched ({})", name, how));
+        for tested in [&asset, &owner_asset] {
+            if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, tested) {
+                if !blockers.contains(&reason) {
+                    blockers.push(reason);
+                }
+            }
+        }
+        if row.get("submission").and_then(|v| v.as_bool()) == Some(false) {
+            blockers.push(format!(
+                "scope row {} is out of scope (submission=false)",
+                name
+            ));
+        }
+    } else {
+        notes.push(format!(
+            "no scope row matches {} or {} (program scope may be product-level)",
+            asset, owner_asset
+        ));
+    }
+    let mut github_ok = false;
+    if offline {
+        notes.push("github check skipped (--offline)".to_string());
+    } else {
+        match github_repo_meta(&owner, &repo) {
+            Ok(Some(meta)) => {
+                let flag = |k: &str| meta.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+                let (archived, disabled, private) =
+                    (flag("archived"), flag("disabled"), flag("private"));
+                let full = meta
+                    .get("full_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&asset)
+                    .to_string();
+                notes.push(format!(
+                    "github: {} (archived={}, disabled={}, private={})",
+                    full, archived, disabled, private
+                ));
+                if archived {
+                    blockers.push("repository is archived on GitHub".to_string());
+                }
+                if disabled {
+                    blockers.push("repository is disabled on GitHub".to_string());
+                }
+                if private {
+                    blockers.push("repository is not public on GitHub".to_string());
+                }
+                github_ok = !archived && !disabled && !private;
+            }
+            Ok(None) => {
+                blockers.push(
+                    "repository not found on GitHub (deleted, renamed or not public)".to_string(),
+                );
+            }
+            Err(e) => {
+                let hint = if e.contains("HTTP 403") {
+                    " (rate limited; set GITHUB_TOKEN to raise the limit)"
+                } else {
+                    ""
+                };
+                notes.push(format!("github check failed: {}{}", e, hint))
+            }
+        }
+    }
+    let mut mentions: Vec<Value> = vec![];
+    let needle = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
+    let policy_path = path.parent().unwrap_or(Path::new(".")).join("policy.md");
+    if let Ok(text) = std::fs::read_to_string(&policy_path) {
+        for (idx, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&needle) {
+                let short: String = line.trim().chars().take(200).collect();
+                mentions.push(make_obj(vec![
+                    ("line", Value::from(idx + 1)),
+                    ("text", Value::String(short)),
+                ]));
+                if mentions.len() == 10 {
+                    break;
+                }
+            }
+        }
+    }
+    if !mentions.is_empty() {
+        notes.push(format!(
+            "policy snapshot mentions {} on {} line(s) - read them (out-of-scope lists are prose)",
+            needle,
+            mentions.len()
+        ));
+    }
+    let verdict = if !blockers.is_empty() {
+        "ineligible"
+    } else if matched_any && (offline || github_ok) {
+        "eligible"
+    } else {
+        "unknown"
+    };
+    if as_json {
+        print_json(&make_obj(vec![
+            ("repo", Value::String(asset.clone())),
+            ("program", Value::String(program_ref.clone())),
+            ("scope_row", row_asset.clone()),
+            ("matched", Value::Bool(matched_any)),
+            ("match", Value::String(how.to_string())),
+            ("policy_mentions", Value::Array(mentions.clone())),
+            (
+                "notes",
+                Value::Array(notes.iter().map(|n| Value::String(n.clone())).collect()),
+            ),
+            (
+                "blockers",
+                Value::Array(blockers.iter().map(|b| Value::String(b.clone())).collect()),
+            ),
+            ("verdict", Value::String(verdict.to_string())),
+        ]));
+    } else {
+        println!("{}", asset);
+        println!("program: {}", program_ref);
+        if matched_any {
+            println!(
+                "scope row: {} ({}, tested {})",
+                row_asset.as_str().unwrap_or(""),
+                how,
+                matched_asset
+            );
+        } else {
+            println!("scope row: none");
+        }
+        for note in &notes {
+            println!("note: {}", note);
+        }
+        for mention in &mentions {
+            println!(
+                "policy line {}: {}",
+                mention.get("line").cloned().unwrap_or(Value::Null),
+                mention.get("text").and_then(|v| v.as_str()).unwrap_or("")
+            );
+        }
+        println!("verdict: {}", verdict.to_uppercase());
+        for blocker in &blockers {
+            println!("- {}", blocker);
+        }
+    }
+    Ok(match verdict {
+        "eligible" => 0,
+        "ineligible" => 1,
+        _ => 2,
+    })
+}
