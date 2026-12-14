@@ -1100,7 +1100,7 @@ recon dork files, bypass payload tables, and webshell samples by
 router policy even though they sit in the clone.
 ## Import records
 
-`zb import records FILE.jsonl [--dry-run] [--update] [--src-root DIR] [--json]`
+`zb import records FILE.jsonl [--dry-run] [--update] [--force] [--src-root DIR] [--json]`
 migrates an old workspace. One JSON object per line:
 
 ```json
@@ -1124,9 +1124,12 @@ line number and nothing is written. Write a program before its hunts and
 findings: forward refs to later lines are rejected.
 
 Import is idempotent. An identical record or file is `unchanged`; a different
-one is a `conflict` that aborts the run unless `--update` is given. Ledger
-rows dedup on `(fingerprint, ref)`; with `--update` a changed row is appended,
-never rewritten. Findings with `hunt` set are linked into the hunt. Sources
+one is a `conflict` that aborts the run unless `--update` is given. `--update`
+itself refuses to clobber newer local writes: a record whose program has store
+events newer than the import file's newest event, or a file modified after the
+import file was written, stays a named `conflict` unless `--force` is also
+given. Ledger rows dedup on `(fingerprint, ref)`; with `--update` a changed
+row is appended, never rewritten. Findings with `hunt` set are linked into the hunt. Sources
 that are symlinks, larger than 2 MB, binary or secret-looking are refused;
 copied files keep their source mtime. `--dry-run` does the full validation and
 reports the outcome without writing.
