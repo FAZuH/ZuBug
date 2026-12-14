@@ -21,8 +21,8 @@
   --accent: #27272a;
   --accent-foreground: #fafafa;
   --destructive: #ef4444;
-  --border: #27272a;
-  --input: #3f3f46;
+  --border: #3f3f46;
+  --input: #71717a;
   --ring: #10b981;
   --chart-1: #10b981;
   --chart-2: #f59e0b;
@@ -92,6 +92,15 @@
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+  @media (pointer: coarse) {
+    button,
+    input,
+    select,
+    [role="combobox"],
+    a[data-nav-link] {
+      min-height: 44px;
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
@@ -100,5 +109,13 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-diagram *,
+  .flow-diagram *::before,
+  .flow-diagram *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }
