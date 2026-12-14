@@ -1074,6 +1074,13 @@ Absent-clone behavior per leaf:
 step: a network-less install still succeeds (it warns instead of
 failing), and `ZB_SKIP_WIKI_INIT=1` opts out.
 
+`install.sh` also scaffolds the Discord notification secrets directory
+(`${XDG_CONFIG_HOME:-~/.config}/zubug/secrets/discord`, mode 0700) with a
+README when it has none; it never overwrites an existing file and
+`ZB_SKIP_DISCORD_SECRETS=1` opts out. `discord-notify` reads `notify.key`
+there (two lines: webhook URL, numeric user ID; mode 0600), or
+`DISCORD_NOTIFY_SECRETS_FILE` when set.
+
 Notes are an own-words overlay stored at `<store>/wiki-notes/<slug>.md`
 (store root by the usual resolution, including `--root`). `note add`
 creates the directory and file on demand and appends one timestamped

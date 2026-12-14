@@ -233,6 +233,7 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
         &[workspace.to_str().unwrap()],
         &[
             ("ZB_SKIP_MCP_CONNECT", ""),
+            ("ZB_SKIP_DISCORD_SECRETS", "1"),
             ("PATH", &path_var),
             ("XDG_CONFIG_HOME", &sentinel_xdg.display().to_string()),
             ("OPENCODE_CONFIG_DIR", &sentinel_oc.display().to_string()),
@@ -279,6 +280,31 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
         !sentinel_oc.exists(),
         "OPENCODE_CONFIG_DIR sentinel must never be created"
     );
+}
+
+#[test]
+fn test_install_sh_scaffolds_discord_secrets_readme_once() {
+    let mut t = T::new();
+    let repo = t.make_repo();
+    let workspace = t.tmp.join("ws");
+    t.install_ok(&repo, &[workspace.to_str().unwrap()]);
+    let dir = t.home.join(".config/zubug/secrets/discord");
+    let readme = dir.join("README.md");
+    assert!(
+        readme.is_file(),
+        "README scaffolded at {}",
+        readme.display()
+    );
+    let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "secrets dir must be 0700");
+    let text = fs::read_to_string(&readme).unwrap();
+    assert!(text.contains("notify.key"), "{}", text);
+    assert!(text.contains("DISCORD_NOTIFY_SECRETS_FILE"), "{}", text);
+    // A reinstall never overwrites the user's edits.
+    t.write_text(&readme, "mine\n");
+    t.commit_config_change(&repo);
+    t.install_ok(&repo, &[]);
+    assert_eq!(fs::read_to_string(&readme).unwrap(), "mine\n");
 }
 
 #[test]

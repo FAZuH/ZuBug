@@ -18,7 +18,11 @@ async function resolveSecretsFile(): Promise<string> {
     }
     dir = parent
   }
-  throw new Error(`Secrets file not found under any ancestor of ${import.meta.dir} (.config/zubug/secrets/discord/notify.key); set DISCORD_NOTIFY_SECRETS_FILE to override`)
+  throw new Error(
+    `Secrets file not found under any ancestor of ${import.meta.dir} (.config/zubug/secrets/discord/notify.key). ` +
+      `Provision it: create ~/.config/zubug/secrets/discord/notify.key (mode 0600) with two lines, the Discord webhook URL and the numeric user ID, ` +
+      `or set DISCORD_NOTIFY_SECRETS_FILE to the file's path. See the README.md in that directory.`
+  )
 }
 const MAX_RETRIES = 3
 const INITIAL_DELAY_MS = 1000
@@ -116,6 +120,7 @@ async function sendDiscordWebhook(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) zubug-discord-notify/1.0',
       },
       body: JSON.stringify(payload),
     })
@@ -137,7 +142,7 @@ async function sendDiscordWebhook(
 
     throw new Error(`Discord webhook failed after ${MAX_RETRIES} retries (${response.status})`)
   } catch (error) {
-    if (retryCount < MAX_RETRIES - 1 && (error as any).cause?.code === 'ECONNREFUSED' || (error as any).cause?.code === 'ETIMEDOUT') {
+    if (retryCount < MAX_RETRIES - 1 && ((error as any).cause?.code === 'ECONNREFUSED' || (error as any).cause?.code === 'ETIMEDOUT')) {
       const delayMs = INITIAL_DELAY_MS * Math.pow(2, retryCount)
       await delay(delayMs)
       return sendDiscordWebhook(webhookUrl, payload, retryCount + 1)
@@ -386,9 +391,11 @@ export default {
             const result = await sendDiscordWebhook(webhookUrl, payload)
             return { content: result }
           } catch (error) {
-            return {
-              content: `❌ Failed to send Discord notification: ${error instanceof Error ? error.message : String(error)}`
-            }
+            // Throw, not return: a returned string is a successful tool call,
+            // so the agent would treat a dead notification channel as sent.
+            throw new Error(
+              `Discord notification failed: ${error instanceof Error ? error.message : String(error)}`
+            )
           }
         },
       })
