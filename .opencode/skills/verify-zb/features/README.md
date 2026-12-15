@@ -45,7 +45,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Program, hunt and finding](./02-program-hunt-finding.md) covers the offline seed: program add and set, hunt add, finding new, and reading every record back.
 - [Gate check](./03-gate-check.md) covers the honest pure-CLI `BLOCKED` outcome (exit 2) and the seeded-snapshot `PASS`.
 - [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (89 tools), ping, and a `path` call.
-- [Serve: HTTP MCP endpoint](./07-serve-http-mcp.md) covers `zb serve` over loopback: bearer auth on every route, MCP over HTTP (the same 89 tools), the SSE event stream, clean SIGTERM, and the client credential commands.
+- [Serve: HTTP MCP endpoint](./07-serve-http-mcp.md) covers `zb serve` over loopback in three auth realms: public shell/health/setup/login with no credential, Bearer-auth MCP and parseable git routes, and `zb_session` cookie-auth `/api` data (MCP over HTTP with the same 89 tools, MCP token rotation, the SSE event stream, clean SIGTERM, and the client credential commands).
 - [GC plan, dedup, and sweep](./06-gc.md) covers `zb gc plan` no-write proof, `zb gc dedup` inode/hash checks, and `zb gc sweep` dry-run vs approved-only keep-list behavior via `gc-probe`.
 - [Lane claims, parts, media transfer and stats](./08-lane-claims.md) covers `zb lane open --parts`, independent part claims and parent rollup, `materialize`/`submit` with hash refusals, `stats` and a clean `doctor`.
 - [Lane watch and events](./07-lane-watch.md) covers `zb watch lane` (wake, claim race, timeout exit 8, forced polling) and the `zb watch events` byte cursor, follow stream and refusal of a mid-line offset.
