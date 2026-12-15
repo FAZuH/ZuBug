@@ -1722,7 +1722,9 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
 - **Exclusivity** is the O_EXCL lock: exactly one process wins, the loser
   re-reads and reports `lane claimed by <agent>`.
 - **Fencing**: heartbeat and release require the current nonce and refuse a
-  stale one with `claim lost (fenced)`.
+  stale one with `claim lost (fenced)`; the error names the reason (no
+  live claim, or a nonce mismatch with the attempt number) and tells the
+  caller to re-read `lane show --json` for the current nonce.
 - **attempt** increases on every claim. Because a release clears the claim,
   the next attempt is derived from the highest attempt in the event log, so
   it stays strictly increasing per lane across releases.
