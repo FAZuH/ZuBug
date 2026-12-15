@@ -46,6 +46,7 @@ import {
   type LaneGroupKey,
 } from "@/lib/lanes";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
+import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
 
 const UNAUTH_EVENT = "zb-unauthenticated";
@@ -3849,6 +3850,47 @@ function Brand() {
   );
 }
 
+function SidebarVersion() {
+  const [version, setVersion] = useState<ServerVersion | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const probe = async (path: string): Promise<unknown> => {
+      try {
+        const r = await fetch(path, { signal: ctrl.signal, credentials: "same-origin" });
+        if (!r.ok) return null;
+        return await r.json();
+      } catch {
+        return null;
+      }
+    };
+    void (async () => {
+      for (const path of ["/api/version", "/api/health"]) {
+        const parsed = serverVersionOf(await probe(path));
+        if (parsed) {
+          if (!ctrl.signal.aborted) setVersion(parsed);
+          return;
+        }
+        if (ctrl.signal.aborted) return;
+      }
+    })();
+    return () => ctrl.abort();
+  }, []);
+
+  if (!version) return null;
+  const title =
+    "zb api " + version.apiVersion + (version.protocolVersion ? " · protocol " + version.protocolVersion : "");
+  return (
+    <p
+      data-server-version
+      title={title}
+      className="mt-4 font-mono text-[11px] text-muted-foreground tabular-nums"
+    >
+      v{version.apiVersion}
+    </p>
+  );
+}
+
 const ROUTE_TITLES: Record<RouteName, string> = {
   board: "Board · zb web",
   overview: "Overview · zb web",
@@ -4060,6 +4102,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
               </div>
             </div>
           )}
+          <SidebarVersion />
         </div>
       </aside>
 
