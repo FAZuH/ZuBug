@@ -139,6 +139,10 @@ impl EventBus {
 
 struct ServerState {
     token_hash: Arc<RwLock<[u8; 32]>>,
+    /// Serializes token resets so the token-file write and the in-memory
+    /// hash swap are atomic with respect to other resets (validators only
+    /// ever read the RwLock; they never take this lock).
+    token_reset_lock: Mutex<()>,
     token_path: PathBuf,
     root: Option<String>,
     stop: Arc<AtomicBool>,
@@ -312,6 +316,7 @@ fn run(
     }
     let state = Arc::new(ServerState {
         token_hash: Arc::new(RwLock::new(auth::hash_token(&token))),
+        token_reset_lock: Mutex::new(()),
         token_path,
         root: Some(store.root.display().to_string()),
         web: web.clone(),
@@ -392,7 +397,8 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
         };
     let git_route = parse_git_route(&request);
     let path = request.path();
-    if path == "/mcp" || git_route.is_some() {
+    let realm = route_realm(path, git_route.is_some());
+    if matches!(realm, RouteRealm::GatedMcp | RouteRealm::GatedGit) {
         let presented: Option<String> = match request.bearer_token() {
             Some(token) => Some(token.to_string()),
             // Git clients speak Basic auth; the password is the same token.
@@ -429,12 +435,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
         }
         return;
     }
-    if path == "/api" || path.starts_with("/api/") {
+    if realm == RouteRealm::Api {
         handle_api(&mut writer, &request, &state);
         return;
     }
     // Unmatched MCP/git paths are 404s, never the public SPA shell.
-    if path.starts_with("/mcp/") || path == "/git" || path.starts_with("/git/") {
+    if realm == RouteRealm::Reserved {
         let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
         return;
     }
@@ -444,6 +450,34 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
         return;
     }
     let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+}
+
+/// Which realm a request path belongs to, decided before any auth check.
+/// A parsed git route is gated whatever the path; reserved MCP/git/API
+/// prefixes never fall through to the public SPA (Static).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteRealm {
+    GatedMcp,
+    GatedGit,
+    Api,
+    Reserved,
+    Static,
+}
+
+fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
+    if has_git_route {
+        return RouteRealm::GatedGit;
+    }
+    if path == "/mcp" {
+        return RouteRealm::GatedMcp;
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        return RouteRealm::Api;
+    }
+    if path.starts_with("/mcp/") || path == "/git" || path.starts_with("/git/") {
+        return RouteRealm::Reserved;
+    }
+    RouteRealm::Static
 }
 
 fn origin_matches_host(request: &httpd::Request) -> bool {
@@ -591,10 +625,46 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     let _ = httpd::write_response(stream, &response);
 }
 
+
+/// Tear pass 3 forced-interleaving seam (cfg(test) only, compiled out of
+/// production binaries): when armed, the first reset caller pauses between
+/// the token-file write and the in-memory hash swap until released, so a
+/// test can force write-A, write-B, swap-B, swap-A ordering deterministically.
+#[cfg(test)]
+static RESET_PAUSE_ARMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static RESET_PAUSE_RELEASED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static RESET_PAUSE_ARRIVALS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn test_hook_reset_pause() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !RESET_PAUSE_ARMED.load(SeqCst) {
+        return;
+    }
+    if RESET_PAUSE_ARRIVALS.fetch_add(1, SeqCst) == 0 {
+        while !RESET_PAUSE_RELEASED.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 fn reset_mcp_token(stream: &mut TcpStream, state: &ServerState) {
     let attempt = (|| -> Result<String, String> {
+        // Held across token generation, the file write, and the hash swap
+        // so concurrent resets cannot reorder file vs memory (tear pass 3).
+        let _reset_guard = state
+            .token_reset_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let token = crate::webauth::generate_mcp_token()?;
         auth::write_server_token(&state.token_path, &token)?;
+        #[cfg(test)]
+        test_hook_reset_pause();
         let hash = auth::hash_token(&token);
         {
             let mut guard = state.token_hash.write().unwrap_or_else(|p| p.into_inner());
@@ -1103,6 +1173,168 @@ mod tests {
         .example(("abc".to_string(), 1u8))
         .example(("abc".to_string(), 2u8))
         .check();
+    }
+
+
+    #[tear_pbt::test]
+    fn route_realm_reservation_for_generated_paths() {
+        use tear_pbt::prelude::*;
+        let prefixes = gens::constant_from([
+            "/mcp", "/mcp/", "/git", "/git/", "/api", "/api/", "/assets/", "/programs", "/",
+        ]);
+        let gen = gens::tuple((
+            prefixes,
+            gens::alphanumeric().max_len(6),
+            gens::bool(),
+            gens::bool(),
+        ));
+        property(gen, |_cx, (prefix, segment, trailing_slash, has_git): (
+            &str,
+            String,
+            bool,
+            bool,
+        )| {
+            let mut path = format!("{prefix}{segment}");
+            if trailing_slash {
+                path.push('/');
+            }
+            let realm = route_realm(&path, has_git);
+            let reserved = path.starts_with("/mcp/")
+                || path == "/git"
+                || path.starts_with("/git/")
+                || path == "/api"
+                || path.starts_with("/api/");
+            if has_git {
+                prop_assert_eq!(
+                    realm,
+                    RouteRealm::GatedGit,
+                    "git-route-always-gated"
+                );
+            }
+            if path == "/mcp" && !has_git {
+                prop_assert_eq!(
+                    realm,
+                    RouteRealm::GatedMcp,
+                    "mcp-exact-gated"
+                );
+            }
+            if reserved && !has_git {
+                prop_assert!(
+                    realm != RouteRealm::Static,
+                    "reserved-never-classifies-static"
+                );
+            }
+            if (path == "/api" || path.starts_with("/api/")) && !has_git {
+                prop_assert_eq!(realm, RouteRealm::Api, "api-prefix-classifies-api");
+            }
+            if !reserved && path != "/mcp" && !has_git {
+                prop_assert_eq!(
+                    realm,
+                    RouteRealm::Static,
+                    "unknown-path-classifies-static"
+                );
+            }
+            prop_assert!(
+                realm != RouteRealm::Api || has_git || path == "/api" || path.starts_with("/api/"),
+                "api-realm-only-for-api-paths"
+            );
+        })
+        .example(("/mcp/", "x".to_string(), false, false))
+        .example(("/git/", "x".to_string(), false, false))
+        .example(("/api/", "stats".to_string(), false, false))
+        .example(("/programs", "".to_string(), false, false))
+        .example(("/mcp", "".to_string(), false, false))
+        .example(("/git", "anything".to_string(), true, true))
+        .check();
+    }
+
+
+    #[test]
+    fn concurrent_resets_forced_reorder_settles_file_and_memory() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        static CTR: AtomicUsize = AtomicUsize::new(0);
+        let n = CTR.fetch_add(1, Ordering::SeqCst);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/serve-reset")
+            .join(format!("forced-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let token_path = root.join("serve-token");
+        std::fs::write(&token_path, "initial-token\n").unwrap();
+        let state = Arc::new(ServerState {
+            token_hash: Arc::new(RwLock::new(auth::hash_token("initial-token"))),
+            token_reset_lock: Mutex::new(()),
+            token_path: token_path.clone(),
+            root: Some(root.display().to_string()),
+            web: Arc::new(crate::web::WebState::new(root.clone())),
+            auth: crate::webauth::AuthDb::open(&root).unwrap(),
+            stop: Arc::new(AtomicBool::new(false)),
+            conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            events: Arc::new(Mutex::new(EventBus::default())),
+        });
+
+        fn run_reset(state: Arc<ServerState>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (mut server_side, _) = listener.accept().unwrap();
+            reset_mcp_token(&mut server_side, &state);
+            drop(server_side);
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buf = Vec::new();
+            client.read_to_end(&mut buf).unwrap();
+            let text = String::from_utf8_lossy(&buf);
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+            let value: serde_json::Value = serde_json::from_str(body).unwrap();
+            value["token"].as_str().unwrap().to_string()
+        }
+
+        RESET_PAUSE_ARMED.store(true, Ordering::SeqCst);
+        RESET_PAUSE_RELEASED.store(false, Ordering::SeqCst);
+        let a = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || run_reset(state))
+        };
+        // Wait until reset A has written its token file and paused before
+        // the in-memory hash swap.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while RESET_PAUSE_ARRIVALS.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "reset A never paused");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let b = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || run_reset(state))
+        };
+        // Give B time to write its file and swap (pre-fix) or block on the
+        // serialization lock (post-fix), then release A.
+        std::thread::sleep(Duration::from_millis(200));
+        RESET_PAUSE_RELEASED.store(true, Ordering::SeqCst);
+        let token_b = b.join().expect("reset B thread");
+        let token_a = a.join().expect("reset A thread");
+        RESET_PAUSE_ARMED.store(false, Ordering::SeqCst);
+        RESET_PAUSE_RELEASED.store(false, Ordering::SeqCst);
+        RESET_PAUSE_ARRIVALS.store(0, Ordering::SeqCst);
+
+        let file_token = std::fs::read_to_string(&token_path).unwrap();
+        let file_token = file_token.trim().to_string();
+        let hash = *state.token_hash.read().unwrap();
+        assert_eq!(file_token, token_b, "last file writer holds the file");
+        assert!(
+            auth::token_matches(&hash, Some(&file_token)),
+            "token in file must be the validating token after resets settle"
+        );
+        if token_a != file_token {
+            assert!(
+                !auth::token_matches(&hash, Some(&token_a)),
+                "superseded token A must reject"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
 }

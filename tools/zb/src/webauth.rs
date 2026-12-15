@@ -437,4 +437,115 @@ mod tests {
         .check();
     }
 
+
+    #[tear_pbt::test]
+    fn session_expiry_boundary_for_generated_offsets() {
+        use tear_pbt::prelude::*;
+        // Argon2 setup per run: modest run count.
+        property(
+            gens::constant_from([-120i64, -1, 0, 120]),
+            |_cx, offset: i64| {
+                let dir = TempDir::new("pbt-expiry");
+                let db = AuthDb::open(&dir.path).unwrap();
+                let session = db
+                    .create_credential("correct horse battery")
+                    .expect("setup succeeds");
+                {
+                    let conn = db.conn().unwrap();
+                    conn.execute(
+                        "UPDATE sessions SET expires_at = ?1",
+                        params![now_secs() + offset],
+                    )
+                    .unwrap();
+                }
+                let valid = db.validate_session(Some(&session)).unwrap();
+                if offset > 0 {
+                    prop_assert!(valid, "session-valid-before-expiry");
+                } else {
+                    prop_assert!(!valid, "session-invalid-at-or-after-expiry");
+                    let conn = db.conn().unwrap();
+                    let count: i64 = conn
+                        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+                        .unwrap();
+                    prop_assert_eq!(count, 0, "expired-session-pruned");
+                }
+            },
+        )
+        .runs(20)
+        .example(-120i64)
+        .example(-1i64)
+        .example(0i64)
+        .example(120i64)
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn password_edges_unicode_whitespace_and_length() {
+        use tear_pbt::prelude::*;
+        // Argon2 per setup/verify: modest run count.
+        let edges = gens::constant_from([
+            "        ",
+            "       ",
+            "\u{e9}\u{e9}\u{e9}\u{e9}",
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+            "\u{1f511}\u{1f511}\u{1f511}\u{1f511}\u{1f511}\u{1f511}\u{1f511}\u{1f511}",
+        ])
+        .map(|s: &str| s.to_string());
+        let gen = gens::one_of([
+            gens::string().max_len(20),
+            gens::alphanumeric().max_len(20),
+            edges,
+        ]);
+        property(gen, |_cx, password: String| {
+            let dir = TempDir::new("pbt-password");
+            let db = AuthDb::open(&dir.path).unwrap();
+            let chars = password.chars().count();
+            if chars < MIN_PASSWORD_LEN {
+                prop_assert_eq!(
+                    db.create_credential(&password),
+                    Err(AuthErr::TooShort),
+                    "password-under-8-chars-rejected"
+                );
+                prop_assert!(
+                    !db.has_credential().unwrap(),
+                    "under-minimum-stores-nothing"
+                );
+                return;
+            }
+            let session = db.create_credential(&password).expect("setup succeeds");
+            prop_assert!(
+                db.validate_session(Some(&session)).unwrap(),
+                "edge-password-session-validates"
+            );
+            let login = db
+                .verify_password(&password)
+                .expect("exact password logs in");
+            prop_assert!(
+                db.validate_session(Some(&login)).unwrap(),
+                "exact-password-roundtrips"
+            );
+            let mut mutated = password.clone();
+            let last = mutated.chars().last().unwrap();
+            let repl = if last == 'x' { "y" } else { "x" };
+            mutated.replace_range(mutated.len() - last.len_utf8().., repl);
+            prop_assert_eq!(
+                db.verify_password(&mutated),
+                Err(AuthErr::InvalidCredentials),
+                "mutated-password-never-logs-in-any-charset"
+            );
+            prop_assert_eq!(
+                db.verify_password("x"),
+                Err(AuthErr::InvalidCredentials),
+                "login-gate-is-equality-not-length"
+            );
+        })
+        .runs(20)
+        .example("        ".to_string())
+        .example("       ".to_string())
+        .example("\u{e9}\u{e9}\u{e9}\u{e9}".to_string())
+        .example("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_string())
+        .example("a".repeat(200))
+        .check();
+    }
+
 }
