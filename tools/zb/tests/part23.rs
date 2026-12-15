@@ -424,6 +424,46 @@ fn lane_load_groups_claims_by_machine() {
 }
 
 #[test]
+fn fence_errors_name_missing_claim_and_nonce_mismatch() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "poc"]);
+    let video = format!("{}/video", hunt);
+    let poc = format!("{}/poc", hunt);
+    let claim: Value = serde_json::from_str(&t.zb_ok(&[
+        "lane", "claim", &video, "--agent", "a/video", "--ttl", "1h", "--json",
+    ]))
+    .unwrap();
+    let nonce = nonce_of(&claim);
+    // No claim on the poc lane: the error says so, not a generic fence.
+    let (code, _, err) = t.run(&["lane", "heartbeat", &poc, "--nonce", "abc123"]);
+    assert_ne!(code, 0, "{}", err);
+    assert!(err.contains("no live claim"), "{}", err);
+    assert!(err.contains("lane_show --json"), "{}", err);
+    // A wrong nonce on the claimed lane names the attempt and the recovery.
+    let (code, _, err) = t.run(&[
+        "lane",
+        "release",
+        &video,
+        "--nonce",
+        "deadbeef",
+        "--outcome",
+        "done",
+    ]);
+    assert_ne!(code, 0, "{}", err);
+    assert!(err.contains("nonce mismatch on attempt 1"), "{}", err);
+    assert!(err.contains("lane_show --json"), "{}", err);
+    // Both refusals left the record and event log untouched.
+    let record = record(&t, &hunt, "video");
+    assert_eq!(record["claim"]["nonce"], json!(nonce));
+    assert_eq!(record["state"], json!("claimed"));
+    assert_eq!(event_count(&t, "release"), 0);
+    // The real nonce still works.
+    t.zb_ok(&["lane", "heartbeat", &video, "--nonce", &nonce]);
+}
+
+#[test]
 fn expiry_warning_fires_once_per_attempt() {
     let t = T::new();
     let hunt = setup(&t);

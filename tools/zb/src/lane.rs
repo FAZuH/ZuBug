@@ -1324,6 +1324,24 @@ fn live_claim<'a>(record: &'a Value, now: chrono::DateTime<chrono::Utc>) -> Opti
     Some(claim)
 }
 
+/// Fence errors name their cause: a missing claim needs a re-read, a nonce
+/// mismatch needs the current nonce from the record. The attempt number makes
+/// a stale card or an old claim obvious without guessing.
+fn fenced_no_claim(id: &LaneId) -> String {
+    format!(
+        "claim lost (fenced): {} (no live claim; re-read lane_show --json before retrying)",
+        id.as_string()
+    )
+}
+
+fn fenced_nonce_mismatch(id: &LaneId, attempt: i64) -> String {
+    format!(
+        "claim lost (fenced): {} (nonce mismatch on attempt {}; re-read lane_show --json for the current nonce)",
+        id.as_string(),
+        attempt
+    )
+}
+
 fn display_state(record: &Value, split_parent: bool, now: chrono::DateTime<chrono::Utc>) -> String {
     let state = get_str(record, "state").unwrap_or_default();
     if let Some(claim) = record.get("claim").filter(|c| !c.is_null()) {
@@ -2151,14 +2169,14 @@ pub fn cmd_lane_heartbeat(store: &Store, opts: HeartbeatOpts) -> Res<i32> {
         .get("claim")
         .filter(|c| !c.is_null())
         .cloned()
-        .ok_or_else(|| format!("claim lost (fenced): {}", id.as_string()))?;
+        .ok_or_else(|| fenced_no_claim(&id))?;
+    let attempt = claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0);
     if get_str(&claim, "nonce").as_deref() != Some(nonce.as_str()) {
-        return zb_err(format!("claim lost (fenced): {}", id.as_string()));
+        return zb_err(fenced_nonce_mismatch(&id, attempt));
     }
     let now = now_utc();
     let agent = get_str(&claim, "agent").unwrap_or_default();
     let machine = get_str(&claim, "machine").unwrap_or_default();
-    let attempt = claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0);
     let old_ttl = claim
         .get("ttl_seconds")
         .and_then(|v| v.as_i64())
@@ -2331,14 +2349,14 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
         .get("claim")
         .filter(|c| !c.is_null())
         .cloned()
-        .ok_or_else(|| format!("claim lost (fenced): {}", id.as_string()))?;
+        .ok_or_else(|| fenced_no_claim(&id))?;
+    let attempt = claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0);
     if get_str(&claim, "nonce").as_deref() != Some(nonce.as_str()) {
-        return zb_err(format!("claim lost (fenced): {}", id.as_string()));
+        return zb_err(fenced_nonce_mismatch(&id, attempt));
     }
     let now = now_utc();
     let agent = get_str(&claim, "agent").unwrap_or_default();
     let machine = get_str(&claim, "machine").unwrap_or_default();
-    let attempt = claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0);
     let state = outcome.clone().unwrap_or_else(|| "open".to_string());
     obj_mut(&mut record)?.insert("claim".to_string(), Value::Null);
     obj_mut(&mut record)?.insert("state".to_string(), Value::String(state.clone()));
@@ -2540,9 +2558,12 @@ fn require_claim_nonce(record: &Value, id: &LaneId, nonce: &str) -> Res<Value> {
         .get("claim")
         .filter(|c| !c.is_null())
         .cloned()
-        .ok_or_else(|| format!("claim lost (fenced): {}", id.as_string()))?;
+        .ok_or_else(|| fenced_no_claim(id))?;
     if get_str(&claim, "nonce").as_deref() != Some(nonce) {
-        return zb_err(format!("claim lost (fenced): {}", id.as_string()));
+        return zb_err(fenced_nonce_mismatch(
+            id,
+            claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0),
+        ));
     }
     if claim_expired(&claim, now_utc()) {
         return zb_err(format!(
