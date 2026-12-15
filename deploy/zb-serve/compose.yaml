@@ -1,0 +1,36 @@
+services:
+  zb-serve:
+    build:
+      context: ../..
+      dockerfile: deploy/zb-serve/Dockerfile
+      args:
+        # When set, the image build fails unless the built zb binary hashes
+        # to exactly this value (binds a deployment to its checked build).
+        ZB_BIN_SHA256: ${ZB_BIN_SHA256:-}
+    image: zb-serve:0.1.0
+    restart: unless-stopped
+    ports:
+      # Publish only on the host (bridge) address the ingress proxies to;
+      # replace the loopback default with that address at deployment.
+      - "${ZB_SERVE_BIND:-127.0.0.1}:7700:7700"
+    volumes:
+      - data:/data
+    # Authenticated MCP probe: initialize, then tools/list must report
+    # exactly 89 tools (one inputSchema key per tool object).
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          set -eu
+          TOKEN=$(cat /data/serve-token)
+          curl -fsS -o /dev/null -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' http://127.0.0.1:7700/mcp
+          OUT=$(curl -fsS -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' http://127.0.0.1:7700/mcp)
+          N=$(printf %s "$$OUT" | grep -o '"inputSchema":' | wc -l)
+          [ "$$N" = "89" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  data:
