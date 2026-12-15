@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::auth;
@@ -89,7 +89,7 @@ pub fn cmd_serve(
     };
     let token_path = expanduser_str(&token_path);
     let token = auth::load_server_token(&token_path)?;
-    run(store, bind_addr, port_value as u16, token)
+    run(store, bind_addr, port_value as u16, token, token_path)
 }
 
 #[derive(Default)]
@@ -138,11 +138,14 @@ impl EventBus {
 }
 
 struct ServerState {
-    token_hash: [u8; 32],
+    token_hash: Arc<RwLock<[u8; 32]>>,
+    token_path: PathBuf,
     root: Option<String>,
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
+    web: Arc<crate::web::WebState>,
+    auth: crate::webauth::AuthDb,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,8 +274,22 @@ impl Drop for ConnectionSlot {
     }
 }
 
-fn run(store: &crate::store::Store, bind: IpAddr, port: u16, token: String) -> Res<i32> {
+fn run(
+    store: &crate::store::Store,
+    bind: IpAddr,
+    port: u16,
+    token: String,
+    token_path: PathBuf,
+) -> Res<i32> {
     install_signal_handlers();
+    let auth_db = crate::webauth::AuthDb::open(&store.root).map_err(|e| {
+        format!(
+            "cannot open web auth database {}: {}",
+            store.root.join("auth.db").display(),
+            e
+        )
+    })?;
+    let web = Arc::new(crate::web::WebState::new(store.root.clone()));
     let listener = TcpListener::bind(SocketAddr::new(bind, port))
         .map_err(|e| format!("cannot bind {}:{}: {}", bind, port, os_error_text(&e)))?;
     listener
@@ -284,14 +301,21 @@ fn run(store: &crate::store::Store, bind: IpAddr, port: u16, token: String) -> R
         "zb serve: MCP endpoint http://{}/mcp (bearer token required)",
         authority(&local)
     );
+    eprintln!(
+        "zb serve: web UI http://{}/ (login required)",
+        authority(&local)
+    );
     if !bind.is_loopback() {
         eprintln!(
             "zb serve: note: plain HTTP on a non-loopback address; the bearer token is not encrypted, so use a trusted network (tailnet) or a TLS terminator in front"
         );
     }
     let state = Arc::new(ServerState {
-        token_hash: auth::hash_token(&token),
+        token_hash: Arc::new(RwLock::new(auth::hash_token(&token))),
+        token_path,
         root: Some(store.root.display().to_string()),
+        web: web.clone(),
+        auth: auth_db,
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
@@ -367,39 +391,229 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
             }
         };
     let git_route = parse_git_route(&request);
-    let presented: Option<String> = match request.bearer_token() {
-        Some(token) => Some(token.to_string()),
-        // Git clients speak Basic auth; the password is the same token.
-        None if git_route.is_some() => request.basic_password(),
-        None => None,
-    };
-    if !auth::token_matches(&state.token_hash, presented.as_deref()) {
-        let response = if git_route.is_some() {
-            httpd::Response::empty(401).with_header("WWW-Authenticate", "Basic realm=\"zb\"")
-        } else {
-            httpd::Response::empty(401)
+    let path = request.path();
+    if path == "/mcp" || git_route.is_some() {
+        let presented: Option<String> = match request.bearer_token() {
+            Some(token) => Some(token.to_string()),
+            // Git clients speak Basic auth; the password is the same token.
+            None if git_route.is_some() => request.basic_password(),
+            None => None,
         };
+        let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
+        if !auth::token_matches(&token_hash, presented.as_deref()) {
+            let response = if git_route.is_some() {
+                httpd::Response::empty(401).with_header("WWW-Authenticate", "Basic realm=\"zb\"")
+            } else {
+                httpd::Response::empty(401)
+            };
+            let _ = httpd::write_response(&mut writer, &response);
+            return;
+        }
+        if request.has_origin() {
+            let _ = httpd::write_response(&mut writer, &httpd::Response::empty(403));
+            return;
+        }
+        match (request.method.as_str(), request.path()) {
+            ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
+            ("GET", "/mcp") => handle_sse(&mut writer, &request, &state),
+            ("DELETE", "/mcp") => {
+                let response = httpd::Response::empty(405).with_header("Allow", "GET, POST");
+                let _ = httpd::write_response(&mut writer, &response);
+            }
+            _ => match git_route {
+                Some(route) => handle_git(&mut writer, &request, &state, route),
+                None => {
+                    let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+                }
+            },
+        }
+        return;
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        handle_api(&mut writer, &request, &state);
+        return;
+    }
+    // Unmatched MCP/git paths are 404s, never the public SPA shell.
+    if path.starts_with("/mcp/") || path == "/git" || path.starts_with("/git/") {
+        let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+        return;
+    }
+    if request.method == "GET" {
+        let response = crate::web::static_response(path);
         let _ = httpd::write_response(&mut writer, &response);
         return;
     }
-    if request.has_origin() {
-        let _ = httpd::write_response(&mut writer, &httpd::Response::empty(403));
+    let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+}
+
+fn origin_matches_host(request: &httpd::Request) -> bool {
+    let Some(origin) = request.header("origin") else {
+        return true;
+    };
+    let Some(host) = request.header("host") else {
+        return false;
+    };
+    let Some((_, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    !authority.is_empty() && authority.eq_ignore_ascii_case(host.trim())
+}
+
+fn log_auth_err(context: &str, e: &crate::webauth::AuthErr) {
+    match e {
+        crate::webauth::AuthErr::Internal(msg) => {
+            eprintln!("zb serve: {context}: {msg}");
+        }
+        other => eprintln!("zb serve: {context}: {other:?}"),
+    }
+}
+
+fn session_valid(state: &ServerState, request: &httpd::Request) -> bool {
+    match state
+        .auth
+        .validate_session(request.cookie(crate::webauth::SESSION_COOKIE))
+    {
+        Ok(valid) => valid,
+        Err(e) => {
+            log_auth_err("auth database error", &e);
+            false
+        }
+    }
+}
+
+fn json_body_password(request: &httpd::Request) -> Option<String> {
+    let value: Value = serde_json::from_slice(&request.body).ok()?;
+    value.get("password")?.as_str().map(|s| s.to_string())
+}
+
+fn password_login_response(
+    stream: &mut TcpStream,
+    result: Result<String, crate::webauth::AuthErr>,
+    context: &str,
+) {
+    use crate::webauth::AuthErr;
+    let response = match result {
+        Ok(token) => httpd::Response::json(200, &json!({"ok": true, "authenticated": true}))
+            .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
+        Err(AuthErr::AlreadyExists) => crate::web::err_response(409, "credential already exists"),
+        Err(AuthErr::TooShort) => crate::web::err_response(
+            400,
+            format!(
+                "password must be at least {} characters",
+                crate::webauth::MIN_PASSWORD_LEN
+            ),
+        ),
+        Err(AuthErr::InvalidCredentials) => crate::web::err_response(401, "invalid credentials"),
+        Err(e @ AuthErr::Internal(_)) => {
+            log_auth_err(context, &e);
+            crate::web::err_response(500, "server error")
+        }
+    };
+    let _ = httpd::write_response(stream, &response);
+}
+
+fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
+    let method = request.method.as_str();
+    let path = request.path();
+    if method == "GET" && path == "/api/health" {
+        let response = crate::web::health(&state.web);
+        let _ = httpd::write_response(stream, &response);
         return;
     }
-    match (request.method.as_str(), request.path()) {
-        ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-        ("GET", "/mcp") => handle_sse(&mut writer, &request, &state),
-        ("DELETE", "/mcp") => {
-            let response = httpd::Response::empty(405).with_header("Allow", "GET, POST");
-            let _ = httpd::write_response(&mut writer, &response);
-        }
-        _ => match git_route {
-            Some(route) => handle_git(&mut writer, &request, &state, route),
-            None => {
-                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
+    if method == "GET" && path == "/api/auth/me" {
+        let response = match state.auth.has_credential() {
+            Ok(exists) => httpd::Response::json(
+                200,
+                &json!({
+                    "authenticated": session_valid(state, request),
+                    "credential_exists": exists,
+                    "needs_setup": !exists,
+                }),
+            ),
+            Err(e) => {
+                log_auth_err("auth database error", &e);
+                crate::web::err_response(500, "server error")
             }
-        },
+        };
+        let _ = httpd::write_response(stream, &response);
+        return;
     }
+    // State-changing API posts: a present Origin must match the Host.
+    if method == "POST" && !origin_matches_host(request) {
+        let response = crate::web::err_response(403, "forbidden");
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "POST" && path == "/api/auth/setup" {
+        let result = match json_body_password(request) {
+            Some(password) => state.auth.create_credential(&password),
+            None => Err(crate::webauth::AuthErr::TooShort),
+        };
+        password_login_response(stream, result, "auth setup failed");
+        return;
+    }
+    if method == "POST" && path == "/api/auth/login" {
+        let result = match json_body_password(request) {
+            Some(password) => state.auth.verify_password(&password),
+            None => Err(crate::webauth::AuthErr::InvalidCredentials),
+        };
+        password_login_response(stream, result, "auth login failed");
+        return;
+    }
+    if !session_valid(state, request) {
+        let response = crate::web::err_response(401, "unauthorized");
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "POST" && path == "/api/auth/logout" {
+        let result = state
+            .auth
+            .delete_session(request.cookie(crate::webauth::SESSION_COOKIE));
+        let response = match result {
+            Ok(()) => httpd::Response::json(200, &json!({"ok": true}))
+                .with_header("Set-Cookie", &crate::webauth::clear_cookie_header()),
+            Err(e) => {
+                log_auth_err("auth logout failed", &e);
+                crate::web::err_response(500, "server error")
+            }
+        };
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "POST" && path == "/api/settings/mcp-token" {
+        reset_mcp_token(stream, state);
+        return;
+    }
+    let segments = crate::web::path_segments(path);
+    let query = crate::web::parse_query(&request.target);
+    let response = crate::web::dispatch_api(&state.web, method, &segments, &query);
+    let _ = httpd::write_response(stream, &response);
+}
+
+fn reset_mcp_token(stream: &mut TcpStream, state: &ServerState) {
+    let attempt = (|| -> Result<String, String> {
+        let token = crate::webauth::generate_mcp_token()?;
+        auth::write_server_token(&state.token_path, &token)?;
+        let hash = auth::hash_token(&token);
+        {
+            let mut guard = state.token_hash.write().unwrap_or_else(|p| p.into_inner());
+            *guard = hash;
+        }
+        if let Err(e) = state.auth.record_token_reset() {
+            eprintln!("zb serve: warning: could not record token reset audit row: {e}");
+        }
+        Ok(token)
+    })();
+    let response = match attempt {
+        Ok(token) => httpd::Response::json(200, &json!({"token": token}))
+            .with_header("Cache-Control", "no-store"),
+        Err(e) => {
+            eprintln!("zb serve: MCP token reset failed: {e}");
+            crate::web::err_response(500, "server error")
+        }
+    };
+    let _ = httpd::write_response(stream, &response);
 }
 
 fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
@@ -850,4 +1064,45 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         writer.join().unwrap();
     }
+
+    #[tear_pbt::test]
+    fn origin_matches_host_for_generated_hosts() {
+        use tear_pbt::prelude::*;
+        let gen = gens::tuple((gens::alphanumeric().max_len(8), gens::u8_range(0..=2)));
+        property(gen, |_cx, (token, mode): (String, u8)| {
+            let host = format!("h{token}.test");
+            let make = |origin: Option<String>| httpd::Request {
+                method: "POST".to_string(),
+                target: "/api/auth/login".to_string(),
+                version: "HTTP/1.1".to_string(),
+                headers: {
+                    let mut h = vec![("host".to_string(), host.clone())];
+                    if let Some(o) = origin {
+                        h.push(("origin".to_string(), o));
+                    }
+                    h
+                },
+                body: vec![],
+            };
+            match mode % 3 {
+                0 => prop_assert!(
+                    origin_matches_host(&make(None)),
+                    "origin-absent-passes"
+                ),
+                1 => prop_assert!(
+                    origin_matches_host(&make(Some(format!("http://{host}/login")))),
+                    "origin-same-host-passes"
+                ),
+                _ => prop_assert!(
+                    !origin_matches_host(&make(Some(format!("http://{token}x.test")))),
+                    "origin-foreign-host-fails"
+                ),
+            }
+        })
+        .example(("abc".to_string(), 0u8))
+        .example(("abc".to_string(), 1u8))
+        .example(("abc".to_string(), 2u8))
+        .check();
+    }
+
 }

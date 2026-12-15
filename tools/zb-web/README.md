@@ -2,134 +2,121 @@
 
 Local read-only web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; the work Board (lanes) is
-never derived here: it comes from `zb serve` via the MCP `lane_list` tool.
+never derived here: it comes from the in-process MCP lane_list tool.
+
+The standalone axum API binary that used to live in tools/zb-web/api is
+retired. One zb serve process now serves everything on one address: MCP
+(/mcp), git routes (/git/*), the web API (/api/*, handlers in
+tools/zb/src/web.rs), and this frontend, embedded into the zb binary from
+tools/zb/web-dist/.
 
 ## Run
 
-Prerequisites: a Rust toolchain (`cargo`), Node.js and npm, an initialised zb
-store (`zb init` once), and `zb serve` running with its token file in place.
-`/api/lanes` returns 502 until serve is reachable; the other views read the
-store directly and work without it.
+Prerequisites: a Rust toolchain (cargo), Node.js and npm, an initialised zb
+store (zb init once), and a zb serve token file (mode 0600).
 
-```bash
-# API on http://127.0.0.1:3100
-cd tools/zb-web/api && cargo run
+    # Build the frontend into tools/zb/web-dist (embedded by rust-embed)
+    cd tools/zb-web/web && npm ci && npm run build
 
-# If zb serve binds a non-loopback address, point the API at that bind:
-ZUBUG_SERVE_URL=http://<serve-bind>:7700/mcp cargo run --manifest-path tools/zb-web/api/Cargo.toml
+    # One process: web UI + API + MCP + git
+    zb serve --bind 127.0.0.1 --port 7700 --token-file ~/.config/zubug/serve-token
 
-# Web on http://127.0.0.1:5173 (separate terminal)
-cd tools/zb-web/web && npm ci && npm run dev
-```
+Open http://127.0.0.1:7700/ (Board is the home view). First run asks you to
+set the single-operator web password (stored as an argon2id credential in
+<store-root>/auth.db); later visits ask for that password. Data endpoints
+require the session cookie; /api/health and the static shell are public.
 
-On the machine where this was built, `zb serve` binds its Tailscale address
-rather than 127.0.0.1, so the API is launched with `ZUBUG_SERVE_URL` set to
-that bind (substitute yours; the code default assumes loopback port 7700).
-`zb serve` prints its listen address at startup: copy that bind into
-`ZUBUG_SERVE_URL` (append `/mcp`).
+To develop the frontend with Vite hot reload instead, run zb serve as
+above and start the dev server: it proxies /api to zb serve (loopback 7700
+by default, override with ZUBUG_SERVE_PROXY_TARGET).
 
-Builds: `cargo build` in `api/`, `npm run build` in `web/` (type-checks and
-bundles). Open http://127.0.0.1:5173/ (Board is the home view).
+    cd tools/zb-web/web && npm run dev   # http://127.0.0.1:5173
+
+The production build above is still required before cargo build if you
+want zb serve to embed the UI; without it zb serve serves the API/MCP
+normally and 404s static routes.
 
 ## Tests
 
-Property tests (tear) over the severity normalizer and limit clamp (Rust)
-and the lane grouping / expiry / findings-filter helpers (TypeScript):
+    # Rust: serve black-box tests (auth flow, token reset, data gating) plus the
+    # severity/overview/events unit tests ported from the retired API crate
+    CARGO_TARGET_DIR=$PWD/target cargo test --manifest-path tools/zb/Cargo.toml
 
-```bash
-# Rust: severity + clamp properties, in the api crate's test suite
-cargo test --manifest-path tools/zb-web/api/Cargo.toml
+    # TypeScript: bun adapter suite (needs bun on PATH)
+    cd tools/zb-web/web && npm run test:tear
 
-# TypeScript: bun adapter suite (needs bun on PATH)
-cd tools/zb-web/web && npm run test:tear
-```
+Failures are saved under .tear-failures/ (gitignored) with replay commands.
 
-Failures are saved under `.tear-failures/` (gitignored) with replay commands.
-
-## API env vars
+## Serve env vars (web store reads)
 
 | Var | Default | Purpose |
 |---|---|---|
-| `ZUBUG_STORE` | `~/.local/share/zubug/store.db` | Live store, opened read-only |
-| `ZUBUG_SERVE_URL` | `http://127.0.0.1:7700/mcp` | `zb serve` MCP endpoint for `/api/lanes` |
-| `ZUBUG_SERVE_TOKEN_FILE` | `~/.config/zubug/serve-token` | Bearer token file, read server-side only |
-| `ZUBUG_SERVE_PLAINTEXT_ACK` | unset | Set to `1` to allow sending the serve bearer token over plaintext HTTP to a non-loopback `ZUBUG_SERVE_URL`; without it `/api/lanes` returns 503. `https` serve URLs are refused at startup (no TLS in this build) |
-| `ZUBUG_SNAPSHOT` | `ZUBUG_WEB_DATA_DIR/snapshot.db`, else `./data/snapshot.db` | Snapshot file path, used if read-only open fails |
-| `ZUBUG_WEB_DATA_DIR` | unset | Directory holding `snapshot.db` when `ZUBUG_SNAPSHOT` is unset |
-| `ZUBUG_FORCE_SNAPSHOT=1` | off | Always snapshot at startup (tests the snapshot path) |
-| `ZUBUG_WEB_API_PORT` | `3100` | API listen port on 127.0.0.1 |
-
-If `zb serve` binds a non-loopback address on your machine, start the API with
-`ZUBUG_SERVE_URL` pointing at that bind (for example the Tailscale address)
-and `ZUBUG_SERVE_PLAINTEXT_ACK=1` to acknowledge plaintext token transport;
-without the acknowledgement `/api/lanes` returns 503. The default above
-assumes serve on loopback port 7700. `HOME` must be set unless both
-`ZUBUG_STORE` and `ZUBUG_SERVE_TOKEN_FILE` are given explicitly; startup
-fails fast otherwise instead of guessing cwd-relative paths.
+| ZUBUG_FORCE_SNAPSHOT=1 | off | Always snapshot the store at serve startup (tests the snapshot path) |
+| ZUBUG_SNAPSHOT | <root>/web-snapshot.db | Snapshot file path, used if read-only open fails |
+| ZUBUG_WEB_DATA_DIR | unset | Directory holding snapshot.db when ZUBUG_SNAPSHOT is unset |
 
 ## Architecture
 
-- **Direct SQLite reads (RO).** The API opens the store read-only per request.
-  If that fails at startup (WAL restrictions), it takes a backup-API snapshot
-  (temp file created `0600` in the snapshot directory, required tables
-  validated, then atomically renamed into place; stale `-wal`/`-shm`
-  sidecars removed) and serves from it instead. The snapshot path resolves
-  from `ZUBUG_SNAPSHOT`, else `ZUBUG_WEB_DATA_DIR/snapshot.db`, else
-  `./data/snapshot.db` relative to the working directory. `/api/health`
-  probes the store on every request (required tables present) and reports
-  `store_mode`: `live_ro`, `snapshot` (plus `snapshot_mtime`), or
-  `unavailable`; `ok` follows the probe, not the startup path. The live
-  store is never written and never opened read-write; the snapshot source
-  is read-only too, so a failed snapshot fails visibly through health
-  instead of silently falling back.
-- **Lanes via zb MCP, never reimplemented.** Lane derivation (claimable,
-  expiry, focus overlap, priority sort) lives only in zb
-  (`lane_list`, tools/zb/src/mcp.rs). `/api/lanes` makes one JSON-RPC
-  `tools/call` for `lane_list` to `zb serve` (3s TTL cache, single-flight)
-  and returns the parsed array projected to the fields the UI reads
-  (`claim` keeps only `agent`; any nested `nonce` is stripped
-  recursively), plus a `board_note` computed with zb's fallback chain
-  (handoff → progress → result → parts). Configuration failures (token file) become a sanitized
-  `500 {error}`; transport/upstream failures become `502 {error}` with a
-  generic message (detail stays in the server log).
-- **Token server-side only.** The serve token is read from its file by the API
-  when the lanes cache refreshes and sent as a Bearer header to `zb serve`. It is
-  never sent to the frontend, logged, or included in error responses. No
-  `Origin` header is sent (zb serve rejects browser-origin requests).
-- **Projections, normalized severity.** List endpoints return projections, not
-  raw store blobs. Finding severity also carries `severity_normalized`
-  `{label, bucket}` from a tolerant reader-side parser: buckets are
-  `critical|high|medium|low|info|unknown`. Strings are scanned for a severity
+- Direct SQLite reads (RO). The web handlers in zb serve open the store
+  read-only per request. If that fails at startup (WAL restrictions), serve
+  takes a backup-API snapshot (temp file 0600, required tables validated,
+  atomically renamed) and serves from it instead. /api/health probes the
+  store on every request (required tables present) and reports store_mode:
+  live_ro, snapshot (plus snapshot_mtime), or unavailable. The live store
+  is never written by web handlers and never opened read-write there.
+- Lanes via zb MCP, never reimplemented. Lane derivation (claimable,
+  expiry, focus overlap, priority sort) lives only in zb (lane_list). The
+  /api/lanes handler calls it in-process through the same dispatch as the
+  HTTP MCP endpoint (3s TTL cache, single-flight) and returns the parsed
+  array projected to the fields the UI reads (claim keeps agent and machine; any
+  nested nonce is stripped recursively), plus a board_note computed with
+  zb's fallback chain (handoff to progress to result to parts). Upstream
+  failures become 502 {error} with a generic message (detail stays in the
+  server log).
+- Auth. Web login uses a separate <root>/auth.db: one argon2id credential
+  and SHA-256-hashed session tokens (7-day zb_session cookie, HttpOnly,
+  SameSite=Lax). Setup runs exactly once. State-changing API posts require
+  a present Origin to match Host. The MCP bearer token is separate and
+  unchanged in transport; the Settings page can reset it (the serve
+  process rewrites the token file atomically and swaps the accepted hash
+  in memory, so the old token fails immediately).
+- Projections, normalized severity. List endpoints return projections, not
+  raw store blobs. Finding severity also carries severity_normalized
+  {label, bucket} from a tolerant reader-side parser: buckets are
+  critical|high|medium|low|info|unknown. Strings are scanned for a severity
   word (aliases: crit, moderate, informational/info, none/negligible);
-  bare numbers, numeric strings and object `score` values bucket by
-  tenths-rounded score bands (zb semantics: 3.95 is `medium`; 0.0 is zb
-  `none`, shown as bucket `info`); CVSS vectors in typed severity objects
-  and legacy `severity_type`/`cvss_vector` records are scored with zb's
-  equations (unsupported versions bucket `unknown`). Objects use one
-  precedence chain for label and bucket: score > level > label > value >
-  severity > type. Detail responses keep the stored `severity_raw`
-  untouched; when `severity` is null/missing, normalization falls back to
-  the legacy CVSS pair, then to stored `severity_raw`.
+  bare numbers, numeric strings and object score values bucket by
+  tenths-rounded score bands (zb semantics: 3.95 is medium; 0.0 is zb
+  none, shown as bucket info); CVSS vectors in typed severity objects and
+  legacy severity_type/cvss_vector records are scored with zb's equations
+  (unsupported versions bucket unknown). Objects use one precedence chain
+  for label and bucket: score > level > label > value > severity > type.
+  Detail responses keep the stored severity_raw untouched; when severity
+  is null/missing, normalization falls back to the legacy CVSS pair, then
+  to stored severity_raw.
 
 ## Endpoints
 
-| Route | Notes |
-|---|---|
-| `GET /api/health` | Per-request store probe: `ok`, `store_mode`, `store_path`, plus `snapshot_mtime` in snapshot mode; `503` when the probe fails |
-| `GET /api/stats` | Row counts per table (findings, programs, hunts, events, ledger, platforms) |
-| `GET /api/programs?state=&platform=&bounties=&tag=&q=&limit=&offset=` | Projected list (platform, handle, name, state, scope_count — number for scope arrays, `null` otherwise — offers_bounties) with `total` matching count; filters are trimmed, blank = absent; without `limit` all matches are returned |
-| `GET /api/programs/{platform}/{handle}` | Full detail |
-| `GET /api/findings?state=&severity=&program=&limit=&offset=` | Projected list; `severity` matches the normalized bucket (`400 {error}` for an unrecognized severity filter); `program` without `/` matches the trailing ref segment |
-| `GET /api/findings/{platform}/{handle}/{slug}` | Full detail + normalized severity |
-| `GET /api/findings/by-id/{id}` | Detail by stored `id` |
-| `GET /api/hunts?state=&program=&q=&limit=&offset=` | Projected list + `by_state` counts (program- and `q`-scoped, state-unfiltered); `state=(none)` matches hunts with no stored state; `q` searches id/name/asset case-insensitively |
-| `GET /api/lanes` | Parsed `lane_list` array via zb serve; `502 {error}` on upstream failure |
-| `GET /api/overview` | Store aggregate: table totals, findings by state, findings by normalized severity bucket (six fixed buckets, always summing to the findings total), hunts by state, 8 most recent findings and hunts, plus 30-day daily series (`events_per_day` from event timestamps, `findings_submitted_per_day` from submitted dates, `hunts_per_day` from hunt dates; each reports `dated`/`total_records` coverage and zero-filled points over the window ending at the newest dated record) |
-| `GET /api/events?program=&event=&actor=&limit=&offset=` | Event log newest-first with the filtered `total`; `program` without `/` matches the trailing ref segment; projects `{seq, ts, event, actor, program, finding, data}` from the stored blob |
+| Route | Auth | Notes |
+|---|---|---|
+| GET /api/health | public | Per-request store probe: ok and store_mode only (no store path), plus snapshot_mtime in snapshot mode; 503 when the probe fails |
+| GET /api/auth/me | public | {authenticated, credential_exists, needs_setup} for the SPA gate |
+| POST /api/auth/setup | only when no credential exists, else 409 | First-run password creation; sets the session cookie |
+| POST /api/auth/login | password | Sets the session cookie; generic 401 on failure |
+| POST /api/auth/logout | session | Deletes the session row and clears the cookie |
+| GET /api/stats | session | Row counts per table (findings, programs, hunts, events, ledger, platforms) |
+| GET /api/programs?state=&platform=&bounties=&tag=&q=&limit=&offset= | session | Projected list with total matching count; without limit all matches are returned |
+| GET /api/programs/{platform}/{handle} | session | Full detail |
+| GET /api/findings?state=&severity=&program=&limit=&offset= | session | Projected list; severity matches the normalized bucket (400 {error} for an unrecognized severity filter) |
+| GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
+| GET /api/findings/by-id/{id} | session | Detail by stored id |
+| GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
+| GET /api/lanes | session | Parsed lane_list array via the in-process MCP dispatch; 502 {error} on upstream failure |
+| GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |
+| GET /api/events?program=&event=&actor=&limit=&offset= | session | Event log newest-first with the filtered total; projects {seq, ts, event, actor, program, finding, data} |
+| POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |
 
-The API binds `127.0.0.1:3100` (`ZUBUG_WEB_API_PORT` overrides) with CORS
-allowing only `http://127.0.0.1:5173`, GET only. The web app is
-Vite + React + TypeScript with shadcn/ui components (in `src/components/ui`,
-copied in per the shadcn model) on Tailwind v4, and no router library;
-views are Overview, Board, Active, Programs, Findings, Hunts and
-Events.
+The web app is Vite + React + TypeScript with shadcn/ui components (in
+src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
+router library; views are Overview, Board, Active, Programs, Findings,
+Hunts, Events and Settings.
