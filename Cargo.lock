@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "zb-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "libc",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "zb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "fs2",
@@ -891,14 +891,15 @@ dependencies = [
 
 [[package]]
 name = "zb-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
+ "zb-core",
 ]
 
 [[package]]
 name = "zb-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "libc",

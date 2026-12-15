@@ -387,6 +387,15 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         cleaned.push(item.clone());
         i += 1;
     }
+    if cleaned.first().map(|t| t == "--version").unwrap_or(false) {
+        println!(
+            "zb {} (api {}, protocol {})",
+            zb_core::API_VERSION,
+            zb_core::API_VERSION,
+            zb_core::PROTOCOL_VERSION
+        );
+        return Ok(0);
+    }
     if cleaned
         .first()
         .map(|t| t == "-h" || t == "--help")

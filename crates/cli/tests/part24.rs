@@ -213,13 +213,63 @@ fn rpc_body(id: Value, method: &str, params: Value) -> Vec<u8> {
         .into_bytes()
 }
 
+fn mcp_session_cache() -> &'static Mutex<std::collections::HashMap<(u16, String), String>> {
+    static CACHE: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<(u16, String), String>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
 fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
+    let token_key = token.unwrap_or("").to_string();
+    let parsed: Option<Value> = serde_json::from_slice(body).ok();
+    let method = parsed
+        .as_ref()
+        .and_then(|v| v.get("method"))
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
+    let is_request = parsed.as_ref().map(|v| v.get("id").is_some()).unwrap_or(false);
+    let cached = mcp_session_cache()
+        .lock()
+        .unwrap()
+        .get(&(port, token_key.clone()))
+        .cloned();
+    if method != "initialize" && is_request && cached.is_none() && token.is_some() {
+        let init_body = rpc_body(
+            json!(1),
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}),
+        );
+        let init = mcp_request(port, token, &init_body);
+        if let Some(sid) = init.header("mcp-session-id") {
+            mcp_session_cache()
+                .lock()
+                .unwrap()
+                .insert((port, token_key.clone()), sid.to_string());
+        }
+    }
+    let cached = mcp_session_cache()
+        .lock()
+        .unwrap()
+        .get(&(port, token_key.clone()))
+        .cloned();
     let mut headers = vec![("Content-Type", "application/json")];
     let auth = format!("Bearer {}", token.unwrap_or(""));
     if token.is_some() {
         headers.push(("Authorization", auth.as_str()));
     }
-    http_request(port, "POST", "/mcp", &headers, Some(body))
+    if let Some(sid) = cached.as_deref() {
+        headers.push(("Mcp-Session-Id", sid));
+    }
+    let resp = http_request(port, "POST", "/mcp", &headers, Some(body));
+    if let Some(sid) = resp.header("mcp-session-id") {
+        mcp_session_cache()
+            .lock()
+            .unwrap()
+            .insert((port, token_key), sid.to_string());
+    }
+    resp
 }
 
 fn open_event_stream(port: u16, token: &str, last_event_id: Option<u64>) -> BufReader<TcpStream> {
@@ -360,7 +410,7 @@ fn serve_http_mcp_initialize_list_and_call() {
     let init = mcp_request(
         port,
         Some(TOKEN),
-        &rpc_body(json!(1), "initialize", json!({})),
+        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}})),
     );
     assert_eq!(init.status, 200);
     assert_eq!(
@@ -464,7 +514,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
     t.init();
     let server = Serve::start(&t);
     let port = server.port;
-    let body = rpc_body(json!(1), "initialize", json!({}));
+    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}));
 
     for token in [None, Some("wrong-token")] {
         let response = mcp_request(port, token, &body);
@@ -661,7 +711,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
         writeln!(
             stdin,
             "{}",
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}})
         )
         .unwrap();
         writeln!(

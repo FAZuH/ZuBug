@@ -1618,12 +1618,25 @@ fn probe_store(path: &str) -> bool {
 
 // ---- handlers ----
 
+pub fn version_info() -> Value {
+    json!({
+        "api_version": zb_core::API_VERSION,
+        "protocol_version": zb_core::PROTOCOL_VERSION,
+        "min_protocol": zb_core::MIN_SUPPORTED_PROTOCOL,
+        "max_protocol": zb_core::MAX_SUPPORTED_PROTOCOL,
+    })
+}
+
 pub fn health(st: &WebState) -> httpd::Response {
     let ok = probe_store(&st.db_path);
     // Public endpoint: liveness only, never the store path.
     let mut body = json!({
         "ok": ok,
         "store_mode": st.store_mode,
+        "api_version": zb_core::API_VERSION,
+        "protocol_version": zb_core::PROTOCOL_VERSION,
+        "min_protocol": zb_core::MIN_SUPPORTED_PROTOCOL,
+        "max_protocol": zb_core::MAX_SUPPORTED_PROTOCOL,
     });
     if st.store_mode == "snapshot" {
         let mtime = std::fs::metadata(&st.db_path)

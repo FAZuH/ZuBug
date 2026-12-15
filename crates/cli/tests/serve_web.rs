@@ -231,18 +231,58 @@ fn post_json(port: u16, path: &str, cookie: Option<&str>, value: &Value) -> Http
     http_request(port, "POST", path, &headers, Some(&body))
 }
 
-fn mcp(port: u16, token: &str, method: &str) -> HttpResponse {
+fn mcp_session_cache() -> &'static Mutex<std::collections::HashMap<(u16, String), String>> {
+    static CACHE: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<(u16, String), String>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn mcp_cached_session(port: u16, token: &str) -> Option<String> {
+    mcp_session_cache()
+        .lock()
+        .unwrap()
+        .get(&(port, token.to_string()))
+        .cloned()
+}
+
+fn mcp_store_session(port: u16, token: &str, resp: &HttpResponse) {
+    if let Some(sid) = resp.header("mcp-session-id") {
+        mcp_session_cache()
+            .lock()
+            .unwrap()
+            .insert((port, token.to_string()), sid.to_string());
+    }
+}
+
+fn mcp_raw(port: u16, token: &str, method: &str, session: Option<&str>) -> HttpResponse {
     let auth = format!("Bearer {token}");
-    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}})
+    let params = if method == "initialize" {
+        json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}})
+    } else {
+        json!({})
+    };
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
         .to_string()
         .into_bytes();
-    http_request(
-        port,
-        "POST",
-        "/mcp",
-        &[("Content-Type", "application/json"), ("Authorization", &auth)],
-        Some(&body),
-    )
+    let mut headers = vec![("Content-Type", "application/json"), ("Authorization", auth.as_str())];
+    if let Some(sid) = session {
+        headers.push(("Mcp-Session-Id", sid));
+    }
+    http_request(port, "POST", "/mcp", &headers, Some(&body))
+}
+
+fn mcp(port: u16, token: &str, method: &str) -> HttpResponse {
+    if method != "initialize" && mcp_cached_session(port, token).is_none() {
+        let init = mcp_raw(port, token, "initialize", None);
+        mcp_store_session(port, token, &init);
+    }
+    let session = mcp_cached_session(port, token);
+    let resp = mcp_raw(port, token, method, session.as_deref());
+    if method == "initialize" {
+        mcp_store_session(port, token, &resp);
+    }
+    resp
 }
 
 fn setup_session(port: u16) -> String {
@@ -945,4 +985,102 @@ fn resets_with_token_file_deleter_stay_consistent() {
             "at most the memory-current token may validate when the file is absent"
         );
     }
+}
+
+#[test]
+fn api_version_is_public_and_matches_core_constants() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+
+    let resp = get(server.port, "/api/version", None);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    assert_eq!(body["api_version"], json!("0.2.0"), "{}", body);
+    assert_eq!(body["protocol_version"], json!(1), "{}", body);
+    assert_eq!(body["min_protocol"], json!(1), "{}", body);
+    assert_eq!(body["max_protocol"], json!(1), "{}", body);
+}
+
+#[test]
+fn api_health_gains_version_fields_additively() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+
+    let resp = get(server.port, "/api/health", None);
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    // Old fields intact.
+    assert_eq!(body["ok"], json!(true), "{}", body);
+    assert!(body.get("store_mode").is_some_and(|v| v.is_string()), "{}", body);
+    // New additive fields.
+    assert_eq!(body["api_version"], json!("0.2.0"), "{}", body);
+    assert_eq!(body["protocol_version"], json!(1), "{}", body);
+    assert_eq!(body["min_protocol"], json!(1), "{}", body);
+    assert_eq!(body["max_protocol"], json!(1), "{}", body);
+    // Public endpoint must never leak store paths.
+    let obj = body.as_object().expect("health object");
+    assert!(!obj.contains_key("store_path"), "{}", body);
+    assert!(!obj.contains_key("db_path"), "{}", body);
+}
+
+#[test]
+fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+
+    let auth = format!("Bearer {TOKEN}");
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        .to_string()
+        .into_bytes();
+    let resp = http_request(
+        server.port,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json"), ("Authorization", &auth)],
+        Some(&body),
+    );
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let value = resp.json();
+    let msg = value["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected JSON-RPC error, got {}", value));
+    assert!(msg.contains("client protocol 0"), "{}", msg);
+    assert!(msg.contains("server protocol 1"), "{}", msg);
+    assert!(msg.contains("api 0.2.0"), "{}", msg);
+    assert!(msg.contains("[1, 1]"), "{}", msg);
+    // A rejected initialize issues no session.
+    assert!(resp.header("mcp-session-id").is_none(), "rejected initialize must not issue a session");
+
+    // Nothing dispatches after the rejection: a follow-up tools/list
+    // without a session is refused at the gate, not served.
+    let list_body = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {}})
+        .to_string()
+        .into_bytes();
+    let gated = http_request(
+        server.port,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json"), ("Authorization", &auth)],
+        Some(&list_body),
+    );
+    assert_eq!(gated.status, 200, "{}", gated.text());
+    let gated_value = gated.json();
+    assert_eq!(gated_value["error"]["code"], json!(-32602), "{}", gated_value);
+    let gated_msg = gated_value["error"]["message"].as_str().expect("gate message");
+    assert!(gated_msg.contains("negotiation required"), "{}", gated_msg);
+    assert!(gated_msg.contains("Mcp-Session-Id"), "{}", gated_msg);
+    assert!(gated_value.get("result").is_none(), "nothing dispatched: {}", gated_value);
+
+    // Matching initialize still succeeds and advertises zb_api.
+    let ok = mcp(server.port, TOKEN, "initialize");
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    let value = ok.json();
+    assert!(value.get("error").is_none(), "{}", value);
+    assert_eq!(value["result"]["capabilities"]["zb_api"]["protocol"], json!(1), "{}", value);
+    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!("0.2.0"), "{}", value);
+    assert_eq!(value["result"]["serverInfo"]["version"], json!("0.2.0"), "{}", value);
+    assert!(ok.header("mcp-session-id").is_some(), "accepted initialize issues a session");
 }
