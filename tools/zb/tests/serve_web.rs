@@ -503,3 +503,446 @@ fn session_survives_restart_within_expiry() {
     assert_eq!(me.json()["authenticated"], json!(true));
     assert_eq!(get(restarted.port, "/api/stats", Some(&cookie)).status, 200);
 }
+
+#[test]
+fn concurrent_token_resets_settle_to_the_token_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Barrier, Mutex};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Barrier::new(3));
+
+    let mut validators = Vec::new();
+    for _ in 0..2 {
+        let collected = Arc::clone(&collected);
+        let done = Arc::clone(&done);
+        let port = server.port;
+        validators.push(std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let token = collected
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| TOKEN.to_string());
+                let _ = mcp(port, &token, "initialize");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }));
+    }
+
+    let mut resetters = Vec::new();
+    for _ in 0..3 {
+        let collected = Arc::clone(&collected);
+        let gate = Arc::clone(&gate);
+        let port = server.port;
+        let cookie = cookie.clone();
+        resetters.push(std::thread::spawn(move || {
+            gate.wait();
+            for _ in 0..10 {
+                let resp =
+                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                assert_eq!(resp.status, 200, "reset: {}", resp.text());
+                let token = resp.json()["token"].as_str().unwrap().to_string();
+                collected.lock().unwrap().push(token);
+            }
+        }));
+    }
+    for h in resetters {
+        h.join().expect("resetter thread");
+    }
+    done.store(true, Ordering::SeqCst);
+    for h in validators {
+        h.join().expect("validator thread");
+    }
+
+    // Post-join invariant: memory and file agree on exactly one token.
+    let tokens = collected.lock().unwrap().clone();
+    assert_eq!(tokens.len(), 30, "all resets returned a token");
+    let file_token = fs::read_to_string(&server.token_path).unwrap();
+    let file_token = file_token.trim();
+    assert!(
+        tokens.iter().any(|tok| tok == file_token),
+        "token file holds a token some reset returned"
+    );
+    let final_resp = mcp(server.port, file_token, "initialize");
+    assert_eq!(
+        final_resp.status, 200,
+        "token in file validates after resets settle: {}",
+        final_resp.text()
+    );
+    for tok in tokens.iter().filter(|tok| tok.as_str() != file_token) {
+        let resp = mcp(server.port, tok, "initialize");
+        assert_eq!(resp.status, 401, "superseded token must be rejected");
+    }
+    let initial = mcp(server.port, TOKEN, "initialize");
+    assert_eq!(initial.status, 401, "pre-reset token must be rejected");
+}
+
+#[test]
+fn session_logged_out_concurrently_never_validates_after() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let mut validators = Vec::new();
+    for _ in 0..3 {
+        let done = Arc::clone(&done);
+        let port = server.port;
+        let cookie = cookie.clone();
+        validators.push(std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let _ = get(port, "/api/stats", Some(&cookie));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let logout = post_json(server.port, "/api/auth/logout", Some(&cookie), &json!({}));
+    assert_eq!(logout.status, 200, "logout: {}", logout.text());
+    done.store(true, Ordering::SeqCst);
+    for h in validators {
+        h.join().expect("validator thread");
+    }
+
+    // Post-join invariant: the logged-out session never validates again.
+    let after = get(server.port, "/api/stats", Some(&cookie));
+    assert_eq!(after.status, 401, "logged-out session must not validate");
+
+    // A fresh login mints a different, valid session; the old stays dead.
+    let login = post_json(
+        server.port,
+        "/api/auth/login",
+        None,
+        &json!({"password": PASSWORD}),
+    );
+    assert_eq!(login.status, 200, "login: {}", login.text());
+    let cookie2 = login.session_cookie();
+    assert_ne!(cookie2, cookie);
+    let ok = get(server.port, "/api/stats", Some(&cookie2));
+    assert_eq!(ok.status, 200, "fresh login session validates");
+    let still_dead = get(server.port, "/api/stats", Some(&cookie));
+    assert_eq!(still_dead.status, 401, "old session stays revoked");
+}
+
+#[test]
+fn reset_stress_rounds_settle_to_the_token_file() {
+    use std::sync::{Barrier, Mutex};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let mut previous_file_token: Option<String> = None;
+
+    for round in 0..30 {
+        let gate = Arc::new(Barrier::new(3));
+        let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut workers = Vec::new();
+        for _ in 0..3 {
+            let gate = Arc::clone(&gate);
+            let collected = Arc::clone(&collected);
+            let port = server.port;
+            let cookie = cookie.clone();
+            workers.push(std::thread::spawn(move || {
+                gate.wait();
+                for _ in 0..4 {
+                    let resp =
+                        post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                    assert_eq!(resp.status, 200, "reset: {}", resp.text());
+                    collected
+                        .lock()
+                        .unwrap()
+                        .push(resp.json()["token"].as_str().unwrap().to_string());
+                }
+            }));
+        }
+        for h in workers {
+            h.join().expect("resetter thread");
+        }
+        let file_token = fs::read_to_string(&server.token_path).unwrap();
+        let file_token = file_token.trim().to_string();
+        let resp = mcp(server.port, &file_token, "initialize");
+        assert_eq!(
+            resp.status, 200,
+            "round {round}: token in file must validate after resets settle"
+        );
+        if let Some(prev) = &previous_file_token {
+            if prev != &file_token {
+                let old = mcp(server.port, prev, "initialize");
+                assert_eq!(old.status, 401, "round {round}: previous round token must reject");
+            }
+        }
+        previous_file_token = Some(file_token);
+    }
+}
+
+#[test]
+fn resets_racing_mcp_traffic_never_5xx_and_settle() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Barrier, Mutex};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::<u16>::new()));
+    let mut validators = Vec::new();
+    for _ in 0..2 {
+        let done = Arc::clone(&done);
+        let seen = Arc::clone(&seen);
+        let port = server.port;
+        validators.push(std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let resp = mcp(port, TOKEN, "initialize");
+                seen.lock().unwrap().push(resp.status);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }));
+    }
+
+    let gate = Arc::new(Barrier::new(3));
+    let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut resetters = Vec::new();
+    for _ in 0..3 {
+        let gate = Arc::clone(&gate);
+        let collected = Arc::clone(&collected);
+        let port = server.port;
+        let cookie = cookie.clone();
+        resetters.push(std::thread::spawn(move || {
+            gate.wait();
+            for _ in 0..8 {
+                let resp =
+                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                assert_eq!(resp.status, 200, "reset: {}", resp.text());
+                collected
+                    .lock()
+                    .unwrap()
+                    .push(resp.json()["token"].as_str().unwrap().to_string());
+            }
+        }));
+    }
+    for h in resetters {
+        h.join().expect("resetter thread");
+    }
+    done.store(true, Ordering::SeqCst);
+    for h in validators {
+        h.join().expect("validator thread");
+    }
+
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().all(|s| *s < 500),
+        "no 5xx observed during reset race, saw: {:?}",
+        seen.iter().filter(|s| **s >= 500).collect::<Vec<_>>()
+    );
+    let file_token = fs::read_to_string(&server.token_path).unwrap();
+    let file_token = file_token.trim().to_string();
+    assert_eq!(
+        mcp(server.port, &file_token, "initialize").status,
+        200,
+        "final token in file validates"
+    );
+    assert_eq!(
+        mcp(server.port, TOKEN, "initialize").status,
+        401,
+        "pre-reset token rejected after settle"
+    );
+    for tok in collected.lock().unwrap().iter() {
+        if tok != &file_token {
+            assert_eq!(
+                mcp(server.port, tok, "initialize").status,
+                401,
+                "superseded token rejected after settle"
+            );
+        }
+    }
+}
+
+#[test]
+fn resets_do_not_disturb_sessions() {
+    use std::sync::{Barrier, Mutex};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let gate = Arc::new(Barrier::new(3));
+    let minted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let gate = Arc::clone(&gate);
+        let port = server.port;
+        let cookie = cookie.clone();
+        workers.push(std::thread::spawn(move || {
+            gate.wait();
+            for _ in 0..6 {
+                let resp =
+                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                assert_eq!(resp.status, 200, "reset: {}", resp.text());
+            }
+        }));
+    }
+    {
+        let gate = Arc::clone(&gate);
+        let minted = Arc::clone(&minted);
+        let port = server.port;
+        workers.push(std::thread::spawn(move || {
+            gate.wait();
+            for _ in 0..10 {
+                let login = post_json(
+                    port,
+                    "/api/auth/login",
+                    None,
+                    &json!({"password": PASSWORD}),
+                );
+                assert_eq!(login.status, 200, "login: {}", login.text());
+                minted.lock().unwrap().push(login.session_cookie());
+            }
+        }));
+    }
+    for h in workers {
+        h.join().expect("worker thread");
+    }
+
+    assert_eq!(
+        get(server.port, "/api/stats", Some(&cookie)).status,
+        200,
+        "pre-race session still validates after resets"
+    );
+    for minted_cookie in minted.lock().unwrap().iter() {
+        assert_eq!(
+            get(server.port, "/api/stats", Some(minted_cookie)).status,
+            200,
+            "session minted during resets still validates"
+        );
+    }
+    let file_token = fs::read_to_string(&server.token_path).unwrap();
+    let file_token = file_token.trim().to_string();
+    assert_eq!(
+        mcp(server.port, &file_token, "initialize").status,
+        200,
+        "final token in file validates"
+    );
+    assert_eq!(
+        mcp(server.port, TOKEN, "initialize").status,
+        401,
+        "pre-reset token rejected after settle"
+    );
+    let logout = post_json(server.port, "/api/auth/logout", Some(&cookie), &json!({}));
+    assert_eq!(logout.status, 200, "logout: {}", logout.text());
+    assert_eq!(
+        get(server.port, "/api/stats", Some(&cookie)).status,
+        401,
+        "logged-out session stays dead after resets"
+    );
+}
+
+#[test]
+fn resets_with_token_file_deleter_stay_consistent() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Barrier, Mutex};
+
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let deleter = {
+        let done = Arc::clone(&done);
+        let token_path = server.token_path.clone();
+        std::thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let _ = fs::remove_file(&token_path);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+
+    let gate = Arc::new(Barrier::new(3));
+    let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+    let statuses = Arc::new(Mutex::new(Vec::<u16>::new()));
+    let mut resetters = Vec::new();
+    for _ in 0..3 {
+        let gate = Arc::clone(&gate);
+        let collected = Arc::clone(&collected);
+        let statuses = Arc::clone(&statuses);
+        let port = server.port;
+        let cookie = cookie.clone();
+        resetters.push(std::thread::spawn(move || {
+            gate.wait();
+            for _ in 0..10 {
+                let resp =
+                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                statuses.lock().unwrap().push(resp.status);
+                if resp.status == 200 {
+                    collected
+                        .lock()
+                        .unwrap()
+                        .push(resp.json()["token"].as_str().unwrap().to_string());
+                }
+            }
+        }));
+    }
+    for h in resetters {
+        h.join().expect("resetter thread");
+    }
+    done.store(true, Ordering::SeqCst);
+    deleter.join().expect("deleter thread");
+
+    // Forbidden state: a token file that exists but does not match the
+    // validating token. Both remaining classes are consistent outcomes;
+    // report which one occurred.
+    if server.token_path.exists() {
+        let file_token = fs::read_to_string(&server.token_path).unwrap();
+        let file_token = file_token.trim().to_string();
+        let validating = mcp(server.port, &file_token, "initialize").status == 200;
+        eprintln!(
+            "deleter outcome class: file exists, file_token_validates={validating}, reset_statuses={:?}",
+            statuses.lock().unwrap()
+        );
+        assert!(
+            validating,
+            "existing token file must be the validating token"
+        );
+        for tok in collected.lock().unwrap().iter() {
+            if tok != &file_token {
+                assert_eq!(
+                    mcp(server.port, tok, "initialize").status,
+                    401,
+                    "superseded token rejected (file present)"
+                );
+            }
+        }
+    } else {
+        let mut still_validating = Vec::new();
+        for tok in collected.lock().unwrap().iter() {
+            if mcp(server.port, tok, "initialize").status == 200 {
+                still_validating.push(tok.clone());
+            }
+        }
+        eprintln!(
+            "deleter outcome class: file absent at post-join, still_validating_count={}, reset_statuses={:?}",
+            still_validating.len(),
+            statuses.lock().unwrap()
+        );
+        assert!(
+            still_validating.len() <= 1,
+            "at most the memory-current token may validate when the file is absent"
+        );
+    }
+}
