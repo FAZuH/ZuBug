@@ -53,6 +53,7 @@ fn open(db_path: &str) -> ApiResult<Connection> {
 }
 
 pub struct WebState {
+    executor: Arc<dyn crate::mcp::ToolExecutor>,
     pub db_path: String,
     pub store_mode: String,
     pub root: PathBuf,
@@ -61,9 +62,10 @@ pub struct WebState {
 }
 
 impl WebState {
-    pub fn new(root: PathBuf) -> WebState {
+    pub fn new(root: PathBuf, executor: Arc<dyn crate::mcp::ToolExecutor>) -> WebState {
         let (db_path, store_mode) = resolve_db(&root);
         WebState {
+            executor,
             db_path,
             store_mode,
             root,
@@ -353,7 +355,7 @@ fn parse_finite_number(s: &str) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-// ---- CVSS scoring (minimal port of tools/zb/src/cvss.rs equations) ----
+// ---- CVSS scoring (minimal port of crates/core/src/cvss.rs equations) ----
 // zb severity view scores typed CVSS 3.1/4.0 and legacy cvss-* pairs via
 // score_cvss_vector (2.0 unscored here -> unknown bucket, never panic).
 
@@ -2553,7 +2555,7 @@ fn lane_list_value(st: &WebState) -> Result<Value, LanesError> {
     });
     let root = st.root.to_str().map(|s| s.to_string());
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::handle_value(payload, root.as_deref())
+        crate::mcp::handle_value(payload, root.as_deref(), &*st.executor)
     }));
     let rpc = match dispatched {
         Ok(Some(v)) => v,
@@ -2683,7 +2685,7 @@ pub fn dispatch_api(
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "web-dist/"]
+#[folder = "../cli/web-dist/"]
 struct WebAssets;
 
 fn asset_content_type(rel: &str) -> &'static str {
