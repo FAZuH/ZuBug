@@ -88,7 +88,9 @@ scripts/control-zb ws-remove <name>        # your own name only, when done
 `ws-create` makes `target/verify-ws/<name>/instance/{store,home,workspace,cache}`
 plus `evidence/` and prints the workspace path. `ws-env` prints eval-safe
 exports pinning `HOME`, `ZUBUG_DATA` (the workspace store) and
-`ZUBUG_CACHE` to it. A workspace path works unchanged wherever a run path
+`ZUBUG_CACHE` to it, plus `XDG_CONFIG_HOME`, `OPENCODE_CONFIG_DIR`,
+`USER`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`. A workspace path works
+unchanged wherever a run path
 does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
@@ -174,8 +176,9 @@ SIGTERMs it:
 scripts/control-zb serve-probe "$RUN"
 ```
 
-`serve-probe` asserts a 401 with an empty body for a missing and a wrong
-token, `initialize`, 89 tools, a `path` call, one `notifications/zb_event`
+`serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
+a wrong token (the MCP realm only), `initialize`, 89 tools, a `path` call,
+one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
 
