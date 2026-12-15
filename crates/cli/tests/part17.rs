@@ -223,7 +223,7 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
         .spawn()
         .expect("spawn zb mcp");
     let lines = vec![
-        req_line(json!(1), "initialize", json!({})),
+        req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}})),
         req_line(json!(2), "tools/list", json!({})),
         req_line(
             json!(3),

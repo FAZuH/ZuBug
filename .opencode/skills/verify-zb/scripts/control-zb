@@ -231,7 +231,7 @@ probe_run() {
   local stderr_file="$run/evidence/mcp-stderr.log"
   local assertions="$run/evidence/mcp-assertions.txt"
   cat >"$input" <<'BATCH'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"verify-zb","version":"0"}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"verify-zb","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
@@ -530,17 +530,20 @@ cmd_mcp_probe() {
 }
 
 serve_http() {
-  # serve_http <base> <token|-> <body> <outfile>; prints the HTTP status.
-  local base=$1 token=$2 body=$3 out=$4
+  # serve_http <base> <token|-> <body> <outfile> [session] [headers-outfile]; prints the HTTP status.
+  local base=$1 token=$2 body=$3 out=$4 session=${5:-} headers_out=${6:-}
+  local -a curl_args=(-s -o "$out" -w '%{http_code}' -H 'Content-Type: application/json')
+  [ -n "$headers_out" ] && curl_args+=(-D "$headers_out")
+  [ -n "$session" ] && curl_args+=(-H "Mcp-Session-Id: $session")
   if [ "$token" = - ]; then
-    curl -s -o "$out" -w '%{http_code}' -H 'Content-Type: application/json' -d "$body" "$base/mcp"
+    curl "${curl_args[@]}" -d "$body" "$base/mcp"
   else
-    curl -s -o "$out" -w '%{http_code}' -H 'Content-Type: application/json' -H @"$token" -d "$body" "$base/mcp"
+    curl "${curl_args[@]}" -H @"$token" -d "$body" "$base/mcp"
   fi
 }
 
 cmd_serve_probe() {
-  local run store home token auth_header base port pid rc status reason
+  local run store home token auth_header base port pid rc status reason sid
   local noauth badtoken init list call sse shutdown
   local assertions log sse_log out
   noauth=fail
@@ -603,19 +606,20 @@ cmd_serve_probe() {
   base="http://127.0.0.1:$port"
   out="$run/evidence/serve-http"
 
-  status=$(serve_http "$base" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' "$out-unauth.json")
+  status=$(serve_http "$base" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-unauth.json")
   if [ "$status" = 401 ] && [ ! -s "$out-unauth.json" ]; then
     noauth=ok
   fi
-  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' "$out-badtoken.json")
+  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-badtoken.json")
   if [ "$status" = 401 ]; then
     badtoken=ok
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' "$out-init.json")
-  if [ "$status" = 200 ] && grep -q '"protocolVersion":"2025-11-25"' "$out-init.json"; then
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-init.json" "" "$out-init.headers")
+  sid=$(grep -i '^Mcp-Session-Id:' "$out-init.headers" 2>/dev/null | tail -1 | tr -d '\r' | awk '{print $2}')
+  if [ "$status" = 200 ] && [ -n "$sid" ] && grep -q '"protocolVersion":"2025-11-25"' "$out-init.json"; then
     init=ok
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$out-tools.json")
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$out-tools.json" "$sid")
   if [ "$status" = 200 ]; then
     list=$(python3 - "$out-tools.json" <<'PYEOF'
 import json
@@ -628,7 +632,7 @@ print("ok" if ok else "fail")
 PYEOF
 )
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}' "$out-call.json")
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}' "$out-call.json" "$sid")
   if [ "$status" = 200 ]; then
     call=$(python3 - "$out-call.json" "$store" <<'PYEOF'
 import json
