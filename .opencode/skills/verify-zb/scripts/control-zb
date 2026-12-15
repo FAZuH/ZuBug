@@ -44,7 +44,7 @@ resolve_binary() {
     fi
     return 1
   fi
-  for cand in "$REPO_ROOT/target/debug/zb" "$REPO_ROOT/tools/zb/target/debug/zb"; do
+  for cand in "$REPO_ROOT/target/debug/zb" "$REPO_ROOT/crates/cli/target/debug/zb"; do
     if [ -x "$cand" ]; then
       printf '%s\n' "$cand"
       return 0
@@ -174,7 +174,7 @@ binary_missing_reason() {
   if [ -n "${ZB_BINARY_PATH:-}" ]; then
     printf 'ZB_BINARY_PATH=%s is set but is not an executable file' "$(abs_path "$ZB_BINARY_PATH")"
   else
-    printf 'no executable zb at %s/target/debug/zb, %s/tools/zb/target/debug/zb, or on PATH (ZB_BINARY_PATH unset)' "$REPO_ROOT" "$REPO_ROOT"
+    printf 'no executable zb at %s/target/debug/zb, %s/crates/cli/target/debug/zb, or on PATH (ZB_BINARY_PATH unset)' "$REPO_ROOT" "$REPO_ROOT"
   fi
 }
 
@@ -324,7 +324,7 @@ cmd_build() {
     usage >&2
     return 2
   fi
-  CARGO_TARGET_DIR="$REPO_ROOT/target" cargo build --manifest-path "$REPO_ROOT/tools/zb/Cargo.toml"
+  CARGO_TARGET_DIR="$REPO_ROOT/target" cargo build --manifest-path "$REPO_ROOT/Cargo.toml"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     return "$rc"

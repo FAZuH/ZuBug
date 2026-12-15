@@ -7,7 +7,7 @@ evidence and git repos. Agents read record data through `zb` (`zb program
 show`, `zb finding list --json`, ...) or `sqlite3`; `zb` is the only writer
 of record rows.
 
-`tools/zb/` is a Rust crate whose binary is `zb`. `zb` is POSIX-only
+`crates/cli/` is a Rust crate whose binary is `zb` (see docs/dev/architecture.md). `zb` is POSIX-only
 (file locking via `flock`; Windows is not supported), shells out to `git`
 and `curl` (for policy fetches); `install.sh` additionally needs `python3`.
 Its recipes assume a POSIX shell with `jq` and `rg`.
@@ -826,7 +826,7 @@ tailnet, or behind a TLS terminator; `https` URLs are refused by the
 client.
 
 The same listener also serves the web UI and its read-only API. `GET /`
-serves the embedded frontend build (see tools/zb-web; Docker builds run
+serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
 data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
@@ -1940,7 +1940,7 @@ untouched), and `zb workspace check` / `zb doctor` validate that full link set.
 Release binaries are not published yet: until the maintainer uploads
 `zb-<os>-<arch>` assets to GitHub releases, the download step fails on a
 fresh clone. Interim path: build the binary yourself
-(`cargo build --release --manifest-path tools/zb/Cargo.toml`) and run
+(`cargo build --release --manifest-path Cargo.toml`) and run
 `ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 
 `zb workspace check` checks the pointer, the workspace, the workspace links, the

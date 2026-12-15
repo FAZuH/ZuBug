@@ -1,8 +1,125 @@
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
-use std::process::{Command, Stdio};
+
+pub const CLI_LEAVES: &[&[&str]] = &[
+    &["init"],
+    &["path"],
+    &["platform", "add"],
+    &["platform", "show"],
+    &["platform", "list"],
+    &["vendor", "add"],
+    &["vendor", "show"],
+    &["vendor", "set"],
+    &["vendor", "list"],
+    &["program", "add"],
+    &["program", "show"],
+    &["program", "set"],
+    &["program", "list"],
+    &["program", "repo-check"],
+    &["hunt", "add"],
+    &["hunt", "show"],
+    &["hunt", "set"],
+    &["hunt", "link"],
+    &["hunt", "list"],
+    &["finding", "new"],
+    &["finding", "show"],
+    &["finding", "git-init"],
+    &["finding", "commit"],
+    &["finding", "sync-setup"],
+    &["finding", "remote"],
+    &["finding", "fetch-blobs"],
+    &["finding", "set"],
+    &["finding", "attach"],
+    &["finding", "video-check"],
+    &["finding", "notify-check"],
+    &["finding", "notify-record"],
+    &["video", "set"],
+    &["video", "record"],
+    &["video", "frames"],
+    &["video", "scan"],
+    &["video", "fillcheck"],
+    &["finding", "list"],
+    &["finding", "stats"],
+    &["finding", "search"],
+    &["finding", "migrate"],
+    &["finding", "price"],
+    &["ledger", "add"],
+    &["ledger", "search"],
+    &["policy", "show"],
+    &["policy", "fetch"],
+    &["gate", "check"],
+    &["evidence", "package"],
+    &["evidence", "check"],
+    &["check", "finding"],
+    &["compliance", "set"],
+    &["report", "set"],
+    &["poc", "set"],
+    &["poc", "section"],
+    &["poc", "checklist"],
+    &["poc", "verdict"],
+    &["receipt", "set"],
+    &["stages", "generate"],
+    &["import", "policies"],
+    &["import", "records"],
+    &["doctor"],
+    &["schema"],
+    &["config", "show"],
+    &["config", "set"],
+    &["status"],
+    &["workspace", "show"],
+    &["workspace", "check"],
+    &["workspace", "move"],
+    &["cvss", "score"],
+    &["wiki", "status"],
+    &["wiki", "init"],
+    &["wiki", "pull"],
+    &["wiki", "list"],
+    &["wiki", "show"],
+    &["wiki", "search"],
+    &["wiki", "note", "add"],
+    &["wiki", "note", "list"],
+    &["wiki", "note", "show"],
+    &["wiki", "note", "remove"],
+    &["mcp", "connect"],
+    &["mcp", "proxy"],
+    &["serve"],
+    &["auth", "login"],
+    &["auth", "status"],
+    &["auth", "logout"],
+    &["gc", "plan"],
+    &["gc", "dedup"],
+    &["gc", "sweep"],
+    &["gc", "register"],
+    &["gc", "registry", "list"],
+    &["lane", "open"],
+    &["lane", "list"],
+    &["lane", "load"],
+    &["lane", "show"],
+    &["lane", "claim"],
+    &["lane", "heartbeat"],
+    &["lane", "release"],
+    &["lane", "materialize"],
+    &["lane", "submit"],
+    &["lane", "stats"],
+    &["watch", "lane"],
+    &["watch", "events"],
+];
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Outcome of one executor run: exit code plus captured streams.
+pub struct ToolOutcome {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs one tool argv as a child process. Implemented by the cli binary
+/// (spawn current_exe); zb-mcp owns argv building and the gate-verdict
+/// exit mapping (0/2/3) around it.
+pub trait ToolExecutor: Send + Sync {
+    fn run(&self, tool_name: &str, argv: &[String]) -> Result<ToolOutcome, String>;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -861,26 +978,19 @@ fn call_tool(
     tool: &Tool,
     args: &Map<String, Value>,
     root: Option<&str>,
+    executor: &dyn ToolExecutor,
 ) -> Result<Value, (i64, String)> {
     let mut argv = build_argv(tool, args, root);
     bound_blocking_argv(tool, &mut argv);
-    let exe = std::env::current_exe().map_err(|e| {
-        eprintln!("zb mcp: cannot locate current executable: {}", e);
+    let output = executor.run(tool.name, &argv).map_err(|msg| {
+        if !msg.is_empty() {
+            eprintln!("{}", msg);
+        }
         (-32603_i64, "Internal error".to_string())
     })?;
-    let output = Command::new(exe)
-        .args(&argv)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| {
-            eprintln!("zb mcp: failed to run zb {}: {}", tool.name, e);
-            (-32603_i64, "Internal error".to_string())
-        })?;
-    let code = output.status.code().unwrap_or(-1);
-    let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
+    let code = output.code;
+    let stdout_text = output.stdout;
+    let stderr_text = output.stderr;
     let is_error =
         if tool.is_gate && (code == 0 || code == 2 || code == 3) && !stdout_text.is_empty() {
             false
@@ -905,7 +1015,11 @@ fn call_tool(
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
 }
 
-fn handle_tools_call(params: Option<&Value>, root: Option<&str>) -> Result<Value, (i64, String)> {
+fn handle_tools_call(
+    params: Option<&Value>,
+    root: Option<&str>,
+    executor: &dyn ToolExecutor,
+) -> Result<Value, (i64, String)> {
     let Some(params) = params.and_then(|p| p.as_object()) else {
         return Err((-32602, "Invalid params".to_string()));
     };
@@ -925,7 +1039,7 @@ fn handle_tools_call(params: Option<&Value>, root: Option<&str>) -> Result<Value
         return Err((-32602, "Invalid params".to_string()));
     }
     bound_blocking_args(tool, args)?;
-    call_tool(tool, args, root)
+    call_tool(tool, args, root, executor)
 }
 
 /// The MCP server is synchronous: a tool that never returns stalls every
@@ -963,7 +1077,7 @@ fn valid_request_id(value: Option<&Value>) -> Option<Value> {
     }
 }
 
-pub(crate) fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
+pub fn handle_value(value: Value, root: Option<&str>, executor: &dyn ToolExecutor) -> Option<Value> {
     let Some(obj) = value.as_object() else {
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
@@ -988,7 +1102,7 @@ pub(crate) fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
         )),
         "ping" => Some(result_response(id, json!({}))),
         "tools/list" => Some(result_response(id, json!({"tools": tools_json()}))),
-        "tools/call" => match handle_tools_call(obj.get("params"), root) {
+        "tools/call" => match handle_tools_call(obj.get("params"), root, executor) {
             Ok(result) => Some(result_response(id, result)),
             Err((code, message)) => Some(error_response(id, code, &message)),
         },
@@ -996,14 +1110,14 @@ pub(crate) fn handle_value(value: Value, root: Option<&str>) -> Option<Value> {
     }
 }
 
-fn handle_line(line: &str, root: Option<&str>) -> Option<Value> {
+fn handle_line(line: &str, root: Option<&str>, executor: &dyn ToolExecutor) -> Option<Value> {
     match serde_json::from_str::<Value>(line) {
         Err(_) => Some(error_response(Value::Null, -32700, "Parse error")),
-        Ok(value) => handle_value(value, root),
+        Ok(value) => handle_value(value, root, executor),
     }
 }
 
-pub fn run_server(root: Option<&str>) -> i32 {
+pub fn run_server(root: Option<&str>, executor: &dyn ToolExecutor) -> i32 {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut input = stdin.lock();
@@ -1029,7 +1143,7 @@ pub fn run_server(root: Option<&str>) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        let Some(response) = handle_line(line.trim_end_matches(['\n', '\r']), root) else {
+        let Some(response) = handle_line(line.trim_end_matches(['\n', '\r']), root, executor) else {
             continue;
         };
         let text = serde_json::to_string(&response).unwrap_or_default();

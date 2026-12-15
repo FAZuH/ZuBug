@@ -861,20 +861,55 @@ dependencies = [
 ]
 
 [[package]]
-name = "zb"
+name = "zb-cli"
 version = "0.1.0"
 dependencies = [
- "argon2",
+ "chrono",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-pbt",
+ "zb-core",
+ "zb-mcp",
+ "zb-server",
+]
+
+[[package]]
+name = "zb-core"
+version = "0.1.0"
+dependencies = [
  "chrono",
  "fs2",
  "libc",
- "rand_core",
  "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tear-pbt",
+]
+
+[[package]]
+name = "zb-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "zb-server"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "libc",
+ "rand_core",
  "rusqlite",
  "rust-embed",
  "serde_json",
  "sha2 0.10.9",
  "tear-pbt",
+ "zb-core",
+ "zb-mcp",
 ]
 
 [[package]]
