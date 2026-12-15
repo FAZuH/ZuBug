@@ -14,7 +14,8 @@ export type RouteName =
   | "findingDetail"
   | "findingById"
   | "hunts"
-  | "events";
+  | "events"
+  | "settings";
 
 export interface Route {
   name: RouteName;
@@ -37,6 +38,7 @@ export function parseRoute(pathname: string): Route {
   if (seg[0] === "overview") return { name: "overview" };
   if (seg[0] === "active") return { name: "active" };
   if (seg[0] === "events") return { name: "events" };
+  if (seg[0] === "settings") return { name: "settings" };
   if (seg[0] === "programs") {
     if (seg.length >= 3) return { name: "programDetail", platform: seg[1], handle: seg[2] };
     return { name: "programs" };

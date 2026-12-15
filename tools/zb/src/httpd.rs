@@ -1,5 +1,5 @@
-use serde_json::Value;
 use std::io::{BufRead, Write};
+use serde_json::Value;
 
 pub const MAX_HEADER_BYTES: usize = 32 * 1024;
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -34,6 +34,24 @@ impl Request {
             Some(index) => &self.target[..index],
             None => self.target.as_str(),
         }
+    }
+
+    /// Value of the first non-empty cookie with this name, if any.
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        for value in self.headers_named("cookie") {
+            for part in value.split(';') {
+                let part = part.trim();
+                if let Some((key, val)) = part.split_once('=') {
+                    if key.trim().eq_ignore_ascii_case(name) {
+                        let val = val.trim().trim_matches('"');
+                        if !val.is_empty() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn has_origin(&self) -> bool {
@@ -472,6 +490,7 @@ pub fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
+        409 => "Conflict",
         408 => "Request Timeout",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
@@ -496,10 +515,18 @@ pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> std::io:
     for (name, value) in &response.extra_headers {
         write!(writer, "{}: {}\r\n", name, value)?;
     }
-    write!(
-        writer,
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-    )?;
+    if response
+        .extra_headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+    {
+        write!(writer, "Connection: close\r\n\r\n")?;
+    } else {
+        write!(
+            writer,
+            "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        )?;
+    }
     writer.write_all(&response.body)?;
     writer.flush()
 }

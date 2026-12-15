@@ -459,7 +459,7 @@ fn serve_http_mcp_initialize_list_and_call() {
 }
 
 #[test]
-fn serve_requires_auth_on_every_route() {
+fn serve_requires_auth_on_mcp_and_git_routes() {
     let t = T::new();
     t.init();
     let server = Serve::start(&t);
@@ -472,8 +472,14 @@ fn serve_requires_auth_on_every_route() {
         assert!(response.body.is_empty(), "401 must carry no detail");
         assert!(response.header("www-authenticate").is_none());
     }
+    // Non-MCP/git paths are not bearer-gated: /nope is a public static
+    // route (SPA fallback when the frontend is embedded, else 404).
     let unknown = http_request(port, "GET", "/nope", &[], None);
-    assert_eq!(unknown.status, 401, "auth is checked before routing");
+    assert!(
+        unknown.status == 200 || unknown.status == 404,
+        "static routes are public, got {}",
+        unknown.status
+    );
     let unknown = http_request(
         port,
         "GET",
@@ -481,7 +487,7 @@ fn serve_requires_auth_on_every_route() {
         &[("Authorization", &format!("Bearer {}", TOKEN))],
         None,
     );
-    assert_eq!(unknown.status, 404);
+    assert!(unknown.status == 200 || unknown.status == 404);
 
     let origin = http_request(
         port,

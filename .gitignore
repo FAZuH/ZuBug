@@ -9,3 +9,5 @@ __pycache__/
 *.key
 id_rsa*
 .tear-failures/
+auth.db
+auth.db-*

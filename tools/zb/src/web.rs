@@ -1,47 +1,80 @@
-use axum::{
-    extract::{rejection::QueryRejection, Path, Query, State},
-    http::{header::CACHE_CONTROL, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    routing::get,
-    Json, Router,
-};
-use rusqlite::{params, Connection, OpenFlags};
-use serde::Deserialize;
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::collections::HashMap;
+use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
-use tower_http::cors::CorsLayer;
+use std::time::Instant;
 
-#[derive(Clone)]
-struct AppState {
-    db_path: String,
-    store_mode: String,
-    serve_url: String,
-    token_file: String,
-    plaintext_blocked: bool,
-    http: ureq::Agent,
-    lanes_cache: std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, Value)>>>,
-    by_state_cache: std::sync::Arc<
-        std::sync::Mutex<BTreeMap<String, (std::time::Instant, BTreeMap<String, i64>)>>,
-    >,
+use rusqlite::params;
+use rusqlite::Connection;
+use rusqlite::OpenFlags;
+use serde_json::json;
+use serde_json::Value;
+
+use crate::httpd;
+
+pub type QueryMap = HashMap<String, String>;
+
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: u16,
+    pub msg: String,
 }
 
-fn err(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
-    (status, Json(json!({ "error": msg.into() })))
+pub type ApiResult<T> = Result<T, ApiError>;
+
+pub fn api_err(status: u16, msg: impl Into<String>) -> ApiError {
+    ApiError {
+        status,
+        msg: msg.into(),
+    }
 }
 
-fn db_err(e: rusqlite::Error) -> (StatusCode, Json<Value>) {
-    eprintln!("zb-web-api: database error: {e}");
-    err(StatusCode::INTERNAL_SERVER_ERROR, "database error")
+pub fn err_response(status: u16, msg: impl Into<String>) -> httpd::Response {
+    httpd::Response::json(status, &json!({"error": msg.into()}))
 }
 
-fn open(db_path: &str) -> Result<Connection, (StatusCode, Json<Value>)> {
+fn ok_json(status: u16, value: Value) -> httpd::Response {
+    httpd::Response::json(status, &value)
+}
+
+fn db_err(e: rusqlite::Error) -> ApiError {
+    eprintln!("zb serve: database error: {e}");
+    api_err(500, "database error")
+}
+
+fn open(db_path: &str) -> ApiResult<Connection> {
     Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| {
-        eprintln!("zb-web-api: cannot open store: {e}");
-        err(StatusCode::INTERNAL_SERVER_ERROR, "database error")
+        eprintln!("zb serve: cannot open store: {e}");
+        api_err(500, "database error")
     })
+}
+
+pub struct WebState {
+    pub db_path: String,
+    pub store_mode: String,
+    pub root: PathBuf,
+    lanes_cache: Arc<Mutex<Option<(Instant, Value)>>>,
+    by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
+}
+
+impl WebState {
+    pub fn new(root: PathBuf) -> WebState {
+        let (db_path, store_mode) = resolve_db(&root);
+        WebState {
+            db_path,
+            store_mode,
+            root,
+            lanes_cache: Arc::new(Mutex::new(None)),
+            by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+}
+
+fn open_conn(st: &WebState) -> ApiResult<Connection> {
+    open(&st.db_path)
 }
 
 fn parse_data(raw: &str) -> Value {
@@ -52,96 +85,118 @@ fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn home_dir() -> Option<PathBuf> {
-    env_nonempty("HOME").map(PathBuf::from)
-}
-
-fn fail_fast_home(what: &str) -> ! {
-    eprintln!(
-        "zb-web-api: HOME is not set and {what} has no explicit env override; refusing to guess a cwd-relative path"
-    );
-    std::process::exit(2);
-}
-
-fn default_store_path() -> String {
-    if let Some(v) = env_nonempty("ZUBUG_STORE") {
-        return v;
-    }
-    match home_dir() {
-        Some(home) => home
-            .join(".local/share/zubug/store.db")
-            .display()
-            .to_string(),
-        None => fail_fast_home("the store path (set ZUBUG_STORE or HOME)"),
-    }
-}
-
-fn default_token_file() -> String {
-    if let Some(v) = env_nonempty("ZUBUG_SERVE_TOKEN_FILE") {
-        return v;
-    }
-    match home_dir() {
-        Some(home) => home
-            .join(".config/zubug/serve-token")
-            .display()
-            .to_string(),
-        None => fail_fast_home("the serve token file (set ZUBUG_SERVE_TOKEN_FILE or HOME)"),
-    }
-}
-
-fn snapshot_path() -> PathBuf {
+fn snapshot_path(root: &Path) -> PathBuf {
     if let Some(v) = env_nonempty("ZUBUG_SNAPSHOT") {
         return PathBuf::from(v);
     }
     if let Some(dir) = env_nonempty("ZUBUG_WEB_DATA_DIR") {
         return PathBuf::from(dir).join("snapshot.db");
     }
-    PathBuf::from("./data/snapshot.db")
+    root.join("web-snapshot.db")
 }
 
-fn serve_url_scheme_host(url: &str) -> (String, String) {
-    let trimmed = url.trim();
-    let (scheme, rest) = match trimmed.split_once("://") {
-        Some((s, r)) => (s.to_ascii_lowercase(), r),
-        None => (String::new(), trimmed),
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        stripped.split(']').next().unwrap_or("").to_string()
-    } else {
-        authority.split(':').next().unwrap_or("").to_string()
-    };
-    (scheme, host)
+fn resolve_db(root: &Path) -> (String, String) {
+    let store_path = root.join(crate::store::DB_NAME).display().to_string();
+    let force_snapshot = std::env::var("ZUBUG_FORCE_SNAPSHOT")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if !force_snapshot && ro_works(&store_path) {
+        eprintln!("zb serve: store {store_path} opened read-only (live_ro)");
+        return (store_path, "live_ro".to_string());
+    }
+    let snap = snapshot_path(root);
+    match make_snapshot(&store_path, &snap) {
+        Ok(()) => {
+            let p = snap.display().to_string();
+            eprintln!("zb serve: snapshot taken at {p} (source: {store_path})");
+            (p, "snapshot".to_string())
+        }
+        Err(e) => {
+            eprintln!("zb serve: read-only open failed ({store_path}) and snapshot failed: {e}");
+            eprintln!(
+                "zb serve: no readable store; requests will error until the store is readable"
+            );
+            (store_path, "unavailable".to_string())
+        }
+    }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "::1" | "localhost")
+fn detail_query<T>(result: Result<T, rusqlite::Error>, not_found: &str) -> ApiResult<T> {
+    match result {
+        Ok(v) => Ok(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Err(api_err(404, not_found.to_string())),
+        Err(e) => Err(db_err(e)),
+    }
 }
 
-// HTTPS is a hard startup error: ureq here has no TLS. A non-loopback
-// plaintext host blocks /api/lanes unless explicitly acknowledged.
-fn plaintext_guard(serve_url: &str) -> bool {
-    let (scheme, host) = serve_url_scheme_host(serve_url);
-    if scheme == "https" {
-        eprintln!(
-            "zb-web-api: ZUBUG_SERVE_URL uses https, but this build has no TLS support (ureq without tls); refusing to start"
-        );
-        std::process::exit(2);
+fn q_trimmed(query: &QueryMap, key: &str) -> Option<String> {
+    trimmed_filter(&query.get(key).cloned())
+}
+
+fn q_i64(query: &QueryMap, key: &str) -> ApiResult<Option<i64>> {
+    match query.get(key) {
+        None => Ok(None),
+        Some(v) => v.trim().parse::<i64>().map(Some).map_err(|_| {
+            eprintln!("zb serve: invalid query parameter {key}");
+            api_err(400, "invalid query parameters")
+        }),
     }
-    if is_loopback_host(&host) {
-        return false;
+}
+
+pub fn percent_decode(input: &str, plus_as_space: bool) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
     }
-    if env_nonempty("ZUBUG_SERVE_PLAINTEXT_ACK").as_deref() == Some("1") {
-        eprintln!(
-            "zb-web-api: WARNING serve URL host '{host}' is not loopback and ZUBUG_SERVE_PLAINTEXT_ACK=1: the zb serve bearer token will be sent over plaintext HTTP"
-        );
-        false
-    } else {
-        eprintln!(
-            "zb-web-api: WARNING serve URL host '{host}' is not loopback: /api/lanes disabled until ZUBUG_SERVE_PLAINTEXT_ACK=1 (plaintext token transport)"
-        );
-        true
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_query(target: &str) -> QueryMap {
+    let mut map = HashMap::new();
+    if let Some(query) = target.split_once('?').map(|(_, q)| q) {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = match pair.split_once('=') {
+                Some((k, v)) => (k, v),
+                None => (pair, ""),
+            };
+            map.insert(percent_decode(k, true), percent_decode(v, true));
+        }
     }
+    map
+}
+
+pub fn path_segments(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_decode(s, false))
+        .collect()
 }
 
 fn ro_works(path: &str) -> bool {
@@ -230,35 +285,13 @@ fn make_snapshot(store_path: &str, dst_path: &PathBuf) -> Result<(), String> {
         if let Err(e) = std::fs::remove_file(&p) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!(
-                    "zb-web-api: warning: cannot remove stale snapshot sidecar {}: {e}",
+                    "zb serve: warning: cannot remove stale snapshot sidecar {}: {e}",
                     p.display()
                 );
             }
         }
     }
     Ok(())
-}
-
-fn resolve_db() -> (String, String) {
-    let store_path = default_store_path();
-    let force_snapshot = std::env::var("ZUBUG_FORCE_SNAPSHOT").map(|v| v == "1").unwrap_or(false);
-    if !force_snapshot && ro_works(&store_path) {
-        eprintln!("zb-web-api: store {store_path} opened read-only (live_ro)");
-        return (store_path, "live_ro".to_string());
-    }
-    let snap = snapshot_path();
-    match make_snapshot(&store_path, &snap) {
-        Ok(()) => {
-            let p = snap.display().to_string();
-            eprintln!("zb-web-api: snapshot taken at {p} (source: {store_path})");
-            (p, "snapshot".to_string())
-        }
-        Err(e) => {
-            eprintln!("zb-web-api: read-only open failed ({store_path}) and snapshot failed: {e}");
-            eprintln!("zb-web-api: no readable store; requests will error until the store is readable");
-            (store_path, "unavailable".to_string())
-        }
-    }
 }
 
 // ---- severity normalization (tolerant reader-side parser) ----
@@ -411,7 +444,9 @@ fn cvss_metrics_for(version: &str) -> Option<&'static [(&'static str, &'static [
 fn cvss_required_for(version: &str) -> &'static [&'static str] {
     match version {
         "2.0" => &["AV", "AC", "Au", "C", "I", "A"],
-        "4.0" => &["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"],
+        "4.0" => &[
+            "AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA",
+        ],
         _ => &["AV", "AC", "PR", "UI", "S", "C", "I", "A"],
     }
 }
@@ -577,13 +612,40 @@ fn cvss3_score(m: &BTreeMap<String, String>, version: &str) -> f64 {
     } else {
         cvss3_roundup((1.08 * (impact + exploitability)).min(10.0), version)
     };
-    let e = cvss_table(&[("X", 1.0), ("H", 1.0), ("F", 0.97), ("P", 0.94), ("U", 0.91)], cvss_get_or(m, "E", "X"));
-    let rl = cvss_table(&[("X", 1.0), ("O", 0.95), ("T", 0.96), ("W", 0.97), ("U", 1.0)], cvss_get_or(m, "RL", "X"));
-    let rc = cvss_table(&[("X", 1.0), ("U", 0.92), ("R", 0.96), ("C", 1.0)], cvss_get_or(m, "RC", "X"));
+    let e = cvss_table(
+        &[
+            ("X", 1.0),
+            ("H", 1.0),
+            ("F", 0.97),
+            ("P", 0.94),
+            ("U", 0.91),
+        ],
+        cvss_get_or(m, "E", "X"),
+    );
+    let rl = cvss_table(
+        &[
+            ("X", 1.0),
+            ("O", 0.95),
+            ("T", 0.96),
+            ("W", 0.97),
+            ("U", 1.0),
+        ],
+        cvss_get_or(m, "RL", "X"),
+    );
+    let rc = cvss_table(
+        &[("X", 1.0), ("U", 0.92), ("R", 0.96), ("C", 1.0)],
+        cvss_get_or(m, "RC", "X"),
+    );
     let temporal = cvss3_roundup(base * e * rl * rc, version);
-    let temporal_present = ["E", "RL", "RC"].iter().any(|n| cvss_get_or(m, n, "X") != "X");
-    let environmental_names = ["CR", "IR", "AR", "MAV", "MAC", "MPR", "MUI", "MS", "MC", "MI", "MA"];
-    let environmental_present = environmental_names.iter().any(|n| cvss_get_or(m, n, "X") != "X");
+    let temporal_present = ["E", "RL", "RC"]
+        .iter()
+        .any(|n| cvss_get_or(m, n, "X") != "X");
+    let environmental_names = [
+        "CR", "IR", "AR", "MAV", "MAC", "MPR", "MUI", "MS", "MC", "MI", "MA",
+    ];
+    let environmental_present = environmental_names
+        .iter()
+        .any(|n| cvss_get_or(m, n, "X") != "X");
     if !environmental_present {
         return if temporal_present { temporal } else { base };
     }
@@ -613,9 +675,15 @@ fn cvss3_score(m: &BTreeMap<String, String>, version: &str) -> f64 {
         * cvss_table(pr_table(&modified_scope), &modified("PR"))
         * cvss_table(ui_table, &modified("UI"));
     let inner = if modified_scope == "U" {
-        cvss3_roundup((modified_impact + modified_exploitability).min(10.0), version)
+        cvss3_roundup(
+            (modified_impact + modified_exploitability).min(10.0),
+            version,
+        )
     } else {
-        cvss3_roundup((1.08 * (modified_impact + modified_exploitability)).min(10.0), version)
+        cvss3_roundup(
+            (1.08 * (modified_impact + modified_exploitability)).min(10.0),
+            version,
+        )
     };
     cvss3_roundup(inner * e * rl * rc, version)
 }
@@ -648,7 +716,11 @@ impl Rat {
     fn from_tenths_str(s: &str) -> Rat {
         match s.split_once('.') {
             Some((a, b)) => {
-                let whole: i128 = if a.is_empty() { 0 } else { a.parse().unwrap_or(0) };
+                let whole: i128 = if a.is_empty() {
+                    0
+                } else {
+                    a.parse().unwrap_or(0)
+                };
                 let frac: i128 = b.parse().unwrap_or(0);
                 let scale = 10i128.pow(b.len() as u32);
                 Rat::new(whole * scale + frac, scale)
@@ -660,7 +732,10 @@ impl Rat {
         Rat::new(self.num * o.den + o.num * self.den, self.den * o.den)
     }
     fn sub(self, o: Rat) -> Rat {
-        self.add(Rat { num: -o.num, den: o.den })
+        self.add(Rat {
+            num: -o.num,
+            den: o.den,
+        })
     }
     fn mul_rat(self, o: Rat) -> Rat {
         Rat::new(self.num * o.num, self.den * o.den)
@@ -1004,23 +1079,100 @@ fn cvss40_maxes(group: &str, eqs: &[i32; 6]) -> &'static [MaxVec] {
             _ => &[&[("SC", "L"), ("SI", "L"), ("SA", "L")]],
         },
         _ => match (eqs[2], eqs[5]) {
-            (0, 0) => &[&[("VC", "H"), ("VI", "H"), ("VA", "H"), ("CR", "H"), ("IR", "H"), ("AR", "H")]],
+            (0, 0) => &[&[
+                ("VC", "H"),
+                ("VI", "H"),
+                ("VA", "H"),
+                ("CR", "H"),
+                ("IR", "H"),
+                ("AR", "H"),
+            ]],
             (0, 1) => &[
-                &[("VC", "H"), ("VI", "H"), ("VA", "L"), ("CR", "M"), ("IR", "M"), ("AR", "H")],
-                &[("VC", "H"), ("VI", "H"), ("VA", "H"), ("CR", "M"), ("IR", "M"), ("AR", "M")],
+                &[
+                    ("VC", "H"),
+                    ("VI", "H"),
+                    ("VA", "L"),
+                    ("CR", "M"),
+                    ("IR", "M"),
+                    ("AR", "H"),
+                ],
+                &[
+                    ("VC", "H"),
+                    ("VI", "H"),
+                    ("VA", "H"),
+                    ("CR", "M"),
+                    ("IR", "M"),
+                    ("AR", "M"),
+                ],
             ],
             (1, 0) => &[
-                &[("VC", "L"), ("VI", "H"), ("VA", "H"), ("CR", "H"), ("IR", "H"), ("AR", "H")],
-                &[("VC", "H"), ("VI", "L"), ("VA", "H"), ("CR", "H"), ("IR", "H"), ("AR", "H")],
+                &[
+                    ("VC", "L"),
+                    ("VI", "H"),
+                    ("VA", "H"),
+                    ("CR", "H"),
+                    ("IR", "H"),
+                    ("AR", "H"),
+                ],
+                &[
+                    ("VC", "H"),
+                    ("VI", "L"),
+                    ("VA", "H"),
+                    ("CR", "H"),
+                    ("IR", "H"),
+                    ("AR", "H"),
+                ],
             ],
             (1, 1) => &[
-                &[("VC", "L"), ("VI", "H"), ("VA", "L"), ("CR", "H"), ("IR", "M"), ("AR", "H")],
-                &[("VC", "L"), ("VI", "H"), ("VA", "H"), ("CR", "H"), ("IR", "M"), ("AR", "M")],
-                &[("VC", "H"), ("VI", "L"), ("VA", "H"), ("CR", "M"), ("IR", "H"), ("AR", "M")],
-                &[("VC", "H"), ("VI", "L"), ("VA", "L"), ("CR", "M"), ("IR", "H"), ("AR", "H")],
-                &[("VC", "L"), ("VI", "L"), ("VA", "H"), ("CR", "H"), ("IR", "H"), ("AR", "M")],
+                &[
+                    ("VC", "L"),
+                    ("VI", "H"),
+                    ("VA", "L"),
+                    ("CR", "H"),
+                    ("IR", "M"),
+                    ("AR", "H"),
+                ],
+                &[
+                    ("VC", "L"),
+                    ("VI", "H"),
+                    ("VA", "H"),
+                    ("CR", "H"),
+                    ("IR", "M"),
+                    ("AR", "M"),
+                ],
+                &[
+                    ("VC", "H"),
+                    ("VI", "L"),
+                    ("VA", "H"),
+                    ("CR", "M"),
+                    ("IR", "H"),
+                    ("AR", "M"),
+                ],
+                &[
+                    ("VC", "H"),
+                    ("VI", "L"),
+                    ("VA", "L"),
+                    ("CR", "M"),
+                    ("IR", "H"),
+                    ("AR", "H"),
+                ],
+                &[
+                    ("VC", "L"),
+                    ("VI", "L"),
+                    ("VA", "H"),
+                    ("CR", "H"),
+                    ("IR", "H"),
+                    ("AR", "M"),
+                ],
             ],
-            _ => &[&[("VC", "L"), ("VI", "L"), ("VA", "L"), ("CR", "H"), ("IR", "H"), ("AR", "H")]],
+            _ => &[&[
+                ("VC", "L"),
+                ("VI", "L"),
+                ("VA", "L"),
+                ("CR", "H"),
+                ("IR", "H"),
+                ("AR", "H"),
+            ]],
         },
     }
 }
@@ -1029,11 +1181,19 @@ fn cvss40_tenths(m: &BTreeMap<String, String>) -> Option<i64> {
     fn effective(m: &BTreeMap<String, String>, name: &str) -> String {
         if name == "E" {
             let v = cvss_get_or(m, "E", "X");
-            return if v == "X" { "A".to_string() } else { v.to_string() };
+            return if v == "X" {
+                "A".to_string()
+            } else {
+                v.to_string()
+            };
         }
         if ["CR", "IR", "AR"].contains(&name) {
             let v = cvss_get_or(m, name, "X");
-            return if v == "X" { "H".to_string() } else { v.to_string() };
+            return if v == "X" {
+                "H".to_string()
+            } else {
+                v.to_string()
+            };
         }
         let mod_value = cvss_get_or(m, &format!("M{name}"), "X");
         if mod_value != "X" {
@@ -1041,7 +1201,10 @@ fn cvss40_tenths(m: &BTreeMap<String, String>) -> Option<i64> {
         }
         cvss_get(m, name).to_string()
     }
-    if ["VC", "VI", "VA", "SC", "SI", "SA"].iter().all(|n| effective(m, n) == "N") {
+    if ["VC", "VI", "VA", "SC", "SI", "SA"]
+        .iter()
+        .all(|n| effective(m, n) == "N")
+    {
         return Some(0);
     }
     let av = effective(m, "AV");
@@ -1054,7 +1217,11 @@ fn cvss40_tenths(m: &BTreeMap<String, String>) -> Option<i64> {
     } else {
         2
     };
-    let eq2 = if effective(m, "AC") == "L" && effective(m, "AT") == "N" { 0 } else { 1 };
+    let eq2 = if effective(m, "AC") == "L" && effective(m, "AT") == "N" {
+        0
+    } else {
+        1
+    };
     let eq3 = if effective(m, "VC") == "H" && effective(m, "VI") == "H" {
         0
     } else if ["VC", "VI", "VA"].iter().any(|n| effective(m, n) == "H") {
@@ -1108,7 +1275,11 @@ fn cvss40_tenths(m: &BTreeMap<String, String>) -> Option<i64> {
         (0, 0) => {
             use std::cmp::Ordering;
             match (lower([0, 0, 0, 0, 0, 1]), lower([0, 0, 1, 0, 0, 0])) {
-                (Some(a), Some(b)) => Some(if a.cmp_rat(b) == Ordering::Greater { a } else { b }),
+                (Some(a), Some(b)) => Some(if a.cmp_rat(b) == Ordering::Greater {
+                    a
+                } else {
+                    b
+                }),
                 (Some(a), None) => Some(a),
                 (None, b) => b,
             }
@@ -1125,7 +1296,9 @@ fn cvss40_tenths(m: &BTreeMap<String, String>) -> Option<i64> {
         ("eq4", &["SC", "SI", "SA"]),
         ("eq5", &[]),
     ];
-    let level_names = ["AV", "PR", "UI", "AC", "AT", "VC", "VI", "VA", "SC", "SI", "SA", "CR", "IR", "AR"];
+    let level_names = [
+        "AV", "PR", "UI", "AC", "AT", "VC", "VI", "VA", "SC", "SI", "SA", "CR", "IR", "AR",
+    ];
     let mut distances: Option<BTreeMap<&str, i32>> = None;
     'outer: for part1 in cvss40_maxes("eq1", &eqs) {
         for part2 in cvss40_maxes("eq2", &eqs) {
@@ -1214,7 +1387,6 @@ fn extract_cvss_score(raw: &str) -> Option<i64> {
         .trim_end_matches([',', ';', ')', ']', '.']);
     score_cvss(token, None)
 }
-
 
 fn score_of(obj: &serde_json::Map<String, Value>) -> Option<f64> {
     match obj.get("score") {
@@ -1373,7 +1545,9 @@ fn severity_filter_bucket(raw: &str) -> Option<String> {
         return None;
     }
     if let Some(n) = parse_finite_number(t) {
-        return (0.0..=10.0).contains(&n).then(|| bucket_for_score(n).to_string());
+        return (0.0..=10.0)
+            .contains(&n)
+            .then(|| bucket_for_score(n).to_string());
     }
     bucket_for_string_opt(t).map(|b| b.to_string())
 }
@@ -1413,36 +1587,14 @@ fn program_clause(filter: &str, clauses: &mut Vec<String>, params: &mut Vec<Stri
     }
 }
 
-fn cached_json(value: Value, cache_control: &'static str) -> Response {
-    let mut resp = Json(value).into_response();
-    resp.headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
-    resp
-}
-
-fn query_or_400<T>(
-    q: Result<Query<T>, QueryRejection>,
-) -> Result<Query<T>, (StatusCode, Json<Value>)> {
-    q.map_err(|e| {
-        eprintln!("zb-web-api: invalid query parameters: {e}");
-        err(StatusCode::BAD_REQUEST, "invalid query parameters")
-    })
-}
-
-fn detail_query<T>(
-    result: Result<T, rusqlite::Error>,
-    not_found: &str,
-) -> Result<T, (StatusCode, Json<Value>)> {
-    match result {
-        Ok(v) => Ok(v),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            Err(err(StatusCode::NOT_FOUND, not_found.to_string()))
-        }
-        Err(e) => Err(db_err(e)),
-    }
-}
-
-const REQUIRED_TABLES: [&str; 6] = ["findings", "programs", "hunts", "events", "ledger", "platforms"];
+const REQUIRED_TABLES: [&str; 6] = [
+    "findings",
+    "programs",
+    "hunts",
+    "events",
+    "ledger",
+    "platforms",
+];
 
 fn required_tables_present(conn: &Connection) -> bool {
     let Ok(mut stmt) = conn.prepare(
@@ -1462,15 +1614,14 @@ fn probe_store(path: &str) -> bool {
     }
 }
 
-
 // ---- handlers ----
 
-async fn health(State(st): State<AppState>) -> Response {
+pub fn health(st: &WebState) -> httpd::Response {
     let ok = probe_store(&st.db_path);
+    // Public endpoint: liveness only, never the store path.
     let mut body = json!({
         "ok": ok,
         "store_mode": st.store_mode,
-        "store_path": st.db_path,
     });
     if st.store_mode == "snapshot" {
         let mtime = std::fs::metadata(&st.db_path)
@@ -1483,50 +1634,34 @@ async fn health(State(st): State<AppState>) -> Response {
             None => Value::Null,
         };
     }
-    let status = if ok {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    let mut resp = cached_json(body, "no-store");
-    *resp.status_mut() = status;
-    resp
+    ok_json(if ok { 200 } else { 503 }, body)
 }
-
-async fn stats(State(st): State<AppState>) -> Result<Response, (StatusCode, Json<Value>)> {
-    let conn = open(&st.db_path)?;
+fn stats(st: &WebState) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
     let mut out = serde_json::Map::new();
-    for t in ["findings", "programs", "hunts", "events", "ledger", "platforms"] {
+    for t in [
+        "findings",
+        "programs",
+        "hunts",
+        "events",
+        "ledger",
+        "platforms",
+    ] {
         let n: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
             .map_err(db_err)?;
         out.insert(t.to_string(), json!(n));
     }
-    Ok(cached_json(Value::Object(out), "public, max-age=5"))
+    Ok(ok_json(200, Value::Object(out)))
 }
 
-#[derive(Deserialize, Default)]
-struct ProgramsQuery {
-    state: Option<String>,
-    platform: Option<String>,
-    bounties: Option<String>,
-    tag: Option<String>,
-    q: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-
-async fn list_programs(
-    State(st): State<AppState>,
-    q: Result<Query<ProgramsQuery>, QueryRejection>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    let q = query_or_400(q)?;
-    let conn = open(&st.db_path)?;
-    let state_filter = trimmed_filter(&q.state);
-    let platform_filter = trimmed_filter(&q.platform);
-    let tag_filter = trimmed_filter(&q.tag);
-    let search_filter = trimmed_filter(&q.q);
-    let bounties_filter = trimmed_filter(&q.bounties).map(|v| v.to_ascii_lowercase());
+fn list_programs(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
+    let state_filter = q_trimmed(query, "state");
+    let platform_filter = q_trimmed(query, "platform");
+    let tag_filter = q_trimmed(query, "tag");
+    let search_filter = q_trimmed(query, "q");
+    let bounties_filter = q_trimmed(query, "bounties").map(|v| v.to_ascii_lowercase());
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
     if let Some(v) = &state_filter {
@@ -1557,9 +1692,9 @@ async fn list_programs(
     } else {
         clauses.join(" AND ")
     };
-    let paginated = q.limit.is_some();
-    let limit = clamp_limit(q.limit);
-    let offset = q.offset.unwrap_or(0).max(0);
+    let paginated = query.contains_key("limit");
+    let limit = clamp_limit(q_i64(query, "limit")?);
+    let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
     let limit_sql = if paginated {
         format!(" LIMIT {limit} OFFSET {offset}")
     } else {
@@ -1608,17 +1743,14 @@ async fn list_programs(
     } else {
         count as i64
     };
-    Ok(cached_json(
+    Ok(ok_json(
+        200,
         json!({ "count": count, "total": total, "programs": items }),
-        "public, max-age=5",
     ))
 }
 
-async fn program_detail(
-    State(st): State<AppState>,
-    Path((platform, handle)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let conn = open(&st.db_path)?;
+fn program_detail(st: &WebState, platform: &str, handle: &str) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
     let data: String = detail_query(
         conn.query_row(
             "SELECT data FROM programs WHERE platform = ?1 AND handle = ?2",
@@ -1632,22 +1764,16 @@ async fn program_detail(
         m.insert("platform".into(), json!(platform));
         m.insert("handle".into(), json!(handle));
     }
-    Ok(Json(v))
-}
-
-#[derive(Deserialize, Default)]
-struct FindingsQuery {
-    state: Option<String>,
-    severity: Option<String>,
-    program: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
+    Ok(ok_json(200, v))
 }
 
 fn project_finding(platform: &str, handle: &str, slug: &str, data: &str) -> Value {
     let v = parse_data(data);
     let raw = v.get("severity").cloned().unwrap_or(Value::Null);
-    let stored_raw = v.get("severity_raw").cloned().unwrap_or_else(|| raw.clone());
+    let stored_raw = v
+        .get("severity_raw")
+        .cloned()
+        .unwrap_or_else(|| raw.clone());
     let get = |k: &str| v.get(k).cloned().unwrap_or(Value::Null);
     json!({
         "platform": platform,
@@ -1671,33 +1797,30 @@ fn project_finding(platform: &str, handle: &str, slug: &str, data: &str) -> Valu
 // severity_raw could supply the bucket.
 const SEVERITY_CANDIDATE_SQL: &str = "(json_type(data, '$.severity') IN ('object', 'number', 'true', 'false', 'array') OR (json_type(data, '$.severity') = 'text' AND (trim(json_extract(data, '$.severity')) = '' OR trim(json_extract(data, '$.severity')) GLOB '[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '-[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '+[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '.[0-9]*' OR lower(json_extract(data, '$.severity')) LIKE '%critical%' OR lower(json_extract(data, '$.severity')) LIKE '%crit%' OR lower(json_extract(data, '$.severity')) LIKE '%high%' OR lower(json_extract(data, '$.severity')) LIKE '%medium%' OR lower(json_extract(data, '$.severity')) LIKE '%moderate%' OR lower(json_extract(data, '$.severity')) LIKE '%low%' OR lower(json_extract(data, '$.severity')) LIKE '%informational%' OR lower(json_extract(data, '$.severity')) LIKE '%info%' OR lower(json_extract(data, '$.severity')) LIKE '%information%' OR lower(json_extract(data, '$.severity')) LIKE '%none%' OR lower(json_extract(data, '$.severity')) LIKE '%negligible%' OR lower(json_extract(data, '$.severity')) LIKE '%unknown%')) OR (json_extract(data, '$.severity') IS NULL AND (json_extract(data, '$.severity_type') IS NOT NULL OR json_extract(data, '$.severity_raw') IS NOT NULL)))";
 
-async fn list_findings(
-    State(st): State<AppState>,
-    q: Result<Query<FindingsQuery>, QueryRejection>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    let q = query_or_400(q)?;
-    let conn = open(&st.db_path)?;
-    let limit = clamp_limit(q.limit) as usize;
-    let offset = q.offset.unwrap_or(0).max(0) as usize;
+fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
+    let limit = clamp_limit(q_i64(query, "limit")?) as usize;
+    let offset = q_i64(query, "offset")?.unwrap_or(0).max(0) as usize;
     let mut clauses = vec!["1=1".to_string()];
     let mut param_list: Vec<String> = Vec::new();
-    if let Some(v) = trimmed_filter(&q.state) {
+    if let Some(v) = q_trimmed(query, "state") {
         clauses.push("json_extract(data, '$.state') = ?".into());
         param_list.push(v);
     }
-    if let Some(v) = trimmed_filter(&q.program) {
+    if let Some(v) = q_trimmed(query, "program") {
         program_clause(&v, &mut clauses, &mut param_list);
     }
     let where_sql = clauses.join(" AND ");
-    let sev_filter = match trimmed_filter(&q.severity) {
+    let sev_filter = match q_trimmed(query, "severity") {
         None => None,
         Some(raw) => Some(
-            severity_filter_bucket(&raw)
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "invalid severity filter"))?,
+            severity_filter_bucket(&raw).ok_or_else(|| api_err(400, "invalid severity filter"))?,
         ),
     };
 
-    let fetch = |where_sql: &str, sql_limit: Option<usize>| -> Result<Vec<(String, String, String, String)>, rusqlite::Error> {
+    let fetch = |where_sql: &str,
+                 sql_limit: Option<usize>|
+     -> Result<Vec<(String, String, String, String)>, rusqlite::Error> {
         let limit_sql = match sql_limit {
             Some(l) => format!(" LIMIT {l} OFFSET {offset}"),
             None => String::new(),
@@ -1721,44 +1844,48 @@ async fn list_findings(
         Ok(out)
     };
 
-    let (raw_rows, total): (Vec<(String, String, String, String)>, i64) = if let Some(bucket) = &sev_filter {
-        let candidate_where = format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}");
-        let all = fetch(&candidate_where, None).map_err(db_err)?;
-        let filtered: Vec<(String, String, String, String)> = all
-            .into_iter()
-            .filter(|(_, _, _, data)| {
-                let v = parse_data(data);
-                let norm = normalize_record_severity(&v);
-                norm.get("bucket").and_then(|b| b.as_str()) == Some(bucket.as_str())
-            })
-            .collect();
-        let total = filtered.len() as i64;
-        let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-        (page, total)
-    } else {
-        let page = fetch(&where_sql, Some(limit)).map_err(db_err)?;
-        let total_sql = format!("SELECT COUNT(*) FROM findings WHERE {where_sql}");
-        let mut tstmt = conn.prepare(&total_sql).map_err(db_err)?;
-        let total: i64 = tstmt
-            .query_row(rusqlite::params_from_iter(param_list.iter()), |r| r.get(0))
-            .map_err(db_err)?;
-        (page, total)
-    };
+    let (raw_rows, total): (Vec<(String, String, String, String)>, i64) =
+        if let Some(bucket) = &sev_filter {
+            let candidate_where = format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}");
+            let all = fetch(&candidate_where, None).map_err(db_err)?;
+            let filtered: Vec<(String, String, String, String)> = all
+                .into_iter()
+                .filter(|(_, _, _, data)| {
+                    let v = parse_data(data);
+                    let norm = normalize_record_severity(&v);
+                    norm.get("bucket").and_then(|b| b.as_str()) == Some(bucket.as_str())
+                })
+                .collect();
+            let total = filtered.len() as i64;
+            let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
+            (page, total)
+        } else {
+            let page = fetch(&where_sql, Some(limit)).map_err(db_err)?;
+            let total_sql = format!("SELECT COUNT(*) FROM findings WHERE {where_sql}");
+            let mut tstmt = conn.prepare(&total_sql).map_err(db_err)?;
+            let total: i64 = tstmt
+                .query_row(rusqlite::params_from_iter(param_list.iter()), |r| r.get(0))
+                .map_err(db_err)?;
+            (page, total)
+        };
 
     let items: Vec<Value> = raw_rows
         .iter()
         .map(|(p, h, s, d)| project_finding(p, h, s, d))
         .collect();
-    Ok(cached_json(
+    Ok(ok_json(
+        200,
         json!({ "count": items.len(), "total": total, "findings": items }),
-        "public, max-age=5",
     ))
 }
 
 fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) -> Value {
     let mut v = parse_data(data);
     let raw = v.get("severity").cloned().unwrap_or(Value::Null);
-    let stored_raw = v.get("severity_raw").cloned().unwrap_or_else(|| raw.clone());
+    let stored_raw = v
+        .get("severity_raw")
+        .cloned()
+        .unwrap_or_else(|| raw.clone());
     let norm = normalize_record_severity(&v);
     if let Value::Object(ref mut m) = v {
         m.insert("platform".into(), json!(platform));
@@ -1770,11 +1897,13 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
     v
 }
 
-async fn finding_detail(
-    State(st): State<AppState>,
-    Path((platform, handle, slug)): Path<(String, String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let conn = open(&st.db_path)?;
+fn finding_detail(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
     let data: String = detail_query(
         conn.query_row(
             "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
@@ -1783,14 +1912,14 @@ async fn finding_detail(
         ),
         "finding not found",
     )?;
-    Ok(Json(finding_detail_value(&platform, &handle, &slug, &data)))
+    Ok(ok_json(
+        200,
+        finding_detail_value(&platform, &handle, &slug, &data),
+    ))
 }
 
-async fn finding_by_id(
-    State(st): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let conn = open(&st.db_path)?;
+fn finding_by_id(st: &WebState, id: &str) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
     let (p, h, s, d): (String, String, String, String) = detail_query(
         conn.query_row(
             "SELECT platform, handle, slug, data FROM findings WHERE json_extract(data, '$.id') = ?1 LIMIT 1",
@@ -1806,16 +1935,7 @@ async fn finding_by_id(
         ),
         "finding not found",
     )?;
-    Ok(Json(finding_detail_value(&p, &h, &s, &d)))
-}
-
-#[derive(Deserialize, Default)]
-struct HuntsQuery {
-    state: Option<String>,
-    program: Option<String>,
-    q: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
+    Ok(ok_json(200, finding_detail_value(&p, &h, &s, &d)))
 }
 
 fn hunts_search_clause(filter: &str, clauses: &mut Vec<String>, params: &mut Vec<String>) {
@@ -1827,11 +1947,11 @@ fn hunts_search_clause(filter: &str, clauses: &mut Vec<String>, params: &mut Vec
 }
 
 fn hunts_by_state(
-    st: &AppState,
+    st: &WebState,
     conn: &Connection,
     program_filter: &Option<String>,
     search_filter: &Option<String>,
-) -> Result<BTreeMap<String, i64>, (StatusCode, Json<Value>)> {
+) -> ApiResult<BTreeMap<String, i64>> {
     // by_state is scoped by program and q, deliberately not by the state
     // filter: the cards show the full state distribution the active
     // program/search scope can reach.
@@ -1881,17 +2001,13 @@ fn hunts_by_state(
     Ok(by_state)
 }
 
-async fn list_hunts(
-    State(st): State<AppState>,
-    q: Result<Query<HuntsQuery>, QueryRejection>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    let q = query_or_400(q)?;
-    let conn = open(&st.db_path)?;
-    let limit = clamp_limit(q.limit);
-    let offset = q.offset.unwrap_or(0).max(0);
-    let state_filter = trimmed_filter(&q.state);
-    let program_filter = trimmed_filter(&q.program);
-    let search_filter = trimmed_filter(&q.q);
+fn list_hunts(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
+    let limit = clamp_limit(q_i64(query, "limit")?);
+    let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
+    let state_filter = q_trimmed(query, "state");
+    let program_filter = q_trimmed(query, "program");
+    let search_filter = q_trimmed(query, "q");
     let mut clauses = vec!["1=1".to_string()];
     let mut param_list: Vec<String> = Vec::new();
     if let Some(v) = &state_filter {
@@ -1949,14 +2065,14 @@ async fn list_hunts(
         }
     };
     let by_state = hunts_by_state(&st, &conn, &program_filter, &search_filter)?;
-    Ok(cached_json(
+    Ok(ok_json(
+        200,
         json!({
             "count": items.len(),
             "total": total,
             "by_state": by_state,
             "hunts": items,
         }),
-        "public, max-age=5",
     ))
 }
 
@@ -2095,9 +2211,8 @@ fn build_overview(conn: &Connection) -> Result<Value, rusqlite::Error> {
     let findings_by_state = group_counts(
         "SELECT json_extract(data, '$.state') AS s, COUNT(*) FROM findings GROUP BY s",
     )?;
-    let hunts_by_state = group_counts(
-        "SELECT json_extract(data, '$.state') AS s, COUNT(*) FROM hunts GROUP BY s",
-    )?;
+    let hunts_by_state =
+        group_counts("SELECT json_extract(data, '$.state') AS s, COUNT(*) FROM hunts GROUP BY s")?;
     let mut severity_counts: serde_json::Map<String, Value> = SEVERITY_BUCKETS_ALL
         .iter()
         .map(|b| (b.to_string(), json!(0)))
@@ -2163,9 +2278,7 @@ fn build_overview(conn: &Connection) -> Result<Value, rusqlite::Error> {
         let mut stmt = conn.prepare(
             "SELECT name, data FROM hunts ORDER BY json_extract(data, '$.date') DESC, name LIMIT 8",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (name, data) = row?;
             let v = parse_data(&data);
@@ -2208,22 +2321,13 @@ fn build_overview(conn: &Connection) -> Result<Value, rusqlite::Error> {
     }))
 }
 
-async fn overview(State(st): State<AppState>) -> Result<Response, (StatusCode, Json<Value>)> {
-    let conn = open(&st.db_path)?;
+fn overview(st: &WebState) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
     let value = build_overview(&conn).map_err(db_err)?;
-    Ok(cached_json(value, "public, max-age=5"))
+    Ok(ok_json(200, value))
 }
 
 // ---- events feed (#177) ----
-
-#[derive(Deserialize, Default)]
-struct EventsQuery {
-    program: Option<String>,
-    event: Option<String>,
-    actor: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
 
 fn query_events(
     conn: &Connection,
@@ -2299,38 +2403,34 @@ fn query_events(
     Ok((items, total))
 }
 
-async fn list_events(
-    State(st): State<AppState>,
-    q: Result<Query<EventsQuery>, QueryRejection>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    let q = query_or_400(q)?;
-    let conn = open(&st.db_path)?;
-    let limit = clamp_limit(q.limit);
-    let offset = q.offset.unwrap_or(0).max(0);
+fn list_events(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
+    let limit = clamp_limit(q_i64(query, "limit")?);
+    let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
     let (items, total) = query_events(
         &conn,
-        &trimmed_filter(&q.program),
-        &trimmed_filter(&q.event),
-        &trimmed_filter(&q.actor),
+        &q_trimmed(query, "program"),
+        &q_trimmed(query, "event"),
+        &q_trimmed(query, "actor"),
         limit,
         offset,
     )
     .map_err(db_err)?;
-    Ok(cached_json(
+    Ok(ok_json(
+        200,
         json!({
             "count": items.len(),
             "total": total,
             "events": items,
         }),
-        "public, max-age=5",
     ))
 }
+
 // ---- lanes proxy (zb serve MCP lane_list) ----
 
 const LANES_TTL: Duration = Duration::from_secs(3);
-const LANES_MAX_BODY: u64 = 5 * 1024 * 1024;
 // Lane fields the web UI actually reads (App.tsx LaneCard/agentOf/
-// handoffText + lib/lanes.ts grouping/expiry). claim projects to agent only.
+// handoffText + lib/lanes.ts grouping/expiry). claim projects to agent and machine.
 const LANE_FIELDS: [&str; 15] = [
     "available",
     "display_state",
@@ -2355,7 +2455,6 @@ fn short(s: &str, max: usize) -> String {
 }
 
 enum LanesError {
-    Config(String),
     Upstream(String),
 }
 
@@ -2443,103 +2542,28 @@ fn project_lanes(value: Value) -> Result<Value, LanesError> {
     Ok(projected)
 }
 
-fn rpc_from_body(body: &str, content_type: &str) -> Result<Value, LanesError> {
-    let is_sse = content_type.contains("text/event-stream")
-        || body.lines().any(|l| l.starts_with("data:"));
-    if !is_sse {
-        return serde_json::from_str(body)
-            .map_err(|e| LanesError::Upstream(format!("malformed JSON-RPC response: {e}")));
-    }
-    let mut events: Vec<String> = Vec::new();
-    let mut current: Vec<&str> = Vec::new();
-    for line in body.lines() {
-        if let Some(data) = line.strip_prefix("data:") {
-            current.push(data.trim_start());
-        } else if line.trim().is_empty() && !current.is_empty() {
-            events.push(current.join("\n"));
-            current.clear();
-        }
-    }
-    if !current.is_empty() {
-        events.push(current.join("\n"));
-    }
-    for event in &events {
-        let Ok(rpc) = serde_json::from_str::<Value>(event) else {
-            continue;
-        };
-        if rpc.get("id").and_then(|i| i.as_i64()) == Some(1) {
-            return Ok(rpc);
-        }
-    }
-    Err(LanesError::Upstream(
-        "zb serve event stream had no response for request id 1".to_string(),
-    ))
-}
+// ---- lanes (in-process lane_list) ----
 
-fn call_lane_list(
-    agent: &ureq::Agent,
-    serve_url: &str,
-    token_file: &str,
-) -> Result<Value, LanesError> {
-    let token_raw = std::fs::read_to_string(token_file).map_err(|e| {
-        LanesError::Config(format!("cannot read serve token file ({token_file}): {e}"))
-    })?;
-    let token = token_raw.trim();
-    if token.is_empty() {
-        return Err(LanesError::Config(format!(
-            "serve token file is empty ({token_file})"
-        )));
-    }
+fn lane_list_value(st: &WebState) -> Result<Value, LanesError> {
     let payload = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": { "name": "lane_list", "arguments": {} }
-    })
-    .to_string();
-    let resp = agent
-        .post(serve_url)
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("Accept", "application/json, text/event-stream")
-        .send_string(&payload);
-    let resp = match resp {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => {
-            return Err(LanesError::Upstream(format!(
-                "zb serve returned HTTP {code}"
-            )));
+    });
+    let root = st.root.to_str().map(|s| s.to_string());
+    let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::mcp::handle_value(payload, root.as_deref())
+    }));
+    let rpc = match dispatched {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(LanesError::Upstream(
+                "lane_list produced no response".to_string(),
+            ));
         }
-        Err(ureq::Error::Transport(e)) => {
-            return Err(LanesError::Upstream(format!(
-                "cannot reach zb serve: {e}"
-            )));
-        }
+        Err(_) => return Err(LanesError::Upstream("lane_list panicked".to_string())),
     };
-    let status = resp.status();
-    if !(200..300).contains(&status) {
-        return Err(LanesError::Upstream(format!(
-            "zb serve returned HTTP {status}"
-        )));
-    }
-    let content_type = resp
-        .header("content-type")
-        .unwrap_or("")
-        .to_string()
-        .to_ascii_lowercase();
-    let mut body = String::new();
-    resp.into_reader()
-        .take(LANES_MAX_BODY + 1)
-        .read_to_string(&mut body)
-        .map_err(|e| {
-            LanesError::Upstream(format!("cannot read zb serve response: {e}"))
-        })?;
-    if body.len() as u64 > LANES_MAX_BODY {
-        return Err(LanesError::Upstream(
-            "zb serve response exceeded the 5 MiB limit".to_string(),
-        ));
-    }
-    let rpc = rpc_from_body(&body, &content_type)?;
     if let Some(eobj) = rpc.get("error").filter(|e| !e.is_null()) {
         let msg = eobj
             .get("message")
@@ -2559,10 +2583,12 @@ fn call_lane_list(
         .and_then(|a| a.first())
         .and_then(|c| c.get("text"))
         .and_then(|t| t.as_str())
-        .ok_or_else(|| {
-            LanesError::Upstream("zb serve result had no text content".to_string())
-        })?;
-    if result.get("isError").and_then(|b| b.as_bool()).unwrap_or(false) {
+        .ok_or_else(|| LanesError::Upstream("zb serve result had no text content".to_string()))?;
+    if result
+        .get("isError")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false)
+    {
         return Err(LanesError::Upstream(format!(
             "lane_list failed: {}",
             short(text, 200)
@@ -2573,118 +2599,168 @@ fn call_lane_list(
     project_lanes(lanes)
 }
 
-async fn list_lanes(
-    State(st): State<AppState>,
-) -> Result<Response, (StatusCode, Json<Value>)> {
-    if st.plaintext_blocked {
-        return Err(err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "serve URL is not loopback; set ZUBUG_SERVE_PLAINTEXT_ACK=1 to allow plaintext token transport",
-        ));
-    }
-    // The cache lock is held across the refresh, so concurrent callers
-    // coalesce onto one upstream call (single-flight).
-    let mut guard = st.lanes_cache.lock().await;
+fn list_lanes(st: &WebState) -> ApiResult<httpd::Response> {
+    let mut guard = st
+        .lanes_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, lanes)) = &*guard {
         if at.elapsed() < LANES_TTL {
             let count = lanes.as_array().map(|a| a.len()).unwrap_or(0);
-            return Ok(cached_json(
+            return Ok(ok_json(
+                200,
                 json!({ "count": count, "lanes": lanes.clone() }),
-                "no-store",
             ));
         }
     }
-    let agent = st.http.clone();
-    let serve_url = st.serve_url.clone();
-    let token_file = st.token_file.clone();
-    let joined =
-        tokio::task::spawn_blocking(move || call_lane_list(&agent, &serve_url, &token_file))
-            .await;
-    let lanes = match joined {
-        Ok(Ok(v)) => v,
-        Ok(Err(LanesError::Config(detail))) => {
-            eprintln!("zb-web-api: lanes configuration error: {detail}");
-            return Err(err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "server configuration error",
-            ));
-        }
-        Ok(Err(LanesError::Upstream(detail))) => {
-            eprintln!("zb-web-api: lanes upstream error: {detail}");
-            return Err(err(StatusCode::BAD_GATEWAY, "upstream unavailable"));
-        }
-        Err(e) => {
-            eprintln!("zb-web-api: lanes task failed: {e}");
-            return Err(err(StatusCode::BAD_GATEWAY, "upstream unavailable"));
+    let lanes = match lane_list_value(st) {
+        Ok(v) => v,
+        Err(LanesError::Upstream(detail)) => {
+            eprintln!("zb serve: lanes upstream error: {detail}");
+            return Err(api_err(502, "upstream unavailable"));
         }
     };
     let count = lanes.as_array().map(|a| a.len()).unwrap_or(0);
-    *guard = Some((std::time::Instant::now(), lanes.clone()));
-    Ok(cached_json(
-        json!({ "count": count, "lanes": lanes }),
-        "no-store",
-    ))
+    *guard = Some((Instant::now(), lanes.clone()));
+    Ok(ok_json(200, json!({ "count": count, "lanes": lanes })))
 }
 
-#[tokio::main]
-async fn main() {
-    let (db_path, store_mode) = resolve_db();
-    let serve_url = std::env::var("ZUBUG_SERVE_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:7700/mcp".to_string());
-    let plaintext_blocked = plaintext_guard(&serve_url);
-    let token_file = default_token_file();
-    let http = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(20))
-        .timeout_write(Duration::from_secs(10))
-        .build();
-    let state = AppState {
-        db_path: db_path.clone(),
-        store_mode: store_mode.clone(),
-        serve_url,
-        token_file,
-        plaintext_blocked,
-        http,
-        lanes_cache: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
-        by_state_cache: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+// ---- API dispatch ----
+
+pub fn dispatch_api(
+    st: &WebState,
+    method: &str,
+    segments: &[String],
+    query: &QueryMap,
+) -> httpd::Response {
+    let seg: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
+    let known = matches!(
+        seg.as_slice(),
+        ["api", "stats"]
+            | ["api", "programs"]
+            | ["api", "findings"]
+            | ["api", "hunts"]
+            | ["api", "lanes"]
+            | ["api", "overview"]
+            | ["api", "events"]
+            | ["api", "health"]
+            | ["api", "programs", _, _]
+            | ["api", "findings", "by-id", _]
+            | ["api", "findings", _, _, _]
+    );
+    let result: ApiResult<httpd::Response> = match seg.as_slice() {
+        ["api", "stats"] if method == "GET" => stats(st),
+        ["api", "programs"] if method == "GET" => list_programs(st, query),
+        ["api", "programs", platform, handle] if method == "GET" => {
+            program_detail(st, platform, handle)
+        }
+        ["api", "findings"] if method == "GET" => list_findings(st, query),
+        ["api", "findings", "by-id", id] if method == "GET" => finding_by_id(st, id),
+        ["api", "findings", platform, handle, slug] if method == "GET" => {
+            finding_detail(st, platform, handle, slug)
+        }
+        ["api", "hunts"] if method == "GET" => list_hunts(st, query),
+        ["api", "lanes"] if method == "GET" => list_lanes(st),
+        ["api", "overview"] if method == "GET" => overview(st),
+        ["api", "events"] if method == "GET" => list_events(st, query),
+        ["api", "health"] if method == "GET" => return health(st),
+        _ => {
+            return if known {
+                err_response(405, "method not allowed").with_header("Allow", "GET")
+            } else {
+                err_response(404, "not found")
+            };
+        }
     };
-    let cors = CorsLayer::new()
-        .allow_origin([axum::http::HeaderValue::from_static(
-            "http://127.0.0.1:5173",
-        )])
-        .allow_methods([axum::http::Method::GET]);
-    let app = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/stats", get(stats))
-        .route("/api/programs", get(list_programs))
-        .route("/api/programs/{platform}/{handle}", get(program_detail))
-        .route("/api/findings", get(list_findings))
-        .route("/api/findings/by-id/{id}", get(finding_by_id))
-        .route("/api/findings/{platform}/{handle}/{slug}", get(finding_detail))
-        .route("/api/hunts", get(list_hunts))
-        .route("/api/lanes", get(list_lanes))
-        .route("/api/overview", get(overview))
-        .route("/api/events", get(list_events))
-        .fallback(|| async { err(StatusCode::NOT_FOUND, "not found") })
-        .layer(tower_http::compression::CompressionLayer::new())
-        .layer(cors)
-        .with_state(state);
-    let port: u16 = std::env::var("ZUBUG_WEB_API_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(3100);
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-        Ok(l) => l,
-        Err(e) => panic!("bind 127.0.0.1:{port}: {e}"),
-    };
-    eprintln!("zb-web-api on http://127.0.0.1:{port} (db: {db_path}, store_mode: {store_mode})");
-    axum::serve(listener, app).await.expect("serve");
+    match result {
+        Ok(r) => r,
+        Err(e) => err_response(e.status, e.msg),
+    }
+}
+
+// ---- embedded SPA ----
+
+use rust_embed::RustEmbed;
+
+#[derive(RustEmbed)]
+#[folder = "web-dist/"]
+struct WebAssets;
+
+fn asset_content_type(rel: &str) -> &'static str {
+    let lower = rel.to_ascii_lowercase();
+    if lower.ends_with(".html") {
+        "text/html"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "text/javascript"
+    } else if lower.ends_with(".css") {
+        "text/css"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".txt") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Serves one embedded frontend file, falling back to index.html for
+/// client routes. Lookups are exact keys in the embedded set, so there is
+/// no filesystem path traversal surface. An empty embed 404s.
+pub fn static_response(path: &str) -> httpd::Response {
+    let rel = path.trim_start_matches('/');
+    let rel = if rel.is_empty() { "index.html" } else { rel };
+    if let Some(file) = WebAssets::get(rel) {
+        let mut resp = httpd::Response {
+            status: 200,
+            content_type: Some(asset_content_type(rel)),
+            extra_headers: vec![],
+            body: file.data.into_owned(),
+        };
+        if rel.starts_with("assets/") {
+            resp.extra_headers.push((
+                "Cache-Control".to_string(),
+                "public, max-age=31536000, immutable".to_string(),
+            ));
+        }
+        return resp;
+    }
+    if rel.starts_with("assets/") {
+        return httpd::Response::empty(404);
+    }
+    let last = rel.rsplit('/').next().unwrap_or("");
+    if last.contains('.') {
+        return httpd::Response::empty(404);
+    }
+    match WebAssets::get("index.html") {
+        Some(file) => httpd::Response {
+            status: 200,
+            content_type: Some("text/html"),
+            extra_headers: vec![],
+            body: file.data.into_owned(),
+        },
+        None => httpd::Response::empty(404),
+    }
 }
 
 #[cfg(test)]
 mod severity_tests {
-    use super::*;
     use tear_pbt::prelude::*;
+
+    use super::*;
 
     const BUCKETS: [&str; 6] = ["critical", "high", "medium", "low", "info", "unknown"];
 
@@ -2703,9 +2779,29 @@ mod severity_tests {
     fn word_gen() -> Gen<String> {
         gens::one_of([
             gens::constant_from([
-                "", " ", "critical", "CRITICAL", "Crit", "high", "HIGH", "medium", "moderate",
-                "MODERATE", "low", "Low", "info", "INFO", "informational", "information", "none",
-                "negligible", "unknown", "n/a", "sev high", "9.5 critical", "  high  ",
+                "",
+                " ",
+                "critical",
+                "CRITICAL",
+                "Crit",
+                "high",
+                "HIGH",
+                "medium",
+                "moderate",
+                "MODERATE",
+                "low",
+                "Low",
+                "info",
+                "INFO",
+                "informational",
+                "information",
+                "none",
+                "negligible",
+                "unknown",
+                "n/a",
+                "sev high",
+                "9.5 critical",
+                "  high  ",
             ])
             .map(|s| s.to_string()),
             gens::string().max_len(16).map(|s| s),
@@ -2794,8 +2890,14 @@ mod severity_tests {
     fn severity_normalize_total_function() {
         property(severity_value_gen(), |_cx, v| {
             let normalized = normalize_severity(&v);
-            let label = normalized.get("label").and_then(Value::as_str).unwrap_or("");
-            let bucket = normalized.get("bucket").and_then(Value::as_str).unwrap_or("");
+            let label = normalized
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let bucket = normalized
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             prop_assert!(normalized.is_object(), "normalized-is-object");
             prop_assert!(BUCKETS.contains(&bucket), "bucket-in-enum");
             prop_assert!(!label.is_empty(), "label-non-empty");
@@ -2866,8 +2968,8 @@ mod severity_tests {
             ("negligible", "info"),
             ("unknown", "unknown"),
         ]);
-        let shaped = gens::tuple((canonical, gens::u8_range(0..=2), gens::u8_range(0..=1)))
-            .map(|((word, expected), casing, padded)| {
+        let shaped = gens::tuple((canonical, gens::u8_range(0..=2), gens::u8_range(0..=1))).map(
+            |((word, expected), casing, padded)| {
                 let body: String = match casing {
                     0 => word.to_string(),
                     1 => word.to_uppercase(),
@@ -2889,10 +2991,14 @@ mod severity_tests {
                     body
                 };
                 (text, expected)
-            });
+            },
+        );
         property(shaped, |_cx, (text, expected)| {
             let normalized = normalize_severity(&Value::String(text.clone()));
-            let bucket = normalized.get("bucket").and_then(Value::as_str).unwrap_or("");
+            let bucket = normalized
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             prop_assert_eq!(bucket, expected, "keyword-case-whitespace-insensitive");
         })
         .check();
@@ -2916,7 +3022,10 @@ mod severity_tests {
                 .map(|s| Value::String(s.to_string())),
             ),
             (1, gens::constant(Value::Bool(false))),
-            (1, gens::vec(gens::i64_range(0..=9), 0..=2).map(|ns| json!(ns))),
+            (
+                1,
+                gens::vec(gens::i64_range(0..=9), 0..=2).map(|ns| json!(ns)),
+            ),
         ])
     }
 
@@ -2972,10 +3081,7 @@ mod severity_tests {
             (2, word_gen().map(Value::String)),
             (
                 1,
-                gens::string()
-                    .min_len(400)
-                    .max_len(1200)
-                    .map(Value::String),
+                gens::string().min_len(400).max_len(1200).map(Value::String),
             ),
             (
                 1,
@@ -2983,10 +3089,7 @@ mod severity_tests {
                     .map(|chars| Value::String(chars.into_iter().collect())),
             ),
             (4, severity_object_gen_v2()),
-            (
-                1,
-                gens::vec(severity_object_gen(), 0..=3).map(Value::Array),
-            ),
+            (1, gens::vec(severity_object_gen(), 0..=3).map(Value::Array)),
         ])
     }
 
@@ -2994,8 +3097,14 @@ mod severity_tests {
     fn severity_normalize_total_function_widened() {
         property(severity_value_gen_v2(), |_cx, v| {
             let normalized = normalize_severity(&v);
-            let label = normalized.get("label").and_then(Value::as_str).unwrap_or("");
-            let bucket = normalized.get("bucket").and_then(Value::as_str).unwrap_or("");
+            let label = normalized
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let bucket = normalized
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             prop_assert!(normalized.is_object(), "normalized-is-object");
             prop_assert!(BUCKETS.contains(&bucket), "bucket-in-enum");
             prop_assert!(!label.is_empty(), "label-non-empty");
@@ -3063,7 +3172,10 @@ mod severity_tests {
         );
         property(shaped, |_cx, (text, expected)| {
             let normalized = normalize_severity(&Value::String(text));
-            let bucket = normalized.get("bucket").and_then(Value::as_str).unwrap_or("");
+            let bucket = normalized
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             prop_assert_eq!(bucket, expected, "keyword-first-alias-token");
         })
         .check();
@@ -3139,14 +3251,20 @@ mod severity_tests {
         for (severity, bucket) in cases {
             let normalized = normalize_severity(&severity);
             assert_eq!(normalized["bucket"], json!(bucket), "{severity}");
-            assert!(!normalized["label"].as_str().unwrap_or("").is_empty(), "{severity}");
+            assert!(
+                !normalized["label"].as_str().unwrap_or("").is_empty(),
+                "{severity}"
+            );
         }
         let legacy = json!({
             "severity": null,
             "severity_type": "cvss-3.1",
             "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         });
-        assert_eq!(normalize_record_severity(&legacy)["bucket"], json!("critical"));
+        assert_eq!(
+            normalize_record_severity(&legacy)["bucket"],
+            json!("critical")
+        );
         for severity in [
             json!({"type": "cvss", "version": "2.0", "vector": "AV:L/AC:L/Au:N/C:P/I:P/A:C"}),
             json!({"type": "cvss", "version": "3.1", "vector": "not-a-vector"}),
@@ -3154,14 +3272,18 @@ mod severity_tests {
         ] {
             let normalized = normalize_severity(&severity);
             assert_eq!(normalized["bucket"], json!("unknown"), "{severity}");
-            assert!(!normalized["label"].as_str().unwrap_or("").is_empty(), "{severity}");
+            assert!(
+                !normalized["label"].as_str().unwrap_or("").is_empty(),
+                "{severity}"
+            );
         }
     }
 
     #[test]
     fn cvss_severity_label_is_bucket_word_with_score_and_vector() {
         let vector = "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N";
-        let typed = normalize_severity(&json!({"type": "cvss", "version": "3.1", "vector": vector}));
+        let typed =
+            normalize_severity(&json!({"type": "cvss", "version": "3.1", "vector": vector}));
         assert_eq!(typed["bucket"], json!("medium"));
         assert_eq!(typed["label"], json!("medium"));
         assert_eq!(typed["score"], json!(5.5));
@@ -3204,8 +3326,14 @@ mod severity_tests {
     fn severity_label_bucket_agreement() {
         property(severity_value_gen(), |_cx, v| {
             let normalized = normalize_severity(&v);
-            let label = normalized.get("label").and_then(Value::as_str).unwrap_or("");
-            let bucket = normalized.get("bucket").and_then(Value::as_str).unwrap_or("");
+            let label = normalized
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let bucket = normalized
+                .get("bucket")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if let Some(word_bucket) = bucket_for_word(&label.to_lowercase()) {
                 prop_assert_eq!(bucket, word_bucket, "label-bucket-agreement");
             }
@@ -3226,16 +3354,17 @@ mod severity_tests {
             ("unknown", "unknown"),
         ];
         for (raw, bucket) in valid {
-            assert_eq!(severity_filter_bucket(raw), Some(bucket.to_string()), "{raw}");
+            assert_eq!(
+                severity_filter_bucket(raw),
+                Some(bucket.to_string()),
+                "{raw}"
+            );
         }
         for raw in ["bogus", "11", "-1", ""] {
             assert_eq!(severity_filter_bucket(raw), None, "{raw}");
         }
     }
 }
-
-
-
 
 #[cfg(test)]
 mod api_delta_tests {
@@ -3253,10 +3382,30 @@ mod api_delta_tests {
         )
         .expect("schema");
         let findings = [
-            ("hackerone", "w", "a", r#"{"state":"reportable","title":"A","severity":"critical","submitted":"2026-01-03T00:00:00Z"}"#),
-            ("hackerone", "w", "b", r#"{"state":"draft","title":"B","severity":{"type":"cvss","version":"3.1","vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},"submitted":"2026-01-05T00:00:00Z"}"#),
-            ("hackerone", "w", "c", r#"{"title":"C","severity":null,"severity_type":"cvss-3.1","cvss_vector":"CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N"}"#),
-            ("hackerone", "w", "d", r#"{"state":"reportable","title":"D","severity":"low"}"#),
+            (
+                "hackerone",
+                "w",
+                "a",
+                r#"{"state":"reportable","title":"A","severity":"critical","submitted":"2026-01-03T00:00:00Z"}"#,
+            ),
+            (
+                "hackerone",
+                "w",
+                "b",
+                r#"{"state":"draft","title":"B","severity":{"type":"cvss","version":"3.1","vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},"submitted":"2026-01-05T00:00:00Z"}"#,
+            ),
+            (
+                "hackerone",
+                "w",
+                "c",
+                r#"{"title":"C","severity":null,"severity_type":"cvss-3.1","cvss_vector":"CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N"}"#,
+            ),
+            (
+                "hackerone",
+                "w",
+                "d",
+                r#"{"state":"reportable","title":"D","severity":"low"}"#,
+            ),
         ];
         for (p, h, slug, data) in findings {
             conn.execute(
@@ -3271,9 +3420,18 @@ mod api_delta_tests {
         )
         .expect("seed hunt");
         let events = [
-            ("bugcrowd/acme", r#"{"ts":"2026-01-01T00:00:00Z","event":"finding_set","actor":"fazuh","data":{"finding":"bugcrowd/acme/slug-1"}}"#),
-            ("hackerone/widget", r#"{"ts":"2026-01-02T00:00:00Z","event":"gate_check","actor":"bot","data":{"result":"PASS"}}"#),
-            ("bugcrowd/acme", r#"{"ts":"2026-01-03T00:00:00Z","event":"finding_set","actor":"bot","data":{}}"#),
+            (
+                "bugcrowd/acme",
+                r#"{"ts":"2026-01-01T00:00:00Z","event":"finding_set","actor":"fazuh","data":{"finding":"bugcrowd/acme/slug-1"}}"#,
+            ),
+            (
+                "hackerone/widget",
+                r#"{"ts":"2026-01-02T00:00:00Z","event":"gate_check","actor":"bot","data":{"result":"PASS"}}"#,
+            ),
+            (
+                "bugcrowd/acme",
+                r#"{"ts":"2026-01-03T00:00:00Z","event":"finding_set","actor":"bot","data":{}}"#,
+            ),
         ];
         for (program, data) in events {
             conn.execute(
@@ -3295,17 +3453,25 @@ mod api_delta_tests {
     fn overview_severity_buckets_sum_to_findings_total() {
         let conn = seeded_conn();
         let overview = build_overview(&conn).expect("overview");
-        let total = overview["totals"]["findings"].as_i64().expect("findings total");
+        let total = overview["totals"]["findings"]
+            .as_i64()
+            .expect("findings total");
         assert_eq!(total, 4);
         let by_severity = &overview["findings_by_severity"];
         assert_eq!(
-            count_at(by_severity, &["critical", "high", "medium", "low", "info", "unknown"]),
+            count_at(
+                by_severity,
+                &["critical", "high", "medium", "low", "info", "unknown"]
+            ),
             total
         );
         assert_eq!(by_severity["critical"].as_i64(), Some(2));
         assert_eq!(by_severity["low"].as_i64(), Some(2));
         let by_state = &overview["findings_by_state"];
-        assert_eq!(count_at(by_state, &["reportable", "draft", "(none)"]), total);
+        assert_eq!(
+            count_at(by_state, &["reportable", "draft", "(none)"]),
+            total
+        );
         assert_eq!(by_state["(none)"].as_i64(), Some(1));
     }
 
@@ -3313,7 +3479,9 @@ mod api_delta_tests {
     fn overview_recent_findings_newest_first_with_rowid_fallback() {
         let conn = seeded_conn();
         let overview = build_overview(&conn).expect("overview");
-        let recent = overview["recent_findings"].as_array().expect("recent array");
+        let recent = overview["recent_findings"]
+            .as_array()
+            .expect("recent array");
         let titles: Vec<&str> = recent
             .iter()
             .map(|r| r["title"].as_str().expect("title"))
@@ -3339,15 +3507,13 @@ mod api_delta_tests {
         assert_eq!(items[0]["seq"].as_i64(), Some(3)); // newest first
 
         let by_event = Some("finding_set".to_string());
-        let (items, total) =
-            query_events(&conn, &none, &by_event, &none, 50, 0).expect("by event");
+        let (items, total) = query_events(&conn, &none, &by_event, &none, 50, 0).expect("by event");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 2);
 
         // Trailing-segment program match (no slash in filter).
         let trailing = Some("acme".to_string());
-        let (items, total) =
-            query_events(&conn, &trailing, &none, &none, 50, 0).expect("trailing");
+        let (items, total) = query_events(&conn, &trailing, &none, &none, 50, 0).expect("trailing");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["program"].as_str(), Some("bugcrowd/acme"));
@@ -3359,18 +3525,14 @@ mod api_delta_tests {
         let (items, total) =
             query_events(&conn, &exact, &none, &actor, 50, 0).expect("exact+actor");
         assert_eq!(total, 1);
-        assert_eq!(
-            items[0]["finding"].as_str(),
-            Some("bugcrowd/acme/slug-1")
-        );
+        assert_eq!(items[0]["finding"].as_str(), Some("bugcrowd/acme/slug-1"));
         assert_eq!(
             items[0]["data"]["finding"].as_str(),
             Some("bugcrowd/acme/slug-1")
         );
 
         // Paging keeps the filtered total.
-        let (items, total) =
-            query_events(&conn, &none, &by_event, &none, 1, 1).expect("paged");
+        let (items, total) = query_events(&conn, &none, &by_event, &none, 1, 1).expect("paged");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 1);
     }
