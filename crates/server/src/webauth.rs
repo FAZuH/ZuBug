@@ -429,6 +429,8 @@ mod tests {
             );
         })
         .runs(20)
+        // Slower CI runners: argon2 trials can exceed the 2s pr-profile slow_case budget.
+        .slow_case_ms(Some(10_000))
         .example(String::new())
         .example("short".to_string())
         .example("1234567".to_string())
@@ -472,6 +474,8 @@ mod tests {
             },
         )
         .runs(20)
+        // Slower CI runners: argon2 trials can exceed the 2s pr-profile slow_case budget.
+        .slow_case_ms(Some(10_000))
         .example(-120i64)
         .example(-1i64)
         .example(0i64)
@@ -540,6 +544,8 @@ mod tests {
             );
         })
         .runs(20)
+        // Slower CI runners: argon2 trials can exceed the 2s pr-profile slow_case budget.
+        .slow_case_ms(Some(10_000))
         .example("        ".to_string())
         .example("       ".to_string())
         .example("\u{e9}\u{e9}\u{e9}\u{e9}".to_string())
