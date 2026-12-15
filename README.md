@@ -11,7 +11,7 @@
 <hr>
 
 <div align="center">
-● <a href="#installation">Installation</a> ﻿ ● <a href="#usage">Usage</a> ﻿ ● <a href="#docs">Docs</a>
+● <a href="#installation">Installation</a> ﻿ ● <a href="#usage">Usage</a> ﻿ ● <a href="#docs">Docs</a> ﻿ ● <a href="#license">License</a>
 </div>
 
 ## Installation
@@ -50,3 +50,7 @@ zb doctor
 - [Workflow diagrams](docs/diagrams/bounty-workflow.mmd): bounty workflow flowchart, scout discovery to submission.
 - [Draft guidelines](configs/skills/submit-report/DRAFT_GUIDELINES.md): rules for writing and validating submission text (`FORM.md`).
 - [Changelog guide](docs/dev/commit-changelog.md): commit message format and automated changelog generation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
