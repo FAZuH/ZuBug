@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -46,7 +47,28 @@ import {
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import type { RouteName } from "@/lib/router";
 
-const API = "http://127.0.0.1:3100";
+const UNAUTH_EVENT = "zb-unauthenticated";
+
+function notifyUnauthenticated() {
+  window.dispatchEvent(new Event(UNAUTH_EVENT));
+}
+
+async function postJSON(path: string, body?: unknown): Promise<{ status: number; data: AnyObj }> {
+  const r = await fetch(path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 401) notifyUnauthenticated();
+  let data: AnyObj = {};
+  try {
+    data = (await r.json()) as AnyObj;
+  } catch {
+    // Empty or non-JSON body: callers only read optional fields.
+  }
+  return { status: r.status, data };
+}
 
 type AnyObj = Record<string, unknown>;
 
@@ -55,14 +77,16 @@ function isAbortError(e: unknown): boolean {
 }
 
 async function getJSON(path: string, signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch(API + path, { signal });
+  const r = await fetch(path, { signal, credentials: "same-origin" });
+  if (r.status === 401) notifyUnauthenticated();
   if (!r.ok) throw new Error(r.status + " " + path + ": " + (await r.text()));
   return (await r.json()) as AnyObj;
 }
 
 // Lanes errors: surface the API's {error} message, not the raw envelope.
 async function getLanes(signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch(API + "/api/lanes", { signal });
+  const r = await fetch("/api/lanes", { signal, credentials: "same-origin" });
+  if (r.status === 401) notifyUnauthenticated();
   if (!r.ok) {
     let msg = r.status + " /api/lanes";
     try {
@@ -245,6 +269,15 @@ function RefreshIcon(props: IconProps) {
     <svg {...svgBase(props)}>
       <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
       <path d="M21 3v5h-5" />
+    </svg>
+  );
+}
+
+function SettingsIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h0a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h0a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v0a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
     </svg>
   );
 }
@@ -3556,6 +3589,234 @@ function FindingByIdResolverView({ id }: { id: string }) {
     </div>
   );
 }
+// ------- Login + settings -------
+
+function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: () => void }) {
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (needsSetup && password !== confirm) {
+      setError("Passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const { status, data } = await postJSON(needsSetup ? "/api/auth/setup" : "/api/auth/login", {
+        password,
+      });
+      if (status >= 200 && status < 300) {
+        onSuccess();
+        return;
+      }
+      setError(
+        typeof data.error === "string" && data.error
+          ? data.error
+          : "Request failed (" + status + ")",
+      );
+    } catch {
+      setError("Could not reach the server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
+      <div className="w-full max-w-sm space-y-4 rounded-lg border bg-card p-6 shadow-sm">
+        <Brand />
+        <div>
+          <h1 className="text-lg font-semibold">
+            {needsSetup ? "Set the web password" : "Log in to zb web"}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {needsSetup
+              ? "First run: choose the single-operator password for this console. It must be at least 8 characters."
+              : "Enter the console password to continue."}
+          </p>
+        </div>
+        <form onSubmit={submit} className="space-y-3">
+          <div className="space-y-1.5">
+            <label htmlFor="login-password" className="text-sm font-medium">
+              Password
+            </label>
+            <Input
+              id="login-password"
+              type="password"
+              autoComplete={needsSetup ? "new-password" : "current-password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              autoFocus
+            />
+          </div>
+          {needsSetup && (
+            <div className="space-y-1.5">
+              <label htmlFor="login-confirm" className="text-sm font-medium">
+                Confirm password
+              </label>
+              <Input
+                id="login-confirm"
+                type="password"
+                autoComplete="new-password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                required
+              />
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button type="submit" className="w-full" disabled={busy}>
+            {busy ? "Working…" : needsSetup ? "Set password" : "Log in"}
+          </Button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [newToken, setNewToken] = useState("");
+  const [copied, setCopied] = useState(false);
+  const tokenRef = useRef<HTMLInputElement>(null);
+
+  async function resetToken() {
+    setBusy(true);
+    setError("");
+    try {
+      const { status, data } = await postJSON("/api/settings/mcp-token", {});
+      if (status >= 200 && status < 300 && typeof data.token === "string" && data.token) {
+        setNewToken(data.token);
+        setCopied(false);
+        setConfirming(false);
+        return;
+      }
+      setError(
+        typeof data.error === "string" && data.error
+          ? data.error
+          : "Reset failed (" + status + ")",
+      );
+    } catch {
+      setError("Could not reach the server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyToken() {
+    try {
+      await navigator.clipboard.writeText(newToken);
+      setCopied(true);
+    } catch {
+      tokenRef.current?.select();
+    }
+  }
+
+  async function logout() {
+    try {
+      await postJSON("/api/auth/logout", {});
+    } catch {
+      // The server-side session is dropped either way on next check.
+    }
+    onLoggedOut();
+  }
+
+  return (
+    <div className="space-y-6">
+      <ViewTitle>Settings</ViewTitle>
+      <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
+        <h2 className="text-base font-semibold">MCP bearer token</h2>
+        <p className="text-sm text-muted-foreground">
+          MCP and git clients authenticate with the token from the serve token file. Resetting
+          generates a new token, writes it to that file, and the old token stops working
+          immediately. Update your clients with the new token right away.
+        </p>
+        {newToken ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm font-medium text-destructive">
+              Copy the new token now. It is shown only once.
+            </p>
+            <div className="flex gap-2">
+              <Input
+                ref={tokenRef}
+                readOnly
+                value={newToken}
+                onFocus={(e) => e.target.select()}
+                aria-label="New MCP bearer token"
+                className="font-mono"
+              />
+              <Button type="button" variant="outline" onClick={copyToken}>
+                {copied ? "Copied" : "Copy"}
+              </Button>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setNewToken("")}
+            >
+              Done, hide token
+            </Button>
+          </div>
+        ) : confirming ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-destructive">
+              The old token will stop working as soon as you confirm.
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={resetToken}
+                disabled={busy}
+              >
+                {busy ? "Resetting…" : "Reset token now"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirming(false)}
+                disabled={busy}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Button type="button" variant="outline" onClick={() => setConfirming(true)}>
+            Reset MCP token
+          </Button>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </section>
+      <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
+        <h2 className="text-base font-semibold">Session</h2>
+        <p className="text-sm text-muted-foreground">
+          Log out ends this browser session. The console password is unchanged.
+        </p>
+        <Button type="button" variant="outline" onClick={logout}>
+          Log out
+        </Button>
+      </section>
+    </div>
+  );
+}
+
 // ------- App shell -------
 
 const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) => ReactNode }[] = [
@@ -3566,6 +3827,7 @@ const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) 
   { id: "findings", label: "Findings", to: "/findings", Icon: FindingsIcon },
   { id: "hunts", label: "Hunts", to: "/hunts", Icon: HuntsIcon },
   { id: "events", label: "Events", to: "/events", Icon: EventsIcon },
+  { id: "settings", label: "Settings", to: "/settings", Icon: SettingsIcon },
 ];
 
 function navMatches(id: RouteName, route: RouteName): boolean {
@@ -3599,9 +3861,10 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   findingById: "Finding · zb web",
   hunts: "Hunts · zb web",
   events: "Events · zb web",
+  settings: "Settings · zb web",
 };
 
-export default function App() {
+function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const loc = useLocation();
   const route = parseRoute(loc.pathname);
   const [liveLanes, setLiveLanes] = useState<AnyObj[] | null>(null);
@@ -3829,7 +4092,48 @@ export default function App() {
         )}
         {route.name === "hunts" && <HuntsView search={loc.search} />}
         {route.name === "events" && <EventsView search={loc.search} />}
+        {route.name === "settings" && <SettingsView onLoggedOut={onLoggedOut} />}
       </main>
     </div>
   );
+}
+export default function App() {
+  const [authState, setAuthState] = useState<"loading" | "in" | "out">("loading");
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const r = await fetch("/api/auth/me", { credentials: "same-origin" });
+      const data = (await r.json()) as AnyObj;
+      setNeedsSetup(data.needs_setup === true || data.credential_exists === false);
+      setAuthState(data.authenticated === true ? "in" : "out");
+    } catch {
+      setNeedsSetup(false);
+      setAuthState("out");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const onUnauth = () => {
+      void refresh();
+    };
+    window.addEventListener(UNAUTH_EVENT, onUnauth);
+    return () => window.removeEventListener(UNAUTH_EVENT, onUnauth);
+  }, [refresh]);
+
+  if (authState === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      </div>
+    );
+  }
+  if (authState === "out") {
+    return <LoginView needsSetup={needsSetup} onSuccess={() => setAuthState("in")} />;
+  }
+  return <AppShell onLoggedOut={() => void refresh()} />;
 }

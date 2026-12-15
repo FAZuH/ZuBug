@@ -74,6 +74,48 @@ pub fn load_server_token(path: &Path) -> Res<String> {
     Ok(token)
 }
 
+/// Atomically replaces the server token file with a new token: temp file
+/// in the same directory created mode 0600, fsynced, renamed over the
+/// target, directory fsynced. The token value is never logged.
+pub fn write_server_token(path: &Path, token: &str) -> Res<()> {
+    let parent = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(&parent).map_err(|e| os_error_text(&e))?;
+    }
+    let tmp = parent.join(format!(
+        ".serve-token-tmp-{}-{}",
+        std::process::id(),
+        rand_hex(4)
+    ));
+    let write_tmp = |tmp: &Path| -> Res<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(tmp)
+            .map_err(|e| os_error_text(&e))?;
+        file.write_all(format!("{token}\n").as_bytes())
+            .map_err(|e| os_error_text(&e))?;
+        file.sync_all().map_err(|e| os_error_text(&e))?;
+        drop(file);
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| os_error_text(&e))?;
+        std::fs::rename(tmp, path).map_err(|e| os_error_text(&e))?;
+        if let Ok(dir) = std::fs::File::open(&parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    let result = write_tmp(&tmp);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 pub fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
@@ -492,4 +534,33 @@ mod tests {
             .unwrap_err()
             .contains("invalid JSON"));
     }
+
+    #[tear_pbt::test]
+    fn token_compare_matches_only_the_exact_token() {
+        use tear_pbt::prelude::*;
+        let gen = gens::tuple((
+            gens::alphanumeric().max_len(11).map(|s| format!("t{s}")),
+            gens::u8_range(0..=255),
+        ));
+        property(gen, |_cx, (token, pick): (String, u8)| {
+            let expected = hash_token(&token);
+            prop_assert!(token_matches(&expected, Some(&token)), "token-matches-itself");
+            prop_assert!(!token_matches(&expected, Some("")), "empty-token-never-matches");
+            prop_assert!(!token_matches(&expected, None), "missing-token-never-matches");
+            let mut mutated = token.clone();
+            let idx = (pick as usize) % mutated.len();
+            let orig = mutated.as_bytes()[idx];
+            let repl = if orig == b'x' { b'y' } else { b'x' };
+            mutated.replace_range(idx..idx + 1, &(repl as char).to_string());
+            prop_assert!(mutated != token, "mutation-changes-token");
+            prop_assert!(
+                !token_matches(&expected, Some(&mutated)),
+                "one-char-mutated-token-never-matches"
+            );
+        })
+        .example(("a".to_string(), 0u8))
+        .example(("token-123".to_string(), 3u8))
+        .check();
+    }
+
 }

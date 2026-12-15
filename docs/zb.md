@@ -808,19 +808,50 @@ bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
 
-Every route requires the same bearer token, including loopback and MCP;
-there is no unauthenticated endpoint and no separate MCP OAuth layer. Git
-routes also accept the token as the password of a Basic credential (any
-username), because git clients cannot send a Bearer header without extra
-configuration; their 401 advertises `Basic realm="zb"`. The
-token is read only from `--token-file` / `server.token_file` (never argv,
-never a config value), that file must be mode `0600` (group/other bits are
-refused), and it is never logged. Rotate by replacing the file and
-restarting. A missing or wrong token is a `401` with an empty body.
-Requests carrying a browser `Origin` header are refused (`403`): there is
-no CORS surface. The server is plain HTTP, so keep it on loopback, a
+The MCP and git routes require the same bearer token, including on
+loopback; there is no unauthenticated MCP endpoint and no separate MCP
+OAuth layer. Git routes also accept the token as the password of a Basic
+credential (any username), because git clients cannot send a Bearer
+header without extra configuration; their 401 advertises
+`Basic realm="zb"`. The token is read only from `--token-file` /
+`server.token_file` (never argv, never a config value), that file must
+be mode `0600` (group/other bits are refused), and it is never logged.
+A missing or wrong token is a `401` with an empty body. Requests
+carrying a browser `Origin` header are refused (`403`) on these routes:
+there is no CORS surface for MCP or git. Rotate by replacing the file and
+restarting, or from the web Settings page (below), which rewrites the
+file and swaps the accepted hash in memory so the old token fails
+immediately. The server is plain HTTP, so keep it on loopback, a
 tailnet, or behind a TLS terminator; `https` URLs are refused by the
 client.
+
+The same listener also serves the web UI and its read-only API. `GET /`
+serves the embedded frontend build (see tools/zb-web; Docker builds run
+the frontend build first, and a server built without it 404s static
+routes while serving the API normally). `GET /api/health` is public. The
+data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
+`/api/hunts`, `/api/lanes`, `/api/overview`, `/api/events`) require a
+web session cookie and answer `401` JSON without one; handlers read the
+store read-only (with the snapshot fallback when the live database
+cannot be opened read-only), and `/api/lanes` calls `lane_list` through
+the in-process MCP dispatch. Tool count is unchanged at 89.
+
+Web login is single-operator, stored separately from the store in
+`<root>/auth.db`: one argon2id credential (minimum password length 8,
+PHC-encoded) plus SHA-256-hashed session tokens. `GET /api/auth/me`
+reports `{authenticated, credential_exists, needs_setup}`;
+`POST /api/auth/setup` creates the credential exactly once (`409`
+thereafter) and sets the session cookie (`zb_session`, HttpOnly,
+SameSite=Lax, Path=/, 7 days); `POST /api/auth/login` verifies the
+password (generic `401` on failure); `POST /api/auth/logout` deletes the
+session server-side. State-changing `/api/*` posts additionally require
+a present `Origin` header to match `Host` (`403` otherwise); no CORS
+headers are emitted. `POST /api/settings/mcp-token` (session required)
+generates a new MCP bearer token, writes it atomically to the configured
+token file (mode `0600`), returns it once in JSON with
+`Cache-Control: no-store`, and swaps the in-memory token hash; the token
+value is never logged or stored in auth.db (only an audit timestamp is
+recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
 64 concurrent connections (`503` beyond), 15 s SSE keepalive, and

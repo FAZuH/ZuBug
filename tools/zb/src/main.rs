@@ -26,6 +26,8 @@ mod store;
 mod util;
 mod video;
 mod watch;
+mod web;
+mod webauth;
 mod wiki;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
