@@ -105,7 +105,49 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["watch", "events"],
 ];
 
-const PROTOCOL_VERSION: &str = "2025-11-25";
+const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+
+pub fn zb_api_capabilities() -> Value {
+    json!({
+        "protocol": zb_core::PROTOCOL_VERSION,
+        "api": zb_core::API_VERSION,
+        "min_protocol": zb_core::MIN_SUPPORTED_PROTOCOL,
+        "max_protocol": zb_core::MAX_SUPPORTED_PROTOCOL,
+    })
+}
+
+fn client_zb_api(params: Option<&Value>) -> (u32, String) {
+    let api = params
+        .and_then(|p| p.get("capabilities"))
+        .and_then(|c| c.get("zb_api"));
+    let protocol = api
+        .and_then(|a| a.get("protocol"))
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let api_version = api
+        .and_then(|a| a.get("api"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    (protocol, api_version)
+}
+
+fn check_client_zb_api(params: Option<&Value>) -> Result<(), String> {
+    let (protocol, api) = client_zb_api(params);
+    if (zb_core::MIN_SUPPORTED_PROTOCOL..=zb_core::MAX_SUPPORTED_PROTOCOL).contains(&protocol) {
+        return Ok(());
+    }
+    Err(format!(
+        "zb api version mismatch: client protocol {}, api {}; server protocol {}, api {}; required protocol range [{}, {}]; upgrade the client (pre-versioning builds report protocol 0)",
+        protocol,
+        if api.is_empty() { "<absent>" } else { &api },
+        zb_core::PROTOCOL_VERSION,
+        zb_core::API_VERSION,
+        zb_core::MIN_SUPPORTED_PROTOCOL,
+        zb_core::MAX_SUPPORTED_PROTOCOL
+    ))
+}
 
 /// Outcome of one executor run: exit code plus captured streams.
 pub struct ToolOutcome {
@@ -1096,10 +1138,13 @@ pub fn handle_value(value: Value, root: Option<&str>, executor: &dyn ToolExecuto
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
     match method {
-        "initialize" => Some(result_response(
-            id,
-            json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "zb", "version": env!("CARGO_PKG_VERSION")}}),
-        )),
+        "initialize" => match check_client_zb_api(obj.get("params")) {
+            Ok(()) => Some(result_response(
+                id,
+                json!({"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}, "zb_api": zb_api_capabilities()}, "serverInfo": {"name": "zb", "version": zb_core::API_VERSION}}),
+            )),
+            Err(message) => Some(error_response(id, -32602, &message)),
+        },
         "ping" => Some(result_response(id, json!({}))),
         "tools/list" => Some(result_response(id, json!({"tools": tools_json()}))),
         "tools/call" => match handle_tools_call(obj.get("params"), root, executor) {
@@ -1120,8 +1165,17 @@ fn handle_line(line: &str, root: Option<&str>, executor: &dyn ToolExecutor) -> O
 pub fn run_server(root: Option<&str>, executor: &dyn ToolExecutor) -> i32 {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut input = stdin.lock();
-    let mut output = stdout.lock();
+    run_server_io(stdin.lock(), stdout.lock(), root, executor)
+}
+
+fn run_server_io<R: std::io::BufRead, W: std::io::Write>(
+    mut input: R,
+    mut output: W,
+    root: Option<&str>,
+    executor: &dyn ToolExecutor,
+) -> i32 {
+    let mut version_rejected = false;
+    let mut initialized = false;
     loop {
         let mut buf: Vec<u8> = vec![];
         match input.read_until(b'\n', &mut buf) {
@@ -1143,9 +1197,77 @@ pub fn run_server(root: Option<&str>, executor: &dyn ToolExecutor) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        let Some(response) = handle_line(line.trim_end_matches(['\n', '\r']), root, executor) else {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        let parsed: Option<Value> = serde_json::from_str(trimmed).ok();
+        let method = parsed
+            .as_ref()
+            .and_then(|v| v.get("method"))
+            .and_then(|m| m.as_str())
+            .map(|s| s.to_string());
+        if version_rejected {
+            match method.as_deref() {
+                Some("initialize") | None => {}
+                Some(m) if m.starts_with("notifications/") => continue,
+                Some(_) => {
+                    let rid = parsed
+                        .as_ref()
+                        .and_then(|v| valid_request_id(v.get("id")))
+                        .unwrap_or(Value::Null);
+                    let response = error_response(
+                        rid,
+                        -32602,
+                        "zb api version negotiation failed; upgrade required",
+                    );
+                    let text = serde_json::to_string(&response).unwrap_or_default();
+                    if writeln!(output, "{}", text).is_err() || output.flush().is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        } else if !initialized
+            && parsed.as_ref().and_then(|v| v.get("jsonrpc")) == Some(&json!("2.0"))
+            && parsed
+                .as_ref()
+                .and_then(|v| valid_request_id(v.get("id")))
+                .map(|_| true)
+                .unwrap_or(false)
+        {
+            match method.as_deref() {
+                Some("initialize") | None => {}
+                Some(m) if m.starts_with("notifications/") => continue,
+                Some(m) => {
+                    let rid = parsed
+                        .as_ref()
+                        .and_then(|v| valid_request_id(v.get("id")))
+                        .unwrap_or(Value::Null);
+                    let response = error_response(
+                        rid,
+                        -32602,
+                        &format!(
+                            "zb api version negotiation required: send a version-accepted initialize request before {}; required protocol range [{}, {}], server protocol {}, api {}",
+                            m,
+                            zb_core::MIN_SUPPORTED_PROTOCOL,
+                            zb_core::MAX_SUPPORTED_PROTOCOL,
+                            zb_core::PROTOCOL_VERSION,
+                            zb_core::API_VERSION
+                        ),
+                    );
+                    let text = serde_json::to_string(&response).unwrap_or_default();
+                    if writeln!(output, "{}", text).is_err() || output.flush().is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+        let Some(response) = handle_line(trimmed, root, executor) else {
             continue;
         };
+        if method.as_deref() == Some("initialize") {
+            version_rejected = response.get("error").is_some();
+            initialized = !version_rejected;
+        }
         let text = serde_json::to_string(&response).unwrap_or_default();
         if writeln!(output, "{}", text).is_err() {
             break;
@@ -1161,6 +1283,138 @@ pub fn run_server(root: Option<&str>, executor: &dyn ToolExecutor) -> i32 {
 mod tests {
     use super::*;
 
+    struct StubExecutor;
+
+    impl ToolExecutor for StubExecutor {
+        fn run(&self, _tool_name: &str, _argv: &[String]) -> Result<ToolOutcome, String> {
+            Ok(ToolOutcome {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    fn init_with(params: Value) -> Value {
+        handle_value(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}),
+            None,
+            &StubExecutor,
+        )
+        .expect("initialize response")
+    }
+
+    #[test]
+    fn initialize_matching_zb_api_succeeds() {
+        let resp = init_with(json!({"capabilities": {"zb_api": zb_api_capabilities()}}));
+        assert!(resp.get("error").is_none(), "{}", resp);
+        assert_eq!(resp["result"]["serverInfo"]["version"], json!("0.2.0"));
+        assert_eq!(
+            resp["result"]["capabilities"]["zb_api"]["protocol"],
+            json!(1)
+        );
+        assert_eq!(resp["result"]["capabilities"]["zb_api"]["api"], json!("0.2.0"));
+        assert_eq!(
+            resp["result"]["capabilities"]["zb_api"]["min_protocol"],
+            json!(1)
+        );
+        assert_eq!(
+            resp["result"]["capabilities"]["zb_api"]["max_protocol"],
+            json!(1)
+        );
+        assert_eq!(resp["result"]["protocolVersion"], json!("2025-11-25"));
+    }
+
+    #[test]
+    fn initialize_absent_zb_api_is_rejected_as_protocol_zero() {
+        let resp = init_with(json!({}));
+        let msg = resp["error"]["message"].as_str().expect("error message");
+        assert!(msg.contains("client protocol 0"), "{}", msg);
+        assert!(msg.contains("server protocol 1"), "{}", msg);
+        assert!(msg.contains("api 0.2.0"), "{}", msg);
+        assert!(msg.contains("[1, 1]"), "{}", msg);
+    }
+
+    #[test]
+    fn initialize_protocol_zero_is_rejected() {
+        let resp = init_with(json!({"capabilities": {"zb_api": {"protocol": 0, "api": "0.1.0"}}}));
+        let msg = resp["error"]["message"].as_str().expect("error message");
+        assert!(msg.contains("client protocol 0"), "{}", msg);
+        assert!(msg.contains("api 0.1.0"), "{}", msg);
+        assert!(msg.contains("[1, 1]"), "{}", msg);
+    }
+
+    #[test]
+    fn initialize_protocol_99_is_rejected() {
+        let resp = init_with(json!({"capabilities": {"zb_api": {"protocol": 99, "api": "9.9.9"}}}));
+        let msg = resp["error"]["message"].as_str().expect("error message");
+        assert!(msg.contains("client protocol 99"), "{}", msg);
+        assert!(msg.contains("api 9.9.9"), "{}", msg);
+        assert!(msg.contains("server protocol 1"), "{}", msg);
+        assert!(msg.contains("[1, 1]"), "{}", msg);
+    }
+
+    fn run_stdio(lines: &[String]) -> Vec<Value> {
+        let input = std::io::Cursor::new(lines.join("\n") + "\n");
+        let mut out: Vec<u8> = Vec::new();
+        run_server_io(input, &mut out, None, &StubExecutor);
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("response line is JSON"))
+            .collect()
+    }
+
+    fn matching_init_line(id: u32) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": {"capabilities": {"zb_api": zb_api_capabilities()}}}).to_string()
+    }
+
+    #[test]
+    fn stdio_first_line_tools_list_before_initialize_is_rejected() {
+        let responses = run_stdio(&[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string(),
+            matching_init_line(2),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}).to_string(),
+        ]);
+        assert_eq!(responses.len(), 3, "{responses:?}");
+        assert_eq!(responses[0]["error"]["code"], json!(-32602), "{}", responses[0]);
+        let msg = responses[0]["error"]["message"].as_str().expect("error message");
+        assert!(msg.contains("negotiation required"), "{}", msg);
+        assert!(msg.contains("[1, 1]"), "{}", msg);
+        assert!(responses[1].get("error").is_none(), "{}", responses[1]);
+        assert!(responses[2]["result"]["tools"].is_array(), "{}", responses[2]);
+    }
+
+    #[test]
+    fn stdio_notifications_before_initialize_are_dropped() {
+        let responses = run_stdio(&[
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+            matching_init_line(1),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}).to_string(),
+        ]);
+        assert_eq!(responses.len(), 2, "{responses:?}");
+        assert!(responses[0].get("error").is_none(), "{}", responses[0]);
+        assert!(responses[1].get("error").is_none(), "{}", responses[1]);
+    }
+
+    #[test]
+    fn stdio_rejected_initialize_poisons_until_successful_retry() {
+        let responses = run_stdio(&[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).to_string(),
+            matching_init_line(3),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}).to_string(),
+        ]);
+        assert_eq!(responses.len(), 4, "{responses:?}");
+        let rejected = responses[0]["error"]["message"].as_str().expect("mismatch message");
+        assert!(rejected.contains("client protocol 0"), "{}", rejected);
+        assert_eq!(responses[1]["error"]["code"], json!(-32602), "{}", responses[1]);
+        let poisoned = responses[1]["error"]["message"].as_str().expect("poison message");
+        assert!(poisoned.contains("negotiation failed"), "{}", poisoned);
+        assert!(responses[2].get("error").is_none(), "{}", responses[2]);
+        assert!(responses[3]["result"]["tools"].is_array(), "{}", responses[3]);
+    }
     #[test]
     fn tool_table_matches_cli_leaf_registry() {
         let mut mcp_paths: Vec<Vec<String>> = TOOLS

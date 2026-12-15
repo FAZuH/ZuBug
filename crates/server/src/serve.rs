@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -123,6 +123,8 @@ struct ServerState {
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
+    /// Version-accepted MCP session ids issued at initialize; in-memory only.
+    mcp_sessions: Arc<Mutex<HashSet<String>>>,
     web: Arc<crate::web::WebState>,
     auth: crate::webauth::AuthDb,
 }
@@ -301,6 +303,7 @@ fn run(
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
+        mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
     });
     let watcher = {
         let root = store.root.clone();
@@ -400,7 +403,18 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
             ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
             ("GET", "/mcp") => handle_sse(&mut writer, &request, &state),
             ("DELETE", "/mcp") => {
-                let response = httpd::Response::empty(405).with_header("Allow", "GET, POST");
+                let terminated = valid_mcp_session(&state, &request).map(|session| {
+                    state
+                        .mcp_sessions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&session)
+                });
+                let response = if terminated == Some(true) {
+                    httpd::Response::empty(204)
+                } else {
+                    httpd::Response::empty(405).with_header("Allow", "GET, POST")
+                };
                 let _ = httpd::write_response(&mut writer, &response);
             }
             _ => match git_route {
@@ -529,6 +543,11 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     let path = request.path();
     if method == "GET" && path == "/api/health" {
         let response = crate::web::health(&state.web);
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "GET" && path == "/api/version" {
+        let response = httpd::Response::json(200, &crate::web::version_info());
         let _ = httpd::write_response(stream, &response);
         return;
     }
@@ -663,6 +682,23 @@ fn reset_mcp_token(stream: &mut TcpStream, state: &ServerState) {
     let _ = httpd::write_response(stream, &response);
 }
 
+fn new_mcp_session_id() -> Option<String> {
+    let mut buf = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .ok()?;
+    Some(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn valid_mcp_session(state: &ServerState, request: &httpd::Request) -> Option<String> {
+    let presented = request.header("mcp-session-id")?.trim();
+    if presented.is_empty() {
+        return None;
+    }
+    let sessions = state.mcp_sessions.lock().unwrap_or_else(|p| p.into_inner());
+    sessions.contains(presented).then(|| presented.to_string())
+}
+
 fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
     let is_json = request
         .header("content-type")
@@ -683,12 +719,63 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
             return;
         }
     };
+    let method_name = value
+        .get("method")
+        .and_then(|m| m.as_str())
+        .map(str::to_string);
+    let is_notification = method_name
+        .as_deref()
+        .map(|m| m.starts_with("notifications/"))
+        .unwrap_or(false);
+    if method_name.as_deref() != Some("initialize")
+        && method_name.is_some()
+        && !is_notification
+        && value.get("id").is_some()
+        && valid_mcp_session(state, request).is_none()
+    {
+        let rid = match value.get("id") {
+            Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(),
+            _ => Value::Null,
+        };
+        let response = httpd::Response::json(
+            200,
+            &json!({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": format!("zb api version negotiation required: send a version-accepted initialize request first and pass its Mcp-Session-Id header; required protocol range [{}, {}], server protocol {}, api {}", zb_core::MIN_SUPPORTED_PROTOCOL, zb_core::MAX_SUPPORTED_PROTOCOL, zb_core::PROTOCOL_VERSION, zb_core::API_VERSION)}}),
+        );
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::mcp::handle_value(value, state.root.as_deref(), &*state.executor)
     }));
     match dispatched {
         Ok(Some(response_value)) => {
-            let response = httpd::Response::json(200, &response_value);
+            let mut response = httpd::Response::json(200, &response_value);
+            if method_name.as_deref() == Some("initialize")
+                && response_value.get("error").is_none()
+                && response_value.get("result").is_some()
+            {
+                let session = valid_mcp_session(state, request).or_else(|| {
+                    new_mcp_session_id().inspect(|fresh| {
+                        state
+                            .mcp_sessions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(fresh.clone());
+                    })
+                });
+                match session {
+                    Some(session) => {
+                        response = response.with_header("Mcp-Session-Id", &session);
+                    }
+                    None => {
+                        let rid = response_value.get("id").cloned().unwrap_or(Value::Null);
+                        response = httpd::Response::json(
+                            200,
+                            &json!({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "zb api mcp session issuance failed: secure randomness unavailable"}}),
+                        );
+                    }
+                }
+            }
             let _ = httpd::write_response(stream, &response);
         }
         Ok(None) => {
@@ -1263,6 +1350,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
+            mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         });
 
         fn run_reset(state: Arc<ServerState>) -> String {

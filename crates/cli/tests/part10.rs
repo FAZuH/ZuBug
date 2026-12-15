@@ -711,6 +711,11 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
     let responses = run_mcp(
         &t,
         &[
+            req(
+                0,
+                "initialize",
+                json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}),
+            ),
             req(1, "tools/list", json!({})),
             req(
                 2,
@@ -724,7 +729,7 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
             ),
         ],
     );
-    let tools = responses[0]["result"]["tools"]
+    let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
     assert!(
@@ -733,8 +738,8 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
             .any(|tool| tool["name"] == json!("check_finding")),
         "check_finding in tools/list"
     );
-    assert_eq!(responses[1]["result"]["isError"], json!(false));
-    let clean_text = responses[1]["result"]["content"][0]["text"]
+    assert_eq!(responses[2]["result"]["isError"], json!(false));
+    let clean_text = responses[2]["result"]["content"][0]["text"]
         .as_str()
         .expect("clean text");
     assert!(
@@ -742,8 +747,8 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
         "clean check is silent: {}",
         clean_text
     );
-    assert_eq!(responses[2]["result"]["isError"], json!(true));
-    let dirty_text = responses[2]["result"]["content"][0]["text"]
+    assert_eq!(responses[3]["result"]["isError"], json!(true));
+    let dirty_text = responses[3]["result"]["content"][0]["text"]
         .as_str()
         .expect("dirty text");
     assert!(dirty_text.contains("B1 unjustified:"), "{}", dirty_text);

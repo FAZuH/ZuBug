@@ -23,8 +23,28 @@ fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn zb mcp");
+    // A conforming client initializes before dispatch; prepend one when
+    // the case does not send its own and drop its response below.
+    let has_initialize = lines.iter().any(|l| {
+        serde_json::from_str::<Value>(l)
+            .ok()
+            .and_then(|v| v.get("method").cloned())
+            == Some(json!("initialize"))
+    });
+    let init_line = if has_initialize {
+        None
+    } else {
+        Some(req_line(
+            json!("init-prepend"),
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}),
+        ))
+    };
     {
         let stdin = child.stdin.as_mut().expect("mcp stdin");
+        if let Some(line) = &init_line {
+            writeln!(stdin, "{}", line).expect("write initialize line");
+        }
         for line in lines {
             writeln!(stdin, "{}", line).expect("write mcp line");
         }
@@ -48,6 +68,11 @@ fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
         );
         responses.push(parsed);
     }
+    if init_line.is_some() {
+        if let Some(pos) = responses.iter().position(|r| r["id"] == json!("init-prepend")) {
+            responses.remove(pos);
+        }
+    }
     (code, responses, stderr)
 }
 
@@ -66,7 +91,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!("list-2"), "tools/list", json!({})),
@@ -821,7 +846,7 @@ fn mcp_live_session_flushes_before_eof() {
         serde_json::from_str(&line)
             .unwrap_or_else(|e| panic!("live line is not JSON: {} ({})", line, e))
     };
-    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({}))).expect("write initialize");
+    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}))).expect("write initialize");
     stdin.flush().expect("flush initialize");
     let init = read_response("initialize");
     assert_eq!(init["id"], json!(1));

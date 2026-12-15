@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,6 +168,7 @@ impl HttpReply {
 pub struct HttpClient {
     url: HttpUrl,
     token: String,
+    session: Arc<Mutex<Option<String>>>,
 }
 
 /// A saved token is interpolated into a header line: refuse anything that
@@ -183,7 +184,27 @@ fn header_safe_token(token: &str) -> Res<&str> {
 
 impl HttpClient {
     pub fn new(url: HttpUrl, token: String) -> Self {
-        HttpClient { url, token }
+        HttpClient {
+            url,
+            token,
+            session: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn capture_session(&self, reply: &HttpReply) {
+        if reply.status != 200 {
+            return;
+        }
+        let Some(sid) = reply.header("mcp-session-id") else {
+            return;
+        };
+        let sid = sid.trim();
+        if sid.is_empty() || sid.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return;
+        }
+        if let Ok(mut guard) = self.session.lock() {
+            *guard = Some(sid.to_string());
+        }
     }
 
     fn connect(&self) -> Res<TcpStream> {
@@ -237,6 +258,11 @@ impl HttpClient {
             last_event_id_header(last_event_id)
         )
         .map_err(|e| os_error_text(&e))?;
+        if let Ok(guard) = self.session.lock() {
+            if let Some(sid) = guard.as_deref() {
+                write!(stream, "Mcp-Session-Id: {}\r\n", sid).map_err(|e| os_error_text(&e))?;
+            }
+        }
         if let Some(body) = body {
             write!(
                 stream,
@@ -331,6 +357,7 @@ impl HttpClient {
     /// POST one JSON-RPC message to /mcp. Ok(None) is a 202 (notification only).
     pub fn post_jsonrpc(&self, payload: &[u8]) -> Res<Option<Vec<u8>>> {
         let reply = self.request("POST", "application/json, text/event-stream", Some(payload))?;
+        self.capture_session(&reply);
         match reply.status {
             200 => {
                 let is_sse = reply
@@ -458,6 +485,82 @@ fn forward_events(client: &HttpClient, stop: &AtomicBool, out: &Mutex<std::io::S
     }
 }
 
+enum InitVerdict {
+    Accept,
+    Reject(String),
+    ErrorResponse,
+}
+
+/// Adds this client's zb_api capabilities to an initialize request;
+/// returns the wire line and whether it was an initialize request.
+fn prepare_proxy_line(line: &str) -> (String, bool) {
+    let Ok(mut value) = serde_json::from_str::<Value>(line) else {
+        return (line.to_string(), false);
+    };
+    if value.get("method").and_then(|m| m.as_str()) != Some("initialize") {
+        return (line.to_string(), false);
+    }
+    let Some(obj) = value.as_object_mut() else {
+        return (line.to_string(), true);
+    };
+    let params = obj
+        .entry("params".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !params.is_object() {
+        *params = Value::Object(serde_json::Map::new());
+    }
+    let capabilities = params
+        .as_object_mut()
+        .expect("params object")
+        .entry("capabilities".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !capabilities.is_object() {
+        *capabilities = Value::Object(serde_json::Map::new());
+    }
+    capabilities
+        .as_object_mut()
+        .expect("capabilities object")
+        .insert("zb_api".to_string(), zb_mcp::zb_api_capabilities());
+    (value.to_string(), true)
+}
+
+fn server_init_verdict(body: &str) -> Option<InitVerdict> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    if value.get("error").is_some() {
+        return Some(InitVerdict::ErrorResponse);
+    }
+    let result = value.get("result")?;
+    let api = result
+        .get("capabilities")
+        .and_then(|c| c.get("zb_api"));
+    let protocol = api
+        .and_then(|a| a.get("protocol"))
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0);
+    let api_version = api
+        .and_then(|a| a.get("api"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if (zb_core::MIN_SUPPORTED_PROTOCOL..=zb_core::MAX_SUPPORTED_PROTOCOL).contains(&protocol) {
+        return Some(InitVerdict::Accept);
+    }
+    Some(InitVerdict::Reject(format!(
+        "zb mcp proxy: server api version mismatch: server protocol {}, api {}; own protocol {}, api {}; required protocol range [{}, {}]; upgrade the server (pre-versioning servers report protocol 0)",
+        protocol,
+        if api_version.is_empty() {
+            "<absent>"
+        } else {
+            &api_version
+        },
+        zb_core::PROTOCOL_VERSION,
+        zb_core::API_VERSION,
+        zb_core::MIN_SUPPORTED_PROTOCOL,
+        zb_core::MAX_SUPPORTED_PROTOCOL
+    )))
+}
+
 pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
     let url_text = url.ok_or("mcp proxy requires --url <http://host:port>")?;
     let parsed = parse_url(url_text)?;
@@ -480,6 +583,7 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut code = 0;
+    let mut init_pending = false;
     loop {
         let mut line = String::new();
         match input.read_line(&mut line) {
@@ -495,16 +599,55 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
         if trimmed.is_empty() {
             continue;
         }
-        match client.post_jsonrpc(trimmed.as_bytes()) {
+        let (wire, is_init) = prepare_proxy_line(trimmed);
+        if is_init {
+            init_pending = true;
+        }
+        match client.post_jsonrpc(wire.as_bytes()) {
             Ok(Some(body)) => {
+                if init_pending {
+                    init_pending = false;
+                    let body_text = String::from_utf8_lossy(&body).into_owned();
+                    match server_init_verdict(&body_text) {
+                        Some(InitVerdict::Reject(message)) => {
+                            eprintln!("{}", message);
+                            code = 1;
+                            break;
+                        }
+                        Some(InitVerdict::ErrorResponse) => {
+                            if let Ok(mut lock) = out.lock() {
+                                let _ = lock.write_all(&body);
+                                let _ = lock.write_all(b"\n");
+                                let _ = lock.flush();
+                            }
+                            code = 1;
+                            break;
+                        }
+                        None => {
+                            eprintln!(
+                                "zb mcp proxy: server api version mismatch: malformed initialize response (no zb_api verdict); own protocol {}, api {}; required protocol range [{}, {}]; upgrade the server",
+                                zb_core::PROTOCOL_VERSION,
+                                zb_core::API_VERSION,
+                                zb_core::MIN_SUPPORTED_PROTOCOL,
+                                zb_core::MAX_SUPPORTED_PROTOCOL
+                            );
+                            code = 1;
+                            break;
+                        }
+                        Some(InitVerdict::Accept) => {}
+                    }
+                }
                 if let Ok(mut lock) = out.lock() {
                     let _ = lock.write_all(&body);
                     let _ = lock.write_all(b"\n");
                     let _ = lock.flush();
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                init_pending = false;
+            }
             Err(e) => {
+                init_pending = false;
                 if e.starts_with("unauthorized:") {
                     eprintln!("zb mcp proxy: {}", e);
                     code = 1;
@@ -529,6 +672,58 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_line_injects_own_zb_api_into_initialize() {
+        let (wire, is_init) = prepare_proxy_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"x"}}}"#,
+        );
+        assert!(is_init);
+        let v: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(v["params"]["capabilities"]["zb_api"]["protocol"], json!(1));
+        assert_eq!(v["params"]["capabilities"]["zb_api"]["api"], json!("0.2.0"));
+        assert_eq!(v["params"]["clientInfo"]["name"], json!("x"));
+        let (wire2, is_init2) = prepare_proxy_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        assert!(!is_init2);
+        assert_eq!(wire2, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    }
+
+    #[test]
+    fn server_init_verdict_accepts_matching_and_rejects_absent_and_99() {
+        let matching = json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {"zb_api": zb_mcp::zb_api_capabilities()}}})
+            .to_string();
+        assert!(matches!(
+            server_init_verdict(&matching),
+            Some(InitVerdict::Accept)
+        ));
+        let absent = json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {"tools": {}}}}).to_string();
+        match server_init_verdict(&absent) {
+            Some(InitVerdict::Reject(msg)) => {
+                assert!(msg.contains("server protocol 0"), "{}", msg);
+                assert!(msg.contains("own protocol 1"), "{}", msg);
+                assert!(msg.contains("[1, 1]"), "{}", msg);
+            }
+            other => panic!("expected reject, got {:?}", matches!(other, Some(InitVerdict::Accept))),
+        }
+        let p99 = json!({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {"zb_api": {"protocol": 99, "api": "9.9.9"}}}}).to_string();
+        match server_init_verdict(&p99) {
+            Some(InitVerdict::Reject(msg)) => {
+                assert!(msg.contains("server protocol 99"), "{}", msg);
+                assert!(msg.contains("api 9.9.9"), "{}", msg);
+                assert!(msg.contains("[1, 1]"), "{}", msg);
+            }
+            _ => panic!("expected reject for protocol 99"),
+        }
+        // Malformed or result-less initialize bodies yield no verdict; the
+        // proxy loop fails closed on None instead of forwarding.
+        assert!(server_init_verdict("not json").is_none());
+        assert!(server_init_verdict("{\"jsonrpc\":\"2.0\",\"id\":1}").is_none());
+        let err = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "no"}}).to_string();
+        assert!(matches!(
+            server_init_verdict(&err),
+            Some(InitVerdict::ErrorResponse)
+        ));
+    }
 
     #[test]
     fn parse_url_defaults_to_mcp_on_the_given_host() {

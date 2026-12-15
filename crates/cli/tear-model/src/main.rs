@@ -3930,9 +3930,10 @@ pub struct ServeState {
 struct HttpReply {
     status: u16,
     body: String,
+    session: Option<String>,
 }
 
-fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Failure> {
+fn serve_http(port: u16, auth: Option<&str>, session: Option<&str>, body: &str) -> Result<HttpReply, Failure> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
@@ -3946,6 +3947,9 @@ fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Fa
     );
     if let Some(value) = auth {
         request.push_str(&format!("Authorization: {value}\r\n"));
+    }
+    if let Some(value) = session {
+        request.push_str(&format!("Mcp-Session-Id: {value}\r\n"));
     }
     request.push_str("\r\n");
     request.push_str(body);
@@ -3968,6 +3972,7 @@ fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Fa
             )
         })?;
     let mut content_length = 0usize;
+    let mut session: Option<String> = None;
     loop {
         let mut line = String::new();
         let n = reader
@@ -3980,6 +3985,9 @@ fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Fa
         if let Some(rest) = lower.strip_prefix("content-length:") {
             content_length = rest.trim().parse().unwrap_or(0);
         }
+        if let Some(rest) = lower.strip_prefix("mcp-session-id:") {
+            session = Some(rest.trim().to_string());
+        }
     }
     let mut body_bytes = vec![0u8; content_length];
     reader
@@ -3988,10 +3996,11 @@ fn serve_http(port: u16, auth: Option<&str>, body: &str) -> Result<HttpReply, Fa
     Ok(HttpReply {
         status,
         body: String::from_utf8_lossy(&body_bytes).into_owned(),
+        session,
     })
 }
 
-fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, &'static str) {
+fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, String) {
     let auth = |auth: ServeAuth| match auth {
         ServeAuth::Good => Some(format!("Bearer {token}")),
         ServeAuth::Missing => None,
@@ -4000,22 +4009,22 @@ fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, &'static
     match action {
         ServeAction::Initialize { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": zb_core::PROTOCOL_VERSION, "api": zb_core::API_VERSION, "min_protocol": zb_core::MIN_SUPPORTED_PROTOCOL, "max_protocol": zb_core::MAX_SUPPORTED_PROTOCOL}}}}).to_string(),
         ),
         ServeAction::ToolsList { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#.to_string(),
         ),
         ServeAction::CallPath { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}"#.to_string(),
         ),
         ServeAction::Notification { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
         ),
-        ServeAction::Malformed { auth: a } => (auth(*a), "{not json"),
-        ServeAction::ConcurrentPair => (None, "{}"),
+        ServeAction::Malformed { auth: a } => (auth(*a), "{not json".to_string()),
+        ServeAction::ConcurrentPair => (None, "{}".to_string()),
     }
 }
 
@@ -4482,6 +4491,7 @@ pub struct ZbServeApp {
     token: String,
     port: u16,
     server: std::sync::Mutex<Option<Child>>,
+    session: std::sync::Mutex<Option<String>>,
     alive: bool,
     good: usize,
     unauthorized: usize,
@@ -4503,7 +4513,13 @@ impl ZbServeApp {
 
     fn request(&self, action: ServeAction) -> Result<ServeReply, Failure> {
         let (auth, body) = serve_request(&action, &self.token);
-        let reply = serve_http(self.port, auth.as_deref(), body)?;
+        let session = self.session.lock().ok().and_then(|g| g.clone());
+        let reply = serve_http(self.port, auth.as_deref(), session.as_deref(), &body)?;
+        if let Some(sid) = &reply.session {
+            if let Ok(mut guard) = self.session.lock() {
+                *guard = Some(sid.clone());
+            }
+        }
         Ok(classify_serve(&action, &reply, &self.root))
     }
 
@@ -4621,6 +4637,7 @@ impl Host for ZbServeHost {
             token,
             port,
             server: std::sync::Mutex::new(Some(child)),
+            session: std::sync::Mutex::new(None),
             alive: true,
             good: 0,
             unauthorized: 0,

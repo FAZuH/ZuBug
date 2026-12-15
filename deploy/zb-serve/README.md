@@ -12,7 +12,7 @@ token file all live in the `data` volume mounted at `/data`.
 Build context is the repo root (the Dockerfile builds the frontend, then
 the Rust binary with the frontend embedded):
 
-    docker build -f deploy/zb-serve/Dockerfile -t zb-serve:0.1.0 .
+    docker build -f deploy/zb-serve/Dockerfile -t zb-serve:0.2.0 .
 
 Or through Compose (from this directory):
 
@@ -47,7 +47,7 @@ a token file into the volume before first start:
 
        docker volume create zb-serve_data
        docker run --rm -v zb-serve_data:/data -v "$PWD/seed":/seed:ro \
-         --user root --entrypoint sh zb-serve:0.1.0 -c \
+         --user root --entrypoint sh zb-serve:0.2.0 -c \
          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
 
 4. `docker compose up -d`. Open the web UI, complete first-run setup (set
