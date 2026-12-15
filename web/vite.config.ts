@@ -20,8 +20,8 @@ export default defineConfig({
     },
   },
   build: {
-    // Embedded into the zb binary (tools/zb/web-dist) by rust-embed.
-    outDir: path.resolve(__dirname, "../../zb/web-dist"),
+    // Embedded into the zb binary (crates/cli/web-dist) by rust-embed.
+    outDir: path.resolve(__dirname, "../crates/cli/web-dist"),
     emptyOutDir: true,
   },
   server: {

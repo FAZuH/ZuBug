@@ -1,16 +1,16 @@
 # syntax=docker/dockerfile:1
 
-# Frontend stage: build the React/Vite SPA into /zb/web-dist, which the
+# Frontend stage: build the React/Vite SPA into /build/crates/cli/web-dist, which the
 # Rust stage embeds with rust-embed. Build context is the repo root:
 #   docker build -f deploy/zb-serve/Dockerfile .
 
 FROM node:22-alpine AS frontend
 WORKDIR /build/web
-COPY tools/zb-web/web/package.json tools/zb-web/web/package-lock.json ./
+COPY web/package.json web/package-lock.json ./
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
     --mount=type=cache,target=/root/.npm \
     npm ci
-COPY tools/zb-web/web ./
+COPY web ./
 RUN npm run build
 
 # Rust stage: manifests first, then source; BuildKit cache mounts keep the
@@ -20,13 +20,20 @@ FROM rust:1.95-slim-bookworm AS build
 ENV CARGO_TARGET_DIR=/src/target
 WORKDIR /src
 ARG ZB_BIN_SHA256=""
-COPY tools/zb/Cargo.toml tools/zb/Cargo.lock ./tools/zb/
-COPY tools/zb/src ./tools/zb/src
-COPY --from=frontend --link /zb/web-dist ./tools/zb/web-dist
+COPY Cargo.toml Cargo.lock ./
+COPY crates/cli/Cargo.toml ./crates/cli/
+COPY crates/core/Cargo.toml ./crates/core/
+COPY crates/mcp/Cargo.toml ./crates/mcp/
+COPY crates/server/Cargo.toml ./crates/server/
+COPY crates/cli/src ./crates/cli/src
+COPY crates/core/src ./crates/core/src
+COPY crates/mcp/src ./crates/mcp/src
+COPY crates/server/src ./crates/server/src
+COPY --from=frontend --link /build/crates/cli/web-dist ./crates/cli/web-dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --manifest-path tools/zb/Cargo.toml --bin zb && \
+    cargo build --release --locked --manifest-path Cargo.toml --bin zb && \
     cp -p /src/target/release/zb /zb && \
     if [ -n "$ZB_BIN_SHA256" ]; then printf '%s  %s\n' "$ZB_BIN_SHA256" /zb | sha256sum -c -; fi
 

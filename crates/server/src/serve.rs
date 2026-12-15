@@ -44,52 +44,26 @@ fn authority(addr: &SocketAddr) -> String {
     }
 }
 
+pub struct ServeConfig {
+    pub bind_addr: IpAddr,
+    pub port: u16,
+    pub token_path: PathBuf,
+}
+
 pub fn cmd_serve(
     store: &crate::store::Store,
-    bind: Option<String>,
-    port: Option<i64>,
-    token_file: Option<String>,
+    config: ServeConfig,
+    executor: Arc<dyn crate::mcp::ToolExecutor>,
 ) -> Res<i32> {
-    let config = crate::misc::load_config(store)?;
-    let server = config.get("server");
-    let bind_text = match bind {
-        Some(bind) => bind,
-        None => server
-            .and_then(|s| s.get("bind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("127.0.0.1")
-            .to_string(),
-    };
-    let bind_addr: IpAddr = bind_text.parse().map_err(|_| {
-        format!(
-            "invalid bind address: {} (expected an IP address such as 127.0.0.1)",
-            name_text_str(&bind_text)
-        )
-    })?;
-    let port_value = match port {
-        Some(port) => port,
-        None => server
-            .and_then(|s| s.get("port"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0),
-    };
-    if !(0..=65535).contains(&port_value) {
-        return zb_err("port must be between 0 and 65535");
-    }
-    let token_path = match token_file {
-        Some(path) => path,
-        None => server
-            .and_then(|s| s.get("token_file"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| {
-                "zb serve requires a token file: pass --token-file or set server.token_file"
-                    .to_string()
-            })?,
-    };
-    let token_path = expanduser_str(&token_path);
-    let token = auth::load_server_token(&token_path)?;
-    run(store, bind_addr, port_value as u16, token, token_path)
+    let token = auth::load_server_token(&config.token_path)?;
+    run(
+        store,
+        config.bind_addr,
+        config.port,
+        token,
+        config.token_path,
+        executor,
+    )
 }
 
 #[derive(Default)]
@@ -138,6 +112,7 @@ impl EventBus {
 }
 
 struct ServerState {
+    executor: Arc<dyn crate::mcp::ToolExecutor>,
     token_hash: Arc<RwLock<[u8; 32]>>,
     /// Serializes token resets so the token-file write and the in-memory
     /// hash swap are atomic with respect to other resets (validators only
@@ -284,6 +259,7 @@ fn run(
     port: u16,
     token: String,
     token_path: PathBuf,
+    executor: Arc<dyn crate::mcp::ToolExecutor>,
 ) -> Res<i32> {
     install_signal_handlers();
     let auth_db = crate::webauth::AuthDb::open(&store.root).map_err(|e| {
@@ -293,7 +269,7 @@ fn run(
             e
         )
     })?;
-    let web = Arc::new(crate::web::WebState::new(store.root.clone()));
+    let web = Arc::new(crate::web::WebState::new(store.root.clone(), executor.clone()));
     let listener = TcpListener::bind(SocketAddr::new(bind, port))
         .map_err(|e| format!("cannot bind {}:{}: {}", bind, port, os_error_text(&e)))?;
     listener
@@ -315,6 +291,7 @@ fn run(
         );
     }
     let state = Arc::new(ServerState {
+        executor,
         token_hash: Arc::new(RwLock::new(auth::hash_token(&token))),
         token_reset_lock: Mutex::new(()),
         token_path,
@@ -707,7 +684,7 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
         }
     };
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::handle_value(value, state.root.as_deref())
+        crate::mcp::handle_value(value, state.root.as_deref(), &*state.executor)
     }));
     match dispatched {
         Ok(Some(response_value)) => {
@@ -1002,6 +979,18 @@ fn watch_events(root: &Path, bus: Arc<Mutex<EventBus>>, stop: Arc<AtomicBool>) {
 mod tests {
     use super::*;
 
+    struct NoopExecutor;
+
+    impl crate::mcp::ToolExecutor for NoopExecutor {
+        fn run(&self, _tool_name: &str, _argv: &[String]) -> Result<crate::mcp::ToolOutcome, String> {
+            Ok(crate::mcp::ToolOutcome {
+                code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
     #[test]
     fn event_bus_broadcasts_and_replays_from_the_ring() {
         let mut bus = EventBus::default();
@@ -1264,11 +1253,12 @@ mod tests {
         let token_path = root.join("serve-token");
         std::fs::write(&token_path, "initial-token\n").unwrap();
         let state = Arc::new(ServerState {
+            executor: Arc::new(NoopExecutor),
             token_hash: Arc::new(RwLock::new(auth::hash_token("initial-token"))),
             token_reset_lock: Mutex::new(()),
             token_path: token_path.clone(),
             root: Some(root.display().to_string()),
-            web: Arc::new(crate::web::WebState::new(root.clone())),
+            web: Arc::new(crate::web::WebState::new(root.clone(), Arc::new(NoopExecutor))),
             auth: crate::webauth::AuthDb::open(&root).unwrap(),
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

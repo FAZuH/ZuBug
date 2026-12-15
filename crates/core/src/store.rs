@@ -6,6 +6,17 @@ use std::time::Duration;
 use crate::secrets::refuse_secrets;
 use crate::util::*;
 
+/// Post-append event dispatch seam: the CLI binary registers its hook
+/// dispatcher (hooks::dispatch_hooks) at startup. Core store writes must
+/// not know about hooks, so the call goes through this registry instead of
+/// a direct module edge. Unregistered (library/tests) means no dispatch.
+static EVENT_DISPATCH_HOOK: std::sync::OnceLock<fn(&Store, &str, &Value)> =
+    std::sync::OnceLock::new();
+
+pub fn set_event_dispatch_hook(hook: fn(&Store, &str, &Value)) {
+    let _ = EVENT_DISPATCH_HOOK.set(hook);
+}
+
 pub const MARKER: &str = ".zubug";
 pub const WORKSPACE_ROLE: &str = "workspace";
 
@@ -2932,7 +2943,13 @@ pub fn append_event(
     }
     refuse_secrets(&record)?;
     store.append_event_record(program_ref, &record)?;
-    crate::hooks::dispatch_hooks(store, program_ref, &record);
+    debug_assert!(
+        EVENT_DISPATCH_HOOK.get().is_some(),
+        "zb-core store append without registered event dispatch hook"
+    );
+    if let Some(hook) = EVENT_DISPATCH_HOOK.get() {
+        hook(store, program_ref, &record);
+    }
     Ok(())
 }
 

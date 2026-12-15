@@ -8,4 +8,4 @@ it renders the human script
 `.scratch/video/video-commands.txt`, which `zb video record` executes
 unchanged. Run `zb video record --check` on the generated plan before
 capture.
-The shapes live in the Rust renderers (`tools/zb/src/stages.rs`).
+The shapes live in the Rust renderers (`crates/core/src/stages.rs`).

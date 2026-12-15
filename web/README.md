@@ -4,19 +4,19 @@ Local read-only web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; the work Board (lanes) is
 never derived here: it comes from the in-process MCP lane_list tool.
 
-The standalone axum API binary that used to live in tools/zb-web/api is
-retired. One zb serve process now serves everything on one address: MCP
-(/mcp), git routes (/git/*), the web API (/api/*, handlers in
-tools/zb/src/web.rs), and this frontend, embedded into the zb binary from
-tools/zb/web-dist/.
+The standalone axum API binary from an earlier layout is retired. One
+zb serve process now serves everything on one address: MCP (/mcp), git
+routes (/git/*), the web API (/api/*, handlers in
+crates/server/src/web.rs), and this frontend, embedded into the zb binary
+from crates/cli/web-dist/.
 
 ## Run
 
 Prerequisites: a Rust toolchain (cargo), Node.js and npm, an initialised zb
 store (zb init once), and a zb serve token file (mode 0600).
 
-    # Build the frontend into tools/zb/web-dist (embedded by rust-embed)
-    cd tools/zb-web/web && npm ci && npm run build
+    # Build the frontend into crates/cli/web-dist (embedded by rust-embed)
+    cd web && npm ci && npm run build
 
     # One process: web UI + API + MCP + git
     zb serve --bind 127.0.0.1 --port 7700 --token-file ~/.config/zubug/serve-token
@@ -30,7 +30,7 @@ To develop the frontend with Vite hot reload instead, run zb serve as
 above and start the dev server: it proxies /api to zb serve (loopback 7700
 by default, override with ZUBUG_SERVE_PROXY_TARGET).
 
-    cd tools/zb-web/web && npm run dev   # http://127.0.0.1:5173
+    cd web && npm run dev   # http://127.0.0.1:5173
 
 The production build above is still required before cargo build if you
 want zb serve to embed the UI; without it zb serve serves the API/MCP
@@ -40,10 +40,10 @@ normally and 404s static routes.
 
     # Rust: serve black-box tests (auth flow, token reset, data gating) plus the
     # severity/overview/events unit tests ported from the retired API crate
-    CARGO_TARGET_DIR=$PWD/target cargo test --manifest-path tools/zb/Cargo.toml
+    CARGO_TARGET_DIR=$PWD/target cargo test --workspace --manifest-path Cargo.toml
 
     # TypeScript: bun adapter suite (needs bun on PATH)
-    cd tools/zb-web/web && npm run test:tear
+    cd web && npm run test:tear
 
 Failures are saved under .tear-failures/ (gitignored) with replay commands.
 
