@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="ZuBug">
+<title>ZuBug</title>
+<rect width="64" height="64" rx="14" fill="#09090B"/>
+<rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#27272A" stroke-width="2"/>
+<path fill="#FAFAFA" d="M12 10H52V18L42 28L36 22L40 18H20V28H12ZM52 54H12V46L22 36L28 42L24 46H44V36H52Z"/>
+<path fill="#34D399" d="M24 32L32 24L40 32L32 40Z"/>
+</svg>

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo/mark/zubug-mark.svg" width="128" alt="ZuBug">
+
 # ZuBug
 
 **Bug-bounty process for OpenCode agents: rules, agent definitions, skills, and templates.**
