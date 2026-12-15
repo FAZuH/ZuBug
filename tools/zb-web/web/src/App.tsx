@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import zubugMark from "./assets/zubug-mark.svg";
 import type { FormEvent } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -3839,9 +3840,7 @@ function navMatches(id: RouteName, route: RouteName): boolean {
 function Brand() {
   return (
     <div className="flex items-center gap-2.5">
-      <div className="flex size-8 items-center justify-center rounded-md bg-primary font-mono text-[13px] font-bold text-primary-foreground">
-        zb
-      </div>
+      <img src={zubugMark} alt="ZuBug" className="size-8 rounded-md" />
       <div className="flex flex-col leading-tight">
         <span className="text-[15px] font-semibold tracking-tight">zb web</span>
         <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">ops console</span>
