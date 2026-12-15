@@ -15,4 +15,4 @@
 **/auth.db-*
 .tear-failures
 **/*.tsbuildinfo
-tools/zb-web/web/dist
+web/dist

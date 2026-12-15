@@ -35,6 +35,6 @@ the `zb` CLI. It is not the data store and it is not installed.
 ## Checks
 
 ```bash
-CARGO_TARGET_DIR=$PWD/target cargo test --manifest-path tools/zb/Cargo.toml
-CARGO_TARGET_DIR=$PWD/target tear test tools/zb/tear-model/Cargo.toml
+CARGO_TARGET_DIR=$PWD/target cargo test --workspace --manifest-path Cargo.toml
+CARGO_TARGET_DIR=$PWD/target tear test crates/cli/tear-model/Cargo.toml
 ```

@@ -26,7 +26,7 @@ repo root from its own location either way, so `build` and `new-run` work
 from any cwd when invoked by path.
 
 Placeholders used below are bound at the top, here (command-signature notation such as `<args...>` in usage lines is the exception: it is defined by position in the signature itself): `<repo-root>` is the checkout
-or worktree root containing `tools/zb/` and this skill tree; `<run>` is
+or worktree root containing `crates/cli/` and this skill tree; `<run>` is
 the directory printed by `scripts/control-zb new-run`
 (`<repo-root>/target/verify-runs/<id>/`, where `<id>` is a
 timestamp-plus-pid unique per run); recipes write that directory as the
@@ -48,13 +48,13 @@ scripts/control-zb build
 The helper resolves the repo root from its own location (`scripts/` sits
 four directories below the root), so this runs
 `CARGO_TARGET_DIR=<repo-root>/target cargo build --manifest-path
-<repo-root>/tools/zb/Cargo.toml` anchored at `<repo-root>`, never at the
+<repo-root>/Cargo.toml` anchored at `<repo-root>`, never at the
 current directory, and prints the binary path
 `<repo-root>/target/debug/zb`.
 
 Binary resolution, first match wins: `$ZB_BINARY_PATH` if set and non-empty (an empty value is treated as unset, matching the helper's `-n` test), else
 `<repo-root>/target/debug/zb`, else
-`<repo-root>/tools/zb/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
+`<repo-root>/crates/cli/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
 the resolved path.
 
 Create one disposable run per proof:
@@ -132,7 +132,7 @@ and `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME` pinned to
 `<run>/instance/home/.config`), `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
 current directory set to `<run>`, and the same extra isolation the test
 fixtures use (`USER=tester`, git config pointed at `/dev/null`,
-`ZUBUG_INSTALL_REEXEC` removed; see `tools/zb/tests/common.rs`). The
+`ZUBUG_INSTALL_REEXEC` removed; see `crates/cli/tests/common.rs`). The
 passthrough propagates the real exit code: 0 for help and successful
 commands, 2 for parse errors and gate `BLOCKED`, 1 for command failures,
 3 for gate `RULED_OUT`.
@@ -283,7 +283,7 @@ guessing at the JSON), and `curl` for `serve-probe`.
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution falls through the `.zubug`
   ancestor walk to the real `~/.local/share/zubug` store. Always drive
   through the helper (or replicate the fixture env in
-  `tools/zb/tests/common.rs` exactly). Resolution order is `--root`, then
+  `crates/cli/tests/common.rs` exactly). Resolution order is `--root`, then
   `$ZUBUG_DATA`, then the nearest `.zubug` ancestor (a workspace marker
   redirects to its store), then `~/.local/share/zubug`.
 - Bare `zb init` (no DIR argument) on a store with no workspace pointer

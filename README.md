@@ -25,7 +25,7 @@ Requires `git`, `curl`, `python3`, and [FAZuH/agent](https://github.com/FAZuH/ag
 No release assets are published yet. Build `zb` and pass it in until they are:
 
 ```bash
-cargo build --release --manifest-path tools/zb/Cargo.toml
+cargo build --release --manifest-path Cargo.toml
 ZB_BINARY_PATH=target/release/zb ./install.sh <workspace>
 ```
 

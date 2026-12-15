@@ -1005,7 +1005,7 @@ fn agent_permission_front_matter_matches_embedded_snapshot() {
     assert_eq!(
         actual.trim_end(),
         EXPECTED_PERMISSION_SNAPSHOT.trim_end(),
-        "agent permission front matter drifted from embedded snapshot in tools/zb/tests/hygiene.rs; update the snapshot only with a reviewed permission change. First difference: {}",
+        "agent permission front matter drifted from embedded snapshot in crates/cli/tests/hygiene.rs; update the snapshot only with a reviewed permission change. First difference: {}",
         first_difference(EXPECTED_PERMISSION_SNAPSHOT, &actual)
     );
 }

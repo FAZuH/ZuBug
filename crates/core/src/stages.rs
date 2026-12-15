@@ -5,6 +5,35 @@ use crate::git::git_line;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
 
+/// Form-scan seam: the two form helpers live in the cli check module
+/// (they share its front-matter/scanner machinery), so stages records
+/// scan outcomes through fn pointers the cli binary registers at
+/// startup instead of a direct module edge. Unregistered (library
+/// tests) yields empty defaults.
+static FORM_SCAN: std::sync::OnceLock<fn(&str) -> String> = std::sync::OnceLock::new();
+static FORM_COMMANDS: std::sync::OnceLock<fn(&str) -> Vec<String>> = std::sync::OnceLock::new();
+
+pub fn set_form_hooks(scan: fn(&str) -> String, commands: fn(&str) -> Vec<String>) {
+    let _ = FORM_SCAN.set(scan);
+    let _ = FORM_COMMANDS.set(commands);
+}
+
+fn form_scan_outcome(text: &str) -> String {
+    debug_assert!(
+        FORM_SCAN.get().is_some(),
+        "zb-core stages scan without registered form hooks"
+    );
+    FORM_SCAN.get().map(|f| f(text)).unwrap_or_default()
+}
+
+fn form_step_commands(text: &str) -> Vec<String> {
+    debug_assert!(
+        FORM_COMMANDS.get().is_some(),
+        "zb-core stages scan without registered form hooks"
+    );
+    FORM_COMMANDS.get().map(|f| f(text)).unwrap_or_default()
+}
+
 // Stage order is spaced (10/30/60) so a future stage slots in between
 // without renumbering generated views on old findings.
 pub struct StageView {
@@ -644,7 +673,7 @@ fn receipt_snapshot_fields(
         ),
         (
             "scan_outcome",
-            Value::String(crate::check::form_scan_outcome(form_text)),
+            Value::String(form_scan_outcome(form_text)),
         ),
     ])
 }
@@ -1180,7 +1209,7 @@ pub fn validate_video_form_commands(dir: &Path, record: &Value) -> Res<()> {
             os_error_text(&e)
         )
     })?;
-    let form_commands = crate::check::form_step_commands(&text);
+    let form_commands = form_step_commands(&text);
     let exceptions: Vec<String> = block
         .get("scripted_exceptions")
         .and_then(|v| v.as_array())

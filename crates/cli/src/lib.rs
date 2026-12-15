@@ -3,31 +3,16 @@ mod check;
 mod client;
 mod commands;
 mod commands2;
-mod cvss;
 mod doctor;
-mod evidence;
 mod gc;
-mod git;
 mod hooks;
-mod httpd;
 mod import_records;
 mod install_init;
 mod lane;
-mod mcp;
 mod mcp_connect;
 mod misc;
 mod net;
-mod price;
-mod secrets;
-mod serve;
-mod severity;
-mod stages;
-mod store;
-mod util;
-mod video;
 mod watch;
-mod web;
-mod webauth;
 mod wiki;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,17 +20,22 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use check::*;
 use commands::*;
 use commands2::*;
-use cvss::*;
 use doctor::*;
-use evidence::*;
 use gc::*;
 use import_records::*;
 use install_init::*;
 use misc::*;
-use secrets::redact;
-use stages::*;
-use store::*;
-use util::*;
+use zb_core::evidence::*;
+use zb_core::stages::*;
+use zb_core::store::*;
+
+// zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
+// for cli callers; the globs preserve the flat root namespace below.
+pub use zb_core::{cvss, evidence, git, price, secrets, severity, stages, store, util, video};
+pub use zb_mcp::CLI_LEAVES;
+use zb_core::cvss::*;
+use zb_core::secrets::redact;
+use zb_core::util::*;
 
 #[derive(Debug)]
 enum ParseErr {
@@ -362,109 +352,6 @@ fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
     )
 }
 
-pub(crate) const CLI_LEAVES: &[&[&str]] = &[
-    &["init"],
-    &["path"],
-    &["platform", "add"],
-    &["platform", "show"],
-    &["platform", "list"],
-    &["vendor", "add"],
-    &["vendor", "show"],
-    &["vendor", "set"],
-    &["vendor", "list"],
-    &["program", "add"],
-    &["program", "show"],
-    &["program", "set"],
-    &["program", "list"],
-    &["program", "repo-check"],
-    &["hunt", "add"],
-    &["hunt", "show"],
-    &["hunt", "set"],
-    &["hunt", "link"],
-    &["hunt", "list"],
-    &["finding", "new"],
-    &["finding", "show"],
-    &["finding", "git-init"],
-    &["finding", "commit"],
-    &["finding", "sync-setup"],
-    &["finding", "remote"],
-    &["finding", "fetch-blobs"],
-    &["finding", "set"],
-    &["finding", "attach"],
-    &["finding", "video-check"],
-    &["finding", "notify-check"],
-    &["finding", "notify-record"],
-    &["video", "set"],
-    &["video", "record"],
-    &["video", "frames"],
-    &["video", "scan"],
-    &["video", "fillcheck"],
-    &["finding", "list"],
-    &["finding", "stats"],
-    &["finding", "search"],
-    &["finding", "migrate"],
-    &["finding", "price"],
-    &["ledger", "add"],
-    &["ledger", "search"],
-    &["policy", "show"],
-    &["policy", "fetch"],
-    &["gate", "check"],
-    &["evidence", "package"],
-    &["evidence", "check"],
-    &["check", "finding"],
-    &["compliance", "set"],
-    &["report", "set"],
-    &["poc", "set"],
-    &["poc", "section"],
-    &["poc", "checklist"],
-    &["poc", "verdict"],
-    &["receipt", "set"],
-    &["stages", "generate"],
-    &["import", "policies"],
-    &["import", "records"],
-    &["doctor"],
-    &["schema"],
-    &["config", "show"],
-    &["config", "set"],
-    &["status"],
-    &["workspace", "show"],
-    &["workspace", "check"],
-    &["workspace", "move"],
-    &["cvss", "score"],
-    &["wiki", "status"],
-    &["wiki", "init"],
-    &["wiki", "pull"],
-    &["wiki", "list"],
-    &["wiki", "show"],
-    &["wiki", "search"],
-    &["wiki", "note", "add"],
-    &["wiki", "note", "list"],
-    &["wiki", "note", "show"],
-    &["wiki", "note", "remove"],
-    &["mcp", "connect"],
-    &["mcp", "proxy"],
-    &["serve"],
-    &["auth", "login"],
-    &["auth", "status"],
-    &["auth", "logout"],
-    &["gc", "plan"],
-    &["gc", "dedup"],
-    &["gc", "sweep"],
-    &["gc", "register"],
-    &["gc", "registry", "list"],
-    &["lane", "open"],
-    &["lane", "list"],
-    &["lane", "load"],
-    &["lane", "show"],
-    &["lane", "claim"],
-    &["lane", "heartbeat"],
-    &["lane", "release"],
-    &["lane", "materialize"],
-    &["lane", "submit"],
-    &["lane", "stats"],
-    &["watch", "lane"],
-    &["watch", "events"],
-];
 
 /// Leaves that work but are omitted from `-h`: operator maintenance that
 /// should not be advertised to agents. They stay in CLI_LEAVES so the MCP
@@ -477,7 +364,7 @@ const EMPTY_SPEC: Spec = Spec {
     multis: &[],
 };
 
-fn run(argv: &[String]) -> Result<i32, ParseErr> {
+fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
     let mut root_arg: Option<String> = None;
     let mut cleaned: Vec<String> = vec![];
     let mut i = 0;
@@ -632,12 +519,15 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             let port = parse_i64_opt(&parsed, "port")?;
-            zb(crate::serve::cmd_serve(
+            zb(resolve_serve_config(
                 &store,
                 parsed.get("bind"),
                 port,
                 parsed.get("token-file"),
-            ))
+            )
+            .and_then(|config| {
+                zb_server::serve::cmd_serve(&store, config, std::sync::Arc::new(CurrentExeExecutor))
+            }))
         }
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
@@ -696,7 +586,7 @@ fn run(argv: &[String]) -> Result<i32, ParseErr> {
                     echo_mask(&rest[0])
                 )));
             }
-            Ok(crate::mcp::run_server(root_arg.as_deref()))
+            Ok(zb_mcp::run_server(root_arg.as_deref(), &CurrentExeExecutor))
         }
         _ => run_group_inner(&store, &command, &rest),
     }
@@ -2694,10 +2584,88 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
     }
 }
 
-fn main() {
+pub fn run() -> i32 {
+    stages::set_form_hooks(check::form_scan_outcome, check::form_step_commands);
+    store::set_event_dispatch_hook(hooks::dispatch_hooks);
     install_broken_pipe_hook();
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(real_main(&argv));
+    real_main(&argv)
+}
+
+/// Resolves serve bind/port/token-file from argv overrides or the
+/// store config, exactly as the old in-server resolution did.
+fn resolve_serve_config(
+    store: &store::Store,
+    bind: Option<String>,
+    port: Option<i64>,
+    token_file: Option<String>,
+) -> Res<zb_server::serve::ServeConfig> {
+    let config = load_config(store)?;
+    let server = config.get("server");
+    let bind_text = match bind {
+        Some(bind) => bind,
+        None => server
+            .and_then(|s| s.get("bind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("127.0.0.1")
+            .to_string(),
+    };
+    let bind_addr: std::net::IpAddr = bind_text.parse().map_err(|_| {
+        format!(
+            "invalid bind address: {} (expected an IP address such as 127.0.0.1)",
+            name_text_str(&bind_text)
+        )
+    })?;
+    let port_value = match port {
+        Some(port) => port,
+        None => server
+            .and_then(|s| s.get("port"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+    };
+    if !(0..=65535).contains(&port_value) {
+        return zb_err("port must be between 0 and 65535");
+    }
+    let token_path = match token_file {
+        Some(path) => path,
+        None => server
+            .and_then(|s| s.get("token_file"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| {
+                "zb serve requires a token file: pass --token-file or set server.token_file"
+                    .to_string()
+            })?,
+    };
+    Ok(zb_server::serve::ServeConfig {
+        bind_addr,
+        port: port_value as u16,
+        token_path: expanduser_str(&token_path),
+    })
+}
+
+/// Spawns the current zb binary with the tool argv (the executor zb-mcp
+/// dispatch calls). Error strings match the messages the inlined spawn
+/// used to print.
+struct CurrentExeExecutor;
+
+impl zb_mcp::ToolExecutor for CurrentExeExecutor {
+    fn run(&self, tool_name: &str, argv: &[String]) -> Result<zb_mcp::ToolOutcome, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("zb mcp: cannot locate current executable: {}", e))?;
+        let output = std::process::Command::new(exe)
+            .args(argv)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("zb mcp: failed to run zb {}: {}", tool_name, e))?;
+        Ok(zb_mcp::ToolOutcome {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
 }
 
 /// Rust ignores SIGPIPE, so a reader that closes the pipe (`zb ... | head`)
@@ -2746,7 +2714,7 @@ fn is_broken_pipe_message(message: &str, file: &str) -> bool {
 }
 
 fn real_main(argv: &[String]) -> i32 {
-    match run(argv) {
+    match run_inner(argv) {
         Result::Ok(code) => code,
         Err(ParseErr::Help(text)) => {
             println!("{}", text.trim_end_matches('\n'));
@@ -2775,7 +2743,7 @@ mod tests {
             message,
             "/rustc/abc/library/std/src/io/stdio.rs"
         ));
-        assert!(!is_broken_pipe_message(message, "tools/zb/src/main.rs"));
+        assert!(!is_broken_pipe_message(message, "crates/cli/src/lib.rs"));
     }
 
     #[test]

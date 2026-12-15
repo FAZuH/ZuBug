@@ -139,12 +139,13 @@ impl Drop for T {
 static CTR: AtomicU64 = AtomicU64::new(0);
 
 pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
         .unwrap()
-        .to_path_buf()
+        .to_path_buf();
+    fs::canonicalize(&root).unwrap_or(root)
 }
 
 pub fn zb_bin() -> &'static str {
