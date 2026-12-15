@@ -4,7 +4,7 @@
 
 # ZuBug
 
-**Bug-bounty process for OpenCode agents: agents, skills, rules, and the `zb` store CLI.**
+**Bug-bounty workflow for OpenCode.**
 
 </div>
 
