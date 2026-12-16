@@ -431,6 +431,10 @@ mod tests {
         .runs(20)
         // Slower CI runners: argon2 trials can exceed the 2s pr-profile slow_case budget.
         .slow_case_ms(Some(10_000))
+        // Argon2 trials on slower CI runners blow the pr profile's 30s Phase 3
+        // budget (TooSlow at ~14-20 trials); 180s keeps the run count while
+        // still bounding a genuine hang.
+        .total_generation_timeout_ms(Some(180_000))
         .example(String::new())
         .example("short".to_string())
         .example("1234567".to_string())
@@ -546,6 +550,10 @@ mod tests {
         .runs(20)
         // Slower CI runners: argon2 trials can exceed the 2s pr-profile slow_case budget.
         .slow_case_ms(Some(10_000))
+        // Argon2 trials on slower CI runners blow the pr profile's 30s Phase 3
+        // budget (TooSlow at ~14-20 trials); 180s keeps the run count while
+        // still bounding a genuine hang.
+        .total_generation_timeout_ms(Some(180_000))
         .example("        ".to_string())
         .example("       ".to_string())
         .example("\u{e9}\u{e9}\u{e9}\u{e9}".to_string())
