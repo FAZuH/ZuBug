@@ -1,0 +1,2771 @@
+mod auth;
+mod check;
+mod client;
+mod commands;
+mod commands2;
+mod doctor;
+mod gc;
+mod hooks;
+mod import_records;
+mod install_init;
+mod lane;
+mod mcp_connect;
+mod misc;
+mod net;
+mod watch;
+mod wiki;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use check::*;
+use commands::*;
+use commands2::*;
+use doctor::*;
+use gc::*;
+use import_records::*;
+use install_init::*;
+use misc::*;
+use zb_core::evidence::*;
+use zb_core::stages::*;
+use zb_core::store::*;
+
+// zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
+// for cli callers; the globs preserve the flat root namespace below.
+pub use zb_core::{cvss, evidence, git, price, secrets, severity, stages, store, util, video};
+pub use zb_mcp::CLI_LEAVES;
+use zb_core::cvss::*;
+use zb_core::secrets::redact;
+use zb_core::util::*;
+
+#[derive(Debug)]
+enum ParseErr {
+    Help(String),
+    Error(String),
+}
+
+struct Parsed {
+    pos: Vec<String>,
+    vals: HashMap<String, String>,
+    bools: HashSet<String>,
+    multis: HashMap<String, Vec<String>>,
+}
+
+impl Parsed {
+    fn get(&self, name: &str) -> Option<String> {
+        self.vals.get(name).cloned()
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.bools.contains(name)
+    }
+    fn all(&self, name: &str) -> Vec<String> {
+        self.multis.get(name).cloned().unwrap_or_default()
+    }
+}
+
+struct Spec {
+    values: &'static [&'static str],
+    bools: &'static [&'static str],
+    multis: &'static [&'static str],
+}
+
+fn echo_mask(token: &str) -> String {
+    let stripped = token.trim_matches(|c| c == '\'' || c == '"');
+    // Keep option-name-shaped values (--foo --bar), mask everything else.
+    let is_option_names = {
+        let parts: Vec<&str> = stripped.split(' ').collect();
+        !parts.is_empty()
+            && parts.iter().all(|p| {
+                p.starts_with("--")
+                    && p.len() >= 3
+                    && p[2..]
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_lowercase())
+                        .unwrap_or(false)
+                    && p[2..].len() <= 31
+                    && p[2..]
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+    };
+    if is_option_names {
+        stripped.to_string()
+    } else {
+        mask_value_str(stripped)
+    }
+}
+
+fn resolve_option(name: &str, spec: &Spec) -> Result<Option<String>, ParseErr> {
+    let mut all: Vec<&str> = vec![];
+    all.extend(spec.values.iter().cloned());
+    all.extend(spec.bools.iter().cloned());
+    all.extend(spec.multis.iter().cloned());
+    if all.contains(&name) {
+        return Ok(Some(name.to_string()));
+    }
+    let matches: Vec<&str> = all
+        .iter()
+        .filter(|o| o.starts_with(name))
+        .cloned()
+        .collect();
+    if matches.len() == 1 {
+        return Ok(Some(matches[0].to_string()));
+    }
+    if matches.len() > 1 {
+        let listed: Vec<String> = matches.iter().map(|m| format!("--{}", m)).collect();
+        return Err(ParseErr::Error(format!(
+            "ambiguous option: --{} could match {}",
+            name,
+            listed.join(", ")
+        )));
+    }
+    Ok(None)
+}
+
+fn parse_leaf(tokens: &[String], spec: Spec, help: String) -> Result<Parsed, ParseErr> {
+    let mut parsed = Parsed {
+        pos: vec![],
+        vals: HashMap::new(),
+        bools: HashSet::new(),
+        multis: HashMap::new(),
+    };
+    let mut i = 0;
+    let mut only_positional = false;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if only_positional {
+            parsed.pos.push(tok.clone());
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            only_positional = true;
+            i += 1;
+            continue;
+        }
+        if tok == "-h" || tok == "--help" {
+            return Err(ParseErr::Help(help));
+        }
+        if let Some(long) = tok.strip_prefix("--") {
+            let (name_part, inline_val) = match long.find('=') {
+                Some(eq) => (&long[..eq], Some(long[eq + 1..].to_string())),
+                None => (long, None),
+            };
+            if name_part == "help" {
+                return Err(ParseErr::Help(help));
+            }
+            let Some(resolved) = resolve_option(name_part, &spec)? else {
+                return Err(ParseErr::Error(format!(
+                    "unrecognized arguments: {}",
+                    echo_mask(tok)
+                )));
+            };
+            if spec.bools.contains(&resolved.as_str()) {
+                if inline_val.is_some() {
+                    return Err(ParseErr::Error(format!(
+                        "argument --{}: ignored explicit argument \'{}\'",
+                        resolved,
+                        echo_mask(inline_val.as_ref().unwrap())
+                    )));
+                }
+                parsed.bools.insert(resolved);
+                i += 1;
+                continue;
+            }
+            let value = if let Some(v) = inline_val {
+                i += 1;
+                v
+            } else if i + 1 < tokens.len() {
+                let v = tokens[i + 1].clone();
+                i += 2;
+                v
+            } else {
+                return Err(ParseErr::Error(format!(
+                    "argument --{}: expected one argument",
+                    resolved
+                )));
+            };
+            if spec.multis.contains(&resolved.as_str()) {
+                parsed.multis.entry(resolved).or_default().push(value);
+            } else {
+                parsed.vals.insert(resolved, value);
+            }
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 && tok != "-" {
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                echo_mask(tok)
+            )));
+        }
+        parsed.pos.push(tok.clone());
+        i += 1;
+    }
+    Ok(parsed)
+}
+
+fn split_asset_from_value(value: &str) -> Option<(String, String)> {
+    if let Some((kind, reference)) = value.split_once(':') {
+        return Some((kind.to_string(), reference.to_string()));
+    }
+    let ws = value.find(|c: char| c.is_whitespace())?;
+    let (kind, rest) = value.split_at(ws);
+    Some((kind.to_string(), rest.trim().to_string()))
+}
+
+fn extract_asset_from(
+    tokens: &[String],
+) -> Result<(Vec<String>, Option<(String, String)>), ParseErr> {
+    let expected =
+        || ParseErr::Error("argument --asset-from: expected finding|hunt <ref>".to_string());
+    let validate = |pair: (String, String)| -> Result<(String, String), ParseErr> {
+        if (pair.0 == "finding" || pair.0 == "hunt") && !pair.1.trim().is_empty() {
+            Ok(pair)
+        } else {
+            Err(expected())
+        }
+    };
+    let mut rest: Vec<String> = vec![];
+    let mut found: Option<(String, String)> = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok == "--" {
+            rest.push(tok.clone());
+            rest.extend(tokens[i + 1..].iter().cloned());
+            break;
+        }
+        if tok == "--asset-from" {
+            if found.is_some() {
+                return Err(ParseErr::Error(
+                    "argument --asset-from: given more than once".to_string(),
+                ));
+            }
+            let first = tokens
+                .get(i + 1)
+                .filter(|t| !t.starts_with("--"))
+                .ok_or_else(expected)?;
+            if let Some(pair) = split_asset_from_value(first) {
+                found = Some(validate(pair)?);
+                i += 2;
+            } else {
+                let reference = tokens
+                    .get(i + 2)
+                    .filter(|t| !t.starts_with("--"))
+                    .ok_or_else(expected)?;
+                found = Some(validate((first.clone(), reference.clone()))?);
+                i += 3;
+            }
+            continue;
+        }
+        if let Some(value) = tok.strip_prefix("--asset-from=") {
+            if found.is_some() {
+                return Err(ParseErr::Error(
+                    "argument --asset-from: given more than once".to_string(),
+                ));
+            }
+            found = Some(validate(
+                split_asset_from_value(value).ok_or_else(expected)?,
+            )?);
+            i += 1;
+            continue;
+        }
+        rest.push(tok.clone());
+        i += 1;
+    }
+    Ok((rest, found))
+}
+
+fn check_pos_count(
+    parsed: &Parsed,
+    min: usize,
+    max: Option<usize>,
+    names: &[&str],
+) -> Result<(), ParseErr> {
+    if parsed.pos.len() < min {
+        let missing = names.get(parsed.pos.len()).cloned().unwrap_or("arguments");
+        return Err(ParseErr::Error(format!(
+            "the following arguments are required: {}",
+            missing
+        )));
+    }
+    if let Some(mx) = max {
+        if parsed.pos.len() > mx {
+            let extras: Vec<String> = parsed.pos[mx..].iter().map(|t| echo_mask(t)).collect();
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                extras.join(" ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_i64_opt(parsed: &Parsed, name: &str) -> Result<Option<i64>, ParseErr> {
+    match parsed.get(name) {
+        None => Ok(None),
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) => Ok(Some(n)),
+            Err(_) => Err(ParseErr::Error(format!(
+                "argument --{}: invalid int value: {}",
+                name,
+                echo_mask(&v)
+            ))),
+        },
+    }
+}
+
+fn req_opt(parsed: &Parsed, name: &str) -> Result<String, ParseErr> {
+    parsed
+        .get(name)
+        .ok_or_else(|| ParseErr::Error(format!("the following arguments are required: --{}", name)))
+}
+
+fn help_text(usage: &str, name: &str, extra: &str) -> String {
+    format!("usage: zb {}\n\n{}\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n{}", usage, name, extra)
+}
+
+fn top_help() -> String {
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+}
+
+fn group_help(group: &str) -> String {
+    let subs: Vec<&str> = CLI_LEAVES
+        .iter()
+        .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
+        .filter(|leaf| !HIDDEN_LEAVES.contains(leaf))
+        .map(|leaf| leaf[1])
+        .collect();
+    let subs = subs.join(", ");
+    help_text(
+        &format!("{} [-h] {{subcommand}} ...", group),
+        &format!("{} subcommands: {}", group, subs),
+        &format!("  {} subcommands: {}\n", group, subs),
+    )
+}
+
+fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
+    help_text(
+        &format!("{} {}", cmd_path, usage_args).trim_end(),
+        cmd_path,
+        extra,
+    )
+}
+
+
+/// Leaves that work but are omitted from `-h`: operator maintenance that
+/// should not be advertised to agents. They stay in CLI_LEAVES so the MCP
+/// parity test still accounts for them.
+pub(crate) const HIDDEN_LEAVES: &[&[&str]] = &[&["finding", "migrate"]];
+
+const EMPTY_SPEC: Spec = Spec {
+    values: &[],
+    bools: &[],
+    multis: &[],
+};
+
+fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
+    let mut root_arg: Option<String> = None;
+    let mut cleaned: Vec<String> = vec![];
+    let mut i = 0;
+    while i < argv.len() {
+        let item = &argv[i];
+        if item == "--root" {
+            if i + 1 >= argv.len() {
+                eprintln!("zb: --root needs a value");
+                return Ok(2);
+            }
+            root_arg = Some(argv[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if let Some(v) = item.strip_prefix("--root=") {
+            root_arg = Some(v.to_string());
+            i += 1;
+            continue;
+        }
+        cleaned.push(item.clone());
+        i += 1;
+    }
+    if cleaned.first().map(|t| t == "--version").unwrap_or(false) {
+        println!(
+            "zb {} (api {}, protocol {})",
+            zb_core::API_VERSION,
+            zb_core::API_VERSION,
+            zb_core::PROTOCOL_VERSION
+        );
+        return Ok(0);
+    }
+    if cleaned
+        .first()
+        .map(|t| t == "-h" || t == "--help")
+        .unwrap_or(false)
+    {
+        return Err(ParseErr::Help(top_help()));
+    }
+    if cleaned.is_empty() {
+        return Err(ParseErr::Error(
+            "the following arguments are required: command".to_string(),
+        ));
+    }
+    let command = cleaned[0].clone();
+    let rest: Vec<String> = cleaned[1..].to_vec();
+    let mut known: Vec<&str> = vec![];
+    for leaf in CLI_LEAVES {
+        if !known.contains(&leaf[0]) {
+            known.push(leaf[0]);
+        }
+    }
+    known.push("mcp");
+    if !known.contains(&command.as_str()) {
+        if command.starts_with('-') {
+            return Err(ParseErr::Error(format!(
+                "unrecognized arguments: {}",
+                echo_mask(&command)
+            )));
+        }
+        return Err(ParseErr::Error(format!(
+            "argument command: invalid choice: {}",
+            echo_mask(&command)
+        )));
+    }
+    let store = Store::new(resolve_root(root_arg.as_deref()));
+    match command.as_str() {
+        "init" => {
+            let spec = Spec {
+                values: &["repo"],
+                bools: &["rollback"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, help_text("init [-h] [DIR]", "init", "  --repo PATH           repo path (accepted for compatibility)\n  --rollback            repoint current at the previous release\n"))?;
+            check_pos_count(&parsed, 0, Some(1), &["dir"])?;
+            zb(cmd_init(
+                &store,
+                parsed.pos.first().cloned(),
+                parsed.flag("rollback"),
+            ))
+        }
+        "path" => {
+            let spec = Spec {
+                values: &["program", "vendor", "platform", "hunt", "finding"],
+                bools: &["ledger"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, leaf_help("path", "[--program PROGRAM] [--vendor VENDOR] [--platform PLATFORM] [--hunt HUNT] [--finding FINDING] [--ledger]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let present = ["program", "vendor", "platform", "hunt", "finding"]
+                .iter()
+                .filter(|n| parsed.get(n).is_some())
+                .count()
+                + if parsed.flag("ledger") { 1 } else { 0 };
+            if present > 1 {
+                return Err(ParseErr::Error(
+                    "argument --ledger: not allowed with argument --program".to_string(),
+                ));
+            }
+            zb(cmd_path(
+                &store,
+                parsed.get("program"),
+                parsed.get("vendor"),
+                parsed.get("platform"),
+                parsed.get("hunt"),
+                parsed.get("finding"),
+                parsed.flag("ledger"),
+            ))
+        }
+        "doctor" => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, leaf_help("doctor", "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_doctor(&store, parsed.flag("json")))
+        }
+        "schema" => {
+            let parsed = parse_leaf(
+                &rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    "schema",
+                    "[finding|program|price-resolution]",
+                    "  Print JSON Schema for one record type, or an object of all three schemas when no type is given.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(1), &["record-type"])?;
+            zb(cmd_schema(parsed.pos.first().cloned()))
+        }
+        "status" => {
+            let spec = Spec {
+                values: &["since"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &rest,
+                spec,
+                leaf_help("status", "[--since SINCE] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_status(&store, parsed.get("since"), parsed.flag("json")))
+        }
+        "wiki" => crate::wiki::cmd_wiki(&store, &rest),
+        "serve" => {
+            let spec = Spec {
+                values: &["bind", "port", "token-file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &rest,
+                spec,
+                leaf_help(
+                    "serve",
+                    "[--bind ADDR] [--port N] [--token-file PATH]",
+                    "  --bind ADDR          address to listen on (default: server.bind or 127.0.0.1)\n  --port N             port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH    file holding the bearer token, mode 0600 (default: server.token_file); required\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let port = parse_i64_opt(&parsed, "port")?;
+            zb(resolve_serve_config(
+                &store,
+                parsed.get("bind"),
+                port,
+                parsed.get("token-file"),
+            )
+            .and_then(|config| {
+                zb_server::serve::cmd_serve(&store, config, std::sync::Arc::new(CurrentExeExecutor))
+            }))
+        }
+        "mcp" => {
+            if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
+                return Err(ParseErr::Help(help_text(
+                    "mcp [-h] [--root PATH] [connect] [proxy]",
+                    "mcp",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP endpoint using the saved client credential.\n",
+                )));
+            }
+            if rest.first().map(|s| s == "proxy").unwrap_or(false) {
+                let spec = Spec {
+                    values: &["url"],
+                    bools: &[],
+                    multis: &[],
+                };
+                let parsed = parse_leaf(
+                    &rest[1..],
+                    spec,
+                    leaf_help(
+                        "mcp proxy",
+                        "--url URL",
+                        "  Bridge stdio MCP to a remote zb serve endpoint: reads the credential saved by zb auth login for the URL origin and forwards each JSON-RPC message over HTTP, streaming server notifications back to stdout.\n",
+                    ),
+                )?;
+                check_pos_count(&parsed, 0, Some(0), &[])?;
+                return zb(crate::client::cmd_mcp_proxy(parsed.get("url").as_deref()));
+            }
+            if rest.first().map(|s| s == "connect").unwrap_or(false) {
+                let spec = Spec {
+                    values: &["remote", "remote-store", "http", "workspace"],
+                    bools: &["json"],
+                    multis: &[],
+                };
+                let parsed = parse_leaf(
+                    &rest[1..],
+                    spec,
+                    leaf_help(
+                        "mcp connect",
+                        "[--json] [--workspace PATH] [--http URL] [--remote DEST --remote-store PATH]",
+                        "  Register this zb binary as a suffixed zb-<hash> local MCP server in the workspace project OpenCode config (<workspace>/.opencode/opencode.json; --workspace defaults to the current directory; locked merge, idempotent, stale zb entries pruned, global config never written), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL, register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
+                    ),
+                )?;
+                check_pos_count(&parsed, 0, Some(0), &[])?;
+                return zb(crate::mcp_connect::cmd_mcp_connect(
+                    root_arg.as_deref(),
+                    parsed.flag("json"),
+                    parsed.get("remote").as_deref(),
+                    parsed.get("remote-store").as_deref(),
+                    parsed.get("http").as_deref(),
+                    parsed.get("workspace").as_deref(),
+                ));
+            }
+            if !rest.is_empty() {
+                return Err(ParseErr::Error(format!(
+                    "unrecognized arguments: {}",
+                    echo_mask(&rest[0])
+                )));
+            }
+            Ok(zb_mcp::run_server(root_arg.as_deref(), &CurrentExeExecutor))
+        }
+        _ => run_group_inner(&store, &command, &rest),
+    }
+}
+
+fn zb<T>(r: Res<T>) -> Result<T, ParseErr> {
+    r.map_err(|e| ParseErr::Error(format!("__ZBERR__\u{1}{}", e)))
+}
+
+fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, ParseErr> {
+    if rest.is_empty() {
+        return Err(ParseErr::Error(
+            "the following arguments are required: subcommand".to_string(),
+        ));
+    }
+    if rest[0] == "-h" || rest[0] == "--help" {
+        return Err(ParseErr::Help(group_help(group)));
+    }
+    let sub = rest[0].clone();
+    let sub_rest: Vec<String> = rest[1..].to_vec();
+    let valid_owned: Vec<&str> = CLI_LEAVES
+        .iter()
+        .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
+        .map(|leaf| leaf[1])
+        .collect();
+    let valid_subs: &[&str] = &valid_owned;
+    if !valid_subs.contains(&sub.as_str()) && !sub.starts_with('-') {
+        return Err(ParseErr::Error(format!(
+            "argument {}_command: invalid choice: {}",
+            group,
+            echo_mask(&sub)
+        )));
+    }
+    if sub.starts_with('-') && sub != "-h" && sub != "--help" {
+        return Err(ParseErr::Error(format!(
+            "unrecognized arguments: {}",
+            echo_mask(&sub)
+        )));
+    }
+    let cmd_path = format!("{} {}", group, sub);
+    match (group, sub.as_str()) {
+        ("platform", "add") => {
+            let spec = Spec {
+                values: &["name", "url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "id --name NAME [--url URL]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            let name = req_opt(&parsed, "name")?;
+            zb(cmd_platform(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                Some(name),
+                parsed.get("url"),
+                false,
+            ))
+        }
+        ("platform", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "id", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(cmd_platform(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                false,
+            ))
+        }
+        ("platform", "list") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_platform(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                parsed.flag("json"),
+            ))
+        }
+        ("vendor", "add") => {
+            let spec = Spec {
+                values: &["name"],
+                bools: &[],
+                multis: &["domain"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "id --name NAME [--domain DOMAIN]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            let name = req_opt(&parsed, "name")?;
+            zb(cmd_vendor(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                Some(name),
+                parsed.all("domain"),
+                vec![],
+                false,
+            ))
+        }
+        ("vendor", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "id", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(cmd_vendor(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                vec![],
+                vec![],
+                false,
+            ))
+        }
+        ("vendor", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "id kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["id", "kv"])?;
+            let id = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_vendor(store, "set", Some(id), None, vec![], kv, false))
+        }
+        ("vendor", "list") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--json]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_vendor(
+                store,
+                "list",
+                None,
+                None,
+                vec![],
+                vec![],
+                parsed.flag("json"),
+            ))
+        }
+        ("program", "add") => {
+            let spec = Spec {
+                values: &["name", "vendor", "url", "policy-url", "state"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "ref [--name NAME] [--vendor VENDOR] [--url URL] [--policy-url URL] [--state STATE]", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_program(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                parsed.get("name"),
+                parsed.get("vendor"),
+                parsed.get("url"),
+                parsed.get("policy-url"),
+                parsed.get("state"),
+                vec![],
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_program(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "set") => {
+            let spec = Spec {
+                values: &["reason"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref kv [kv ...] [--reason TEXT]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_program(
+                store,
+                "set",
+                Some(reference),
+                None,
+                None,
+                None,
+                None,
+                None,
+                kv,
+                parsed.get("reason"),
+                None,
+                None,
+                false,
+            ))
+        }
+        ("program", "list") => {
+            let spec = Spec {
+                values: &["platform", "state"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--platform PLATFORM] [--state STATE] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_program(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                parsed.get("platform"),
+                parsed.get("state"),
+                parsed.flag("json"),
+            ))
+        }
+        ("program", "repo-check") => {
+            let spec = Spec {
+                values: &["program"],
+                bools: &["offline", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "repo --program REF [--offline] [--json]",
+                    "  repo              owner/repo, github.com/owner/repo or a GitHub URL\n  --program REF     program whose scope rows and policy snapshot are checked\n  --offline         skip the GitHub API check\n  --json            print the result as JSON\nexit 0 eligible, 1 ineligible, 2 unknown",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["repo"])?;
+            let program = parsed
+                .get("program")
+                .ok_or_else(|| ParseErr::Error("argument --program: required".to_string()))?;
+            zb(cmd_repo_check(
+                store,
+                program,
+                parsed.pos[0].clone(),
+                parsed.flag("offline"),
+                parsed.flag("json"),
+            ))
+        }
+        ("hunt", "add") => {
+            let spec = Spec {
+                values: &["program", "date", "batch", "asset", "pin", "state"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "slug --program PROGRAM [--date DATE] [--batch BATCH] [--asset ASSET] [--pin PIN] [--state STATE]", "  a leading YYYY-MM-DD- in slug is stripped; the hunt date is --date or today\n"))?;
+            check_pos_count(&parsed, 1, Some(1), &["slug"])?;
+            let _ = req_opt(&parsed, "program")?;
+            zb(cmd_hunt(
+                store,
+                "add",
+                Some(parsed.pos[0].clone()),
+                parsed.get("program"),
+                parsed.get("date"),
+                parsed.get("batch"),
+                parsed.get("asset"),
+                parsed.get("pin"),
+                parsed.get("state"),
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_hunt(
+                store,
+                "show",
+                Some(parsed.pos[0].clone()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "ref kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_hunt(
+                store,
+                "set",
+                Some(reference),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                kv,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "link") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "hunt finding", ""),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["hunt", "finding"])?;
+            zb(cmd_hunt(
+                store,
+                "link",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                Some(parsed.pos[0].clone()),
+                Some(parsed.pos[1].clone()),
+                None,
+                None,
+                None,
+                false,
+            ))
+        }
+        ("hunt", "list") => {
+            let spec = Spec {
+                values: &["state", "program", "batch"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--state STATE] [--program PROGRAM] [--batch BATCH] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_hunt(
+                store,
+                "list",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+                None,
+                None,
+                parsed.get("state"),
+                parsed.get("program"),
+                parsed.get("batch"),
+                parsed.flag("json"),
+            ))
+        }
+        ("finding", "new") => {
+            let spec = Spec {
+                values: &["title", "hunt", "state", "asset"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "path --title TITLE [--hunt HUNT] [--state STATE] [--asset ASSET]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["path"])?;
+            let _ = req_opt(&parsed, "title")?;
+            zb(cmd_finding(
+                store,
+                "new",
+                FindingParams {
+                    path_arg: Some(parsed.pos[0].clone()),
+                    title: parsed.get("title"),
+                    hunt: parsed.get("hunt"),
+                    state: parsed.get("state"),
+                    asset: parsed.get("asset"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding(
+                store,
+                "show",
+                FindingParams {
+                    reference: Some(parsed.pos[0].clone()),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "git-init") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                Spec {
+                    values: &[],
+                    bools: &[],
+                    multis: &[],
+                },
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "git repo tracking FORM.md, NOTES.md and POC.mp4\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding(
+                store,
+                "git-init",
+                FindingParams {
+                    reference: Some(parsed.pos[0].clone()),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "commit") => {
+            let spec = Spec {
+                values: &["kind", "round", "title", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --kind KIND [--round N] [--title TITLE] [--note NOTE]",
+                    "commit whitelisted finding changes with code-generated title/body provenance\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let kind = req_opt(&parsed, "kind")?;
+            let round: Option<i64> = match parsed.get("round") {
+                Some(v) => match v.parse::<i64>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        return Err(ParseErr::Error(format!(
+                            "argument --round: invalid int value: {}",
+                            echo_mask(&v)
+                        )))
+                    }
+                },
+                None => None,
+            };
+            zb(cmd_finding_commit(
+                store,
+                &parsed.pos[0],
+                &kind,
+                round,
+                parsed.get("title"),
+                parsed.get("note"),
+            ))
+        }
+        ("finding", "sync-setup") => {
+            let spec = Spec {
+                values: &["host", "server-dir", "remote-name", "remote-url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --host ALIAS [--server-dir PATH] [--remote-name NAME] [--remote-url URL]",
+                    "clone or add the host remote for a finding and fetch (native git sync)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_sync_setup(
+                store,
+                &parsed.pos[0],
+                parsed.get("host"),
+                parsed.get("server-dir"),
+                parsed.get("remote-name"),
+                parsed.get("remote-url"),
+            ))
+        }
+        ("finding", "remote") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--url URL]",
+                    "print the zb serve git URL for a finding (git remote add / sync-setup consume it)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_remote(store, &parsed.pos[0], parsed.get("url")))
+        }
+        ("finding", "fetch-blobs") => {
+            let spec = Spec {
+                values: &["host", "server-dir", "remote-url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --host ALIAS [--server-dir PATH] [--remote-url URL]",
+                    "rsync untracked finding blobs (video target, evidence) from the server; tracked files are git's\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_fetch_blobs(
+                store,
+                &parsed.pos[0],
+                parsed.get("host"),
+                parsed.get("server-dir"),
+                parsed.get("remote-url"),
+            ))
+        }
+        ("finding", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "ref kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "kv"])?;
+            let reference = parsed.pos[0].clone();
+            let kv = parsed.pos[1..].to_vec();
+            zb(cmd_finding(
+                store,
+                "set",
+                FindingParams {
+                    reference: Some(reference),
+                    kv,
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "attach") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref file [file ...]",
+                    "link files into attachments/ as relative symlinks\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, None, &["ref", "file"])?;
+            let reference = parsed.pos[0].clone();
+            let files = parsed.pos[1..].to_vec();
+            zb(cmd_finding(
+                store,
+                "attach",
+                FindingParams {
+                    reference: Some(reference),
+                    files,
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "list") => {
+            let spec = Spec {
+                values: &["program", "state", "severity", "asset", "sort"],
+                bools: &[
+                    "json",
+                    "with-report-id",
+                    "without-report-id",
+                    "ready",
+                    "with-price",
+                ],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--program PROGRAM] [--state STATE] [--severity LEVEL] [--asset TEXT] [--sort ref|severity|state|program] [--ready] [--with-price] [--with-report-id] [--without-report-id] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            if parsed.flag("with-report-id") && parsed.flag("without-report-id") {
+                return Err(ParseErr::Error(
+                    "argument --without-report-id: not allowed with argument --with-report-id"
+                        .to_string(),
+                ));
+            }
+            zb(cmd_finding(
+                store,
+                "list",
+                FindingParams {
+                    program_filter: parsed.get("program"),
+                    state_filter: parsed.get("state"),
+                    severity_filter: parsed.get("severity"),
+                    asset_filter: parsed.get("asset"),
+                    sort: parsed.get("sort"),
+                    ready: parsed.flag("ready"),
+                    with_price: parsed.flag("with-price"),
+                    as_json: parsed.flag("json"),
+                    with_report_id: parsed.flag("with-report-id"),
+                    without_report_id: parsed.flag("without-report-id"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "stats") => {
+            let spec = Spec {
+                values: &["group-by"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--group-by severity|state|program|program,severity] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_finding(
+                store,
+                "stats",
+                FindingParams {
+                    group_by: parsed.get("group-by"),
+                    as_json: parsed.flag("json"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "search") => {
+            let spec = Spec {
+                values: &["in", "max-hits"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "text [--in meta|reports] [--max-hits N] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["text"])?;
+            let max_hits = parse_i64_opt(&parsed, "max-hits")?;
+            zb(cmd_finding(
+                store,
+                "search",
+                FindingParams {
+                    search_text: Some(parsed.pos[0].clone()),
+                    in_scope: parsed.get("in"),
+                    max_hits,
+                    as_json: parsed.flag("json"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "migrate") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                Spec {
+                    values: &[],
+                    bools: &["dry-run", "apply"],
+                    multis: &[],
+                },
+                leaf_help(
+                    &cmd_path,
+                    "[--dry-run] [--apply]",
+                    "dry-run is the default; --apply writes the plan after backing up the store root\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            if parsed.flag("dry-run") && parsed.flag("apply") {
+                return Err(ParseErr::Error(
+                    "argument --apply: not allowed with argument --dry-run".to_string(),
+                ));
+            }
+            zb(cmd_finding(
+                store,
+                "migrate",
+                FindingParams {
+                    apply: parsed.flag("apply"),
+                    ..Default::default()
+                },
+            ))
+        }
+        ("finding", "price") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [ref ...] [--json]",
+                    "  Resolve each finding to its bounty price: scope-row match (exact, wildcard, org),\n  the severity cap and the program payout band. Unknowns stay unresolved with a reason.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, None, &["ref"])?;
+            zb(cmd_finding_price(store, &parsed.pos, parsed.flag("json")))
+        }
+        ("ledger", "add") => {
+            let spec = Spec {
+                values: &[
+                    "target",
+                    "verdict",
+                    "component",
+                    "entry",
+                    "sink",
+                    "root-cause",
+                    "cwe",
+                    "impact",
+                    "prereqs",
+                    "reason",
+                    "program",
+                    "finding",
+                    "hunt",
+                    "source",
+                    "json",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--target TARGET --verdict VERDICT [--json JSON]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let _ = req_opt(&parsed, "target")?;
+            let _ = req_opt(&parsed, "verdict")?;
+            let mut optional: BTreeMap<String, String> = BTreeMap::new();
+            for (field, opt) in [
+                ("component", "component"),
+                ("entry", "entry"),
+                ("sink", "sink"),
+                ("root_cause", "root-cause"),
+                ("cwe", "cwe"),
+                ("impact", "impact"),
+                ("prereqs", "prereqs"),
+                ("reason", "reason"),
+                ("program", "program"),
+                ("finding", "finding"),
+                ("hunt", "hunt"),
+                ("source", "source"),
+            ] {
+                if let Some(v) = parsed.get(opt) {
+                    optional.insert(field.to_string(), v);
+                }
+            }
+            zb(cmd_ledger(
+                store,
+                "add",
+                parsed.get("target"),
+                parsed.get("verdict"),
+                &optional,
+                parsed.get("json"),
+                None,
+                None,
+                false,
+                false,
+            ))
+        }
+        ("ledger", "search") => {
+            let spec = Spec {
+                values: &["field"],
+                bools: &["json", "findings"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "text [--field FIELD] [--findings] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["text"])?;
+            zb(cmd_ledger(
+                store,
+                "search",
+                None,
+                None,
+                &BTreeMap::new(),
+                None,
+                Some(parsed.pos[0].clone()),
+                parsed.get("field"),
+                parsed.flag("findings"),
+                parsed.flag("json"),
+            ))
+        }
+        ("policy", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "program", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            zb(cmd_policy(store, "show", parsed.pos[0].clone(), None))
+        }
+        ("policy", "fetch") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "program [--url URL]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            zb(cmd_policy(
+                store,
+                "fetch",
+                parsed.pos[0].clone(),
+                parsed.get("url"),
+            ))
+        }
+        ("gate", "check") => {
+            let (rest, asset_from) = extract_asset_from(&sub_rest)?;
+            let spec = Spec {
+                values: &["asset", "max-age-days"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "program [--json] [--asset ASSET] [--asset-from finding|hunt <ref>] [--max-age-days N]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["program"])?;
+            let max_age: i64 = match parsed.get("max-age-days") {
+                Some(v) => match v.parse::<i64>() {
+                    Result::Ok(n) => n,
+                    Err(_) => {
+                        return Err(ParseErr::Error(format!(
+                            "argument --max-age-days: invalid int value: {}",
+                            echo_mask(&v)
+                        )))
+                    }
+                },
+                None => 30,
+            };
+            zb(cmd_gate(
+                store,
+                parsed.pos[0].clone(),
+                parsed.flag("json"),
+                parsed.get("asset"),
+                asset_from,
+                max_age,
+            ))
+        }
+        ("check", "finding") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_check_finding(store, parsed.pos[0].clone()))
+        }
+        ("compliance", "set") => {
+            let spec = Spec {
+                values: &[
+                    "n",
+                    "status",
+                    "evidence",
+                    "checked-at",
+                    "verdict",
+                    "version",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--n N --status STATUS --evidence EVIDENCE] [--checked-at DATE] [--verdict VERDICT] [--version N]",
+                    "stored compliance statuses: PASS, PASS_NOTE, FLAG, NA\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_compliance_set(
+                store,
+                ComplianceSetParams {
+                    reference: parsed.pos[0].clone(),
+                    version: parse_i64_opt(&parsed, "version")?,
+                    n: parse_i64_opt(&parsed, "n")?,
+                    status: parsed.get("status"),
+                    evidence: parsed.get("evidence"),
+                    checked_at: parsed.get("checked-at"),
+                    verdict: parsed.get("verdict"),
+                },
+            ))
+        }
+        ("report", "set") => {
+            let spec = Spec {
+                values: &[
+                    "target",
+                    "component",
+                    "entry-point",
+                    "sink",
+                    "root-cause",
+                    "cwe",
+                    "impact",
+                    "prerequisites",
+                    "affected-version",
+                    "classification",
+                    "duplicate-search",
+                    "remediation",
+                    "negative-controls",
+                    "limitations",
+                ],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--target T --component C --entry-point E --sink S --root-cause R --cwe CWE --impact I --prerequisites P] [--affected-version V] [--classification C] [--duplicate-search D] [--remediation R] [--negative-controls N]",
+                    "first report set requires the complete 8-field fingerprint\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_report_set(
+                store,
+                ReportSetParams {
+                    reference: parsed.pos[0].clone(),
+                    target: parsed.get("target"),
+                    component: parsed.get("component"),
+                    entry_point: parsed.get("entry-point"),
+                    sink: parsed.get("sink"),
+                    root_cause: parsed.get("root-cause"),
+                    cwe: parsed.get("cwe"),
+                    impact: parsed.get("impact"),
+                    prerequisites: parsed.get("prerequisites"),
+                    affected_version: parsed.get("affected-version"),
+                    classification: parsed.get("classification"),
+                    duplicate_search: parsed.get("duplicate-search"),
+                    remediation: parsed.get("remediation"),
+                    negative_controls: parsed.get("negative-controls"),
+                    limitations: parsed.get("limitations"),
+                },
+            ))
+        }
+        ("poc", "set") => {
+            let spec = Spec {
+                values: &[
+                    "tier",
+                    "verdict",
+                    "version-digest",
+                    "sections-file",
+                    "checklist-file",
+                ],
+                bools: &[],
+                multis: &["evidence", "deviation"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --tier TIER --verdict VERDICT --version-digest V --sections-file F --checklist-file F [--evidence PATH] [--deviation TEXT]",
+                    "first poc set creates the complete block; sections file is a JSON object with the 9 section texts, checklist file a JSON array of 7 items\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_poc_set(
+                store,
+                PocSetParams {
+                    reference: parsed.pos[0].clone(),
+                    tier: parsed.get("tier"),
+                    verdict: parsed.get("verdict"),
+                    version_digest: parsed.get("version-digest"),
+                    sections_file: parsed.get("sections-file"),
+                    checklist_file: parsed.get("checklist-file"),
+                    evidence: parsed.all("evidence"),
+                    deviations: parsed.all("deviation"),
+                },
+            ))
+        }
+        ("poc", "section") => {
+            let spec = Spec {
+                values: &["section", "text", "file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --section NAME (--text TEXT | --file PATH)",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let section = req_opt(&parsed, "section")?;
+            zb(cmd_poc_section(
+                store,
+                PocSectionParams {
+                    reference: parsed.pos[0].clone(),
+                    section,
+                    text: parsed.get("text"),
+                    file: parsed.get("file"),
+                },
+            ))
+        }
+        ("poc", "checklist") => {
+            let spec = Spec {
+                values: &["n", "status", "evidence"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --n N --status STATUS [--evidence EVIDENCE]",
+                    "checklist statuses: pass, NA, fail\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let n_raw = req_opt(&parsed, "n")?;
+            let n: i64 = match n_raw.parse::<i64>() {
+                Ok(v) => v,
+                Err(_) => {
+                    return Err(ParseErr::Error(format!(
+                        "argument --n: invalid int value: {}",
+                        echo_mask(&n_raw)
+                    )))
+                }
+            };
+            let status = req_opt(&parsed, "status")?;
+            zb(cmd_poc_checklist(
+                store,
+                PocChecklistParams {
+                    reference: parsed.pos[0].clone(),
+                    n,
+                    status,
+                    evidence: parsed.get("evidence"),
+                },
+            ))
+        }
+        ("poc", "verdict") => {
+            let spec = Spec {
+                values: &["verdict", "tier", "version-digest"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref --verdict VERDICT [--tier TIER] [--version-digest V]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            let verdict = req_opt(&parsed, "verdict")?;
+            zb(cmd_poc_verdict(
+                store,
+                PocVerdictParams {
+                    reference: parsed.pos[0].clone(),
+                    verdict,
+                    tier: parsed.get("tier"),
+                    version_digest: parsed.get("version-digest"),
+                },
+            ))
+        }
+        ("receipt", "set") => {
+            let spec = Spec {
+                values: &["guideline-score"],
+                bools: &[],
+                multis: &["deviation", "flag"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--guideline-score PASSED/TOTAL] [--deviation TEXT] [--flag TEXT]",
+                    "snapshots the FORM pin (commit when committed+clean, else sha256)\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_receipt_set(
+                store,
+                ReceiptSetParams {
+                    reference: parsed.pos[0].clone(),
+                    guideline_score: parsed.get("guideline-score"),
+                    deviations: parsed.all("deviation"),
+                    flags: parsed.all("flag"),
+                },
+            ))
+        }
+        ("stages", "generate") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "ref",
+                    "re-render generated stage views and update view_sha256 fields\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_stages_generate(store, parsed.pos[0].clone()))
+        }
+        ("finding", "video-check") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", "assert the recorded video spec (B20) with ffprobe/ffmpeg; POC.mp4 must link to .scratch/video/final.mp4\n"))?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_video_check(store, parsed.pos[0].clone()))
+        }
+        ("video", "set") => {
+            let spec = Spec {
+                values: &["from-file", "duration-s", "frame-count"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "ref [--from-file FILE|-] [--duration-s N] [--frame-count N]",
+                    "creates/replaces the video block from a JSON file (form_pin is captured at write time), or updates receipt duration/frame count on an existing block; FORM commands are validated against FORM.md steps\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_video_set(
+                store,
+                VideoSetParams {
+                    reference: parsed.pos[0].clone(),
+                    from_file: parsed.get("from-file"),
+                    duration_s: parse_i64_opt(&parsed, "duration-s")?,
+                    frame_count: parse_i64_opt(&parsed, "frame-count")?,
+                },
+            ))
+        }
+        ("video", "record") => {
+            let spec = Spec {
+                values: &["display", "pre", "post", "timeout", "max", "tail"],
+                bools: &["check", "dry-run", "keep"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--check|--dry-run] [--display :N] [--pre S] [--post S] [--timeout S] [--max S] [--tail S] [--keep] <plan.txt> [<out-dir>]",
+                    "drive an isolated X display from a generated video-commands plan: --check parses and prints panes, coverage and steps; --dry-run runs every step without recording and saves still-start.png and still-end.png; the default records raw.mp4, trims it to final.mp4, verifies it and only then deletes raw.mp4, writing capture.log and one takes.log line\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(2), &["plan.txt"])?;
+            if parsed.flag("check") && parsed.flag("dry-run") {
+                return Err(ParseErr::Error(
+                    "--check and --dry-run are mutually exclusive".to_string(),
+                ));
+            }
+            zb(crate::video::cmd_video_record(crate::video::RecordParams {
+                plan: parsed.pos[0].clone(),
+                out_dir: parsed.pos.get(1).cloned(),
+                check: parsed.flag("check"),
+                dry_run: parsed.flag("dry-run"),
+                display: parsed.get("display"),
+                pre: parsed.get("pre"),
+                post: parsed.get("post"),
+                timeout: parsed.get("timeout"),
+                max: parsed.get("max"),
+                tail: parsed.get("tail"),
+                keep: parsed.flag("keep"),
+            }))
+        }
+        ("video", "frames") => {
+            let spec = Spec {
+                values: &["sheet"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video> <out-dir> [--sheet N] [<seconds>...]",
+                    "write f_<seconds>.png for each timestamp and sheet.png with N frames spaced evenly over the video (default 6, 0 for none); sheet.txt lists each tile's time\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, None, &["video", "out-dir"])?;
+            zb(crate::video::cmd_video_frames(crate::video::FramesParams {
+                video: parsed.pos[0].clone(),
+                out_dir: parsed.pos[1].clone(),
+                sheet: parsed.get("sheet"),
+                timestamps: parsed.pos[2..].to_vec(),
+            }))
+        }
+        ("video", "scan") => {
+            let spec = Spec {
+                values: &["patterns", "every", "scale"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video> <out-dir> [--patterns <file>] [--every S] [--scale F]",
+                    "check the file name, container and stream metadata and the OCR text of one frame every S seconds (default 2) against forbidden patterns: built-ins (home paths, session IDs, tailnet and LAN addresses, hostname, user name) plus one extended regex per line of <file>; OCR frames are upscaled F times (default 2, 1 = native resolution); writes ocr/<n>.png, ocr/<n>.txt and hits.txt; resumable (finished frames are kept) and locked per out-dir; exit 0 clean, 1 hits, 2 OCR skipped (tesseract missing), 3 error\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["video", "out-dir"])?;
+            zb(crate::video::cmd_video_scan(crate::video::ScanParams {
+                video: parsed.pos[0].clone(),
+                out_dir: parsed.pos[1].clone(),
+                patterns: parsed.get("patterns"),
+                every: parsed.get("every"),
+                scale: parsed.get("scale"),
+            }))
+        }
+        ("video", "fillcheck") => {
+            let spec = Spec {
+                values: &["samples", "color", "tolerance"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "<video-or-image> <out-dir> [--samples N] [--color RRGGBB] [--tolerance T]",
+                    "sample N frames (default 5) and fail when any full-height column or full-width row, or any 4 px edge strip, is mostly the root colour (default 000000, per-channel tolerance 6): the root window is painted pure black and the panes are not, so an uncovered area shows as a black strip; writes fill_<n>.png and fillcheck.txt; exit 0 pass, 1 fail, 2 error\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 2, Some(2), &["video-or-image", "out-dir"])?;
+            zb(crate::video::cmd_video_fillcheck(
+                crate::video::FillcheckParams {
+                    input: parsed.pos[0].clone(),
+                    out_dir: parsed.pos[1].clone(),
+                    samples: parsed.get("samples"),
+                    color: parsed.get("color"),
+                    tolerance: parsed.get("tolerance"),
+                },
+            ))
+        }
+        ("finding", "notify-check") => {
+            let spec = Spec {
+                values: &["round"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref [--round N]", "read-only notify eligibility gate (state verified, PoC PASS, latest video-review PASS, no prior notify for the round); sequence: check -> send via plugin -> zb finding notify-record after a successful send\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_notify_check(
+                store,
+                parsed.pos[0].clone(),
+                parse_i64_opt(&parsed, "round")?,
+            ))
+        }
+        ("finding", "notify-record") => {
+            let spec = Spec {
+                values: &["round"],
+                bools: &["sent"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "ref [--round N] [--sent]", "re-run the notify eligibility gate and append one dedup notify event on pass; --sent records a notification that was already sent (skips the gate, a duplicate round still refuses)\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+            zb(cmd_finding_notify_record(
+                store,
+                parsed.pos[0].clone(),
+                parse_i64_opt(&parsed, "round")?,
+                parsed.flag("sent"),
+            ))
+        }
+        ("import", "policies") => {
+            let spec = Spec {
+                values: &["platform"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "dir [--platform PLATFORM]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["dir"])?;
+            zb(cmd_import_policies(
+                store,
+                parsed.pos[0].clone(),
+                parsed
+                    .get("platform")
+                    .unwrap_or_else(|| "hackerone".to_string()),
+            ))
+        }
+        ("import", "records") => {
+            let spec = Spec {
+                values: &["src-root"],
+                bools: &["dry-run", "update", "force", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "file [--dry-run] [--update] [--force] [--src-root PATH] [--json]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["file"])?;
+            zb(cmd_import_records(
+                store,
+                parsed.pos[0].clone(),
+                parsed.flag("dry-run"),
+                parsed.flag("update"),
+                parsed.flag("force"),
+                parsed.get("src-root"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "plan") => {
+            let spec = Spec {
+                values: &["retention-days", "min-bytes", "finding", "hunt"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--min-bytes N] [--retention-days N] [--finding REF] [--hunt REF] [--json]", "  --min-bytes N         dedup counting floor in bytes (default 5000000)\n  --retention-days N    override gc.retention_days for this run\n  --finding REF         scope sweep candidates to one finding\n  --hunt REF            scope sweep candidates to one hunt\n  --json                print the plan as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let min_bytes = parse_i64_opt(&parsed, "min-bytes")?;
+            let min_bytes = match min_bytes {
+                Some(n) if n >= 0 => Some(n as u64),
+                Some(_) => {
+                    return Err(ParseErr::Error(
+                        "argument --min-bytes: must be a non-negative integer".to_string(),
+                    ))
+                }
+                None => None,
+            };
+            zb(cmd_gc_plan(
+                store,
+                min_bytes,
+                parse_i64_opt(&parsed, "retention-days")?,
+                parsed.get("finding"),
+                parsed.get("hunt"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "dedup") => {
+            let spec = Spec {
+                values: &["min-bytes"],
+                bools: &["json", "dry-run"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--min-bytes N] [--dry-run] [--json]", "  --min-bytes N         dedup floor in bytes (default 5000000)\n  --dry-run             report groups without hardlinking\n  --json                print the dedup report as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let min_bytes = parse_i64_opt(&parsed, "min-bytes")?;
+            let min_bytes = match min_bytes {
+                Some(n) if n >= 0 => Some(n as u64),
+                Some(_) => {
+                    return Err(ParseErr::Error(
+                        "argument --min-bytes: must be a non-negative integer".to_string(),
+                    ))
+                }
+                None => None,
+            };
+            zb(cmd_gc_dedup(
+                store,
+                min_bytes,
+                parsed.flag("dry-run"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "sweep") => {
+            let spec = Spec {
+                values: &["retention-days", "finding", "hunt"],
+                bools: &["json", "approved-only", "dry-run"],
+                multis: &["category"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--category NAME] [--approved-only] [--dry-run] [--retention-days N] [--finding REF] [--hunt REF] [--json]", "  --category NAME       sweep category (repeatable or comma-list; required unless --approved-only)\n  --approved-only       sweep only gc.sweep_categories from config\n  --dry-run             print paths and bytes, delete nothing\n  --retention-days N    override gc.retention_days for this run\n  --finding REF         scope the sweep to one finding\n  --hunt REF            scope the sweep to one hunt\n  --json                print the sweep report as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_sweep(
+                store,
+                parsed.all("category"),
+                parsed.flag("approved-only"),
+                parsed.flag("dry-run"),
+                parse_i64_opt(&parsed, "retention-days")?,
+                parsed.get("finding"),
+                parsed.get("hunt"),
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "register") => {
+            let spec = Spec {
+                values: &[
+                    "path",
+                    "kind",
+                    "remote",
+                    "head",
+                    "owner-hunt",
+                    "owner-program",
+                    "pin-reason",
+                ],
+                bools: &["pin", "unpin", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "--path REL --kind mirror|worktree --remote URL [--head SHA] [--owner-hunt REF] [--owner-program REF] [--pin] [--unpin] [--pin-reason TEXT] [--json]", "  --path REL            cache-relative clone path (required)\n  --kind KIND           mirror or worktree (required)\n  --remote URL          clone remote URL (required); stored as given, hashed normalized\n  --head SHA            commit at registration/fetch; derived from the clone when omitted\n  --owner-hunt REF      owning hunt ref for a worktree\n  --owner-program REF   owning program ref\n  --pin                 never sweep this entry (preserved on re-register)\n  --unpin               clear an existing pin\n  --pin-reason TEXT     why pinned (requires --pin)\n  --json                print the registry entry as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_register(
+                RegisterOpts {
+                    path: req_opt(&parsed, "path")?,
+                    kind: req_opt(&parsed, "kind")?,
+                    remote: req_opt(&parsed, "remote")?,
+                    head: parsed.get("head"),
+                    owner_hunt: parsed.get("owner-hunt"),
+                    owner_program: parsed.get("owner-program"),
+                    pin: parsed.flag("pin"),
+                    unpin: parsed.flag("unpin"),
+                    pin_reason: parsed.get("pin-reason"),
+                },
+                parsed.flag("json"),
+            ))
+        }
+        ("gc", "registry") => {
+            if sub_rest.is_empty() {
+                return Err(ParseErr::Error(
+                    "the following arguments are required: subcommand".to_string(),
+                ));
+            }
+            if sub_rest[0] == "-h" || sub_rest[0] == "--help" {
+                return Err(ParseErr::Help(leaf_help(
+                    "gc registry list",
+                    "[--json]",
+                    "  --json                print the cache registry as JSON\n",
+                )));
+            }
+            if sub_rest[0] != "list" {
+                return Err(ParseErr::Error(format!(
+                    "argument registry_command: invalid choice: {}",
+                    echo_mask(&sub_rest[0])
+                )));
+            }
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest[1..],
+                spec,
+                leaf_help(
+                    "gc registry list",
+                    "[--json]",
+                    "  --json                print the cache registry as JSON\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_gc_registry_list(parsed.flag("json")))
+        }
+        ("lane", "open") => {
+            let spec = Spec {
+                values: &[
+                    "kind",
+                    "focus",
+                    "title",
+                    "parts",
+                    "source-event",
+                    "priority",
+                ],
+                bools: &[],
+                multis: &["requires", "input", "output"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "hunt --kind KIND [--focus F] [--title T] [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --focus F             area slug for the board: [a-z0-9][a-z0-9-]*, max 48 chars\n  --title T             one-line card title (immutable; sentences belong in notes)\n  --parts N             split into N part lanes <kind>#i/N sharing one parent (each claims independently; the parent rolls up when all are done)\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable, canonicalized to the hunt dir)\n  --input PATH          store-relative file the lane needs; recorded with its sha256 (repeatable)\n  --output PATH         store-relative file the lane produces; submitted back by hash (repeatable)\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["hunt"])?;
+            let kind = req_opt(&parsed, "kind")?;
+            zb(crate::lane::cmd_lane_open(
+                store,
+                crate::lane::OpenOpts {
+                    hunt: parsed.pos[0].clone(),
+                    kind,
+                    focus: parsed.get("focus"),
+                    title: parsed.get("title"),
+                    parts: parse_i64_opt(&parsed, "parts")?,
+                    source_event: parsed.get("source-event"),
+                    priority: parsed.get("priority"),
+                    requires: parsed.all("requires"),
+                    inputs: parsed.all("input"),
+                    outputs: parsed.all("output"),
+                },
+            ))
+        }
+        ("lane", "list") => {
+            let spec = Spec {
+                values: &["kind", "hunt", "state", "agent", "program", "focus"],
+                bools: &["available", "mine", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --state S             only lanes in this stored state\n  --agent A             only lanes whose claim names agent A (even an expired one)\n  --program P           only lanes whose hunt belongs to program P\n  --focus F             only lanes whose focus matches F (trimmed, lowercased)\n  --available           only lanes a claim could take right now\n  --mine                only lanes claimed by $ZB_AGENT_ID\n  --json                print records as JSON with derived board fields\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_list(
+                store,
+                crate::lane::ListOpts {
+                    kind: parsed.get("kind"),
+                    hunt: parsed.get("hunt"),
+                    state: parsed.get("state"),
+                    agent: parsed.get("agent"),
+                    program: parsed.get("program"),
+                    focus: parsed.get("focus"),
+                    available: parsed.flag("available"),
+                    mine: parsed.flag("mine"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "load") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--json]",
+                    "  --json                print per-machine rows as JSON\nper machine: live claims split into working and claimed, expired claims counted apart\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_load(
+                store,
+                crate::lane::LoadOpts {
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "show") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane [--json]", "  --json                print the full record as JSON (with expiry fields when claimed)\n  text adds program/focus/title/handoff lines when the lane has them\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            zb(crate::lane::cmd_lane_show(
+                store,
+                &parsed.pos[0],
+                parsed.flag("json"),
+            ))
+        }
+        ("lane", "claim") => {
+            let spec = Spec {
+                values: &["agent", "focus", "ttl", "session"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --agent ID [--focus F] [--ttl DURATION] [--session S] [--json]", "  --agent ID            agent identity taking the claim (required)\n  --focus F             area slug to work: [a-z0-9][a-z0-9-]*, max 48 chars (overwrites the stored focus)\n  --ttl DURATION        lease length, e.g. 2h, 30m, 90s (default from config lanes.default_ttl_seconds)\n  --session S           session id recorded on the claim\n  --json                print the claim as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let agent = req_opt(&parsed, "agent")?;
+            zb(crate::lane::cmd_lane_claim(
+                store,
+                crate::lane::ClaimOpts {
+                    lane: parsed.pos[0].clone(),
+                    agent,
+                    focus: parsed.get("focus"),
+                    ttl: parsed.get("ttl"),
+                    session: parsed.get("session"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("lane", "heartbeat") => {
+            let spec = Spec {
+                values: &["nonce", "focus", "ttl", "phase", "percent", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N [--focus F] [--ttl DURATION] [--phase P] [--percent N] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --focus F             area slug to correct mid-work: [a-z0-9][a-z0-9-]*, max 48 chars (never clears a handoff)\n  --ttl DURATION        new lease length from now (default: the claim's ttl)\n  --phase P             progress phase, e.g. record, edit\n  --percent N           progress percent, 0-100\n  --note TEXT           progress note (the first progress heartbeat clears the handoff)\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            zb(crate::lane::cmd_lane_heartbeat(
+                store,
+                crate::lane::HeartbeatOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    focus: parsed.get("focus"),
+                    ttl: parsed.get("ttl"),
+                    phase: parsed.get("phase"),
+                    percent: parse_i64_opt(&parsed, "percent")?,
+                    note: parsed.get("note"),
+                },
+            ))
+        }
+        ("lane", "release") => {
+            let spec = Spec {
+                values: &["nonce", "outcome", "note"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N [--outcome done|parked|blocked] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --outcome OUTCOME     done, parked or blocked; omit to return the lane to open\n  --note TEXT           note stored with the result, or, with no outcome, the handoff note for the next holder\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            zb(crate::lane::cmd_lane_release(
+                store,
+                crate::lane::ReleaseOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    outcome: parsed.get("outcome"),
+                    note: parsed.get("note"),
+                },
+            ))
+        }
+        ("lane", "materialize") => {
+            let spec = Spec {
+                values: &["nonce", "to"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N --to DIR", "  --nonce N             nonce of the current claim (required)\n  --to DIR              local directory to copy the input manifest into\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            let to = req_opt(&parsed, "to")?;
+            zb(crate::lane::cmd_lane_materialize(
+                store,
+                crate::lane::MaterializeOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    to,
+                },
+            ))
+        }
+        ("lane", "submit") => {
+            let spec = Spec {
+                values: &["nonce", "from"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "lane --nonce N --from DIR", "  --nonce N             nonce of the current claim (required)\n  --from DIR             local directory holding the expected outputs\n"),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
+            let nonce = req_opt(&parsed, "nonce")?;
+            let from = req_opt(&parsed, "from")?;
+            zb(crate::lane::cmd_lane_submit(
+                store,
+                crate::lane::SubmitOpts {
+                    lane: parsed.pos[0].clone(),
+                    nonce,
+                    from,
+                },
+            ))
+        }
+        ("lane", "stats") => {
+            let spec = Spec {
+                values: &["since", "group-by"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--since 7d] [--group-by agent|machine|kind|day] [--json]", "  --since DURATION      only events newer than this, e.g. 7d, 24h (default: all)\n  --group-by FIELD      agent, machine, kind or day (default: one total row)\n  --json                print rows as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::lane::cmd_lane_stats(
+                store,
+                crate::lane::StatsOpts {
+                    since: parsed.get("since"),
+                    group_by: parsed.get("group-by"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("watch", "lane") => {
+            let spec = Spec {
+                values: &["kind", "hunt", "agent", "ttl", "timeout"],
+                bools: &["claim", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --claim               claim the lane atomically on wake\n  --agent ID            agent identity for --claim (required with it)\n  --ttl DURATION        lease length for --claim (default from config lanes.default_ttl_seconds)\n  --timeout DURATION    give up after this long (default 10m); exits 8 with no claim\n  --json                print the lane record as JSON\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::watch::cmd_watch_lane(
+                store,
+                crate::watch::WatchLaneOpts {
+                    kind: parsed.get("kind"),
+                    hunt: parsed.get("hunt"),
+                    claim: parsed.flag("claim"),
+                    agent: parsed.get("agent"),
+                    ttl: parsed.get("ttl"),
+                    timeout: parsed.get("timeout"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("watch", "events") => {
+            let spec = Spec {
+                values: &["since", "count"],
+                bools: &["follow", "json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--since OFFSET] [--count N] [--follow] [--json]", "  --since OFFSET        byte offset to start at; must be a line boundary (default: end of log)\n  --count N             stop after N events (0 prints none)\n  --follow              keep streaming new events until interrupted\n  --json                print events as a JSON array (while following: JSONL as before)\n"),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::watch::cmd_watch_events(
+                store,
+                crate::watch::WatchEventsOpts {
+                    since: parse_i64_opt(&parsed, "since")?,
+                    count: parse_i64_opt(&parsed, "count")?,
+                    follow: parsed.flag("follow"),
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
+        ("evidence", "package") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["finding"])?;
+            zb(cmd_evidence_package(store, &parsed.pos[0]))
+        }
+        ("evidence", "check") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["finding"])?;
+            zb(cmd_evidence_check(store, &parsed.pos[0]))
+        }
+        ("cvss", "score") => {
+            let spec = Spec {
+                values: &["vector", "version"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "--vector VECTOR [--version VERSION]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let vector = req_opt(&parsed, "vector")?;
+            zb(cmd_cvss(vector, parsed.get("version")))
+        }
+        ("config", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_config(store, "show", vec![]))
+        }
+        ("config", "set") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(&cmd_path, "kv [kv ...]", ""),
+            )?;
+            check_pos_count(&parsed, 1, None, &["kv"])?;
+            zb(cmd_config(store, "set", parsed.pos.clone()))
+        }
+        ("auth", "login") => {
+            let spec = Spec {
+                values: &["url", "token-file"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--url URL [--token-file PATH]",
+                    "  --url URL            server origin, for example http://127.0.0.1:8765\n  --token-file PATH    read the bearer token from a 0600 file instead of stdin\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let url = req_opt(&parsed, "url")?;
+            zb(crate::auth::cmd_login(
+                &url,
+                parsed.get("token-file").as_deref(),
+            ))
+        }
+        ("auth", "status") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--url URL] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::auth::cmd_status(
+                parsed.get("url").as_deref(),
+                parsed.flag("json"),
+            ))
+        }
+        ("auth", "logout") => {
+            let spec = Spec {
+                values: &["url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--url URL]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::auth::cmd_logout(parsed.get("url").as_deref()))
+        }
+        ("workspace", "show") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_workspace(store, "show", None, None))
+        }
+        ("workspace", "check") => {
+            let spec = Spec {
+                values: &["repo"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--repo PATH]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_workspace(store, "check", parsed.get("repo"), None))
+        }
+        ("workspace", "move") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "dir", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["dir"])?;
+            zb(cmd_workspace(
+                store,
+                "move",
+                None,
+                Some(parsed.pos[0].clone()),
+            ))
+        }
+        _ => Err(ParseErr::Error(format!(
+            "unrecognized arguments: {}",
+            echo_mask(&sub)
+        ))),
+    }
+}
+
+pub fn run() -> i32 {
+    stages::set_form_hooks(check::form_scan_outcome, check::form_step_commands);
+    store::set_event_dispatch_hook(hooks::dispatch_hooks);
+    install_broken_pipe_hook();
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    real_main(&argv)
+}
+
+/// Resolves serve bind/port/token-file from argv overrides or the
+/// store config, exactly as the old in-server resolution did.
+fn resolve_serve_config(
+    store: &store::Store,
+    bind: Option<String>,
+    port: Option<i64>,
+    token_file: Option<String>,
+) -> Res<zb_server::serve::ServeConfig> {
+    let config = load_config(store)?;
+    let server = config.get("server");
+    let bind_text = match bind {
+        Some(bind) => bind,
+        None => server
+            .and_then(|s| s.get("bind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("127.0.0.1")
+            .to_string(),
+    };
+    let bind_addr: std::net::IpAddr = bind_text.parse().map_err(|_| {
+        format!(
+            "invalid bind address: {} (expected an IP address such as 127.0.0.1)",
+            name_text_str(&bind_text)
+        )
+    })?;
+    let port_value = match port {
+        Some(port) => port,
+        None => server
+            .and_then(|s| s.get("port"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+    };
+    if !(0..=65535).contains(&port_value) {
+        return zb_err("port must be between 0 and 65535");
+    }
+    let token_path = match token_file {
+        Some(path) => path,
+        None => server
+            .and_then(|s| s.get("token_file"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| {
+                "zb serve requires a token file: pass --token-file or set server.token_file"
+                    .to_string()
+            })?,
+    };
+    Ok(zb_server::serve::ServeConfig {
+        bind_addr,
+        port: port_value as u16,
+        token_path: expanduser_str(&token_path),
+    })
+}
+
+/// Spawns the current zb binary with the tool argv (the executor zb-mcp
+/// dispatch calls). Error strings match the messages the inlined spawn
+/// used to print.
+struct CurrentExeExecutor;
+
+impl zb_mcp::ToolExecutor for CurrentExeExecutor {
+    fn run(&self, tool_name: &str, argv: &[String]) -> Result<zb_mcp::ToolOutcome, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("zb mcp: cannot locate current executable: {}", e))?;
+        let output = std::process::Command::new(exe)
+            .args(argv)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("zb mcp: failed to run zb {}: {}", tool_name, e))?;
+        Ok(zb_mcp::ToolOutcome {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// Rust ignores SIGPIPE, so a reader that closes the pipe (`zb ... | head`)
+/// makes std's print macros panic on the EPIPE. Exit with the shell's SIGPIPE
+/// status instead of printing that panic. The signal stays ignored, so writes
+/// to child stdin and sockets keep seeing EPIPE as a normal error, and spawned
+/// children are unaffected because std resets SIGPIPE to SIG_DFL in them.
+/// Exiting from the hook skips unwinding, destructors and the stdout flush,
+/// and preempts serve's catch_unwind: a broken-pipe print in a serve request
+/// handler kills the server instead of returning -32603. That is acceptable
+/// because the reader is gone: the OS releases locks and SQLite is crash-safe.
+fn install_broken_pipe_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if is_broken_pipe_panic(info) {
+            std::process::exit(141);
+        }
+        default_hook(info);
+    }));
+}
+
+fn is_broken_pipe_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    let Some(message) = info.payload().downcast_ref::<String>() else {
+        return false;
+    };
+    let Some(location) = info.location() else {
+        return false;
+    };
+    is_broken_pipe_message(message, location.file())
+}
+
+/// The rendered message alone is not enough: a caller panic with the same
+/// text must keep its normal panic report, so the location must be std's
+/// print path.
+fn is_broken_pipe_message(message: &str, file: &str) -> bool {
+    if !file
+        .replace('\\', "/")
+        .ends_with("library/std/src/io/stdio.rs")
+    {
+        return false;
+    }
+    let Some(stream) = message.strip_prefix("failed printing to ") else {
+        return false;
+    };
+    stream.starts_with("stdout: Broken pipe") || stream.starts_with("stderr: Broken pipe")
+}
+
+fn real_main(argv: &[String]) -> i32 {
+    match run_inner(argv) {
+        Result::Ok(code) => code,
+        Err(ParseErr::Help(text)) => {
+            println!("{}", text.trim_end_matches('\n'));
+            0
+        }
+        Err(ParseErr::Error(msg)) => {
+            if let Some(rest) = msg.strip_prefix("__ZBERR__\u{1}") {
+                eprintln!("zb: {}", redact(rest));
+                1
+            } else {
+                eprintln!("usage: zb [-h] {{command}} ...\nzb: error: {}", msg);
+                2
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_broken_pipe_message;
+
+    #[test]
+    fn broken_pipe_message_is_recognized_only_from_std_print_path() {
+        let message = "failed printing to stdout: Broken pipe (os error 32)";
+        assert!(is_broken_pipe_message(
+            message,
+            "/rustc/abc/library/std/src/io/stdio.rs"
+        ));
+        assert!(!is_broken_pipe_message(message, "crates/cli/src/lib.rs"));
+    }
+
+    #[test]
+    fn std_print_path_panics_other_than_broken_pipe_keep_their_report() {
+        let file = "library/std/src/io/stdio.rs";
+        assert!(is_broken_pipe_message(
+            "failed printing to stderr: Broken pipe (os error 32)",
+            file
+        ));
+        assert!(!is_broken_pipe_message("some other panic", file));
+        assert!(!is_broken_pipe_message(
+            "failed printing to stdout: Bad file descriptor (os error 9)",
+            file
+        ));
+    }
+}

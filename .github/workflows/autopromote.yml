@@ -1,0 +1,54 @@
+name: Autopromote branches
+
+# Promotes main -> release on unmarked pushes only: a head-commit message
+# containing a skip marker ([no ci], [skip ci], [ci skip], [skip actions],
+# [actions skip]; queued [no ci] merges, the [skip ci] version sync-back
+# from _release.yml) never promotes.
+#
+# The release push MUST use a PAT (RELEASE_PUSH_TOKEN, falling back to
+# PRIVATE_TOKEN): pushes made with the default GITHUB_TOKEN do not start
+# workflow runs, so release.yml and ci.yml would never fire on release.
+# Never switch this to github.token.
+#
+# Manual fallback if no token secret exists yet: a maintainer merges
+# origin/main into release with personal credentials (that push starts
+# release.yml), or dispatches release.yml on the release branch.
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: autopromote-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: write
+
+jobs:
+  update-release:
+    name: Merge main into release
+    if: ${{ github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[no ci]') && !contains(github.event.head_commit.message, '[skip ci]') && !contains(github.event.head_commit.message, '[ci skip]') && !contains(github.event.head_commit.message, '[skip actions]') && !contains(github.event.head_commit.message, '[actions skip]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check promotion token
+        env:
+          RELEASE_PUSH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+          PRIVATE_TOKEN: ${{ secrets.PRIVATE_TOKEN }}
+        run: |
+          if [ -z "${RELEASE_PUSH_TOKEN:-}" ] && [ -z "${PRIVATE_TOKEN:-}" ]; then
+            echo "::error::No promotion token configured. Create the RELEASE_PUSH_TOKEN secret (fine-grained PAT, this repository only, Contents: write) or a PRIVATE_TOKEN fallback secret, or promote manually per the header comment in autopromote.yml."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Merge main into release
+        uses: mtanzi/action-automerge@8cc3ee735eafeedb690f2600be700d5d8548ae91 # v1
+        with:
+          github_token: ${{ secrets.RELEASE_PUSH_TOKEN || secrets.PRIVATE_TOKEN }}
+          source: "main"
+          target: "release"

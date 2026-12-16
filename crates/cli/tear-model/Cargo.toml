@@ -1,0 +1,14 @@
+[package]
+name = "tear-model-zb"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+zb-core = { path = "../../core" }
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "0261c0888f33ab2eee27bf56910f56ae65d57de7" }

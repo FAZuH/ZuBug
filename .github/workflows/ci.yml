@@ -1,0 +1,223 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches: [main, release]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  cargo-test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo registry, git sources, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: Workspace tests
+        run: cargo test --workspace --manifest-path Cargo.toml
+
+  tear-model:
+    name: tear model
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Same tear git rev the tear-model crate pins for tear-host.
+      TEAR_GIT_REV: 0261c0888f33ab2eee27bf56910f56ae65d57de7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+      - name: Cache cargo registry, git sources, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: Cache tear CLI binary
+        id: tear-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tear
+          key: ${{ runner.os }}-tear-cli-${{ env.TEAR_GIT_REV }}-0.3.1
+      - name: Install tear CLI (pinned rev)
+        if: steps.tear-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_GIT_REV" tear-cli
+      - name: Verify tear version and build zb
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          tear --version
+          case "$(tear --version)" in
+            *"0.3.1"*) ;;
+            *) echo "unexpected tear version"; exit 1 ;;
+          esac
+          cargo build --bin zb --manifest-path Cargo.toml
+      # The tear-model crate is a tear-host binary (serve_tests), not a cargo
+      # test target: running it requires the real tear driver above.
+      - name: Tear model tests
+        env:
+          ZB_BINARY_PATH: ${{ github.workspace }}/target/debug/zb
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          tear test crates/cli/tear-model/Cargo.toml
+
+  web:
+    name: web build+test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+      - name: Install web dependencies
+        run: npm ci
+      - name: Build web
+        run: npm run build
+      - name: Web property tests (lanes)
+        run: bun test src/lib/lanes.test.ts
+
+  docker:
+    name: docker build+smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo registry, git sources, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: Build zb client (MCP proxy probe)
+        run: cargo build --bin zb --manifest-path Cargo.toml
+      - name: Build zb-serve image
+        run: docker build -f deploy/zb-serve/Dockerfile -t zb-serve:ci .
+      - name: Smoke test image
+        run: |
+          set -euo pipefail
+          ZB_BIN="$PWD/target/debug/zb"
+          SMOKE_DIR="${RUNNER_TEMP:-$PWD/target}/zb-smoke-$$"
+          SEED_DIR="$SMOKE_DIR/seed"
+          STORE_DIR="$SMOKE_DIR/store"
+          CLIENT_HOME="$SMOKE_DIR/home"
+          VOLUME_NAME="zb-smoke-vol-$$"
+          CONTAINER_NAME="zb-smoke-$$"
+          mkdir -p "$SEED_DIR" "$CLIENT_HOME"
+          chmod 700 "$CLIENT_HOME"
+          cleanup() {
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            docker volume rm "$VOLUME_NAME" >/dev/null 2>&1 || true
+            rm -rf "$SMOKE_DIR"
+          }
+          trap cleanup EXIT
+          # Seed a throwaway store with the host binary, then copy store.db
+          # and a fresh 0600 token into a throwaway volume (deploy README).
+          "$ZB_BIN" --root "$STORE_DIR" init >/dev/null
+          "$ZB_BIN" --root "$STORE_DIR" doctor
+          openssl rand -hex 32 > "$SEED_DIR/serve-token"
+          chmod 600 "$SEED_DIR/serve-token"
+          cp "$STORE_DIR/store.db" "$SEED_DIR/store.db"
+          docker volume create "$VOLUME_NAME" >/dev/null
+          docker run --rm -v "$VOLUME_NAME:/data" -v "$SEED_DIR:/seed:ro" \
+            --user root --entrypoint sh zb-serve:ci -c \
+            'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
+          docker run -d --name "$CONTAINER_NAME" -v "$VOLUME_NAME:/data" -p 127.0.0.1::7700 zb-serve:ci >/dev/null
+          PORT=""
+          for _ in $(seq 1 50); do
+            PORT="$(docker port "$CONTAINER_NAME" 7700/tcp 2>/dev/null | sed -n 's/127.0.0.1:\([0-9][0-9]*\)/\1/p' | head -1)"
+            [ -n "$PORT" ] && break
+            sleep 0.2
+          done
+          [ -n "$PORT" ] || { echo "could not resolve published port"; docker logs "$CONTAINER_NAME" || true; exit 1; }
+          BASE="http://127.0.0.1:$PORT"
+          CODE=""
+          for _ in $(seq 1 60); do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/" || true)"
+            [ "$CODE" = "200" ] && break
+            sleep 0.5
+          done
+          [ "$CODE" = "200" ] || { echo "GET / returned $CODE"; docker logs "$CONTAINER_NAME" || true; exit 1; }
+          echo "GET / -> 200 on ephemeral loopback port $PORT"
+          # Save the smoke credential under an isolated HOME; the proxy
+          # reads it from there. The probe goes through the zb proxy, never
+          # a raw initialize: the proxy supplies its own zb_api client
+          # capabilities on initialize (the batch below also carries them,
+          # which pre-versioning servers ignore). No direct /mcp curl.
+          HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
+            "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
+          PROBE_OUT="$SMOKE_DIR/probe.jsonl"
+          {
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}'
+            printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
+          } | HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
+              "$ZB_BIN" mcp proxy --url "$BASE/mcp" > "$PROBE_OUT"
+          python3 - "$PROBE_OUT" <<'PYEOF'
+          import json
+          import sys
+          init = tools = ping = None
+          have_ping = False
+          for line in open(sys.argv[1]):
+              line = line.strip()
+              if not line:
+                  continue
+              try:
+                  msg = json.loads(line)
+              except ValueError:
+                  continue
+              if msg.get("id") == 1 and "result" in msg:
+                  init = msg["result"]
+              elif msg.get("id") == 2 and "result" in msg:
+                  tools = msg["result"].get("tools")
+              elif msg.get("id") == 3 and "result" in msg:
+                  ping = msg["result"]
+                  have_ping = True
+          assert init is not None, "no initialize result through proxy"
+          assert have_ping and ping == {}, f"ping result {ping!r}"
+          count = len(tools) if isinstance(tools, list) else None
+          assert count == 89, f"tools/list count {count!r}"
+          print("proxy probe: initialize ok, ping ok, tools/list = 89")
+          PYEOF
+          echo "smoke passed"

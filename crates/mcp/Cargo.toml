@@ -1,0 +1,8 @@
+[package]
+name = "zb-mcp"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+zb-core = { path = "../core" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }

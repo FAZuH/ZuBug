@@ -1,0 +1,46 @@
+# Layout
+
+| Path | Purpose |
+|---|---|
+| `configs/AGENTS.md` | Installed agent rules: hard rules, agent map, skill map. |
+| `configs/agents/` | The eight subagents: scout (discovery, scope, novelty), environment (environment prep), hunter, poc, poc-video, video-review, drafter, critic. Separately, review-desk is a primary agent (`mode: primary`): the user talks to it directly to review findings before submitting. The orchestrator is the main session, not an agent file. |
+| `configs/skills/` | zubug-workflow, triage-findings, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production. |
+| `configs/commands/` | Slash commands for the workspace: best-finding, check-scope, invalidate-finding, report-stats. |
+| `configs/plugins/` | discord-notify plugin (`discord-notify.ts`), hot-loaded from the workspace `.opencode/plugins/`. |
+| `crates/cli/` | Store CLI: a Rust crate (binary `zb`) in the root workspace. Build and test with `cargo test --workspace --manifest-path Cargo.toml`. |
+| `install.sh` | Installer: downloads (or takes `ZB_BINARY_PATH`) the `zb` binary, renders a release into the store, then runs `zb init`. |
+| `zb evidence package`/`check` (in `crates/cli/`) | Deterministic stored-entry evidence ZIP + sidecar for one finding. |
+| `docs/` | Human docs. |
+| `AGENTS.md` | Dev rules for working on this repo (never installed). |
+
+```text
+ZuBug/                    repo: process only
+├── configs/              what ships
+│   ├── AGENTS.md         -> <ws>/AGENTS.md
+│   ├── agents/*.md       -> <ws>/.opencode/agents/
+│   ├── commands/*.md     -> <ws>/.opencode/commands/
+│   ├── plugins/*.ts      -> <ws>/.opencode/plugins/
+│   └── skills/<name>/    -> <ws>/.agents/skills/
+├── crates/cli/           zb CLI, tests, evidence packaging
+└── docs/                 human docs
+
+$ZUBUG_DATA/              store: hunt data
+├── store.db              SQLite (WAL): records, events, ledger
+├── programs/<platform>/<handle>/   policy.md and notes (records in store.db)
+├── hunts/<date>-<slug>/            hunt artifacts (record in store.db)
+├── findings/<platform>/<handle>/<slug>/   reports, FORM.md, NOTES.md, evidence, git
+└── configs/              installed releases, current -> release
+
+<workspace>                 workspace: where agents run
+├── .zubug                pointer to the store
+├── AGENTS.md             -> <store>/configs/current/AGENTS.md
+├── .opencode/agents      -> <store>/configs/current/agents
+├── .opencode/commands    -> <store>/configs/current/commands
+├── .opencode/plugins     -> <store>/configs/current/plugins
+└── .agents/skills        -> <store>/configs/current/skills
+```
+
+- Store (`$ZUBUG_DATA`, default `~/.local/share/zubug`). Only `zb` writes it.
+- A repo edit takes effect after the next `./install.sh`.
+
+Never copy hunt data back into this repo.
