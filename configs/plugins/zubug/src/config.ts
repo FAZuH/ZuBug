@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { asRecord } from "./json.js"
+
+// Connection configuration, highest precedence first:
+//   server URL: ZUBUG_SERVER_URL env > plugin.json url > config.env ZUBUG_SERVER_URL
+//   token:      ZUBUG_TOKEN env > plugin.json token > config.env ZUBUG_TOKEN > token file
+//   token file: ZUBUG_TOKEN_FILE env > plugin.json tokenFile > config.env ZUBUG_TOKEN_FILE
+//               > <project>/.opencode/zubug/token
+// Project files live in <project>/.opencode/zubug/. There is no default server:
+// unconfigured means "not configured", never a baked-in host.
+export const ENV_URL = "ZUBUG_SERVER_URL"
+export const ENV_TOKEN = "ZUBUG_TOKEN"
+export const ENV_TOKEN_FILE = "ZUBUG_TOKEN_FILE"
+export const CONFIG_DIR = join(".opencode", "zubug")
+export const PLUGIN_JSON = "plugin.json"
+export const CONFIG_ENV = "config.env"
+export const DEFAULT_TOKEN_FILE = "token"
+
+export type ConfigSource = "env" | "plugin.json" | "config.env" | "token file" | "default token file"
+
+export interface ConnectionConfig {
+  url?: string
+  urlSource?: ConfigSource
+  token?: string
+  tokenSource?: ConfigSource
+  // Set only when the token was read from a file.
+  tokenFile?: string
+}
+
+export interface DiscoveryInput {
+  projectDir: string
+  env?: Record<string, string | undefined>
+}
+
+function clean(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function pick<T>(
+  candidates: ReadonlyArray<readonly [T | undefined, ConfigSource]>,
+): { value?: T; source?: ConfigSource } {
+  for (const [value, source] of candidates) {
+    if (value !== undefined) return { value, source }
+  }
+  return {}
+}
+
+export function readJsonFile(path: string): Record<string, unknown> | undefined {
+  try {
+    return asRecord(JSON.parse(readFileSync(path, "utf8")) as unknown)
+  } catch {
+    return undefined
+  }
+}
+
+export function readEnvFile(path: string): Map<string, string> {
+  const values = new Map<string, string>()
+  try {
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith("#")) continue
+      const eq = trimmed.indexOf("=")
+      if (eq <= 0) continue
+      const key = trimmed.slice(0, eq).trim()
+      const value = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "")
+      if (key) values.set(key, value)
+    }
+  } catch {
+    // optional discovery source
+  }
+  return values
+}
+
+function readTokenFile(path: string): string | undefined {
+  try {
+    return clean(readFileSync(path, "utf8"))
+  } catch {
+    // a missing or unreadable token file means no token
+    return undefined
+  }
+}
+
+export function discoverConnection(input: DiscoveryInput): ConnectionConfig {
+  const env = input.env ?? {}
+  const dir = join(input.projectDir, CONFIG_DIR)
+  const pluginJson = readJsonFile(join(dir, PLUGIN_JSON))
+  const configEnv = readEnvFile(join(dir, CONFIG_ENV))
+
+  const url = pick<string>([
+    [clean(env[ENV_URL]), "env"],
+    [clean(pluginJson?.url), "plugin.json"],
+    [clean(configEnv.get(ENV_URL)), "config.env"],
+  ])
+  const directToken = pick<string>([
+    [clean(env[ENV_TOKEN]), "env"],
+    [clean(pluginJson?.token), "plugin.json"],
+    [clean(configEnv.get(ENV_TOKEN)), "config.env"],
+  ])
+  const explicitTokenFile =
+    clean(env[ENV_TOKEN_FILE]) ?? clean(pluginJson?.tokenFile) ?? clean(configEnv.get(ENV_TOKEN_FILE))
+
+  const config: ConnectionConfig = {}
+  if (url.value !== undefined && url.source !== undefined) {
+    config.url = url.value
+    config.urlSource = url.source
+  }
+  if (directToken.value !== undefined && directToken.source !== undefined) {
+    config.token = directToken.value
+    config.tokenSource = directToken.source
+    return config
+  }
+  const tokenFile = explicitTokenFile ?? join(dir, DEFAULT_TOKEN_FILE)
+  const token = readTokenFile(tokenFile)
+  if (token !== undefined) {
+    config.token = token
+    config.tokenSource = explicitTokenFile ? "token file" : "default token file"
+    config.tokenFile = tokenFile
+  }
+  return config
+}

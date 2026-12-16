@@ -1,0 +1,180 @@
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import plugin from "../index.ts"
+import type { PluginContextLike, ToolContextLike, ToolInfoLike, ToolResultLike } from "../src/server.ts"
+
+const cleanups: Array<() => void | Promise<void>> = []
+
+export function registerCleanup(cleanup: () => void | Promise<void>): void {
+  cleanups.push(cleanup)
+}
+
+export async function cleanupAll(): Promise<void> {
+  // Sequential, newest first: cleanups nest (each env isolation saves the
+  // previous one's values), so unwinding out of order can leave a variable set.
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+}
+
+// Tests never write to the system temp dir: fixtures live under the repository
+// .scratch (gitignored) and are removed after each test.
+function scratchRoot(): string {
+  let dir = join(import.meta.dir, "..")
+  for (;;) {
+    if (existsSync(join(dir, ".git"))) return join(dir, ".scratch", "zubug-plugin-tests")
+    const parent = dirname(dir)
+    if (parent === dir) return join(import.meta.dir, "..", ".scratch")
+    dir = parent
+  }
+}
+
+export function scratchDir(prefix: string): string {
+  const root = scratchRoot()
+  mkdirSync(root, { recursive: true })
+  const dir = mkdtempSync(join(root, `${prefix}-`))
+  registerCleanup(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+export function run(command: string, args: string[]): void {
+  execFileSync(command, args, { stdio: ["ignore", "pipe", "ignore"] })
+}
+
+export function scratchRepo(): string {
+  const dir = scratchDir("repo")
+  run("git", ["-C", dir, "init", "-q"])
+  return dir
+}
+
+export function commitFile(repo: string): void {
+  writeFileSync(join(repo, "README.md"), "fixture\n")
+  run("git", ["-C", repo, "add", "README.md"])
+  run("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "-qm",
+    "init",
+  ])
+}
+
+export interface MemoryStorage {
+  data: Map<string, unknown>
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: unknown) => Promise<void>
+  remove: (key: string) => Promise<void>
+  scan: () => Promise<{ entries: never[] }>
+}
+
+export function memoryStorage(
+  initial: Map<string, unknown> = new Map(),
+  options: { failGet?: boolean; failSet?: boolean } = {},
+): MemoryStorage {
+  const data = initial
+  return {
+    data,
+    get: async (key) => {
+      if (options.failGet) throw new Error("storage unavailable")
+      const value = data.get(key)
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+    },
+    set: async (key, value) => {
+      if (options.failSet) throw new Error("storage unavailable")
+      data.set(key, JSON.parse(JSON.stringify(value)))
+    },
+    remove: async (key) => void data.delete(key),
+    scan: async () => ({ entries: [] }),
+  }
+}
+
+export function isolateEnv(vars: Record<string, string | undefined>): void {
+  const saved = new Map<string, string | undefined>()
+  for (const key of Object.keys(vars)) {
+    saved.set(key, process.env[key])
+    if (vars[key] === undefined) delete process.env[key]
+    else process.env[key] = vars[key]
+  }
+  registerCleanup(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+}
+
+export interface HarnessOptions {
+  // The directory the session reports. The plugin location defaults to it but
+  // can differ, so a test can prove which one the plugin reads.
+  sessionDirectory?: string
+  locationDirectory?: string
+  storage?: MemoryStorage
+  sessionGetFails?: boolean
+  env?: Record<string, string | undefined>
+}
+
+export async function setupPlugin(options: HarnessOptions = {}) {
+  isolateEnv({
+    ZB_AGENT_ID: undefined,
+    ZUBUG_SERVER_URL: undefined,
+    ZUBUG_TOKEN: undefined,
+    ZUBUG_TOKEN_FILE: undefined,
+    ...options.env,
+  })
+  const storage = options.storage ?? memoryStorage()
+  const handlers = new Map<string, (event: { sessionID: string }) => Promise<void> | void>()
+  const tools = new Map<string, ToolInfoLike>()
+  const disposed: string[] = []
+  const ctx = {
+    options: {},
+    location: { directory: options.locationDirectory ?? options.sessionDirectory ?? "/work/repo" },
+    storage,
+    session: {
+      get: async () => {
+        if (options.sessionGetFails) throw new Error("session unavailable")
+        return { data: { location: { directory: options.sessionDirectory ?? "/work/repo" } } }
+      },
+      hook: async (name: string, callback: (event: { sessionID: string }) => Promise<void> | void) => {
+        handlers.set(name, callback)
+        return { dispose: async () => void disposed.push(name) }
+      },
+    },
+    tool: {
+      transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
+        transform({ add: (tool) => void tools.set(tool.name, tool) })
+        return { dispose: async () => void disposed.push("tool") }
+      },
+    },
+  }
+  const cleanup = await plugin.setup(ctx as unknown as PluginContextLike)
+  let stopped = false
+  const stop = async (): Promise<void> => {
+    if (stopped) return
+    stopped = true
+    await cleanup()
+  }
+  registerCleanup(stop)
+  return {
+    storage,
+    disposed,
+    stop,
+    prompt: async (sessionID: string): Promise<void> => {
+      await handlers.get("prompt")!({ sessionID })
+    },
+    callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
+      tools.get(name)!.execute(
+        {},
+        {
+          sessionID,
+          agent: "build",
+          messageID: "msg_test",
+          id: "call_test",
+          progress: async () => {},
+        } as ToolContextLike,
+      ),
+    tools,
+  }
+}
