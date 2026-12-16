@@ -2640,6 +2640,33 @@ fn list_lanes(st: &WebState) -> ApiResult<httpd::Response> {
     Ok(ok_json(200, json!({ "count": count, "lanes": lanes })))
 }
 
+// ---- agents (presence registry) ----
+
+fn list_agents(st: &WebState) -> ApiResult<httpd::Response> {
+    let conn = open_conn(st)?;
+    let rows = crate::store::Store::presence_list_conn(&conn).map_err(|e| {
+        eprintln!("zb serve: presence list: {e}");
+        api_err(500, "database error")
+    })?;
+    let now = crate::util::utc_now();
+    let agents: Vec<Value> = rows
+        .into_iter()
+        .map(|mut record| {
+            let state = crate::store::presence_effective_state(
+                &record,
+                &now,
+                crate::store::PRESENCE_OFFLINE_SECONDS,
+            );
+            if let Some(obj) = record.as_object_mut() {
+                obj.insert("state".to_string(), Value::String(state));
+            }
+            record
+        })
+        .collect();
+    let count = agents.len();
+    Ok(ok_json(200, json!({ "count": count, "agents": agents })))
+}
+
 // ---- API dispatch ----
 
 pub fn dispatch_api(
@@ -2656,6 +2683,7 @@ pub fn dispatch_api(
             | ["api", "findings"]
             | ["api", "hunts"]
             | ["api", "lanes"]
+            | ["api", "agents"]
             | ["api", "overview"]
             | ["api", "events"]
             | ["api", "health"]
@@ -2676,6 +2704,7 @@ pub fn dispatch_api(
         }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "lanes"] if method == "GET" => list_lanes(st),
+        ["api", "agents"] if method == "GET" => list_agents(st),
         ["api", "overview"] if method == "GET" => overview(st),
         ["api", "events"] if method == "GET" => list_events(st, query),
         ["api", "health"] if method == "GET" => return health(st),

@@ -91,6 +91,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "sweep"],
     &["gc", "register"],
     &["gc", "registry", "list"],
+    &["agent", "status"],
     &["lane", "open"],
     &["lane", "list"],
     &["lane", "load"],
@@ -424,6 +425,14 @@ static TOOLS: &[Tool] = &[
     tool("status", "zb status: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate, as JSON.", &["status"], &[
         str_opt("since", "--since", false),
     ], Ann::Read, true),
+    tool("agent_status", "zb agent status: upsert the caller's presence - agent name, machine, session, project, the lanes it holds and its state (busy/idle/paused) - stamping last_seen now and keeping first_seen across reports. machine is required here: the MCP server may run on another host than the agent, so the caller must name its machine. Fields omitted from a report keep their stored value. Returns the stored record as JSON. Readers (/api/agents) flip an entry to offline once last_seen is older than the offline timeout, so a plugin reports this every ~30s and on state change.", &["agent", "status"], &[
+        str_opt("agent", "--agent", true),
+        str_opt("machine", "--machine", true),
+        str_opt("session", "--session", false),
+        str_opt("project", "--project", false),
+        str_multi("lane", "--lane"),
+        str_opt("state", "--state", false),
+    ], Ann::WriteIdempotent, true),
     tool("gc_plan", "zb gc plan: read-only garbage-collection plan (duplicate groups, terminal sweep candidates, clone groups, regenerable cache dirs) as JSON; writes nothing. gc dedup and gc sweep are CLI-only operator commands with no MCP twin.", &["gc", "plan"], &[
         int_opt_nodefault("minBytes", "--min-bytes"),
         int_opt_nodefault("retentionDays", "--retention-days"),
@@ -944,6 +953,29 @@ fn validate_args(tool: &Tool, args: &Map<String, Value>) -> Result<(), ()> {
     Ok(())
 }
 
+/// The CLI token a caller must supply for a field: the flag, or the
+/// positional name.
+fn field_label(field: &Field) -> String {
+    match field.mode {
+        Mode::Option(flag) | Mode::Flag(flag) | Mode::Multi(flag) | Mode::JsonOption(flag) => {
+            flag.to_string()
+        }
+        Mode::Positional | Mode::Kv => field.name.to_string(),
+    }
+}
+
+/// Required fields the call omitted. The CLI enforces the same flags, but
+/// the MCP server validates first so a tool whose schema marks a field
+/// required never reaches the CLI with it missing.
+fn missing_required(tool: &Tool, args: &Map<String, Value>) -> Vec<String> {
+    tool.fields
+        .iter()
+        .filter(|field| field.required)
+        .filter(|field| args.get(field.name).map(Value::is_null).unwrap_or(true))
+        .map(field_label)
+        .collect()
+}
+
 fn scalar_string(field: &Field, value: &Value) -> String {
     match field.kind {
         Kind::Int => int_value(value).map(|n| n.to_string()).unwrap_or_default(),
@@ -1023,6 +1055,13 @@ fn call_tool(
     root: Option<&str>,
     executor: &dyn ToolExecutor,
 ) -> Result<Value, (i64, String)> {
+    let missing = missing_required(tool, args);
+    if !missing.is_empty() {
+        return Ok(json!({
+            "content": [{"type": "text", "text": format!("the following arguments are required: {}", missing.join(", "))}],
+            "isError": true
+        }));
+    }
     let mut argv = build_argv(tool, args, root);
     bound_blocking_argv(tool, &mut argv);
     let output = executor.run(tool.name, &argv).map_err(|msg| {
@@ -1467,8 +1506,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 101);
-        assert_eq!(mcp_paths.len(), 89);
+        assert_eq!(cli_paths.len(), 102);
+        assert_eq!(mcp_paths.len(), 90);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);
