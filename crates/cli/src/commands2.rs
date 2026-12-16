@@ -3111,7 +3111,8 @@ pub fn cmd_ledger(
             }
             validate_ledger(&record)?;
             refuse_secrets(&record)?;
-            store.append_ledger(&record)?;
+            let created = store.append_ledger(&record)?;
+            print_json(&created);
         }
         "search" => {
             let needle = text.unwrap().to_lowercase();
