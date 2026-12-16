@@ -487,7 +487,7 @@ static TOOLS: &[Tool] = &[
         int_opt_nodefault("percent", "--percent"),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted. With an outcome the note is stored with the result and any handoff is cleared; without one, progress/result are cleared and a note becomes the card's handoff {note, by, at} for the next holder (no note clears it).", &["lane", "release"], &[
+    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted. With an outcome the note is stored with the result and any handoff is cleared; without one, progress/result are cleared and a note becomes the card's handoff {note, by, at} for the next holder (no note clears it). The handoff is also projected to lanes/<hunt>/<kind>/handoff.md in the lane dir and removed when cleared; the record stays authoritative.", &["lane", "release"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("outcome", "--outcome", false),
