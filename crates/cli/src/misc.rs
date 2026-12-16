@@ -637,8 +637,11 @@ pub fn cmd_path(
     ledger: bool,
 ) -> Res<i32> {
     let path: PathBuf;
+    let mut identity: Option<PathBuf> = None;
     if let Some(p) = &program {
-        path = store.resolve_program(p)?.parent().unwrap().to_path_buf();
+        let record = store.resolve_program(p)?;
+        identity = Some(record.clone());
+        path = record.parent().unwrap().to_path_buf();
     } else if let Some(v) = &vendor {
         store.read_record(&store.vendor_file(v)?)?;
         path = store.db_path();
@@ -646,19 +649,39 @@ pub fn cmd_path(
         store.read_record(&store.platform_file(p)?)?;
         path = store.db_path();
     } else if let Some(h) = &hunt {
-        path = store.load_hunt(h)?.0.parent().unwrap().to_path_buf();
+        let (record, _) = store.load_hunt(h)?;
+        identity = Some(record.clone());
+        path = record.parent().unwrap().to_path_buf();
     } else if let Some(f) = &finding {
-        path = store.resolve_finding(f)?.parent().unwrap().to_path_buf();
+        let record = store.resolve_finding(f)?;
+        identity = Some(record.clone());
+        path = record.parent().unwrap().to_path_buf();
     } else if ledger {
         path = store.db_path();
     } else {
         path = store.root.clone();
     }
-    if !path.exists() {
-        return zb_err(format!("path does not exist: {}", path.display()));
+    if path.exists() {
+        print!("{}", resolve_path(&path).display());
+        return Ok(0);
     }
-    println!("{}", resolve_path(&path).display());
-    Ok(0)
+    // A record is a store row first: a served or migrated store can hold it
+    // while its artifact directory is absent on this host. Never print a
+    // location the caller cannot map: fall back to the store-relative
+    // identity path, which resolves under the caller's own store root.
+    if let Some(identity) = &identity {
+        if store.record_exists(identity) {
+            let Ok(relative) = path.strip_prefix(&store.root) else {
+                return zb_err(format!(
+                    "record path is outside the store root: {}",
+                    path.display()
+                ));
+            };
+            print!("{}", relative.display());
+            return Ok(0);
+        }
+    }
+    zb_err(format!("path does not exist: {}", path.display()))
 }
 
 fn team_object(payload: &Value) -> Res<Value> {

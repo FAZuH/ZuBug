@@ -447,6 +447,11 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_str()
         .expect("call text");
     assert!(text.contains(&t.root.display().to_string()), "{}", text);
+    assert!(
+        !text.ends_with('\n'),
+        "path text carries a newline: {:?}",
+        text
+    );
 
     // Write over HTTP, then read the written record back over HTTP.
     let write = mcp_request(

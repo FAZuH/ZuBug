@@ -134,9 +134,18 @@ path, `state` is the old state verbatim, and `date_source` is
 zb init                                   # create store marker and layout
 zb path                                   # print the store root
 zb path --program example                  # also --vendor, --platform, --hunt,
-                                          # --finding, --ledger; exits 1 if missing.
+                                          # --finding, --ledger; exits 1 only when
+                                          # the record or the store root is missing.
                                           # --platform/--vendor/--ledger print store.db
-                                          # (their records are rows, not files)
+                                          # (their records are rows, not files).
+                                          # A record row whose artifact directory is
+                                          # absent on this host prints its identity
+                                          # path relative to the store root (join it
+                                          # with the root, no trailing newline). On
+                                          # the host that owns the store an existing
+                                          # directory prints absolute, which is what
+                                          # remote helpers such as sync discovery
+                                          # consume.
 
 zb platform add hackerone --name HackerOne --url https://hackerone.com
 zb platform show hackerone

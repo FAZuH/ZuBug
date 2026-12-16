@@ -352,7 +352,7 @@ const fn gate_tool(
 }
 
 static TOOLS: &[Tool] = &[
-    tool("path", "zb path: print the store root, or the directory of one record. Set at most one of program, vendor, platform, hunt, finding, or ledger=true; omit all for the store root. platform, vendor and ledger print the store database (their records are rows in it).", &["path"], &[
+    tool("path", "zb path: print the store root, or the directory of one record. Set at most one of program, vendor, platform, hunt, finding, or ledger=true; omit all for the store root. platform, vendor and ledger print the store database (their records are rows in it). A record directory absent on this host prints relative to the store root.", &["path"], &[
         str_opt("program", "--program", false),
         str_opt("vendor", "--vendor", false),
         str_opt("platform", "--platform", false),
