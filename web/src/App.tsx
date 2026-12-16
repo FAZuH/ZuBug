@@ -45,6 +45,15 @@ import {
   type FeedState,
   type LaneGroupKey,
 } from "@/lib/lanes";
+import {
+  agentLanesText,
+  commandAttempt,
+  commandKey,
+  sendAgentControl,
+  type AgentControlAction,
+  type AgentControlArgs,
+  type CommandAttempt,
+} from "@/lib/agents";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
@@ -296,6 +305,17 @@ function ActiveIcon(props: IconProps) {
   return (
     <svg {...svgBase(props)}>
       <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+    </svg>
+  );
+}
+
+function AgentsIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <rect x="3" y="8" width="18" height="12" rx="2" />
+      <path d="M12 8V4" />
+      <path d="M8 14h.01M16 14h.01" />
+      <path d="M9 20v-2M15 20v-2" />
     </svg>
   );
 }
@@ -3314,6 +3334,283 @@ function ActiveView() {
     </div>
   );
 }
+// ------- Agents -------
+
+function agentStateClass(state: string): string {
+  switch (state) {
+    case "busy":
+      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
+    case "paused":
+      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+    case "idle":
+      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+    default:
+      return "border-zinc-600/60 bg-zinc-500/10 text-muted-foreground";
+  }
+}
+
+function agentTime(ts: string): string {
+  return ts ? ts.slice(0, 16).replace("T", " ") : "-";
+}
+
+const CONTROL_BUTTONS: { action: AgentControlAction; label: string }[] = [
+  { action: "pause", label: "Pause" },
+  { action: "resume", label: "Resume" },
+  { action: "stop", label: "Stop" },
+];
+
+function AgentsView() {
+  const [agents, setAgents] = useState<AnyObj[] | null>(null);
+  const [err, setErr] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [commandErr, setCommandErr] = useState("");
+  const [pending, setPending] = useState(false);
+  const [lastAttempt, setLastAttempt] = useState<CommandAttempt | null>(null);
+  const [dialog, setDialog] = useState<{ agent: string; action: "message" | "focus_lane" } | null>(
+    null,
+  );
+  const [dialogText, setDialogText] = useState("");
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setErr("");
+    getJSON("/api/agents", ctrl.signal)
+      .then((d) => setAgents((d.agents as AnyObj[]) ?? []))
+      .catch((e) => {
+        if (!isAbortError(e)) setErr(String(e));
+      });
+    return () => ctrl.abort();
+  }, [reloadTick]);
+
+  // Presence reports arrive every ~30s; poll on the same cadence while visible.
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
+    }, 30000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+
+  const retry = () => setReloadTick((t) => t + 1);
+
+  const run = async (agent: string, action: AgentControlAction, args: AgentControlArgs = {}) => {
+    setPending(true);
+    setNotice("");
+    setCommandErr("");
+    // A retry of the same command must reuse its id (the server applies it
+    // exactly once per id); a different command mints a fresh one.
+    const attempt = commandAttempt(lastAttempt, commandKey(agent, action, args));
+    setLastAttempt(attempt);
+    try {
+      const result = await sendAgentControl(fetch, agent, action, attempt.commandId, args);
+      if (!result.ok) {
+        setCommandErr(result.error || action + " failed (" + result.status + ")");
+        return;
+      }
+      setLastAttempt(null);
+      // The 200 carries the updated presence: apply it so the panel shows the
+      // effect even in snapshot mode, where a reload would not see it.
+      const presence = result.presence;
+      if (presence) {
+        setAgents((rows) =>
+          (rows ?? []).map((row) => (s(row.agent) === agent ? { ...row, ...presence } : row)),
+        );
+      }
+      const seq = result.eventSeq === null ? "" : " (event #" + result.eventSeq + ")";
+      setNotice(
+        result.deduplicated
+          ? action + " was already queued for " + agent + seq
+          : action + " queued for " + agent + seq,
+      );
+      setDialog(null);
+      retry();
+    } catch (e) {
+      setCommandErr(String(e));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const openDialog = (agent: string, action: "message" | "focus_lane") => {
+    setDialogText("");
+    setDialog({ agent, action });
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <Eyebrow>Agent presence</Eyebrow>
+          <ViewTitle>Agents</ViewTitle>
+          <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
+            {agents === null
+              ? "Loading…"
+              : agents.length === 1
+                ? "1 agent"
+                : agents.length + " agents"}
+          </p>
+        </div>
+        <RefreshButton onClick={retry} />
+      </div>
+      {(notice || commandErr) && (
+        <p
+          role={commandErr ? "alert" : "status"}
+          className={cn("text-sm", commandErr ? "text-destructive" : "text-muted-foreground")}
+        >
+          {commandErr || notice}
+        </p>
+      )}
+      {err ? (
+        <ErrorAlert title="Couldn't load agents." onRetry={retry}>
+          <p>Try again in a moment.</p>
+        </ErrorAlert>
+      ) : agents === null ? (
+        <LoadingRows />
+      ) : (
+        <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Agents table">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Agent</TableHead>
+                <TableHead>State</TableHead>
+                <TableHead className="hidden md:table-cell">Lanes</TableHead>
+                <TableHead className="hidden sm:table-cell">Last seen</TableHead>
+                <TableHead>Controls</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {agents.map((a, i) => {
+                const name = s(a.agent);
+                // A corrupt presence row can have no agent name; a command
+                // would POST to /api/agents//control and 404, so block it.
+                const blocked = pending || name.trim() === "";
+                return (
+                  <TableRow key={name || i}>
+                    <TableCell className="font-mono text-xs whitespace-normal break-all" title={name}>
+                      {name}
+                      {s(a.machine) && (
+                        <span className="block text-[11px] text-muted-foreground">{s(a.machine)}</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "font-mono text-[11px] whitespace-normal",
+                          agentStateClass(s(a.state)),
+                        )}
+                      >
+                        {s(a.state) || "unknown"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all md:table-cell">
+                      {agentLanesText(a)}
+                    </TableCell>
+                    <TableCell
+                      className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground sm:table-cell"
+                      title={s(a.last_seen)}
+                    >
+                      {agentTime(s(a.last_seen))}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1.5">
+                        {CONTROL_BUTTONS.map(({ action, label }) => (
+                          <Button
+                            key={action}
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={blocked}
+                            onClick={() => void run(name, action)}
+                          >
+                            {label}
+                          </Button>
+                        ))}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={blocked}
+                          onClick={() => openDialog(name, "message")}
+                        >
+                          Message
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={blocked}
+                          onClick={() => openDialog(name, "focus_lane")}
+                        >
+                          Focus lane
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {agents.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                    No agents have reported presence yet.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+      <Dialog
+        open={dialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {dialog?.action === "focus_lane" ? "Focus a lane" : "Message the agent"}
+            </DialogTitle>
+            <DialogDescription>
+              {dialog?.agent} - queued as a control event the plugin injects into its session.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!dialog || !dialogText.trim()) return;
+              void run(
+                dialog.agent,
+                dialog.action,
+                dialog.action === "message" ? { text: dialogText } : { lane: dialogText },
+              );
+            }}
+          >
+            <Input
+              autoFocus
+              value={dialogText}
+              onChange={(e) => setDialogText(e.target.value)}
+              placeholder={dialog?.action === "focus_lane" ? "hunt1/video" : "what should the agent do next?"}
+              aria-label={dialog?.action === "focus_lane" ? "Lane to focus" : "Message text"}
+            />
+            <Button type="submit" disabled={pending || !dialogText.trim()} className="w-fit">
+              Queue {dialog?.action === "focus_lane" ? "focus" : "message"}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 // ------- Events -------
 
 function eventTime(ts: string): string {
@@ -3825,6 +4122,7 @@ const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) 
   { id: "overview", label: "Overview", to: "/overview", Icon: OverviewIcon },
   { id: "board", label: "Board", to: "/", Icon: BoardIcon },
   { id: "active", label: "Active", to: "/active", Icon: ActiveIcon },
+  { id: "agents", label: "Agents", to: "/agents", Icon: AgentsIcon },
   { id: "programs", label: "Programs", to: "/programs", Icon: ProgramsIcon },
   { id: "findings", label: "Findings", to: "/findings", Icon: FindingsIcon },
   { id: "hunts", label: "Hunts", to: "/hunts", Icon: HuntsIcon },
@@ -3895,6 +4193,7 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   board: "Board · zb web",
   overview: "Overview · zb web",
   active: "Active · zb web",
+  agents: "Agents · zb web",
   programs: "Programs · zb web",
   programDetail: "Program · zb web",
   findings: "Findings · zb web",
@@ -4110,6 +4409,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         {route.name === "overview" && <OverviewView />}
         {route.name === "board" && <Board />}
         {route.name === "active" && <ActiveView />}
+        {route.name === "agents" && <AgentsView />}
         {route.name === "programs" && <ProgramsView search={loc.search} />}
         {route.name === "programDetail" && (
           <ProgramDetailView

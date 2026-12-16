@@ -133,4 +133,4 @@ Rollout order (server first, so no live client is stranded):
   binary): `part*.rs` suites, `mcp.rs`, `hygiene.rs`, `serve_web.rs`.
 - Property/model tests: `crates/cli/tear-model/` (own `Cargo.toml`, not a
   workspace member). Run with `tear test crates/cli/tear-model/Cargo.toml`.
-- Frontend: `bun test src/lib/lanes.test.ts` in `web/` (adapter suite).
+- Frontend: `bun test src/lib` in `web/` (adapter suites).
