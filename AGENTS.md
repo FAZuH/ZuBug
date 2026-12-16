@@ -27,6 +27,9 @@ the `zb` CLI. It is not the data store and it is not installed.
 
 ## Process
 
+- Issue titles are plain descriptions: no conventional-commit type or
+  scope prefix. Type and area live in GitHub labels (`enhancement`, `bug`,
+  `plugin`, ...); commits keep conventional commits.
 - Spec first: write the spec in `.scratch/<topic>/spec.md` and get approval
   before editing `configs/`. Obvious corrections (direct contradictions of a
   stated user rule, mechanical fixes) are edited directly; non-obvious
