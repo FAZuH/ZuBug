@@ -1,0 +1,316 @@
+# Retry semantics: "Re-run failed jobs" reuses the published tag.
+# Re-run-all and workflow_dispatch on release are also safe: the release
+# job detects the existing remote tag for the Cargo version and skips the
+# branch/tag push, then the docker job rebuilds and re-pushes the mutable
+# GHCR tag. To release different code, bump Cargo.toml on main first.
+name: Release
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  version:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Guard release ref
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/release" ]; then
+            echo "::error::release.yml must run on the release branch (got $GITHUB_REF)"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Extract Cargo workspace version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::unexpected Cargo workspace version: '$VERSION'"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Cargo workspace version: $VERSION"
+
+  gate:
+    name: CI gate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Release
+    needs: [version]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/_release.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      binary-name: ''
+      platforms: linux
+      build-binaries: false
+      run-build: false
+      publish-crates: false
+    secrets: inherit
+
+  docker:
+    name: Push Docker Image
+    needs: [version, release, gate]
+    if: ${{ needs.release.outputs.tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      tag: ${{ steps.verify.outputs.tag }}
+      image: ${{ steps.verify.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+      zb_sha256: ${{ steps.gate.outputs.zb_sha256 }}
+      asset_name: ${{ steps.smoke.outputs.asset_name }}
+      asset_sha256: ${{ steps.smoke.outputs.asset_sha256 }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          fetch-depth: 1
+
+      - name: Verify version alignment
+        id: verify
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG#v}"
+          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          if [ "$TAG_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::tag version $TAG_VERSION != Cargo workspace version at trigger $EXPECTED_VERSION"
+            exit 1
+          fi
+          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::tag version $TAG_VERSION != Cargo workspace version at tagged commit $CARGO_VERSION"
+            exit 1
+          fi
+          IMAGE="ghcr.io/fazuh/zubug-serve:$TAG_VERSION"
+          {
+            echo "version=$TAG_VERSION"
+            echo "tag=$TAG"
+            echo "image=$IMAGE"
+          } >> "$GITHUB_OUTPUT"
+          echo "aligned: tag=$TAG cargo=$CARGO_VERSION image=$IMAGE"
+
+      - name: Pass 1 build and extract zb sha256
+        id: gate
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f deploy/zb-serve/Dockerfile \
+            --build-arg ZB_BIN_SHA256= -t zubug-serve:gate .
+          ZB_SHA256=$(docker run --rm --entrypoint sha256sum zubug-serve:gate /usr/local/bin/zb | awk '{print $1}')
+          if ! [[ "$ZB_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected zb sha256: '$ZB_SHA256'"
+            exit 1
+          fi
+          echo "zb_sha256=$ZB_SHA256" >> "$GITHUB_OUTPUT"
+          echo "zb sha256 (pass 1): $ZB_SHA256"
+
+      - name: Pass 2 gated build
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          ZB_BIN_SHA256: ${{ steps.gate.outputs.zb_sha256 }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 -f deploy/zb-serve/Dockerfile \
+            --build-arg ZB_BIN_SHA256="$ZB_BIN_SHA256" \
+            -t "ghcr.io/fazuh/zubug-serve:$VERSION" -t zubug-serve:release .
+
+      - name: Smoke test image
+        id: smoke
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          EXPECTED_ZB_SHA256: ${{ steps.gate.outputs.zb_sha256 }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/fazuh/zubug-serve:$VERSION"
+          SMOKE_DIR="${RUNNER_TEMP:-$PWD/target}/zb-release-smoke-$$"
+          SEED_DIR="$SMOKE_DIR/seed"
+          STORE_DIR="$SMOKE_DIR/store"
+          CLIENT_HOME="$SMOKE_DIR/home"
+          ZB_BIN="$SMOKE_DIR/zb"
+          VOLUME_NAME="zb-release-smoke-vol-$$"
+          CONTAINER_NAME="zb-release-smoke-$$"
+          mkdir -p "$SEED_DIR" "$CLIENT_HOME"
+          chmod 700 "$CLIENT_HOME"
+          cleanup() {
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            docker volume rm "$VOLUME_NAME" >/dev/null 2>&1 || true
+            rm -rf "$SMOKE_DIR"
+          }
+          trap cleanup EXIT
+          # The probe client is the shipped binary itself, extracted from
+          # the gated image; its hash must equal the pass-1 gate hash.
+          TMP_CONTAINER="$(docker create --entrypoint cat "$IMAGE" /usr/local/bin/zb)"
+          docker cp "$TMP_CONTAINER:/usr/local/bin/zb" "$ZB_BIN"
+          docker rm "$TMP_CONTAINER" >/dev/null
+          chmod +x "$ZB_BIN"
+          EXTRACTED_SHA256="$(sha256sum "$ZB_BIN" | awk '{print $1}')"
+          if [ "$EXTRACTED_SHA256" != "$EXPECTED_ZB_SHA256" ]; then
+            echo "::error::extracted zb sha256 $EXTRACTED_SHA256 != gate sha256 $EXPECTED_ZB_SHA256"
+            exit 1
+          fi
+          # Seed a throwaway store, then copy store.db and a fresh 0600
+          # token into a throwaway volume (deploy README pattern).
+          "$ZB_BIN" --root "$STORE_DIR" init >/dev/null
+          "$ZB_BIN" --root "$STORE_DIR" doctor
+          openssl rand -hex 32 > "$SEED_DIR/serve-token"
+          chmod 600 "$SEED_DIR/serve-token"
+          cp "$STORE_DIR/store.db" "$SEED_DIR/store.db"
+          docker volume create "$VOLUME_NAME" >/dev/null
+          docker run --rm -v "$VOLUME_NAME:/data" -v "$SEED_DIR:/seed:ro" \
+            --user root --entrypoint sh "$IMAGE" -c \
+            'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
+          docker run -d --name "$CONTAINER_NAME" -v "$VOLUME_NAME:/data" -p 127.0.0.1::7700 "$IMAGE" >/dev/null
+          PORT=""
+          for _ in $(seq 1 50); do
+            PORT="$(docker port "$CONTAINER_NAME" 7700/tcp 2>/dev/null | sed -n 's/127.0.0.1:\([0-9][0-9]*\)/\1/p' | head -1)"
+            [ -n "$PORT" ] && break
+            sleep 0.2
+          done
+          if [ -z "$PORT" ]; then
+            echo "could not resolve published port"
+            docker logs "$CONTAINER_NAME" || true
+            exit 1
+          fi
+          BASE="http://127.0.0.1:$PORT"
+          CODE=""
+          for _ in $(seq 1 60); do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/" || true)"
+            [ "$CODE" = "200" ] && break
+            sleep 0.5
+          done
+          if [ "$CODE" != "200" ]; then
+            echo "GET / returned $CODE"
+            docker logs "$CONTAINER_NAME" || true
+            exit 1
+          fi
+          echo "GET / -> 200 on ephemeral loopback port $PORT"
+          ASSET_NAME="favicon.svg"
+          curl -fsS "$BASE/$ASSET_NAME" -o "$SMOKE_DIR/$ASSET_NAME"
+          if [ ! -s "$SMOKE_DIR/$ASSET_NAME" ]; then
+            echo "served asset $ASSET_NAME is empty"
+            exit 1
+          fi
+          ASSET_SHA256="$(sha256sum "$SMOKE_DIR/$ASSET_NAME" | awk '{print $1}')"
+          {
+            echo "asset_name=$ASSET_NAME"
+            echo "asset_sha256=$ASSET_SHA256"
+          } >> "$GITHUB_OUTPUT"
+          echo "served asset: $ASSET_NAME sha256=$ASSET_SHA256"
+          curl -fsS "$BASE/api/version" -o "$SMOKE_DIR/api-version.json"
+          python3 - "$SMOKE_DIR/api-version.json" "$VERSION" <<'PYEOF'
+          import json
+          import sys
+          data = json.load(open(sys.argv[1]))
+          expected = sys.argv[2]
+          actual = data.get("api_version")
+          assert actual == expected, f"/api/version api_version {actual!r} != {expected!r}"
+          print(f"/api/version api_version = {actual}")
+          PYEOF
+          HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
+            "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
+          PROBE_OUT="$SMOKE_DIR/probe.jsonl"
+          {
+            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"%s","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-release-smoke","version":"0"}}}\n' "$VERSION"
+            printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
+          } | HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
+              "$ZB_BIN" mcp proxy --url "$BASE/mcp" > "$PROBE_OUT"
+          python3 - "$PROBE_OUT" <<'PYEOF'
+          import json
+          import sys
+          init = tools = ping = None
+          have_ping = False
+          for line in open(sys.argv[1]):
+              line = line.strip()
+              if not line:
+                  continue
+              try:
+                  msg = json.loads(line)
+              except ValueError:
+                  continue
+              if msg.get("id") == 1 and "result" in msg:
+                  init = msg["result"]
+              elif msg.get("id") == 2 and "result" in msg:
+                  tools = msg["result"].get("tools")
+              elif msg.get("id") == 3 and "result" in msg:
+                  ping = msg["result"]
+                  have_ping = True
+          assert init is not None, "no initialize result through proxy"
+          assert have_ping and ping == {}, f"ping result {ping!r}"
+          count = len(tools) if isinstance(tools, list) else None
+          assert count == 89, f"tools/list count {count!r}"
+          print("proxy probe: initialize ok, ping ok, tools/list = 89")
+          PYEOF
+          echo "smoke passed"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image and record digest
+        id: push
+        env:
+          IMAGE: ${{ steps.verify.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE"
+          DIGEST="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest: '$DIGEST'"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "pushed $IMAGE digest=$DIGEST"
+
+      - name: Job summary
+        env:
+          TAG: ${{ steps.verify.outputs.tag }}
+          IMAGE: ${{ steps.verify.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          ZB_SHA256: ${{ steps.gate.outputs.zb_sha256 }}
+          ASSET_NAME: ${{ steps.smoke.outputs.asset_name }}
+          ASSET_SHA256: ${{ steps.smoke.outputs.asset_sha256 }}
+        run: |
+          {
+            echo "## Release Docker image"
+            echo ""
+            echo "- Tag: \`$TAG\`"
+            echo "- Image: \`$IMAGE\`"
+            echo "- Digest: \`$DIGEST\`"
+            echo "- zb sha256: \`$ZB_SHA256\`"
+            echo "- Served asset: \`$ASSET_NAME\` sha256 \`$ASSET_SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
