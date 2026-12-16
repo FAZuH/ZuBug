@@ -1084,10 +1084,52 @@ fn test_ledger_search_default_unchanged_without_findings() {
 }
 
 #[test]
-fn test_ledger_bad_verdict_is_rejected() {
+fn test_ledger_verdict_enum_accepts_every_documented_verdict() {
     let t = T::new();
     t.init();
+    for verdict in [
+        "finding",
+        "rejected",
+        "duplicate",
+        "provisional",
+        "partial",
+        "escalated",
+    ] {
+        let target = format!("acme/{}", verdict);
+        let created: Value = serde_json::from_str(
+            t.zb_ok(&["ledger", "add", "--target", &target, "--verdict", verdict])
+                .trim(),
+        )
+        .unwrap_or_else(|e| panic!("{} add is not JSON ({e})", verdict));
+        assert_eq!(created["record"]["verdict"], verdict);
+        let hits: Value = serde_json::from_str(
+            &t.zb_ok(&["ledger", "search", verdict, "--field", "verdict", "--json"]),
+        )
+        .unwrap();
+        let hits = hits.as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{}: {}", verdict, Value::Array(hits.clone()));
+        assert_eq!(hits[0]["target"], target);
+    }
+    assert_eq!(t.ledger_len(), 6);
+}
+
+#[test]
+fn test_ledger_bad_verdict_lists_allowed_set_and_writes_no_row() {
+    let t = T::new();
+    t.init();
+    let store = zb_core::store::Store::new(t.root.clone());
     let (code, _o, err) = t.run(&["ledger", "add", "--target", "x", "--verdict", "nope"]);
     assert_eq!(code, 1);
     assert!(err.contains("bad enum"), "{}", err);
+    for allowed in [
+        "finding",
+        "rejected",
+        "duplicate",
+        "provisional",
+        "partial",
+        "escalated",
+    ] {
+        assert!(err.contains(allowed), "{} missing from {}", allowed, err);
+    }
+    assert_eq!(store.read_ledger().unwrap().len(), 0);
 }
