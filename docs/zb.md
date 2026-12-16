@@ -201,6 +201,9 @@ zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # versio
 zb ledger add --target example/api --verdict rejected --reason "known duplicate" \
   --cwe CWE-79
 zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
+#   ^ prints the created entry as JSON: {id, ts, record}. id is the store row id
+#   (SQLite seq), not the ledger.jsonl:N file ordinal printed by search/doctor;
+#   the two differ once rows are removed.
 zb ledger search "cache poisoning"        # case-insensitive, all fields
 zb ledger search CWE-79 --field cwe --json
 zb ledger search "cache poisoning" --findings --json
