@@ -328,7 +328,7 @@ cannot set records. After verifying a receipt, run the matching command:
 | release fixes it | `finding_set(ref: <finding>, kv: ["state=stale"])` |
 | hunt ends positive / duplicate | `hunt_set(ref: <hunt>, kv: ["state=closed-positive"])` (or `closed-duplicate`) |
 | finding attached to its hunt | `hunt_link(hunt: <hunt>, finding: <finding>)` |
-| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional>", reason: "<why>")` |
+| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's event log in `store.db`.
