@@ -262,6 +262,8 @@ zb lane submit <lane> --nonce N --from DIR      # verify and write the outputs b
 zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]
 zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
 zb watch events [--since OFFSET] [--count N] [--follow] [--json]
+zb agent status --agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]
+#   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the agent_status MCP tool runs it
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb schema                                 # JSON Schema for finding, program and price-resolution
@@ -848,11 +850,15 @@ serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
 data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
-`/api/hunts`, `/api/lanes`, `/api/overview`, `/api/events`) require a
-web session cookie and answer `401` JSON without one; handlers read the
-store read-only (with the snapshot fallback when the live database
-cannot be opened read-only), and `/api/lanes` calls `lane_list` through
-the in-process MCP dispatch. Tool count is unchanged at 89.
+`/api/hunts`, `/api/lanes`, `/api/agents`, `/api/overview`, `/api/events`)
+require a web session cookie and answer `401` JSON without one; handlers
+read the store read-only (with the snapshot fallback when the live
+database cannot be opened read-only), and `/api/lanes` calls `lane_list`
+through the in-process MCP dispatch. `/api/agents` lists the agent
+presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
+`state`, `first_seen`, `last_seen`) and projects `state` as `offline`
+when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
+never rewrites the stored row. Tool count is 90.
 
 Web login is single-operator, stored separately from the store in
 `<root>/auth.db`: one argon2id credential (minimum password length 8,
@@ -924,7 +930,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 87
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 90
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
 `gc_registry_list` cover the registry side); `zb finding remote` only

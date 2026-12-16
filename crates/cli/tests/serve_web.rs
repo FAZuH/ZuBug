@@ -324,6 +324,7 @@ fn api_data_requires_session_and_health_is_public() {
         "/api/findings",
         "/api/hunts",
         "/api/lanes",
+        "/api/agents",
         "/api/overview",
         "/api/events",
     ] {
@@ -525,7 +526,7 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     assert_eq!(list.status, 200);
     let list_body = list.json();
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 89, "tool count unchanged");
+    assert_eq!(tools.len(), 90, "tool count unchanged");
 }
 
 #[test]
@@ -1083,4 +1084,110 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
     assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!("0.2.0"), "{}", value);
     assert_eq!(value["result"]["serverInfo"]["version"], json!("0.2.0"), "{}", value);
     assert!(ok.header("mcp-session-id").is_some(), "accepted initialize issues a session");
+}
+
+#[test]
+fn api_agents_lists_presence_and_flips_stale_to_offline() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    // A hunter reports presence through the CLI the agent_status tool runs.
+    t.zb_ok(&[
+        "agent", "status",
+        "--agent", "hunter-a",
+        "--machine", "machine-a",
+        "--session", "session-a",
+        "--project", "project-a",
+        "--lane", "hunt1/video",
+        "--state", "busy",
+        "--json",
+    ]);
+
+    let resp = get(server.port, "/api/agents", Some(&cookie));
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    let agents = body["agents"].as_array().expect("agents array").clone();
+    assert_eq!(body["count"], json!(agents.len()));
+    let hunter = agents
+        .iter()
+        .find(|a| a["agent"] == json!("hunter-a"))
+        .unwrap_or_else(|| panic!("hunter-a missing from /api/agents: {}", body));
+    assert_eq!(hunter["state"], json!("busy"));
+    assert_eq!(hunter["lanes"], json!(["hunt1/video"]));
+    assert_eq!(hunter["machine"], json!("machine-a"));
+    assert_eq!(hunter["project"], json!("project-a"));
+
+    // An old report is stale: the read projects offline, the stored row
+    // is untouched (a later report from the agent revives it).
+    let stored: String = t
+        .db()
+        .query_row(
+            "SELECT data FROM agent_presence WHERE agent = 'hunter-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut record: Value = serde_json::from_str(&stored).unwrap();
+    record["last_seen"] = json!("2000-01-01T00:00:00Z");
+    t.db()
+        .execute(
+            "UPDATE agent_presence SET data = ?1 WHERE agent = 'hunter-a'",
+            [record.to_string()],
+        )
+        .unwrap();
+    let resp = get(server.port, "/api/agents", Some(&cookie));
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    let hunter = body["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == json!("hunter-a"))
+        .cloned()
+        .unwrap();
+    assert_eq!(hunter["state"], json!("offline"), "{}", hunter);
+    let stored_after: String = t
+        .db()
+        .query_row(
+            "SELECT data FROM agent_presence WHERE agent = 'hunter-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_after, record.to_string(), "the read never rewrites the row");
+}
+
+#[test]
+fn api_agents_tolerates_a_corrupt_presence_row() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&[
+        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--state", "busy",
+    ]);
+    t.db()
+        .execute(
+            "INSERT INTO agent_presence (agent, data) VALUES ('broken', 'not-json')",
+            [],
+        )
+        .unwrap();
+
+    let resp = get(server.port, "/api/agents", Some(&cookie));
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    let agents = body["agents"].as_array().expect("agents array");
+    assert_eq!(body["count"], json!(agents.len()));
+    assert!(
+        agents.iter().any(|a| a["agent"] == json!("hunter-a")),
+        "a corrupt row must not hide the good ones: {}",
+        body
+    );
+    let broken = agents
+        .iter()
+        .find(|a| a["_raw"] == json!("not-json"))
+        .unwrap_or_else(|| panic!("the bad row is reported, not fatal: {}", body));
+    assert_eq!(broken["state"], json!("offline"), "{}", broken);
 }
