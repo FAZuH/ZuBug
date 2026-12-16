@@ -11,7 +11,7 @@ test("setup registers the prompt hook and the whoami tool; cleanup disposes both
   const harness = await setupPlugin()
   expect(harness.tools.has("zubug_whoami")).toBe(true)
   await harness.stop()
-  expect(harness.disposed.sort()).toEqual(["prompt", "tool"])
+  expect(harness.disposed.sort()).toEqual(["context", "experimental.idle", "prompt", "tool"])
 })
 
 test("a prompt binds identity from ZB_AGENT_ID and whoami reports it", async () => {
