@@ -113,7 +113,7 @@ fn agent_status_plain_output_has_no_trailing_tab() {
 }
 
 #[test]
-fn init_migrates_a_v1_store_to_v2_presence() {
+fn init_migrates_a_v1_store_to_the_current_schema() {
     let t = T::new();
     t.init();
     // Rewind the store to v1: no presence table, version 1.
@@ -138,7 +138,7 @@ fn init_migrates_a_v1_store_to_v2_presence() {
         .db()
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     t.zb_ok(&[
         "agent", "status", "--agent", AGENT, "--machine", "machine-a", "--state", "busy", "--json",
     ]);

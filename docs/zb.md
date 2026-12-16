@@ -264,6 +264,8 @@ zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10
 zb watch events [--since OFFSET] [--count N] [--follow] [--json]
 zb agent status --agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]
 #   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the agent_status MCP tool runs it
+zb agent events --agent NAME [--cursor N] [--ack N] [--limit N] [--json]
+#   ^ poll this agent's addressed event channel; every poll also enqueues claim-expiry warnings
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb schema                                 # JSON Schema for finding, program and price-resolution
@@ -872,7 +874,27 @@ through the in-process MCP dispatch. `/api/agents` lists the agent
 presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
-never rewrites the stored row. Tool count is 90.
+never rewrites the stored row. Tool count is 91.
+
+Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
+durable server->agent channel a plugin polls: one agent polls with a cursor
+and gets only its own events, acks what it processed, and unacked events are
+redelivered (at-least-once). Every poll also runs the claim-expiry producer:
+each live lane claim whose lease enters the warning window
+`min(ttl/4, 900)` seconds enqueues exactly one `claim_expiring` event per
+claim identity and lease deadline, deduped in the store, so a restarted
+server needs no background scanner. A poll costs O(lanes + events): it
+parses every lane record and scans the agent's event rows (the `created_at`
+index keeps retention pruning cheap), so keep lane files bounded on very
+large stores. Exactly one warning per window is best-effort when the poll
+interval exceeds the window (very short TTLs): the producer only sees a
+claim when someone polls, so a window shorter than the interval can be
+missed - the `min(ttl/4, 900)` formula is deliberately unchanged. Events are
+retained 7 days; a cursor older than that is refused instead of silently
+skipping events, including when the rows it points at were already acked
+(acked rows age out too). Recover from that error by polling with a large
+cursor or reading `latest_cursor`: the pruned range cannot be replayed. The
+SSE stream is not this channel: it is process-wide and unaddressed.
 
 Web login is single-operator, stored separately from the store in
 `<root>/auth.db`: one argon2id credential (minimum password length 8,
@@ -944,7 +966,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 90
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 91
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
 `gc_registry_list` cover the registry side); `zb finding remote` only
@@ -965,7 +987,8 @@ annotations say what it does: `readOnlyHint` for reads,
 `destructiveHint: true` for `import_records` (always, even for `dryRun`
 calls, because annotations are static), for `init` and for `wiki_note_remove`,
 `idempotentHint: true` only for `vendor_set`, `config_set`,
-`gc_register`, `mcp_connect` and `finding_attach` (re-running it with the same files is a no-op;
+`gc_register`, `mcp_connect`, `finding_attach` and `agent_events` (re-running it with the same files is a no-op,
+and a poll with the same cursor and ack changes nothing;
 `program_set`, `hunt_set` and `finding_set` append a timestamped
 event on every call, so they are not idempotent), and
 `openWorldHint: true` only for `policy_fetch` and for `wiki_init` /
