@@ -1101,6 +1101,57 @@ fn mcp_finding_cvss_set_and_show_derived() {
     assert_eq!(shown["severity_score"], json!(8.8));
     assert_eq!(shown["severity_band"], json!("high"));
 }
+
+#[test]
+fn mcp_finding_show_includes_report_body() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    t.zb_ok(&[
+        "report",
+        "set",
+        "x",
+        "--target",
+        "api.acme.com",
+        "--component",
+        "token service",
+        "--entry-point",
+        "GET /token",
+        "--sink",
+        "session serializer",
+        "--root-cause",
+        "missing ownership check",
+        "--cwe",
+        "CWE-200",
+        "--impact",
+        "session tokens exposed",
+        "--prerequisites",
+        "network access",
+    ]);
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "finding_show", "arguments": {"ref": "x"}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let shown: Value = serde_json::from_str(&call_text(&responses[0])).expect("show JSON");
+    assert!(
+        shown["report_body"]
+            .as_str()
+            .unwrap_or("")
+            .contains("missing ownership check"),
+        "report_body through MCP: {}",
+        shown
+    );
+}
 #[test]
 fn mcp_stage_tools_drive_writes_and_check_clean() {
     let t = T::new();
