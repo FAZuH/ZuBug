@@ -1,7 +1,7 @@
 {
   "name": "opencode-zubug",
   "version": "0.1.0",
-  "description": "OpenCode v2 plugin that binds sessions to ZuBug agent identities, discovers the ZuBug connection config, and keeps plugin state.",
+  "description": "OpenCode v2 plugin that binds sessions to ZuBug agent identities, discovers the ZuBug connection config, keeps plugin state, and reports presence to the ZuBug server.",
   "type": "module",
   "exports": {
     ".": "./index.ts"
