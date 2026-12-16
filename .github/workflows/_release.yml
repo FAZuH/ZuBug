@@ -33,6 +33,11 @@ on:
         required: false
         type: boolean
         default: false
+      version:
+        description: 'Exact version to tag and patch (bare semver, no v prefix); empty keeps the fleet bump logic'
+        required: false
+        type: string
+        default: ''
     outputs:
       tag:
         description: 'The release tag that was created'
@@ -95,6 +100,7 @@ jobs:
           skip-version-file: true
           skip-git-pull: true
           skip-on-empty: false
+          fallback-version: ${{ inputs.version }}
 
   patch-version:
     name: Patch Version
@@ -102,7 +108,7 @@ jobs:
     if: ${{ needs.changelog.outputs.skipped != 'true' }}
     uses: ./.github/workflows/patch-version.yml
     with:
-      version: ${{ needs.changelog.outputs.tag }}
+      version: ${{ inputs.version || needs.changelog.outputs.tag }}
       publish-crates: ${{ inputs.publish-crates }}
 
   build:
@@ -166,7 +172,7 @@ jobs:
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped')
     outputs:
-      tag: ${{ steps.commit.outputs.tag }}
+      tag: ${{ steps.final-tag.outputs.tag }}
       changelog-body: ${{ steps.manual-body.outputs.body }}
     runs-on: ubuntu-latest
     steps:
@@ -213,14 +219,27 @@ jobs:
           skip-version-file: true
           skip-git-pull: true
           skip-on-empty: false
+          fallback-version: ${{ inputs.version }}
           output-file: ${{ needs.changelog.outputs.mode == 'manual' && 'false' || 'CHANGELOG.md' }}
           git-push: false
+
+      - name: Resolve final tag
+        id: final-tag
+        env:
+          COMPUTED_TAG: ${{ steps.commit.outputs.tag }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          TAG="$COMPUTED_TAG"
+          if [ -n "$VERSION_INPUT" ]; then
+            TAG="v${VERSION_INPUT#v}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Materialize [Unreleased] section
         id: manual-body
         if: needs.changelog.outputs.mode == 'manual'
         run: |
-          BODY="$(node ./.github/scripts/materialize-unreleased.cjs CHANGELOG.md "${{ steps.commit.outputs.tag }}" "$(date -u +%Y-%m-%d)")"
+          BODY="$(node ./.github/scripts/materialize-unreleased.cjs CHANGELOG.md "${{ steps.final-tag.outputs.tag }}" "$(date -u +%Y-%m-%d)")"
           git add CHANGELOG.md 2>/dev/null || true
           {
             echo "body<<EOF"
@@ -229,24 +248,80 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Clean stale artifacts and push release
+        id: clean
+        env:
+          TAG: ${{ steps.final-tag.outputs.tag }}
+          COMPUTED_TAG: ${{ steps.commit.outputs.tag }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           git config user.name "faz-bot"
           git config user.email "faz-bot@users.noreply.github.com"
-          TAG="${{ steps.commit.outputs.tag }}"
           git rm --cached -rf --ignore-unmatch node_modules/ version.json
-          git commit --amend --no-edit
-          if [ -n "$TAG" ]; then
-            git tag -f "$TAG"
+          if [ -n "$TAG" ] && [ -n "$COMPUTED_TAG" ] && [ "$TAG" != "$COMPUTED_TAG" ]; then
+            if [ -f CHANGELOG.md ]; then
+              COMPUTED_ESCAPED=$(printf '%s' "$COMPUTED_TAG" | sed 's/\./\\./g')
+              sed -i "s/\b${COMPUTED_ESCAPED}\b/${TAG}/g" CHANGELOG.md
+              git add CHANGELOG.md
+            fi
+            git tag -d "$COMPUTED_TAG"
+            if git rev-parse -q --verify "refs/tags/$COMPUTED_TAG" >/dev/null; then
+              echo "::error::computed tag $COMPUTED_TAG still exists locally; refusing to push"
+              exit 1
+            fi
           fi
-          # main can be merged into release manually mid-run. Rebase so the branch
-          # update is not rejected, and push branch and tag together so a tag can
-          # never land without its commit. A merge landing after the fetch still
-          # fails the run, loudly and without moving the tag.
+          git commit --amend --no-edit
           git fetch origin release
-          git rebase origin/release
-          git push --atomic origin release --tags
+          git fetch origin main
+          # Retry path: if the final tag already exists on origin and sits on
+          # the release line, this version was already published by an earlier
+          # run. Skip the branch/tag push (re-pushing would be rejected and
+          # dead-end the run); downstream jobs consume outputs.tag regardless.
+          # main can be merged into release manually mid-run. Rebase so the
+          # branch update is not rejected, and push branch and tag together so
+          # a tag can never land without its commit. A merge landing after the
+          # fetch still fails the run, loudly and without moving the tag.
+          # Sync-back re-attempt on the skip path: only when an explicit
+          # VERSION_INPUT was given and origin/main still lags the tagged
+          # version (an earlier sync failed after the push). Already-synced
+          # main skips it, so re-runs stay idempotent; empty VERSION_INPUT
+          # keeps the fleet default (skip path never syncs).
+          PUSHED=true
+          SYNC_NEEDED=true
+          REMOTE_TAG_COMMIT=""
+          if [ -n "$TAG" ]; then
+            REMOTE_TAG_COMMIT=$(git ls-remote origin "refs/tags/$TAG" | awk '/\^\{\}$/{c=$1} NR==1 && !c{c=$1} END{print c}')
+          fi
+          if [ -n "$REMOTE_TAG_COMMIT" ]; then
+            if ! git merge-base --is-ancestor "$REMOTE_TAG_COMMIT" origin/release; then
+              echo "::error::tag $TAG exists on origin but is not on the release line; bump the Cargo version or remove the stray tag manually"
+              exit 1
+            fi
+            echo "tag $TAG already published; skipping branch/tag push"
+            PUSHED=false
+            SYNC_NEEDED=false
+          else
+            if [ -n "$TAG" ]; then
+              git tag -f "$TAG"
+            fi
+            git rebase origin/release
+            git push --atomic origin release --tags
+          fi
+          if [ "$PUSHED" = false ] && [ -n "$VERSION_INPUT" ]; then
+            MAIN_VERSION=$(git show origin/main:Cargo.toml 2>/dev/null | grep '^version = ' | head -n1 | sed 's/version = "\(.*\)"/\1/' || true)
+            if [ -z "$MAIN_VERSION" ]; then
+              echo "::warning::could not read workspace version from origin/main:Cargo.toml; skipping sync-back re-attempt"
+            elif [ "$MAIN_VERSION" != "${TAG#v}" ]; then
+              echo "main Cargo version $MAIN_VERSION lags tag $TAG; re-attempting sync-back"
+              SYNC_NEEDED=true
+            fi
+          fi
+          {
+            echo "pushed=$PUSHED"
+            echo "sync_needed=$SYNC_NEEDED"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Sync version bump to main
+        if: ${{ steps.clean.outputs.sync_needed == 'true' }}
         run: |
           git config user.name "faz-bot"
           git config user.email "faz-bot@users.noreply.github.com"
@@ -290,6 +365,23 @@ jobs:
           # upload-artifact does not keep permissions, so every copy arrives 0644.
           chmod +x release/* 2>/dev/null || true
 
+      - name: Align release body tag
+        if: ${{ inputs.version != '' && needs.publish-changelog.outputs.tag != needs.changelog.outputs.tag }}
+        env:
+          RELEASE_BODY_IN: ${{ needs.changelog.outputs.mode != 'manual' && needs.changelog.outputs.changelog || needs.publish-changelog.outputs.changelog-body }}
+          COMPUTED_TAG: ${{ needs.changelog.outputs.tag }}
+          FINAL_TAG: ${{ needs.publish-changelog.outputs.tag }}
+        run: |
+          set -euo pipefail
+          COMPUTED_ESCAPED=$(printf '%s' "$COMPUTED_TAG" | sed 's/\./\\./g')
+          printf '%s\n' "$RELEASE_BODY_IN" | sed "s/\b${COMPUTED_ESCAPED}\b/${FINAL_TAG}/g" > "$RUNNER_TEMP/release-body.txt"
+          DELIMITER="RELEASE_BODY_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_$$_EOF"
+          {
+            echo "RELEASE_BODY<<$DELIMITER"
+            cat "$RUNNER_TEMP/release-body.txt"
+            echo "$DELIMITER"
+          } >> "$GITHUB_ENV"
+
       - name: Create Release
         id: release
         uses: softprops/action-gh-release@v2
@@ -299,6 +391,7 @@ jobs:
           files: release/*
 
       - name: Post Release on Discord
+        continue-on-error: true
         uses: tsickert/discord-webhook@v6.0.0
         with:
           webhook-url: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
