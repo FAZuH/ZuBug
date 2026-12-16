@@ -246,7 +246,7 @@ fn mcp_tools_list_schemas_and_annotations() {
         json!("array")
     );
     assert_eq!(vendor_add["inputSchema"]["required"], json!(["id", "name"]));
-    for name in ["finding_stats", "finding_search", "lane_stats"] {
+    for name in ["finding_stats", "lane_stats"] {
         assert!(
             tool_by_name(&tools, name)["inputSchema"]["properties"]
                 .get("json")
@@ -255,6 +255,17 @@ fn mcp_tools_list_schemas_and_annotations() {
             name
         );
     }
+    let search = tool_by_name(&tools, "finding_search");
+    assert_eq!(
+        search["inputSchema"]["properties"]["json"]["type"],
+        json!("boolean"),
+        "finding_search takes json to return the full hit records"
+    );
+    assert_eq!(
+        search["inputSchema"]["required"],
+        json!(["text"]),
+        "json is optional: text stays the only required argument"
+    );
 }
 
 #[test]
@@ -1480,13 +1491,94 @@ fn mcp_query_tools_call_stats_search_and_schema() {
     assert_eq!(stats["total"], json!(1));
     assert_eq!(stats["buckets"][0]["severity"], json!("high"));
     assert_eq!(stats["buckets"][0]["count"], json!(1));
-    let hits: Value = serde_json::from_str(&call_text(&responses[1])).expect("search JSON");
-    assert_eq!(hits[0]["kind"], json!("finding"));
-    assert_eq!(hits[0]["ref"], json!("hackerone/acme/x"));
-    assert_eq!(hits[0]["fields"], json!(["title"]));
+    assert_eq!(
+        call_text(&responses[1]).trim_end(),
+        "hackerone/acme/x\tprovisional\tNeedle cache poison",
+        "finding_search defaults to the compact text row"
+    );
     let finding: Value = serde_json::from_str(&call_text(&responses[2])).expect("schema JSON");
     assert_eq!(finding["$id"], json!("zb:finding"));
     let all: Value = serde_json::from_str(&call_text(&responses[3])).expect("schema JSON");
     let keys: Vec<&String> = all.as_object().expect("schema object").keys().collect();
     assert_eq!(keys, ["finding", "program", "price-resolution"]);
+}
+
+#[test]
+fn mcp_finding_search_defaults_to_compact_text_rows() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for n in 1..=11 {
+        t.zb_ok(&[
+            "finding",
+            "new",
+            &format!("hackerone/acme/f{:02}", n),
+            "--title",
+            &format!("Needle cache poison {}", n),
+        ]);
+    }
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "finding_search", "arguments": {"text": "needle"}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "finding_search", "arguments": {"text": "needle", "maxHits": 2}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    for response in &responses {
+        assert_eq!(response["result"]["isError"], json!(false), "{}", response);
+    }
+    let text = call_text(&responses[0]);
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 11, "10 rows plus the stats line: {}", text);
+    assert_eq!(rows[10], "showing 10 of 11");
+    let first: Vec<&str> = rows[0].split('\t').collect();
+    assert_eq!(first.len(), 3, "ref, state, title: {}", rows[0]);
+    assert_eq!(first[0], "hackerone/acme/f01");
+    assert_eq!(first[1], "provisional");
+    assert_eq!(first[2], "Needle cache poison 1");
+    assert_eq!(rows[9].split('\t').next(), Some("hackerone/acme/f10"));
+    let capped = call_text(&responses[1]);
+    assert_eq!(capped.lines().count(), 3, "{}", capped);
+    assert!(capped.trim_end().ends_with("showing 2 of 11"), "{}", capped);
+}
+
+#[test]
+fn mcp_finding_search_json_returns_full_hit_records() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Needle cache poison",
+    ]);
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "finding_search", "arguments": {"text": "needle", "json": true}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let hits: Value = serde_json::from_str(&call_text(&responses[0])).expect("search JSON");
+    assert_eq!(hits.as_array().map(|a| a.len()), Some(1), "{}", hits);
+    assert_eq!(hits[0]["kind"], json!("finding"));
+    assert_eq!(hits[0]["ref"], json!("hackerone/acme/x"));
+    assert_eq!(hits[0]["fields"], json!(["title"]));
+    assert_eq!(hits[0]["record"]["title"], json!("Needle cache poison"));
+    assert_eq!(hits[0]["record"]["state"], json!("provisional"));
 }
