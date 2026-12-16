@@ -400,11 +400,12 @@ static TOOLS: &[Tool] = &[
     tool("finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Returns JSON {group_by,total,buckets}.", &["finding", "stats"], &[
         str_opt("groupBy", "--group-by", false),
     ], Ann::Read, true),
-    tool("finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref) and capped; returns hits with kind, ref, path, fields and record as a JSON array.", &["finding", "search"], &[
+    tool("finding_search", "zb finding search: case-insensitive substring search over finding metadata (id, program, title, state, hunt, asset, cwe, severity, risk, report_id, flags, ...). in=reports also scans NOTES.md and the generated 10_HUNTER_REPORT.md. Hits are deterministic (sorted by ref). Default output is compact text rows ref<TAB>state<TAB>title, capped at 10 with a 'showing <n> of <total>' stats line when truncated; maxHits overrides the cap. json=true returns the full hit records (kind, ref, path, fields, record) as a JSON array, capped at 100 by default. finding_show reads one record.", &["finding", "search"], &[
         str_pos("text", true),
         str_opt("in", "--in", false),
         int_opt_nodefault("maxHits", "--max-hits"),
-    ], Ann::Read, true),
+        bool_flag("json", "--json"),
+    ], Ann::Read, false),
     tool("finding_price", "zb finding price: resolve one finding to its bounty price with the same resolver as finding list --with-price: match the asset to a scope row (exact, then wildcard, then org-level), apply the row's max severity cap and look the effective severity up in the program payout table. Unknowns stay unresolved with a reason; paid_90d is a signal only, never a price. Returns the resolution as JSON.", &["finding", "price"], &[
         str_pos("ref", true),
     ], Ann::Read, true),
