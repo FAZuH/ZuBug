@@ -384,7 +384,7 @@ static TOOLS: &[Tool] = &[
         str_opt("program", "--program", false),
         str_opt("batch", "--batch", false),
     ], Ann::Read, true),
-    tool("finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair).", &["finding", "show"], &[
+    tool("finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair). A finding with a report block also carries report_body, the rendered hunter report (the same renderer as the generated 10_HUNTER_REPORT.md).", &["finding", "show"], &[
         str_pos("ref", true),
     ], Ann::Read, false),
     tool("finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring (an empty asset is no filter), sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[

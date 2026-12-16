@@ -970,6 +970,96 @@ fn report_view_renders_template_sections_with_form() {
 }
 
 #[test]
+fn finding_show_includes_the_rendered_report_body() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    set_report(&t);
+    let stale_view = fs::read_to_string(stage_view(&dir, "10_HUNTER_REPORT.md")).unwrap();
+    let form = clean_form().replace(
+        "curl -s https://api.acme.com/token",
+        "curl -s 'https://api.acme.com/token?edited=after-view'",
+    );
+    t.write_text(&dir.join("FORM.md"), &form);
+    let shown: Value = serde_json::from_str(&t.zb_ok(&["finding", "show", "x"])).unwrap();
+    let body = shown["report_body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("report_body missing: {}", shown));
+    assert!(
+        body.contains("edited=after-view"),
+        "report_body reflects the current FORM.md: {}",
+        body
+    );
+    assert!(
+        !stale_view.contains("edited=after-view"),
+        "the generated view is stale: {}",
+        stale_view
+    );
+    assert_ne!(body, stale_view, "report_body is not the cached view");
+    assert!(body.contains("missing ownership check"), "{}", body);
+    assert_eq!(shown["id"], json!("x"), "metadata shape intact");
+    assert!(shown["report"].is_object(), "record report block kept");
+    assert!(
+        finding_json(&t, "x").get("report_body").is_none(),
+        "report_body is a read view, never stored"
+    );
+}
+
+#[test]
+fn finding_show_passes_a_stored_report_body_through() {
+    let t = T::new();
+    plant(&t, "x");
+    t.zb_ok(&["finding", "set", "x", "report_body=stored legacy body"]);
+    let shown: Value = serde_json::from_str(&t.zb_ok(&["finding", "show", "x"])).unwrap();
+    assert!(shown.get("report").is_none(), "{}", shown);
+    assert_eq!(
+        shown["report_body"],
+        json!("stored legacy body"),
+        "a stored report_body is not overwritten without a report block: {}",
+        shown
+    );
+}
+
+#[test]
+fn finding_show_without_a_report_is_unchanged() {
+    let t = T::new();
+    plant(&t, "x");
+    let shown: Value = serde_json::from_str(&t.zb_ok(&["finding", "show", "x"])).unwrap();
+    assert!(shown.get("report_body").is_none(), "{}", shown);
+    assert_eq!(shown["id"], json!("x"));
+    assert_eq!(shown["title"], json!("Acme API leaks session tokens"));
+}
+
+#[test]
+fn finding_search_and_list_stay_compact_with_a_report() {
+    let t = T::new();
+    plant(&t, "x");
+    set_report(&t);
+    let hits: Value = serde_json::from_str(&t.zb_ok(&[
+        "finding",
+        "search",
+        "missing ownership check",
+        "--in",
+        "reports",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{}", hits);
+    assert!(hits[0].get("report_body").is_none(), "{}", hits);
+    assert!(hits[0]["record"].get("report_body").is_none(), "{}", hits);
+    let text = t.zb_ok(&[
+        "finding",
+        "search",
+        "missing ownership check",
+        "--in",
+        "reports",
+    ]);
+    assert_eq!(text.lines().count(), 1, "one compact row: {}", text);
+    assert!(text.starts_with("hackerone/acme/x\t"), "{}", text);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&["finding", "list", "--json"])).unwrap();
+    assert!(listed[0].get("report_body").is_none(), "{}", listed);
+}
+
+#[test]
 fn doctor_flags_hand_edited_report_view_and_forged_hash() {
     let t = T::new();
     let dir = plant(&t, "x");
