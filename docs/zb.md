@@ -538,10 +538,14 @@ finding metadata fields (`id`, `program`, `title`, `state`, `hunt`,
 `risk`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`,
 `fingerprint`, `flags`). `--in reports` also scans `NOTES.md` and the
 generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
-`fields`. Hits are sorted by ref and capped at 100 by default
-(`--max-hits N`, N >= 1); a truncated result prints a note on stderr.
-`--json` returns `[{kind, ref, path, fields, record}]`, the same hit shape
-as `ledger search --findings`.
+`fields`. Hits are sorted by ref. Text output prints one compact row per hit,
+`ref<TAB>state<TAB>title` (title collapsed to one line and capped), at most
+10 rows by default (`--max-hits N`, N >= 1); a truncated result ends with a
+`showing <n> of <total>` stats line. `--json` keeps the machine hit shape
+`[{kind, ref, path, fields, record}]`, the same as `ledger search
+--findings`, capped at 100 by default with a truncation note on stderr; it
+carries the full record, so use it (or `finding show <ref>`) when a compact
+row is not enough.
 
 ### Record schemas (`zb schema`)
 
