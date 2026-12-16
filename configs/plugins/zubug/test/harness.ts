@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import plugin from "../index.ts"
+import type { FetchLike } from "../src/mcp.ts"
 import type { PluginContextLike, ToolContextLike, ToolInfoLike, ToolResultLike } from "../src/server.ts"
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -114,6 +115,8 @@ export interface HarnessOptions {
   storage?: MemoryStorage
   sessionGetFails?: boolean
   env?: Record<string, string | undefined>
+  // Plugin options, for the private test seams (_mcpFetch, _log).
+  options?: Record<string, unknown>
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -125,13 +128,17 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     ...options.env,
   })
   const storage = options.storage ?? memoryStorage()
+  const events = fakeEvents()
   const handlers = new Map<string, (event: { sessionID: string }) => Promise<void> | void>()
   const tools = new Map<string, ToolInfoLike>()
   const disposed: string[] = []
+  // Every call that would wake or prompt the session; the heartbeat must add none.
+  const sessionCalls: string[] = []
   const ctx = {
-    options: {},
+    options: options.options ?? {},
     location: { directory: options.locationDirectory ?? options.sessionDirectory ?? "/work/repo" },
     storage,
+    event: { subscribe: events.subscribe },
     session: {
       get: async () => {
         if (options.sessionGetFails) throw new Error("session unavailable")
@@ -141,6 +148,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         handlers.set(name, callback)
         return { dispose: async () => void disposed.push(name) }
       },
+      synthetic: async () => void sessionCalls.push("synthetic"),
+      prompt: async () => void sessionCalls.push("prompt"),
+      interrupt: async () => void sessionCalls.push("interrupt"),
     },
     tool: {
       transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
@@ -157,13 +167,21 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     await cleanup()
   }
   registerCleanup(stop)
+  const trigger = async (name: string, sessionID: string): Promise<void> => {
+    const handler = handlers.get(name)
+    if (!handler) throw new Error(`no ${name} hook registered`)
+    await handler({ sessionID })
+  }
   return {
     storage,
     disposed,
+    sessionCalls,
     stop,
-    prompt: async (sessionID: string): Promise<void> => {
-      await handlers.get("prompt")!({ sessionID })
-    },
+    prompt: (sessionID: string) => trigger("prompt", sessionID),
+    context: (sessionID: string) => trigger("context", sessionID),
+    idle: (sessionID: string) => trigger("experimental.idle", sessionID),
+    emit: (type: string, sessionID: string) => events.emit(type, sessionID),
+    eventReturns: () => events.returns(),
     callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
         {},
@@ -176,5 +194,144 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         } as ToolContextLike,
       ),
     tools,
+  }
+}
+
+// The real setImmediate, captured before fake timers replace the globals, so a
+// test can flush pending microtasks without advancing the faked clock.
+const realSetImmediate = globalThis.setImmediate
+
+export function flush(): Promise<void> {
+  return new Promise((resolve) => realSetImmediate(resolve))
+}
+
+export interface RecordedEvent {
+  type: string
+  data: { sessionID: string }
+}
+
+export interface FakeEvents {
+  subscribe: () => AsyncIterable<RecordedEvent>
+  emit: (type: string, sessionID: string) => void
+  returns: () => number
+}
+
+// A pushable event stream: the plugin's follow loop awaits next(), and a test
+// emits session events into it. Closing it (the plugin's cleanup calls
+// return()) ends the loop.
+export function fakeEvents(): FakeEvents {
+  const queue: RecordedEvent[] = []
+  let resolve: ((result: IteratorResult<RecordedEvent>) => void) | undefined
+  let closed = false
+  let returned = 0
+  const iterable: AsyncIterable<RecordedEvent> = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false })
+          if (closed) return Promise.resolve({ value: undefined, done: true })
+          return new Promise((next) => {
+            resolve = next
+          })
+        },
+        return: async () => {
+          returned += 1
+          closed = true
+          resolve?.({ value: undefined, done: true })
+          resolve = undefined
+          return { value: undefined, done: true }
+        },
+      }
+    },
+  }
+  return {
+    subscribe: () => iterable,
+    returns: () => returned,
+    emit: (type, sessionID) => {
+      if (closed) return
+      const event = { type, data: { sessionID } }
+      if (resolve) {
+        const next = resolve
+        resolve = undefined
+        next({ value: event, done: false })
+      } else {
+        queue.push(event)
+      }
+    },
+  }
+}
+
+export interface RecordedMcpCall {
+  method: string
+  params?: Record<string, unknown>
+  headers: Record<string, string>
+}
+
+export interface FakeMcp {
+  calls: RecordedMcpCall[]
+  fetch: FetchLike
+  down: (value: boolean) => void
+  toolCalls: () => RecordedMcpCall[]
+  toolArgs: () => Array<Record<string, unknown>>
+}
+
+// A stand-in for the ZuBug MCP endpoint: answers the initialize handshake with
+// a session id and records every JSON-RPC call, so tests can count beats and
+// inspect the agent_status arguments. `down` makes the transport reject.
+export function fakeMcp(): FakeMcp {
+  const calls: RecordedMcpCall[] = []
+  let down = false
+  let session = 0
+  const fetchImpl: FetchLike = async (_url, init) => {
+    const body = JSON.parse(init.body) as {
+      id?: number
+      method: string
+      params?: Record<string, unknown>
+    }
+    calls.push({ method: body.method, params: body.params, headers: init.headers })
+    if (down) throw new Error("connection refused")
+    if (body.method === "initialize") {
+      session += 1
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            serverInfo: { name: "zb", version: "0.2.0" },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json", "mcp-session-id": `mcp-session-${session}` } },
+      )
+    }
+    if (body.method === "notifications/initialized") return new Response("", { status: 202 })
+    if (body.method === "tools/call") {
+      const args = (body.params?.arguments ?? {}) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { content: [{ type: "text", text: JSON.stringify({ agent: args.agent ?? null }) }] },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      )
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "Method not found" } }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )
+  }
+  return {
+    calls,
+    fetch: fetchImpl,
+    down: (value) => {
+      down = value
+    },
+    toolCalls: () => calls.filter((call) => call.method === "tools/call"),
+    toolArgs: () =>
+      calls
+        .filter((call) => call.method === "tools/call")
+        .map((call) => (call.params?.arguments ?? {}) as Record<string, unknown>),
   }
 }
