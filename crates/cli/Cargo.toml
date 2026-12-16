@@ -1,0 +1,24 @@
+[package]
+name = "zb-cli"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "zb"
+path = "src/main.rs"
+
+[dependencies]
+zb-core = { path = "../core" }
+zb-mcp = { path = "../mcp" }
+zb-server = { path = "../server" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0261c0888f33ab2eee27bf56910f56ae65d57de7" }
+libc = "0.2"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup", "serde_json"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

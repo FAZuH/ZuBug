@@ -1,0 +1,18 @@
+[package]
+name = "zb-server"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+zb-core = { path = "../core" }
+zb-mcp = { path = "../mcp" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sha2 = "0.10"
+libc = "0.2"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup", "serde_json"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rust-embed = "8"
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0261c0888f33ab2eee27bf56910f56ae65d57de7" }

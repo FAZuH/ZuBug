@@ -26,7 +26,7 @@ repo root from its own location either way, so `build` and `new-run` work
 from any cwd when invoked by path.
 
 Placeholders used below are bound at the top, here (command-signature notation such as `<args...>` in usage lines is the exception: it is defined by position in the signature itself): `<repo-root>` is the checkout
-or worktree root containing `tools/zb/` and this skill tree; `<run>` is
+or worktree root containing `crates/cli/` and this skill tree; `<run>` is
 the directory printed by `scripts/control-zb new-run`
 (`<repo-root>/target/verify-runs/<id>/`, where `<id>` is a
 timestamp-plus-pid unique per run); recipes write that directory as the
@@ -48,13 +48,13 @@ scripts/control-zb build
 The helper resolves the repo root from its own location (`scripts/` sits
 four directories below the root), so this runs
 `CARGO_TARGET_DIR=<repo-root>/target cargo build --manifest-path
-<repo-root>/tools/zb/Cargo.toml` anchored at `<repo-root>`, never at the
+<repo-root>/Cargo.toml` anchored at `<repo-root>`, never at the
 current directory, and prints the binary path
 `<repo-root>/target/debug/zb`.
 
 Binary resolution, first match wins: `$ZB_BINARY_PATH` if set and non-empty (an empty value is treated as unset, matching the helper's `-n` test), else
 `<repo-root>/target/debug/zb`, else
-`<repo-root>/tools/zb/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
+`<repo-root>/crates/cli/target/debug/zb`, else `zb` on `PATH`. `doctor` prints
 the resolved path.
 
 Create one disposable run per proof:
@@ -88,7 +88,9 @@ scripts/control-zb ws-remove <name>        # your own name only, when done
 `ws-create` makes `target/verify-ws/<name>/instance/{store,home,workspace,cache}`
 plus `evidence/` and prints the workspace path. `ws-env` prints eval-safe
 exports pinning `HOME`, `ZUBUG_DATA` (the workspace store) and
-`ZUBUG_CACHE` to it. A workspace path works unchanged wherever a run path
+`ZUBUG_CACHE` to it, plus `XDG_CONFIG_HOME`, `OPENCODE_CONFIG_DIR`,
+`USER`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`. A workspace path works
+unchanged wherever a run path
 does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
@@ -130,7 +132,7 @@ and `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME` pinned to
 `<run>/instance/home/.config`), `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
 current directory set to `<run>`, and the same extra isolation the test
 fixtures use (`USER=tester`, git config pointed at `/dev/null`,
-`ZUBUG_INSTALL_REEXEC` removed; see `tools/zb/tests/common.rs`). The
+`ZUBUG_INSTALL_REEXEC` removed; see `crates/cli/tests/common.rs`). The
 passthrough propagates the real exit code: 0 for help and successful
 commands, 2 for parse errors and gate `BLOCKED`, 1 for command failures,
 3 for gate `RULED_OUT`.
@@ -174,8 +176,9 @@ SIGTERMs it:
 scripts/control-zb serve-probe "$RUN"
 ```
 
-`serve-probe` asserts a 401 with an empty body for a missing and a wrong
-token, `initialize`, 89 tools, a `path` call, one `notifications/zb_event`
+`serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
+a wrong token (the MCP realm only), `initialize`, 89 tools, a `path` call,
+one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
 
@@ -280,7 +283,7 @@ guessing at the JSON), and `curl` for `serve-probe`.
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution falls through the `.zubug`
   ancestor walk to the real `~/.local/share/zubug` store. Always drive
   through the helper (or replicate the fixture env in
-  `tools/zb/tests/common.rs` exactly). Resolution order is `--root`, then
+  `crates/cli/tests/common.rs` exactly). Resolution order is `--root`, then
   `$ZUBUG_DATA`, then the nearest `.zubug` ancestor (a workspace marker
   redirects to its store), then `~/.local/share/zubug`.
 - Bare `zb init` (no DIR argument) on a store with no workspace pointer
