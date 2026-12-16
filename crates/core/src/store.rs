@@ -95,7 +95,14 @@ pub const FINDING_STATES: &[&str] = &[
     "blocked",
     "stale",
 ];
-pub const LEDGER_VERDICTS: &[&str] = &["finding", "rejected", "duplicate", "provisional"];
+pub const LEDGER_VERDICTS: &[&str] = &[
+    "finding",
+    "rejected",
+    "duplicate",
+    "provisional",
+    "partial",
+    "escalated",
+];
 pub const FINDING_TERMINAL_STATES: &[&str] = &[
     "submitted",
     "duplicate",
@@ -1889,9 +1896,12 @@ pub fn validate_ledger(record: &Value) -> Res<()> {
         .map(|s| LEDGER_VERDICTS.contains(&s))
         .unwrap_or(false);
     if !ok {
+        let mut allowed = LEDGER_VERDICTS.to_vec();
+        allowed.sort_unstable();
         return zb_err(format!(
-            "ledger: bad enum for verdict: {} (allowed: duplicate, finding, provisional, rejected)",
-            mask_value(&verdict)
+            "ledger: bad enum for verdict: {} (allowed: {})",
+            mask_value(&verdict),
+            allowed.join(", ")
         ));
     }
     Ok(())
