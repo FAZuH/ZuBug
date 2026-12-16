@@ -112,10 +112,12 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | program | `platform*`, `handle*`, `name`, `vendor`, `url`, `policy_url`, `state*` (`open\|paused\|closed\|unknown\|ineligible`), `offers_bounties` (bool/null), `idv_required` (bool/null), `paid_90d` (number/null), `scope[]` of `{asset*, type, bounty, submission, max_severity, payout_row, instruction, archived, exclude_archived, excluded_assets[]}`, `payout{rows[{name, use_range, low, medium, high, critical}], source, fetched_at}` (amounts are numbers, or `[min, max]` when `use_range`; `payout_row` names the scope's bounty-table row, null when unmapped; a fetched team with no banded rows records `rows: []` with `source` and `fetched_at`), `gate{state, checked_at}`, `policy{fetched_at, source, sha256}`, `tags[]`, `legacy{}` |
 | hunt | `id*` (slug), `date*` (`YYYY-MM-DD`), `program`, `asset`, `pin`, `state*` (`open\|blocked\|closed-positive\|closed-negative\|closed-duplicate`), `batch`, `started` (ISO date, datetime or null), `closed` (ISO date, datetime or null), `findings[]` (finding refs), `summary`, `legacy{}` |
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
-| ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional`), `reason`, `program`, `finding`, `hunt`, `source` |
+| ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional\|partial\|escalated`), `reason`, `program`, `finding`, `hunt`, `source` |
 | event row (events table) | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
 | lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null), `focus` (string or null), `title` (string or null), `handoff` (`{note*, by*, at*}` or null) |
 | lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
+
+Ledger verdicts: `provisional` is the uncertain middle (a candidate, not decided), `partial` means work was done but the outcome is not a full finding, and `escalated` means the item was handed to an escalation lane.
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
 records that keeps the old workspace coordinates during a migration:
@@ -210,6 +212,9 @@ zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # versio
 zb ledger add --target example/api --verdict rejected --reason "known duplicate" \
   --cwe CWE-79
 zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
+#   ^ prints the created entry as JSON: {id, ts, record}. id is the store row id
+#   (SQLite seq), not the ledger.jsonl:N file ordinal printed by search/doctor;
+#   the two differ once rows are removed.
 zb ledger search "cache poisoning"        # case-insensitive, all fields
 zb ledger search CWE-79 --field cwe --json
 zb ledger search "cache poisoning" --findings --json
@@ -544,10 +549,14 @@ finding metadata fields (`id`, `program`, `title`, `state`, `hunt`,
 `risk`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`,
 `fingerprint`, `flags`). `--in reports` also scans `NOTES.md` and the
 generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
-`fields`. Hits are sorted by ref and capped at 100 by default
-(`--max-hits N`, N >= 1); a truncated result prints a note on stderr.
-`--json` returns `[{kind, ref, path, fields, record}]`, the same hit shape
-as `ledger search --findings`.
+`fields`. Hits are sorted by ref. Text output prints one compact row per hit,
+`ref<TAB>state<TAB>title` (title collapsed to one line and capped), at most
+10 rows by default (`--max-hits N`, N >= 1); a truncated result ends with a
+`showing <n> of <total>` stats line. `--json` keeps the machine hit shape
+`[{kind, ref, path, fields, record}]`, the same as `ledger search
+--findings`, capped at 100 by default with a truncation note on stderr; it
+carries the full record, so use it (or `finding show <ref>`) when a compact
+row is not enough.
 
 ### Record schemas (`zb schema`)
 
@@ -1666,6 +1675,8 @@ each other. Records are plain files under the store:
 lanes/<hunt-ref>/<kind>.json            lane record (schema v1, atomic write)
 lanes/<hunt-ref>/<kind>-p<i>-<n>.json   part lane record of a split lane
 lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, flock-guarded stale break)
+lanes/<hunt-ref>/<kind>/handoff.md     the record's handoff, projected as a file
+lanes/<hunt-ref>/<kind>-p<i>-<n>/handoff.md  the same for a part lane
 lanes/events.jsonl                     append-only lane event log
 ```
 
@@ -1779,6 +1790,15 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
   lane goes back to `open` so another agent can take it: `--note` is stored
   as `handoff {note, by, at}` with progress and result cleared, and without
   a note (or with a blank one) the handoff is cleared too.
+  The stored handoff is also projected to the lane dir as
+  `lanes/<hunt-ref>/<kind>/handoff.md` (the dir is the record stem, so a
+  part lane uses `<kind>-p<i>-<n>/`), and a write that clears the handoff -
+  a release, or the first progress heartbeat - removes that file: the record
+  stays authoritative and `zb lane show` prints the same handoff. A failed
+  projection is a warning, never a failed write (the record is already saved
+  and the nonce consumed). Only a write projects a handoff: lanes closed
+  before this version are not retro-materialized, and `zb lane show` is the
+  read path for them.
 - **Expiry is lazy**: an expired lease is treated as free, and the takeover
   writes an `expire` event and increments `attempt`, fencing the old
   holder. A heartbeat on an expired but not-yet-taken claim still renews it

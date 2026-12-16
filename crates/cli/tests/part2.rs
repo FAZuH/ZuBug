@@ -745,6 +745,131 @@ fn test_ledger_add_and_search() {
     assert_eq!(payload[0]["cwe"], "CWE-79");
 }
 
+#[test]
+fn test_ledger_add_returns_created_entry() {
+    let t = T::new();
+    t.init();
+    let out = t.zb_ok(&[
+        "ledger",
+        "add",
+        "--target",
+        "acme/api",
+        "--verdict",
+        "provisional",
+        "--json",
+        "{\"cwe\": \"CWE-79\"}",
+    ]);
+    let created: Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|e| panic!("ledger add stdout is not JSON ({e}): {out:?}"));
+    let id = created["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("missing integer id: {created}"));
+    assert!(id >= 1, "{}", created);
+    let ts = created["ts"].as_str().expect("ts string");
+    assert!(ts.ends_with('Z'), "{}", created);
+    assert_eq!(created["record"]["ts"], created["ts"]);
+    assert_eq!(created["record"]["target"], "acme/api");
+    assert_eq!(created["record"]["verdict"], "provisional");
+    assert_eq!(created["record"]["cwe"], "CWE-79");
+    // The id reads the entry back through the store read path.
+    let store = zb_core::store::Store::new(t.root.clone());
+    let stored = store.read_ledger_entry(id).unwrap();
+    assert_eq!(stored, Some(created["record"].clone()));
+    assert_eq!(
+        store.read_ledger().unwrap(),
+        vec![created["record"].clone()]
+    );
+    // Empty record payload still succeeds and reports the base record.
+    let out = t.zb_ok(&[
+        "ledger",
+        "add",
+        "--target",
+        "bravo/web",
+        "--verdict",
+        "rejected",
+        "--json",
+        "{}",
+    ]);
+    let second: Value = serde_json::from_str(out.trim()).expect("second add JSON");
+    let second_id = second["id"].as_i64().expect("second id");
+    assert_eq!(second_id, id + 1);
+    assert_eq!(second["record"]["target"], "bravo/web");
+    // Each id reads back its own row (an impl returning row 1 for any id fails here).
+    assert_eq!(
+        store.read_ledger_entry(second_id).unwrap(),
+        Some(second["record"].clone())
+    );
+    assert_eq!(store.read_ledger_entry(9_999).unwrap(), None);
+    // Error cases are unchanged: bad verdict and missing required values fail
+    // without writing a row.
+    let (code, _out, err) = t.run(&[
+        "ledger",
+        "add",
+        "--target",
+        "acme/api",
+        "--verdict",
+        "bogus",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("bad enum for verdict"), "{}", err);
+    let (code, _out, _err) = t.run(&["ledger", "add", "--target", "acme/api"]);
+    assert_ne!(code, 0);
+    assert_eq!(store.read_ledger().unwrap().len(), 2);
+}
+
+#[test]
+fn test_ledger_id_is_row_id_not_file_ordinal() {
+    let t = T::new();
+    t.init();
+    let first: Value = serde_json::from_str(
+        t.zb_ok(&[
+            "ledger",
+            "add",
+            "--target",
+            "acme/api",
+            "--verdict",
+            "rejected",
+        ])
+        .trim(),
+    )
+    .expect("first add JSON");
+    let second: Value = serde_json::from_str(
+        t.zb_ok(&[
+            "ledger",
+            "add",
+            "--target",
+            "bravo/web",
+            "--verdict",
+            "finding",
+        ])
+        .trim(),
+    )
+    .expect("second add JSON");
+    let first_id = first["id"].as_i64().expect("first id");
+    let second_id = second["id"].as_i64().expect("second id");
+    assert_eq!(second_id, first_id + 1);
+    // A gap appears when rows are removed (import --update duplicates,
+    // test resets): the surviving row's file ordinal is 1, its id is 2.
+    t.db()
+        .execute("DELETE FROM ledger WHERE seq = ?1", [first_id])
+        .unwrap();
+    let store = zb_core::store::Store::new(t.root.clone());
+    assert_eq!(store.read_ledger_entry(first_id).unwrap(), None);
+    assert_eq!(
+        store.read_ledger_entry(second_id).unwrap(),
+        Some(second["record"].clone())
+    );
+    let hits = findings_hits(&t, &["bravo", "--findings", "--json"]);
+    let hit = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["kind"] == "ledger")
+        .expect("ledger hit");
+    assert_eq!(hit["ref"], "ledger.jsonl:1");
+    assert_ne!(hit["ref"], format!("ledger.jsonl:{}", second_id));
+}
+
 fn prior_work_store(t: &T) {
     t.init();
     t.program("hackerone/org-alpha", &[]);
@@ -959,10 +1084,52 @@ fn test_ledger_search_default_unchanged_without_findings() {
 }
 
 #[test]
-fn test_ledger_bad_verdict_is_rejected() {
+fn test_ledger_verdict_enum_accepts_every_documented_verdict() {
     let t = T::new();
     t.init();
+    for verdict in [
+        "finding",
+        "rejected",
+        "duplicate",
+        "provisional",
+        "partial",
+        "escalated",
+    ] {
+        let target = format!("acme/{}", verdict);
+        let created: Value = serde_json::from_str(
+            t.zb_ok(&["ledger", "add", "--target", &target, "--verdict", verdict])
+                .trim(),
+        )
+        .unwrap_or_else(|e| panic!("{} add is not JSON ({e})", verdict));
+        assert_eq!(created["record"]["verdict"], verdict);
+        let hits: Value = serde_json::from_str(
+            &t.zb_ok(&["ledger", "search", verdict, "--field", "verdict", "--json"]),
+        )
+        .unwrap();
+        let hits = hits.as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{}: {}", verdict, Value::Array(hits.clone()));
+        assert_eq!(hits[0]["target"], target);
+    }
+    assert_eq!(t.ledger_len(), 6);
+}
+
+#[test]
+fn test_ledger_bad_verdict_lists_allowed_set_and_writes_no_row() {
+    let t = T::new();
+    t.init();
+    let store = zb_core::store::Store::new(t.root.clone());
     let (code, _o, err) = t.run(&["ledger", "add", "--target", "x", "--verdict", "nope"]);
     assert_eq!(code, 1);
     assert!(err.contains("bad enum"), "{}", err);
+    for allowed in [
+        "finding",
+        "rejected",
+        "duplicate",
+        "provisional",
+        "partial",
+        "escalated",
+    ] {
+        assert!(err.contains(allowed), "{} missing from {}", allowed, err);
+    }
+    assert_eq!(store.read_ledger().unwrap().len(), 0);
 }

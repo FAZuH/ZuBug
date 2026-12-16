@@ -1224,7 +1224,7 @@ fn apply_import_plan(store: &Store, plan: &Plan) -> Res<()> {
 }
 
 fn save_ledger_row(store: &Store, rec: &Value) -> Res<()> {
-    store.append_ledger(rec)
+    store.append_ledger(rec).map(|_| ())
 }
 
 #[allow(dead_code)]

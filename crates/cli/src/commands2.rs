@@ -967,7 +967,9 @@ const READY_STATES: &[&str] = &["reportable", "verified", "poc_verified"];
 const STATS_GROUPS: &[&str] = &["severity", "state", "program", "program,severity"];
 const SEARCH_IN_VALUES: &[&str] = &["meta", "reports"];
 const SEARCH_DEFAULT_MAX_HITS: i64 = 100;
+const SEARCH_TEXT_MAX_HITS: i64 = 10;
 const SEARCH_MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+const SEARCH_SUMMARY_MAX_CHARS: usize = 120;
 
 const FINDING_SEARCH_FIELDS: &[&str] = &[
     "id",
@@ -1223,33 +1225,47 @@ fn cmd_finding_search(
     hits.sort_by_key(|hit| get_str_or_empty(hit, "ref"));
     let total = hits.len();
     hits.truncate(max_hits);
-    if total > max_hits {
-        eprintln!(
-            "zb: note: showing {} of {} hits (raise --max-hits to see more)",
-            max_hits, total
-        );
-    }
     if as_json {
+        if total > max_hits {
+            eprintln!(
+                "zb: note: showing {} of {} hits (raise --max-hits to see more)",
+                max_hits, total
+            );
+        }
         print_json(&Value::Array(hits));
     } else {
         for hit in &hits {
-            let fields: Vec<String> = hit
-                .get("fields")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let record = hit.get("record").unwrap_or(&Value::Null);
             println!(
-                "{} fields={}",
+                "{}\t{}\t{}",
                 get_str_or_empty(hit, "ref"),
-                fields.join(",")
+                get_str_or_empty(record, "state"),
+                search_summary(record)
             );
+        }
+        if total > max_hits {
+            println!("showing {} of {}", max_hits, total);
         }
     }
     Ok(0)
+}
+
+/// One bounded line for a compact search row. Whitespace collapses (a title
+/// is not a body) and the text is capped so a pathological value cannot
+/// flood the output; the full record stays one `--json` or `finding show`
+/// away.
+fn search_summary(record: &Value) -> String {
+    let title = get_str_or_empty(record, "title");
+    let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= SEARCH_SUMMARY_MAX_CHARS {
+        return collapsed;
+    }
+    let mut summary: String = collapsed
+        .chars()
+        .take(SEARCH_SUMMARY_MAX_CHARS - 3)
+        .collect();
+    summary.push_str("...");
+    summary
 }
 
 // ------------------------------------------------------- finding migrate
@@ -2272,7 +2288,12 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         "search" => {
             let text = search_text.unwrap_or_default();
             let scope = in_scope.unwrap_or_else(|| "meta".to_string());
-            let max = max_hits.unwrap_or(SEARCH_DEFAULT_MAX_HITS);
+            let default_max = if as_json {
+                SEARCH_DEFAULT_MAX_HITS
+            } else {
+                SEARCH_TEXT_MAX_HITS
+            };
+            let max = max_hits.unwrap_or(default_max);
             if max < 1 {
                 return zb_err("finding search: --max-hits must be >= 1");
             }
@@ -3111,7 +3132,8 @@ pub fn cmd_ledger(
             }
             validate_ledger(&record)?;
             refuse_secrets(&record)?;
-            store.append_ledger(&record)?;
+            let created = store.append_ledger(&record)?;
+            print_json(&created);
         }
         "search" => {
             let needle = text.unwrap().to_lowercase();

@@ -95,7 +95,14 @@ pub const FINDING_STATES: &[&str] = &[
     "blocked",
     "stale",
 ];
-pub const LEDGER_VERDICTS: &[&str] = &["finding", "rejected", "duplicate", "provisional"];
+pub const LEDGER_VERDICTS: &[&str] = &[
+    "finding",
+    "rejected",
+    "duplicate",
+    "provisional",
+    "partial",
+    "escalated",
+];
 pub const FINDING_TERMINAL_STATES: &[&str] = &[
     "submitted",
     "duplicate",
@@ -1889,9 +1896,12 @@ pub fn validate_ledger(record: &Value) -> Res<()> {
         .map(|s| LEDGER_VERDICTS.contains(&s))
         .unwrap_or(false);
     if !ok {
+        let mut allowed = LEDGER_VERDICTS.to_vec();
+        allowed.sort_unstable();
         return zb_err(format!(
-            "ledger: bad enum for verdict: {} (allowed: duplicate, finding, provisional, rejected)",
-            mask_value(&verdict)
+            "ledger: bad enum for verdict: {} (allowed: {})",
+            mask_value(&verdict),
+            allowed.join(", ")
         ));
     }
     Ok(())
@@ -2674,14 +2684,36 @@ impl Store {
         Ok(out)
     }
 
-    pub fn append_ledger(&self, record: &Value) -> Res<()> {
+    /// Append one ledger row and return the created entry: the row id
+    /// (`seq`), the record timestamp, and the stored record.
+    pub fn append_ledger(&self, record: &Value) -> Res<Value> {
         let conn = self.open_db()?;
         conn.execute(
             "INSERT INTO ledger (data) VALUES (?1)",
             params![compact_json(record)],
         )
-        .map(|_| ())
-        .map_err(|e| sql_err("ledger", e))
+        .map_err(|e| sql_err("ledger", e))?;
+        Ok(make_obj(vec![
+            ("id", Value::from(conn.last_insert_rowid())),
+            ("ts", obj_get(record, "ts").cloned().unwrap_or(Value::Null)),
+            ("record", record.clone()),
+        ]))
+    }
+
+    /// One ledger record by row id (`seq`), the read side of append_ledger's id.
+    pub fn read_ledger_entry(&self, id: i64) -> Res<Option<Value>> {
+        let conn = self.open_db()?;
+        let mut stmt = conn
+            .prepare("SELECT data FROM ledger WHERE seq = ?1")
+            .map_err(|e| sql_err("ledger", e))?;
+        let mut rows = stmt.query(params![id]).map_err(|e| sql_err("ledger", e))?;
+        let Some(row) = rows.next().map_err(|e| sql_err("ledger", e))? else {
+            return Ok(None);
+        };
+        let text: String = row.get(0).map_err(|e| sql_err("ledger", e))?;
+        Ok(Some(serde_json::from_str(&text).map_err(|e| {
+            format!("ledger: invalid JSON in store: {}", e)
+        })?))
     }
 
     pub fn read_ledger(&self) -> Res<Vec<Value>> {
