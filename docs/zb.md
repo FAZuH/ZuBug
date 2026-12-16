@@ -1657,6 +1657,8 @@ each other. Records are plain files under the store:
 lanes/<hunt-ref>/<kind>.json            lane record (schema v1, atomic write)
 lanes/<hunt-ref>/<kind>-p<i>-<n>.json   part lane record of a split lane
 lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, flock-guarded stale break)
+lanes/<hunt-ref>/<kind>/handoff.md     the record's handoff, projected as a file
+lanes/<hunt-ref>/<kind>-p<i>-<n>/handoff.md  the same for a part lane
 lanes/events.jsonl                     append-only lane event log
 ```
 
@@ -1770,6 +1772,15 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
   lane goes back to `open` so another agent can take it: `--note` is stored
   as `handoff {note, by, at}` with progress and result cleared, and without
   a note (or with a blank one) the handoff is cleared too.
+  The stored handoff is also projected to the lane dir as
+  `lanes/<hunt-ref>/<kind>/handoff.md` (the dir is the record stem, so a
+  part lane uses `<kind>-p<i>-<n>/`), and a write that clears the handoff -
+  a release, or the first progress heartbeat - removes that file: the record
+  stays authoritative and `zb lane show` prints the same handoff. A failed
+  projection is a warning, never a failed write (the record is already saved
+  and the nonce consumed). Only a write projects a handoff: lanes closed
+  before this version are not retro-materialized, and `zb lane show` is the
+  read path for them.
 - **Expiry is lazy**: an expired lease is treated as free, and the takeover
   writes an `expire` event and increments `attempt`, fencing the old
   holder. A heartbeat on an expired but not-yet-taken claim still renews it
