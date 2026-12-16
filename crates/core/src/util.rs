@@ -68,15 +68,33 @@ pub fn fmt_ts(dt: &chrono::DateTime<chrono::Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    let out = h.finalize();
-    let mut s = String::with_capacity(64);
-    for b in out.iter() {
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
         s.push_str(&format!("{:02x}", b));
     }
     s
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(data);
+    hex_lower(&h.finalize())
+}
+
+/// Hash a file in fixed-size chunks: O(file bytes) time, O(1) memory.
+pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex_lower(&h.finalize()))
 }
 
 pub fn policy_text_sha256(text: &str) -> String {
