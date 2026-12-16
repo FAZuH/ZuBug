@@ -428,12 +428,24 @@ fn search_metadata_by_default_and_reports_on_request() {
 
     let meta = t.zb_ok(&["finding", "search", "cache"]);
     assert!(meta.contains("hackerone/acme/x"), "{}", meta);
-    assert!(meta.contains("title"), "{}", meta);
+    assert!(meta.contains("Cache poison"), "{}", meta);
 
     assert_eq!(t.zb_ok(&["finding", "search", "fixation"]), "");
     let reports = t.zb_ok(&["finding", "search", "fixation", "--in", "reports"]);
     assert!(reports.contains("hackerone/acme/x"), "{}", reports);
-    assert!(reports.contains("NOTES.md"), "{}", reports);
+    let reports_json: Value = serde_json::from_str(
+        &t.zb_ok(&["finding", "search", "fixation", "--in", "reports", "--json"]),
+    )
+    .expect("search JSON");
+    assert!(
+        reports_json[0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field == "NOTES.md"),
+        "{}",
+        reports_json
+    );
 }
 
 #[test]
@@ -450,7 +462,25 @@ fn search_reports_scans_the_generated_report_view() {
 
     assert_eq!(t.zb_ok(&["finding", "search", "secretneedle"]), "");
     let hit = t.zb_ok(&["finding", "search", "secretneedle", "--in", "reports"]);
-    assert!(hit.contains("10_HUNTER_REPORT.md"), "{}", hit);
+    assert!(hit.contains("hackerone/acme/x"), "{}", hit);
+    let hit_json: Value = serde_json::from_str(&t.zb_ok(&[
+        "finding",
+        "search",
+        "secretneedle",
+        "--in",
+        "reports",
+        "--json",
+    ]))
+    .expect("search JSON");
+    assert!(
+        hit_json[0]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field == "10_HUNTER_REPORT.md"),
+        "{}",
+        hit_json
+    );
 }
 
 #[test]
@@ -491,6 +521,154 @@ fn search_hits_are_deterministic_and_capped() {
     let (code, _out, err) = t.run(&["finding", "search", "needle", "--max-hits", "2", "--json"]);
     assert_eq!(code, 0);
     assert!(err.contains("showing 2 of 3"), "{}", err);
+}
+
+#[test]
+fn search_text_prints_compact_rows_and_a_stats_line() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for i in 0..11 {
+        let slug = format!("f{:02}", i);
+        new_finding(&t, "hackerone/acme", &slug, &format!("needle {}", i));
+        t.zb_ok(&["finding", "set", &slug, "fingerprint=BODY-MARKER"]);
+    }
+    let out = t.zb_ok(&["finding", "search", "needle"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 11, "10 rows plus the stats line:\n{}", out);
+    for line in &lines[..10] {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 3, "ref, state, summary only: {:?}", line);
+        assert!(cols[0].starts_with("hackerone/acme/f"), "{}", line);
+        assert_eq!(cols[1], "provisional", "{}", line);
+        assert!(cols[2].starts_with("needle "), "{}", line);
+    }
+    assert_eq!(lines[10], "showing 10 of 11");
+    assert!(
+        !out.contains("BODY-MARKER"),
+        "record fields stay out of text rows:\n{}",
+        out
+    );
+}
+
+#[test]
+fn search_text_cap_boundaries_count_the_stats_line() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for i in 0..10 {
+        new_finding(
+            &t,
+            "hackerone/acme",
+            &format!("common{:02}", i),
+            &format!("common needle {}", i),
+        );
+    }
+    new_finding(&t, "hackerone/acme", "extra", "needle extra");
+
+    // 0 hits: no rows and no stats line.
+    assert_eq!(t.zb_ok(&["finding", "search", "absent"]), "");
+    // exactly 10 hits: every row, no stats line.
+    let ten = t.zb_ok(&["finding", "search", "common"]);
+    assert_eq!(ten.lines().count(), 10, "{}", ten);
+    assert!(!ten.contains("showing"), "{}", ten);
+    // 11 hits: 10 rows and the stats line.
+    let capped = t.zb_ok(&["finding", "search", "needle"]);
+    assert_eq!(capped.lines().count(), 11, "{}", capped);
+    assert!(capped.ends_with("showing 10 of 11\n"), "{}", capped);
+    // --max-hits 1: one row and the stats line.
+    let one = t.zb_ok(&["finding", "search", "needle", "--max-hits", "1"]);
+    assert_eq!(one.lines().count(), 2, "{}", one);
+    assert!(one.ends_with("showing 1 of 11\n"), "{}", one);
+    // --max-hits 11: everything, no stats line.
+    let all = t.zb_ok(&["finding", "search", "needle", "--max-hits", "11"]);
+    assert_eq!(all.lines().count(), 11, "{}", all);
+    assert!(!all.contains("showing"), "{}", all);
+}
+
+#[test]
+fn search_text_narrow_search_shows_every_hit_with_its_ref() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    for slug in ["c", "a", "b"] {
+        new_finding(&t, "hackerone/acme", slug, &format!("{} narrow", slug));
+    }
+    let out = t.zb_ok(&["finding", "search", "narrow"]);
+    let refs: Vec<&str> = out
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(
+        refs,
+        ["hackerone/acme/a", "hackerone/acme/b", "hackerone/acme/c"],
+        "{}",
+        out
+    );
+}
+
+#[test]
+fn search_json_keeps_the_full_hit_shape() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    new_finding(&t, "hackerone/acme", "x", "needle x");
+    t.zb_ok(&["finding", "set", "x", "fingerprint=BODY-MARKER"]);
+    let hits: Value = serde_json::from_str(&t.zb_ok(&["finding", "search", "needle", "--json"]))
+        .expect("search JSON");
+    let hit = &hits.as_array().expect("array")[0];
+    for key in ["kind", "ref", "path", "fields", "record"] {
+        assert!(hit.get(key).is_some(), "missing {} in {}", key, hit);
+    }
+    assert_eq!(hit["kind"], json!("finding"));
+    assert_eq!(hit["ref"], json!("hackerone/acme/x"));
+    assert_eq!(hit["record"]["title"], json!("needle x"));
+    assert_eq!(hit["record"]["fingerprint"], json!("BODY-MARKER"));
+}
+
+#[test]
+fn search_text_summary_is_one_capped_line() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    new_finding(
+        &t,
+        "hackerone/acme",
+        "long",
+        &format!("needle {}", "a".repeat(121)),
+    );
+    new_finding(
+        &t,
+        "hackerone/acme",
+        "multiline",
+        "needle first\nsecond\tthird",
+    );
+
+    let out = t.zb_ok(&["finding", "search", "needle"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "one row per hit, no embedded newlines:\n{:?}",
+        out
+    );
+    let mut summaries: Vec<&str> = vec![];
+    for line in &lines {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 3, "ref, state, summary: {:?}", line);
+        assert!(
+            cols[2].chars().count() <= 120,
+            "summary is capped: {:?} ({} chars)",
+            cols[2],
+            cols[2].chars().count()
+        );
+        summaries.push(cols[2]);
+    }
+    // long: capped with an ellipsis; multiline: whitespace collapsed.
+    assert!(summaries[0].starts_with("needle "), "{:?}", summaries[0]);
+    assert_eq!(summaries[0].chars().count(), 120, "{:?}", summaries[0]);
+    assert!(summaries[0].ends_with("..."), "{:?}", summaries[0]);
+    assert_eq!(summaries[1], "needle first second third");
 }
 
 #[test]

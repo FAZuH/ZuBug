@@ -487,7 +487,7 @@ static TOOLS: &[Tool] = &[
         int_opt_nodefault("percent", "--percent"),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted. With an outcome the note is stored with the result and any handoff is cleared; without one, progress/result are cleared and a note becomes the card's handoff {note, by, at} for the next holder (no note clears it).", &["lane", "release"], &[
+    tool("lane_release", "zb lane release: end the claim identified by nonce (stale nonce is refused with claim lost (fenced)) and set the lane outcome done/parked/blocked, or back to open when outcome is omitted. With an outcome the note is stored with the result and any handoff is cleared; without one, progress/result are cleared and a note becomes the card's handoff {note, by, at} for the next holder (no note clears it). The handoff is also projected to lanes/<hunt>/<kind>/handoff.md in the lane dir and removed when cleared; the record stays authoritative.", &["lane", "release"], &[
         str_pos("lane", true),
         str_opt("nonce", "--nonce", true),
         str_opt("outcome", "--outcome", false),
@@ -621,7 +621,7 @@ static TOOLS: &[Tool] = &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
-    tool("ledger_add", "zb ledger add: append a ledger entry for a target and verdict. json is a JSON object merged into the ledger record.", &["ledger", "add"], &[
+    tool("ledger_add", "zb ledger add: append a ledger entry for a target and verdict (verdict: finding, rejected, duplicate, provisional, partial, escalated). json is a JSON object merged into the ledger record. Returns the created entry as JSON: {id, ts, record}; id is the store row id (SQLite seq) for the store read API, ts is the record timestamp, record is the stored record. The ledger.jsonl:N refs printed by search and doctor are file ordinals and can differ from id once rows are removed.", &["ledger", "add"], &[
         str_opt("target", "--target", true),
         str_opt("verdict", "--verdict", true),
         str_opt("component", "--component", false),

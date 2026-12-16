@@ -335,6 +335,14 @@ pub fn lane_lock_path(store: &Store, id: &LaneId) -> Res<PathBuf> {
     Ok(lane_record_path(store, id)?.with_extension("lock"))
 }
 
+/// The lane's own artifact directory in the store, next to its record file:
+/// `lanes/<hunt>/<kind>/` for the record `lanes/<hunt>/<kind>.json`. Both
+/// components are validated by lane_record_path, so the dir stays under the
+/// lanes root.
+fn lane_dir(store: &Store, id: &LaneId) -> Res<PathBuf> {
+    Ok(lane_record_path(store, id)?.with_extension(""))
+}
+
 fn lock_lane(store: &Store, id: &LaneId, settings: &LaneSettings) -> Res<FileLock> {
     acquire_file_lock(
         &lane_lock_path(store, id)?,
@@ -2241,6 +2249,10 @@ pub fn cmd_lane_heartbeat(store: &Store, opts: HeartbeatOpts) -> Res<i32> {
     }
     validate_lane_record(&record)?;
     save_json(&path, &record)?;
+    if progress_given {
+        // The first progress heartbeat cleared the handoff: the file goes too.
+        warn_project_lane_handoff(store, &id, &record);
+    }
     if expiring && !already_notified {
         append_lane_event(
             store,
@@ -2312,6 +2324,91 @@ pub struct ReleaseOpts {
     pub nonce: String,
     pub outcome: Option<String>,
     pub note: Option<String>,
+}
+
+/// The stored handoff as the readable markdown file the escalation contract
+/// expects: the record is authoritative, this is its projection.
+fn handoff_markdown(id: &LaneId, handoff: &Value) -> String {
+    format!(
+        "# Handoff: {}\n\n- By: {} at {}\n\n{}\n",
+        id.as_string(),
+        get_str(handoff, "by").unwrap_or_default(),
+        get_str(handoff, "at").unwrap_or_default(),
+        get_str(handoff, "note").unwrap_or_default(),
+    )
+}
+
+/// Project the record's handoff into the lane dir as handoff.md, and remove a
+/// stale projection when the record cleared the handoff. Best effort by
+/// design: the caller warns on error, because the record is already saved.
+fn project_lane_handoff(store: &Store, id: &LaneId, record: &Value) -> Res<()> {
+    let dir = lane_dir(store, id)?;
+    let target = dir.join("handoff.md");
+    let Some(handoff) = record.get("handoff").filter(|h| !h.is_null()) else {
+        if !dir.exists() {
+            return Ok(());
+        }
+        ensure_lane_dir_within(store, &dir)?;
+        return match std::fs::remove_file(&target) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "remove {}: {}",
+                target.display(),
+                os_error_text(&e)
+            )),
+        };
+    };
+    if std::fs::symlink_metadata(&target)
+        .map(|md| md.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return zb_err(format!(
+            "refusing to write through a symlink: {}",
+            target.display()
+        ));
+    }
+    // Verify before creating: a pre-existing symlinked parent must fail
+    // before create_dir_all can write outside the lanes root.
+    ensure_lane_dir_within(store, &dir)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
+    atomic_write_bytes(&target, handoff_markdown(id, handoff).as_bytes())
+}
+
+/// Project the handoff, warning instead of failing: the record is already
+/// saved, so a failed file projection must not turn a committed write into an
+/// error the caller cannot retry.
+fn warn_project_lane_handoff(store: &Store, id: &LaneId, record: &Value) {
+    if let Err(e) = project_lane_handoff(store, id, record) {
+        eprintln!("zb: warning: handoff.md not materialized: {}", e);
+    }
+}
+
+/// The dir is built from validated lane components, but a pre-existing
+/// symlink could still redirect it: the deepest existing ancestor must
+/// resolve under lanes/ before anything is created.
+fn ensure_lane_dir_within(store: &Store, dir: &Path) -> Res<()> {
+    let mut existing = dir;
+    while !existing.exists() {
+        existing = existing
+            .parent()
+            .ok_or_else(|| format!("lane dir has no existing ancestor: {}", dir.display()))?;
+    }
+    let canon = existing
+        .canonicalize()
+        .map_err(|e| format!("{}: {}", existing.display(), os_error_text(&e)))?;
+    let root = lanes_root(store);
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {}", root.display(), os_error_text(&e)))?;
+    if !is_relative_to(&canon, &canon_root) {
+        return zb_err(format!(
+            "lane dir escapes the lanes root: {}",
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
@@ -2399,6 +2496,12 @@ pub fn cmd_lane_release(store: &Store, opts: ReleaseOpts) -> Res<i32> {
     }
     validate_lane_record(&record)?;
     save_json(&path, &record)?;
+    // The lane record is the source of truth and is durable before this line,
+    // so a failed projection warns instead of failing the close: the release
+    // consumed the nonce (a retry is fenced) and the handoff note is never
+    // lost from the record. The write is atomic, so a failure leaves the
+    // previous file or none, never a partial one.
+    warn_project_lane_handoff(store, &id, &record);
     append_lane_event(
         store,
         &id,

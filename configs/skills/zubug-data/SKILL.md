@@ -135,7 +135,9 @@ snapshot, is the truth.
   your own card: the video worker claims it from the board.
 - Stopping mid-card: `lane_release(nonce: N, note: "...")` with no outcome.
   The card returns to open with a handoff note; the next holder's first
-  progress heartbeat clears it.
+  progress heartbeat clears it. The note is also projected to
+  `lanes/<hunt>/<kind>/handoff.md` in the lane dir (and removed when
+  cleared), so the next holder can read it as a file or with `lane_show`.
 
 ## Never in the store
 

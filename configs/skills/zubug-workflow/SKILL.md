@@ -216,8 +216,9 @@ success:
   receipt: never record stage state from it, and never count it as a
   finished lane.
 - Release its lane `blocked` with the note `no-text death (attempt N)` and
-  retry once in a fresh session with the same handoff. A second no-text death
-  parks the lane and goes to the user.
+  retry once in a fresh session with the same handoff (read it with
+  `lane_show <lane>` or from `lanes/<hunt>/<kind>/handoff.md`). A second
+  no-text death parks the lane and goes to the user.
 - An expired lease is handled the same way: `lane_list` shows `expired`;
   re-claim or park it, never leave it counted as running.
 
@@ -327,7 +328,7 @@ cannot set records. After verifying a receipt, run the matching command:
 | release fixes it | `finding_set(ref: <finding>, kv: ["state=stale"])` |
 | hunt ends positive / duplicate | `hunt_set(ref: <hunt>, kv: ["state=closed-positive"])` (or `closed-duplicate`) |
 | finding attached to its hunt | `hunt_link(hunt: <hunt>, finding: <finding>)` |
-| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional>", reason: "<why>")` |
+| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's event log in `store.db`.
