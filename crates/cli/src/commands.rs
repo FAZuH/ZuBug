@@ -618,3 +618,82 @@ pub fn cmd_hunt(
     }
     Ok(0)
 }
+
+/// `zb agent status`: upsert the caller's presence row. `last_seen` is
+/// stamped here; the store keeps `first_seen` and merges over the previous
+/// row, so a report only updates the fields it carries. `--machine` defaults
+/// to this host's name only when the agent has no stored machine yet: a
+/// report from a remote harness must name its machine instead of inheriting
+/// the zb process host.
+pub fn cmd_agent_status(
+    store: &Store,
+    agent: String,
+    machine: Option<String>,
+    session: Option<String>,
+    project: Option<String>,
+    lanes: Vec<String>,
+    state: Option<String>,
+    as_json: bool,
+) -> Res<i32> {
+    let mut fields: Vec<(&str, Value)> = vec![
+        ("agent", Value::String(agent.clone())),
+        ("last_seen", Value::String(utc_now())),
+    ];
+    let machine = match machine {
+        Some(machine) => Some(machine),
+        None => {
+            let stored = store.presence_get(&agent)?;
+            match stored.as_ref().and_then(|row| get_str(row, "machine")) {
+                Some(_) => None,
+                None => Some(hostname()),
+            }
+        }
+    };
+    if let Some(machine) = machine {
+        fields.push(("machine", Value::String(machine)));
+    }
+    if let Some(session) = session {
+        fields.push(("session", Value::String(session)));
+    }
+    if let Some(project) = project {
+        fields.push(("project", Value::String(project)));
+    }
+    if !lanes.is_empty() {
+        fields.push((
+            "lanes",
+            Value::Array(lanes.into_iter().map(Value::String).collect()),
+        ));
+    }
+    if let Some(state) = state {
+        fields.push(("state", Value::String(state)));
+    }
+    let stored = store.presence_upsert(&make_obj(fields))?;
+    if as_json {
+        print_json(&stored);
+    } else {
+        let lanes = stored
+            .get("lanes")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let state = get_str(&stored, "state").unwrap_or_else(|| "idle".to_string());
+        let line = [
+            get_str_or_empty(&stored, "agent"),
+            state,
+            get_str_or_empty(&stored, "machine"),
+            lanes,
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("	");
+        println!("{}", line);
+    }
+    Ok(0)
+}

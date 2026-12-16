@@ -23,7 +23,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -31,7 +31,10 @@ pub const SCHEMA_VERSION: i64 = 1;
 /// SCHEMA_VERSION, so v1 is the initial SCHEMA below and needs no step. The
 /// whole upgrade is one transaction and rolls back on error, so a step may
 /// retry after a failure.
-const MIGRATIONS: &[(i64, &str)] = &[];
+const MIGRATIONS: &[(i64, &str)] = &[(
+    2,
+    "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
+)];
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -43,6 +46,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT NOT NULL, data TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS events_program_seq ON events (program, seq)",
     "CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
@@ -114,6 +118,14 @@ pub const FINDING_TERMINAL_STATES: &[&str] = &[
 pub const HUNT_TERMINAL_STATES: &[&str] =
     &["closed-positive", "closed-negative", "closed-duplicate"];
 
+/// Presence states an agent may report. `offline` is derived on read from
+/// `last_seen`, never stored.
+pub const PRESENCE_STATES: &[&str] = &["busy", "idle", "paused"];
+
+/// How long a presence report stays trusted: the plugin reports every ~30s,
+/// so two minutes is four missed reports.
+pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
+
 pub fn is_terminal_finding_state(state: &str) -> bool {
     FINDING_TERMINAL_STATES.contains(&state)
 }
@@ -127,6 +139,28 @@ pub fn is_terminal_state(kind: &str, state: &str) -> bool {
         "hunt" => is_terminal_hunt_state(state),
         "finding" => is_terminal_finding_state(state),
         _ => false,
+    }
+}
+
+/// The state a reader sees for one presence record: the reported state while
+/// the last report is within `offline_after_seconds` of `now`, else
+/// `offline`. Pure, so tests pin the clock and the timeout instead of
+/// sleeping; an unreadable timestamp is offline, never a fake online, and a
+/// `last_seen` in the future (clock skew) is clamped to `now` so it cannot
+/// read online forever.
+pub fn presence_effective_state(record: &Value, now: &str, offline_after_seconds: i64) -> String {
+    let reported = get_str(record, "state").unwrap_or_else(|| "idle".to_string());
+    let Some(last_seen) = get_str(record, "last_seen") else {
+        return "offline".to_string();
+    };
+    let (Ok(now), Ok(seen)) = (parse_ts(now), parse_ts(&last_seen)) else {
+        return "offline".to_string();
+    };
+    let elapsed = now.signed_duration_since(seen).num_seconds().max(0);
+    if elapsed <= offline_after_seconds {
+        reported
+    } else {
+        "offline".to_string()
     }
 }
 
@@ -2735,6 +2769,117 @@ impl Store {
         Ok(out)
     }
 
+    // ------------------------------------------------------------ presence
+
+    /// Upsert one agent presence row. The record must carry a non-empty
+    /// `agent` and a parseable `last_seen`; a `state` it carries must be
+    /// known. Fields absent from the report keep their stored value (a
+    /// state-only heartbeat does not reset machine, session or lanes);
+    /// `first_seen` is kept from the previous row, or set from `last_seen`
+    /// on the first report. Returns the stored record.
+    pub fn presence_upsert(&self, record: &Value) -> Res<Value> {
+        let Some(report) = record.as_object() else {
+            return zb_err("presence: record must be a JSON object");
+        };
+        let agent = get_str(record, "agent").unwrap_or_default();
+        if agent.trim().is_empty() {
+            return zb_err("presence: agent must not be empty");
+        }
+        if let Some(state) = get_str(record, "state") {
+            if !PRESENCE_STATES.contains(&state.as_str()) {
+                return zb_err(format!(
+                    "presence: bad state: {} (allowed: {})",
+                    mask_value_str(&state),
+                    PRESENCE_STATES.join(", ")
+                ));
+            }
+        }
+        let last_seen = get_str(record, "last_seen").unwrap_or_default();
+        parse_ts(&last_seen).map_err(|e| format!("presence: last_seen: {}", e))?;
+        let conn = self.open_db()?;
+        let previous: Option<String> = conn
+            .query_row(
+                "SELECT data FROM agent_presence WHERE agent = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| sql_err("presence", e))?;
+        let previous = previous
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let mut row = previous
+            .as_ref()
+            .and_then(|old| old.as_object().cloned())
+            .unwrap_or_default();
+        for (key, value) in report {
+            row.insert(key.clone(), value.clone());
+        }
+        row.insert("agent".to_string(), Value::String(agent.clone()));
+        let first_seen = row
+            .get("first_seen")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| last_seen.clone());
+        row.insert("first_seen".to_string(), Value::String(first_seen));
+        if previous.is_none() {
+            // Stable shape for readers on the first report; later reports
+            // merge over it instead of resetting it.
+            row.entry("lanes".to_string())
+                .or_insert_with(|| Value::Array(vec![]));
+            row.entry("session".to_string()).or_insert(Value::Null);
+            row.entry("project".to_string()).or_insert(Value::Null);
+            row.entry("state".to_string())
+                .or_insert_with(|| Value::String("idle".to_string()));
+        }
+        let row = Value::Object(row);
+        conn.execute(
+            "INSERT INTO agent_presence (agent, data) VALUES (?1, ?2)
+             ON CONFLICT(agent) DO UPDATE SET data = excluded.data",
+            params![agent, compact_json(&row)],
+        )
+        .map_err(|e| sql_err("presence", e))?;
+        Ok(row)
+    }
+
+    pub fn presence_get(&self, agent: &str) -> Res<Option<Value>> {
+        let conn = self.open_db()?;
+        let text: Option<String> = conn
+            .query_row(
+                "SELECT data FROM agent_presence WHERE agent = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| sql_err("presence", e))?;
+        match text {
+            Some(text) => Ok(Some(serde_json::from_str(&text).map_err(|e| {
+                format!("presence: invalid JSON in store: {}", e)
+            })?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every presence row, ordered by agent. A row whose data is not JSON is
+    /// reported as `{"_raw": text}` instead of failing the whole list, the
+    /// same tolerance the web readers apply to record blobs.
+    pub fn presence_list_conn(conn: &Connection) -> Res<Vec<Value>> {
+        let mut stmt = conn
+            .prepare("SELECT data FROM agent_presence ORDER BY agent")
+            .map_err(|e| sql_err("presence", e))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| sql_err("presence", e))?;
+        let mut out = vec![];
+        for row in rows {
+            let text = row.map_err(|e| sql_err("presence", e))?;
+            out.push(serde_json::from_str(&text).unwrap_or_else(|_| {
+                make_obj(vec![("_raw", Value::String(text))])
+            }));
+        }
+        Ok(out)
+    }
+
     pub fn program_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         if reference.contains('/') {
             let (p, h) = split_program_ref(reference)?;
@@ -3079,5 +3224,165 @@ pub fn print_records(records: &[Value], as_json: bool, row: impl Fn(&Value) -> S
     }
     for record in records {
         println!("{}", row(record));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn presence(last_seen: &str, state: &str) -> Value {
+        make_obj(vec![
+            ("agent", Value::String("hunter-a".to_string())),
+            ("state", Value::String(state.to_string())),
+            ("last_seen", Value::String(last_seen.to_string())),
+        ])
+    }
+
+    #[test]
+    fn presence_effective_state_flips_to_offline_past_the_timeout() {
+        let now = "2026-12-17T12:00:00Z";
+        let fresh = presence("2026-12-17T11:59:00Z", "busy");
+        assert_eq!(
+            presence_effective_state(&fresh, now, PRESENCE_OFFLINE_SECONDS),
+            "busy"
+        );
+        // Exactly at the timeout is still online; one second past is not.
+        let boundary = presence("2026-12-17T11:58:00Z", "busy");
+        assert_eq!(
+            presence_effective_state(&boundary, now, PRESENCE_OFFLINE_SECONDS),
+            "busy"
+        );
+        let stale = presence("2026-12-17T11:57:59Z", "busy");
+        assert_eq!(
+            presence_effective_state(&stale, now, PRESENCE_OFFLINE_SECONDS),
+            "offline"
+        );
+        // A paused agent is paused, not offline, while its report is fresh.
+        let paused = presence("2026-12-17T11:59:30Z", "paused");
+        assert_eq!(
+            presence_effective_state(&paused, now, PRESENCE_OFFLINE_SECONDS),
+            "paused"
+        );
+        // An unreadable timestamp is offline, never a fake online.
+        let bad = presence("not-a-time", "busy");
+        assert_eq!(
+            presence_effective_state(&bad, now, PRESENCE_OFFLINE_SECONDS),
+            "offline"
+        );
+        // A clock-skewed future timestamp is clamped to now: online today,
+        // not online forever.
+        let future = presence("2027-01-01T00:00:00Z", "busy");
+        assert_eq!(
+            presence_effective_state(&future, now, PRESENCE_OFFLINE_SECONDS),
+            "busy"
+        );
+        assert_eq!(
+            presence_effective_state(&future, "2027-01-01T00:03:00Z", PRESENCE_OFFLINE_SECONDS),
+            "offline"
+        );
+        // The timeout is a parameter, so tests can pin a different one.
+        let long = presence("2026-12-17T11:00:00Z", "idle");
+        assert_eq!(
+            presence_effective_state(&long, now, 2 * 3600),
+            "idle"
+        );
+        assert_eq!(
+            presence_effective_state(&long, now, 60),
+            "offline"
+        );
+    }
+
+    fn test_store() -> Store {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/core-presence")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir);
+        store.init().unwrap();
+        store
+    }
+
+    #[test]
+    fn presence_upsert_merges_reports_and_keeps_first_seen() {
+        let store = test_store();
+        let full = make_obj(vec![
+            ("agent", Value::String("hunter-a".to_string())),
+            ("machine", Value::String("machine-a".to_string())),
+            ("session", Value::String("session-a".to_string())),
+            ("project", Value::String("project-a".to_string())),
+            (
+                "lanes",
+                Value::Array(vec![Value::String("hunt1/video".to_string())]),
+            ),
+            ("state", Value::String("busy".to_string())),
+            ("last_seen", Value::String("2026-12-17T12:00:00Z".to_string())),
+        ]);
+        let first = store.presence_upsert(&full).unwrap();
+        assert_eq!(
+            get_str(&first, "first_seen").as_deref(),
+            Some("2026-12-17T12:00:00Z")
+        );
+
+        // A state-only heartbeat at a later time keeps identity fields...
+        let heartbeat = make_obj(vec![
+            ("agent", Value::String("hunter-a".to_string())),
+            ("state", Value::String("idle".to_string())),
+            ("last_seen", Value::String("2026-12-17T12:00:30Z".to_string())),
+        ]);
+        let second = store.presence_upsert(&heartbeat).unwrap();
+        assert_eq!(get_str(&second, "machine").as_deref(), Some("machine-a"));
+        assert_eq!(get_str(&second, "session").as_deref(), Some("session-a"));
+        assert_eq!(get_str(&second, "project").as_deref(), Some("project-a"));
+        assert_eq!(
+            second.get("lanes"),
+            Some(&Value::Array(vec![Value::String(
+                "hunt1/video".to_string()
+            )]))
+        );
+        assert_eq!(get_str(&second, "state").as_deref(), Some("idle"));
+        assert_eq!(
+            get_str(&second, "last_seen").as_deref(),
+            Some("2026-12-17T12:00:30Z")
+        );
+        assert_eq!(
+            get_str(&second, "first_seen").as_deref(),
+            Some("2026-12-17T12:00:00Z"),
+            "first_seen survives later reports"
+        );
+        assert_eq!(store.presence_get("hunter-a").unwrap().as_ref(), Some(&second));
+
+        // ...while a field the report does carry replaces the stored one.
+        let cleared = make_obj(vec![
+            ("agent", Value::String("hunter-a".to_string())),
+            ("lanes", Value::Array(vec![])),
+            ("last_seen", Value::String("2026-12-17T12:01:00Z".to_string())),
+        ]);
+        let third = store.presence_upsert(&cleared).unwrap();
+        assert_eq!(third.get("lanes"), Some(&Value::Array(vec![])));
+        assert_eq!(get_str(&third, "state").as_deref(), Some("idle"));
+    }
+
+    #[test]
+    fn presence_list_reports_a_corrupt_row_as_raw() {
+        let store = test_store();
+        let conn = store.open_db().unwrap();
+        conn.execute(
+            "INSERT INTO agent_presence (agent, data) VALUES ('broken', 'not-json')",
+            [],
+        )
+        .unwrap();
+        let rows = Store::presence_list_conn(&conn).unwrap();
+        let broken = rows
+            .iter()
+            .find(|row| row.get("_raw").is_some())
+            .expect("corrupt row is reported, not fatal");
+        assert_eq!(get_str(broken, "_raw").as_deref(), Some("not-json"));
     }
 }

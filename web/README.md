@@ -112,6 +112,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
 | GET /api/lanes | session | Parsed lane_list array via the in-process MCP dispatch; 502 {error} on upstream failure |
+| GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, lanes, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
 | GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |
 | GET /api/events?program=&event=&actor=&limit=&offset= | session | Event log newest-first with the filtered total; projects {seq, ts, event, actor, program, finding, data} |
 | POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |

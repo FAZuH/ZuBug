@@ -58,6 +58,14 @@ a token file into the volume before first start:
 The volume persists across container recreation: store.db, auth.db (web
 password + sessions), and a rotated serve-token all survive.
 
+## Upgrade
+
+After replacing the binary, run `zb init` against the store once (for
+example `docker compose exec zb-serve zb init`) before serving it: the
+agent-presence table is a schema v2 migration and `zb init` is the only
+command that applies migrations. A v1 store served by the new binary
+reports the schema as behind and `/api/agents` cannot read the table.
+
 ## Rollback
 
 Stop the container (`docker compose down`, keep the volume) and restart
@@ -71,6 +79,6 @@ ignores.
 - Port 7700; `/` web UI, `/mcp` MCP, `/api/*` web API, `/git/*` git routes.
 - Named volume `data` at `/data` (store.db, auth.db, serve-token).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 89 tools) using the token file in the volume.
+  expecting 90 tools) using the token file in the volume.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.
