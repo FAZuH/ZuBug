@@ -216,8 +216,9 @@ success:
   receipt: never record stage state from it, and never count it as a
   finished lane.
 - Release its lane `blocked` with the note `no-text death (attempt N)` and
-  retry once in a fresh session with the same handoff. A second no-text death
-  parks the lane and goes to the user.
+  retry once in a fresh session with the same handoff (read it with
+  `lane_show <lane>` or from `lanes/<hunt>/<kind>/handoff.md`). A second
+  no-text death parks the lane and goes to the user.
 - An expired lease is handled the same way: `lane_list` shows `expired`;
   re-claim or park it, never leave it counted as running.
 

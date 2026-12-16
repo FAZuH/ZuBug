@@ -26,6 +26,10 @@ fn lane_file(t: &T, hunt: &str, stem: &str) -> PathBuf {
         .join(format!("{}.json", stem))
 }
 
+fn lane_dir(t: &T, hunt: &str, stem: &str) -> PathBuf {
+    t.root.join("lanes").join(hunt).join(stem)
+}
+
 fn record(t: &T, hunt: &str, stem: &str) -> Value {
     t.read_json(&lane_file(t, hunt, stem))
 }
@@ -557,6 +561,364 @@ fn blank_release_note_leaves_no_handoff_and_the_lane_readable() {
     ]);
     assert_eq!(record(&t, &hunt, "video")["handoff"], Value::Null);
     t.zb_ok(&["lane", "show", &lane]);
+}
+
+#[test]
+fn release_handoff_materializes_handoff_md_in_the_lane_dir() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "login done; next: export",
+    ]);
+    let value = record(&t, &hunt, "video");
+    let file = lane_dir(&t, &hunt, "video").join("handoff.md");
+    let text = std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("handoff.md in the lane dir: {} ({})", file.display(), e));
+    assert!(text.contains("# Handoff:"), "{}", text);
+    assert!(text.contains(&lane), "{}", text);
+    assert!(text.contains("login done; next: export"), "{}", text);
+    assert!(
+        text.contains(value["handoff"]["by"].as_str().unwrap()),
+        "{}",
+        text
+    );
+    assert!(
+        text.contains(value["handoff"]["at"].as_str().unwrap()),
+        "{}",
+        text
+    );
+}
+
+#[test]
+fn re_release_replaces_the_one_materialized_handoff() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "first handoff",
+    ]);
+    // The handoff survives the next claim; a second release replaces it.
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "b/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "second handoff",
+    ]);
+    let dir = lane_dir(&t, &hunt, "video");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    files.sort();
+    assert_eq!(files, vec!["handoff.md"], "one file, no duplicates");
+    let text = std::fs::read_to_string(dir.join("handoff.md")).unwrap();
+    assert!(text.contains("second handoff"), "{}", text);
+    assert!(!text.contains("first handoff"), "{}", text);
+}
+
+#[test]
+fn fenced_release_materializes_nothing() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let _claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        "not-the-nonce",
+        "--note",
+        "never stored",
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert_eq!(record(&t, &hunt, "video")["handoff"], Value::Null);
+    assert!(!lane_dir(&t, &hunt, "video").join("handoff.md").exists());
+}
+
+#[test]
+fn release_without_a_handoff_removes_the_materialized_file() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "temporary handoff",
+    ]);
+    let file = lane_dir(&t, &hunt, "video").join("handoff.md");
+    assert!(file.is_file());
+    // A release without a note clears the record's handoff, so the file goes too.
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "b/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&["lane", "release", &lane, "--nonce", &nonce_of(&claim)]);
+    assert_eq!(record(&t, &hunt, "video")["handoff"], Value::Null);
+    assert!(!file.exists(), "a cleared handoff leaves no stale file");
+    // An outcome release clears it the same way.
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "c/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--outcome",
+        "done",
+        "--note",
+        "finished",
+    ]);
+    assert!(!file.exists());
+}
+
+#[test]
+fn unwritable_lane_dir_warns_and_still_stores_the_handoff() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    // A regular file where the lane dir belongs makes the projection fail.
+    let dir = lane_dir(&t, &hunt, "video");
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, "not a directory").unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "kept in the record",
+    ]);
+    assert_eq!(code, 0, "the close still succeeds: {}", err);
+    assert!(err.contains("warning"), "{}", err);
+    assert!(err.contains("handoff.md"), "{}", err);
+    assert_eq!(
+        record(&t, &hunt, "video")["handoff"]["note"],
+        json!("kept in the record")
+    );
+}
+
+#[test]
+fn first_progress_heartbeat_removes_the_materialized_handoff() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "read me first",
+    ]);
+    let file = lane_dir(&t, &hunt, "video").join("handoff.md");
+    assert!(file.is_file());
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "b/video", "--json"]))
+            .unwrap();
+    // A focus-only heartbeat keeps the handoff...
+    t.zb_ok(&[
+        "lane",
+        "heartbeat",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--focus",
+        "poc",
+    ]);
+    assert!(file.is_file());
+    // ...the first progress heartbeat clears it, so the file goes too.
+    t.zb_ok(&[
+        "lane",
+        "heartbeat",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--percent",
+        "10",
+    ]);
+    assert_eq!(record(&t, &hunt, "video")["handoff"], Value::Null);
+    assert!(!file.exists(), "a cleared handoff leaves no stale file");
+}
+
+#[test]
+fn symlinked_handoff_file_is_refused() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    let dir = lane_dir(&t, &hunt, "video");
+    std::fs::create_dir_all(&dir).unwrap();
+    let outside = t.tmp.join("outside.md");
+    std::fs::write(&outside, "keep\n").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("handoff.md")).unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "kept in the record",
+    ]);
+    assert_eq!(code, 0, "the close still succeeds: {}", err);
+    assert!(err.contains("refusing to write through a symlink"), "{}", err);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(
+        record(&t, &hunt, "video")["handoff"]["note"],
+        json!("kept in the record")
+    );
+}
+
+#[test]
+fn symlinked_lane_dir_is_refused_and_writes_nothing_outside_the_store() {
+    let t = T::new();
+    let hunt = setup(&t);
+    let lane = format!("{}/video", hunt);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    let claim: Value =
+        serde_json::from_str(&t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--json"]))
+            .unwrap();
+    // A symlink where the lane dir belongs must not redirect the projection.
+    let dir = lane_dir(&t, &hunt, "video");
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    let outside = t.tmp.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let (code, _, err) = t.run(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "kept in the record",
+    ]);
+    assert_eq!(code, 0, "the close still succeeds: {}", err);
+    assert!(err.contains("escapes the lanes root"), "{}", err);
+    assert!(
+        !outside.join("handoff.md").exists(),
+        "nothing is written through the symlink"
+    );
+    assert_eq!(
+        record(&t, &hunt, "video")["handoff"]["note"],
+        json!("kept in the record")
+    );
+}
+
+#[test]
+fn synthetic_escalation_fixture_materializes_the_lane_handoff_without_touching_the_finding_packet() {
+    // Fixture-shaped after a closed finding: a hunt, an escalation lane opened
+    // on the finding, and the agent-authored handoff packet already in the
+    // finding .scratch/. Identifiers are synthetic on purpose.
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["hunt", "add", "escalate-alpha", "--program", "acme"]);
+    let hunt = hunt_component(&t, "escalate-alpha");
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/acme-iframe-srcdoc",
+        "--title",
+        "synthetic iframe srcdoc",
+    ]);
+    let packet = t
+        .root
+        .join("findings/hackerone/acme/acme-iframe-srcdoc/.scratch/handoff.md");
+    std::fs::write(&packet, "# Handoff: agent-authored packet\n").unwrap();
+    let lane = format!("{}/escalate-alpha", hunt);
+    t.zb_ok(&[
+        "lane",
+        "open",
+        "escalate-alpha",
+        "--kind",
+        "escalate-alpha",
+        "--source-event",
+        r#"{"event":"escalate","finding":"hackerone/acme/acme-iframe-srcdoc"}"#,
+    ]);
+    let claim: Value = serde_json::from_str(&t.zb_ok(&[
+        "lane",
+        "claim",
+        &lane,
+        "--agent",
+        "a/escalate",
+        "--json",
+    ]))
+    .unwrap();
+    t.zb_ok(&[
+        "lane",
+        "release",
+        &lane,
+        "--nonce",
+        &nonce_of(&claim),
+        "--note",
+        "prior packet cited; next: reproduce with the synthetic adapter",
+    ]);
+    assert_eq!(
+        std::fs::read_to_string(&packet).unwrap(),
+        "# Handoff: agent-authored packet\n",
+        "the finding packet is never overwritten"
+    );
+    let text = std::fs::read_to_string(lane_dir(&t, &hunt, "escalate-alpha").join("handoff.md"))
+        .unwrap();
+    assert!(
+        text.contains("prior packet cited; next: reproduce with the synthetic adapter"),
+        "{}",
+        text
+    );
 }
 
 #[test]
