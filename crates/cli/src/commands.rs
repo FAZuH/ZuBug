@@ -697,3 +697,41 @@ pub fn cmd_agent_status(
     }
     Ok(0)
 }
+
+pub struct AgentEventsOpts {
+    pub agent: String,
+    pub cursor: Option<i64>,
+    pub ack: Option<i64>,
+    pub limit: Option<i64>,
+    pub as_json: bool,
+}
+
+/// `zb agent events`: poll the addressed event channel for one agent. Every
+/// call also runs the claim-expiry producer (lane::enqueue_claim_expiry_events),
+/// so the poller doubles as the server-side scanner and a restart loses
+/// nothing. `--ack N` acknowledges events up to seq N before the poll.
+pub fn cmd_agent_events(store: &Store, opts: AgentEventsOpts) -> Res<i32> {
+    let agent = opts.agent.trim().to_string();
+    if agent.is_empty() {
+        return zb_err("agent events: --agent must not be empty");
+    }
+    if let Some(ack) = opts.ack {
+        store.agent_events_ack(&agent, ack)?;
+    }
+    crate::lane::enqueue_claim_expiry_events(store)?;
+    let limit = opts
+        .limit
+        .unwrap_or(AGENT_EVENTS_DEFAULT_LIMIT);
+    let page = store.agent_events_poll(&agent, opts.cursor, limit)?;
+    if opts.as_json {
+        print_json(&page);
+        return Ok(0);
+    }
+    for event in page["events"].as_array().into_iter().flatten() {
+        println!(
+            "{}	{}	{}	{}",
+            event["seq"], event["kind"], event["created_at"], event["payload"]
+        );
+    }
+    Ok(0)
+}

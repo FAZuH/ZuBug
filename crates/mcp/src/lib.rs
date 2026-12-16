@@ -92,6 +92,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "register"],
     &["gc", "registry", "list"],
     &["agent", "status"],
+    &["agent", "events"],
     &["lane", "open"],
     &["lane", "list"],
     &["lane", "load"],
@@ -432,6 +433,12 @@ static TOOLS: &[Tool] = &[
         str_opt("project", "--project", false),
         str_multi("lane", "--lane"),
         str_opt("state", "--state", false),
+    ], Ann::WriteIdempotent, true),
+    tool("agent_events", "zb agent events: poll the addressed event channel for one agent and ack what it has processed. agent names the caller (like agent_status: one MCP server may host several agents) and only that agent's events are returned. Returns JSON {agent, cursor, acked_through, events, next_cursor, latest_cursor}; each event is {seq, kind, payload, created_at, acked_at}. cursor is the last seq already seen (default 0): events at or below it, or already acked, are not returned, and unacked events are redelivered until ack=N acknowledges everything up to seq N. Every poll also scans lane claims and enqueues exactly one claim_expiring event per claim warning window min(ttl/4, 900s), so the poller is the producer and a restart loses nothing. Events are retained 7 days; a cursor older than retention is an error, not a silent skip.", &["agent", "events"], &[
+        str_opt("agent", "--agent", true),
+        int_opt_nodefault("cursor", "--cursor"),
+        int_opt_nodefault("ack", "--ack"),
+        int_opt_nodefault("limit", "--limit"),
     ], Ann::WriteIdempotent, true),
     tool("gc_plan", "zb gc plan: read-only garbage-collection plan (duplicate groups, terminal sweep candidates, clone groups, regenerable cache dirs) as JSON; writes nothing. gc dedup and gc sweep are CLI-only operator commands with no MCP twin.", &["gc", "plan"], &[
         int_opt_nodefault("minBytes", "--min-bytes"),
@@ -1506,8 +1513,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 102);
-        assert_eq!(mcp_paths.len(), 90);
+        assert_eq!(cli_paths.len(), 103);
+        assert_eq!(mcp_paths.len(), 91);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);
