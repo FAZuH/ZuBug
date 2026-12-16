@@ -2667,6 +2667,76 @@ fn list_agents(st: &WebState) -> ApiResult<httpd::Response> {
     Ok(ok_json(200, json!({ "count": count, "agents": agents })))
 }
 
+/// POST /api/agents/{name}/control: queue one operator command for an
+/// agent. The web layer validates shape (JSON object, known action, command
+/// id, per-action argument) and the store applies it atomically: `control`
+/// event + audit row + presence mark, once per command id.
+fn agent_control(st: &WebState, agent: &str, body: &[u8]) -> ApiResult<httpd::Response> {
+    let value: Value = match serde_json::from_slice(body) {
+        Ok(value @ Value::Object(_)) => value,
+        _ => return Err(api_err(400, "invalid JSON body")),
+    };
+    let obj = value.as_object().unwrap();
+    let action = obj
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !crate::store::AGENT_CONTROL_ACTIONS.contains(&action) {
+        return Err(api_err(400, "invalid action"));
+    }
+    let command_id = obj
+        .get("command_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if command_id.is_empty() {
+        return Err(api_err(400, "command_id is required"));
+    }
+    let mut args = serde_json::Map::new();
+    match action {
+        "message" => {
+            let text = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if text.is_empty() {
+                return Err(api_err(400, "message requires text"));
+            }
+            args.insert("text".to_string(), json!(text));
+        }
+        "focus_lane" => {
+            let lane = obj
+                .get("lane")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if lane.is_empty() {
+                return Err(api_err(400, "focus_lane requires lane"));
+            }
+            args.insert("lane".to_string(), json!(lane));
+        }
+        _ => {}
+    }
+    let store = crate::store::Store::new(st.root.clone());
+    match store.agent_control_apply(agent, action, command_id, &Value::Object(args), "web") {
+        Ok(crate::store::AgentControlOutcome::Applied(value))
+        | Ok(crate::store::AgentControlOutcome::Duplicate(value)) => Ok(ok_json(200, value)),
+        Ok(crate::store::AgentControlOutcome::UnknownAgent) => {
+            Err(api_err(404, "agent not found"))
+        }
+        Ok(crate::store::AgentControlOutcome::CorruptPresence) => Err(api_err(
+            409,
+            "agent presence record is corrupt; the agent must re-report presence",
+        )),
+        Err(e) => {
+            eprintln!("zb serve: agent control: {e}");
+            Err(api_err(500, "database error"))
+        }
+    }
+}
+
 // ---- API dispatch ----
 
 pub fn dispatch_api(
@@ -2674,6 +2744,7 @@ pub fn dispatch_api(
     method: &str,
     segments: &[String],
     query: &QueryMap,
+    body: &[u8],
 ) -> httpd::Response {
     let seg: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
     let known = matches!(
@@ -2684,6 +2755,7 @@ pub fn dispatch_api(
             | ["api", "hunts"]
             | ["api", "lanes"]
             | ["api", "agents"]
+            | ["api", "agents", _, "control"]
             | ["api", "overview"]
             | ["api", "events"]
             | ["api", "health"]
@@ -2705,12 +2777,20 @@ pub fn dispatch_api(
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "lanes"] if method == "GET" => list_lanes(st),
         ["api", "agents"] if method == "GET" => list_agents(st),
+        ["api", "agents", agent, "control"] if method == "POST" => {
+            agent_control(st, agent, body)
+        }
         ["api", "overview"] if method == "GET" => overview(st),
         ["api", "events"] if method == "GET" => list_events(st, query),
         ["api", "health"] if method == "GET" => return health(st),
         _ => {
+            let allow = if matches!(seg.as_slice(), ["api", "agents", _, "control"]) {
+                "POST"
+            } else {
+                "GET"
+            };
             return if known {
-                err_response(405, "method not allowed").with_header("Allow", "GET")
+                err_response(405, "method not allowed").with_header("Allow", allow)
             } else {
                 err_response(404, "not found")
             };

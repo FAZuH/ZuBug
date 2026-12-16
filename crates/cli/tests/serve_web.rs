@@ -1190,4 +1190,498 @@ fn api_agents_tolerates_a_corrupt_presence_row() {
         .find(|a| a["_raw"] == json!("not-json"))
         .unwrap_or_else(|| panic!("the bad row is reported, not fatal: {}", body));
     assert_eq!(broken["state"], json!("offline"), "{}", broken);
+    assert_eq!(
+        broken["agent"],
+        json!("broken"),
+        "the primary key names a corrupt row: {}",
+        broken
+    );
 }
+
+
+// ---- agent control (#225) ----
+
+fn control_post(port: u16, agent: &str, cookie: Option<&str>, body: &Value) -> HttpResponse {
+    post_json(port, &format!("/api/agents/{}/control", agent), cookie, body)
+}
+
+fn count_rows(t: &T, sql: &str) -> i64 {
+    t.db().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn agent_row(port: u16, cookie: &str, agent: &str) -> Value {
+    let resp = get(port, "/api/agents", Some(cookie));
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let body = resp.json();
+    body["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == json!(agent))
+        .cloned()
+        .unwrap_or_else(|| panic!("agent {} missing from /api/agents: {}", agent, body))
+}
+
+fn control_event(t: &T, seq: i64) -> (String, Value) {
+    let (kind, payload): (String, String) = t
+        .db()
+        .query_row("SELECT kind, payload FROM agent_events WHERE seq = ?1", [seq], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    (kind, serde_json::from_str(&payload).unwrap())
+}
+
+#[test]
+fn api_agent_control_requires_session_and_validates_input() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&[
+        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--state", "busy",
+    ]);
+
+    let anon = control_post(
+        server.port,
+        "hunter-a",
+        None,
+        &json!({"action": "pause", "command_id": "cmd-anon"}),
+    );
+    assert_eq!(anon.status, 401, "{}", anon.text());
+
+    let unknown_agent = control_post(
+        server.port,
+        "nobody",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-1"}),
+    );
+    assert_eq!(unknown_agent.status, 404, "{}", unknown_agent.text());
+    assert_eq!(unknown_agent.json()["error"], json!("agent not found"));
+
+    let unknown_action = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "explode", "command_id": "cmd-2"}),
+    );
+    assert_eq!(unknown_action.status, 400, "{}", unknown_action.text());
+    assert_eq!(unknown_action.json()["error"], json!("invalid action"));
+
+    let no_command = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause"}),
+    );
+    assert_eq!(no_command.status, 400, "{}", no_command.text());
+    assert_eq!(no_command.json()["error"], json!("command_id is required"));
+
+    let empty_message = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "message", "command_id": "cmd-3"}),
+    );
+    assert_eq!(empty_message.status, 400, "{}", empty_message.text());
+
+    let no_lane = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "focus_lane", "command_id": "cmd-4"}),
+    );
+    assert_eq!(no_lane.status, 400, "{}", no_lane.text());
+
+    let bad_json = http_request(
+        server.port,
+        "POST",
+        "/api/agents/hunter-a/control",
+        &[("Content-Type", "application/json"), ("Cookie", &cookie)],
+        Some(b"not json"),
+    );
+    assert_eq!(bad_json.status, 400, "{}", bad_json.text());
+
+    // The control route is POST-only.
+    let wrong_method = get(server.port, "/api/agents/hunter-a/control", Some(&cookie));
+    assert_eq!(wrong_method.status, 405, "{}", wrong_method.text());
+    assert_eq!(wrong_method.header("allow"), Some("POST"));
+
+    // A present Origin must match the Host for a state-changing post.
+    let cross_origin = http_request(
+        server.port,
+        "POST",
+        "/api/agents/hunter-a/control",
+        &[
+            ("Content-Type", "application/json"),
+            ("Cookie", &cookie),
+            ("Origin", "http://evil.example"),
+        ],
+        Some(br#"{"action":"pause","command_id":"cmd-5"}"#),
+    );
+    assert_eq!(cross_origin.status, 403, "{}", cross_origin.text());
+
+    // No rejected call queued an event or wrote an audit row.
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 0);
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 0);
+}
+
+#[test]
+fn api_agent_control_queues_events_audits_and_marks_presence() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&[
+        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--lane",
+        "hunt1/video", "--state", "busy",
+    ]);
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
+    let hunt_dir = t.zb_ok(&["path", "--hunt", "lane1"]).trim().to_string();
+    let hunt_name = Path::new(&hunt_dir)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    t.zb_ok(&["lane", "claim", "lane1/video", "--agent", "hunter-a", "--ttl", "2h"]);
+    let lane_path = t.root.join("lanes").join(&hunt_name).join("video.json");
+    let claim_before = fs::read_to_string(&lane_path).unwrap();
+    let seen_before = agent_row(server.port, &cookie, "hunter-a")["last_seen"].clone();
+
+    // pause: presence paused, notice queued, audited.
+    let pause = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-pause"}),
+    );
+    assert_eq!(pause.status, 200, "{}", pause.text());
+    let pause_body = pause.json();
+    assert_eq!(pause_body["ok"], json!(true));
+    assert_eq!(pause_body["deduplicated"], json!(false));
+    assert_eq!(pause_body["action"], json!("pause"));
+    let pause_seq = pause_body["event_seq"].as_i64().expect("pause event_seq");
+
+    let hunter = agent_row(server.port, &cookie, "hunter-a");
+    assert_eq!(hunter["state"], json!("paused"), "{}", hunter);
+    assert_eq!(
+        hunter["lanes"],
+        json!(["hunt1/video"]),
+        "pause never drops the lanes the agent holds: {}",
+        hunter
+    );
+
+    let (kind, payload) = control_event(&t, pause_seq);
+    assert_eq!(kind, "control");
+    assert_eq!(payload["action"], json!("pause"));
+    assert_eq!(payload["command_id"], json!("cmd-pause"));
+
+    // The command really is on the addressed poll channel, not just in a row.
+    let polled = t.zb_ok(&["agent", "events", "--agent", "hunter-a", "--json"]);
+    let page: Value = serde_json::from_str(&polled).unwrap();
+    let polled_event = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["seq"] == json!(pause_seq))
+        .unwrap_or_else(|| panic!("control event {} not polled: {}", pause_seq, page));
+    assert_eq!(polled_event["kind"], json!("control"));
+    assert_eq!(polled_event["payload"]["action"], json!("pause"));
+
+    // A control command never refreshes last_seen: an offline agent stays so.
+    assert_eq!(
+        agent_row(server.port, &cookie, "hunter-a")["last_seen"],
+        seen_before,
+        "control must not stamp last_seen"
+    );
+
+    let audit: (String, String, i64) = t
+        .db()
+        .query_row(
+            "SELECT agent, action, event_seq FROM agent_control_audit WHERE command_id = 'cmd-pause'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(audit, ("hunter-a".to_string(), "pause".to_string(), pause_seq));
+
+    // The lane claim is neither released nor rewritten by a control command.
+    assert_eq!(
+        fs::read_to_string(&lane_path).unwrap(),
+        claim_before,
+        "pause must never release or rewrite the lane claim"
+    );
+
+    // resume: back to the state reported before the pause.
+    let resume = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "resume", "command_id": "cmd-resume"}),
+    );
+    assert_eq!(resume.status, 200, "{}", resume.text());
+    assert_eq!(agent_row(server.port, &cookie, "hunter-a")["state"], json!("busy"));
+
+    // stop: notice queued and the presence marked stopped (paused + stamp).
+    let stop = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "stop", "command_id": "cmd-stop"}),
+    );
+    assert_eq!(stop.status, 200, "{}", stop.text());
+    let stop_seq = stop.json()["event_seq"].as_i64().expect("stop event_seq");
+    let (_, stop_payload) = control_event(&t, stop_seq);
+    assert_eq!(stop_payload["action"], json!("stop"));
+    let stopped = agent_row(server.port, &cookie, "hunter-a");
+    assert_eq!(stopped["state"], json!("paused"), "{}", stopped);
+    assert_eq!(stopped["last_control"]["action"], json!("stop"));
+    assert!(stopped["stopped_at"].is_string(), "{}", stopped);
+    assert_eq!(
+        fs::read_to_string(&lane_path).unwrap(),
+        claim_before,
+        "stop must never release or rewrite the lane claim"
+    );
+}
+
+#[test]
+fn api_agent_control_message_and_focus_lane_carry_their_arguments() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "idle"]);
+
+    let message = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "message", "command_id": "cmd-msg", "text": "  tighten the PoC  "}),
+    );
+    assert_eq!(message.status, 200, "{}", message.text());
+    let msg_seq = message.json()["event_seq"].as_i64().expect("message event_seq");
+    let (kind, payload) = control_event(&t, msg_seq);
+    assert_eq!(kind, "control");
+    assert_eq!(payload["action"], json!("message"));
+    assert_eq!(payload["text"], json!("tighten the PoC"));
+    assert_eq!(
+        agent_row(server.port, &cookie, "hunter-a")["state"],
+        json!("idle"),
+        "a message never changes the reported state"
+    );
+
+    let focus = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "focus_lane", "command_id": "cmd-focus", "lane": "hunt1/video"}),
+    );
+    assert_eq!(focus.status, 200, "{}", focus.text());
+    let focus_seq = focus.json()["event_seq"].as_i64().expect("focus event_seq");
+    let (_, payload) = control_event(&t, focus_seq);
+    assert_eq!(payload["action"], json!("focus_lane"));
+    assert_eq!(payload["lane"], json!("hunt1/video"));
+    assert_eq!(
+        count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
+        2,
+        "every accepted command is audited"
+    );
+}
+
+#[test]
+fn api_agent_control_applies_each_command_id_once() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
+
+    let first = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-once"}),
+    );
+    assert_eq!(first.status, 200, "{}", first.text());
+    let first_seq = first.json()["event_seq"].as_i64().expect("first event_seq");
+
+    let second = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-once"}),
+    );
+    assert_eq!(second.status, 200, "{}", second.text());
+    let second_body = second.json();
+    assert_eq!(second_body["deduplicated"], json!(true));
+    assert_eq!(second_body["event_seq"], json!(first_seq));
+
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 1);
+
+    // A replayed command id is the original command, even with another action.
+    let replay = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "resume", "command_id": "cmd-once"}),
+    );
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    assert_eq!(replay.json()["deduplicated"], json!(true));
+    assert_eq!(
+        agent_row(server.port, &cookie, "hunter-a")["state"],
+        json!("paused"),
+        "a replayed command must not apply the new action"
+    );
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
+}
+#[test]
+fn api_agent_control_resume_respects_a_newer_heartbeat_and_clears_stop() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "idle"]);
+
+    // pause remembers idle
+    let pause = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-pause"}),
+    );
+    assert_eq!(pause.status, 200, "{}", pause.text());
+    assert_eq!(agent_row(server.port, &cookie, "hunter-a")["paused_from"], json!("idle"));
+
+    // A heartbeat reports busy while still paused: resume keeps the
+    // heartbeat state and drops the stale pre-pause restore.
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
+    let resume = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "resume", "command_id": "cmd-resume-1"}),
+    );
+    assert_eq!(resume.status, 200, "{}", resume.text());
+    let row = agent_row(server.port, &cookie, "hunter-a");
+    assert_eq!(row["state"], json!("busy"), "{}", row);
+    assert!(row.get("paused_from").is_none(), "{}", row);
+    assert_eq!(row["last_control"]["action"], json!("resume"), "{}", row);
+
+    // stop stamps stopped_at; resume clears it and restores the pre-stop state.
+    let stop = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "stop", "command_id": "cmd-stop"}),
+    );
+    assert_eq!(stop.status, 200, "{}", stop.text());
+    assert!(agent_row(server.port, &cookie, "hunter-a")["stopped_at"].is_string());
+    let resume = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "resume", "command_id": "cmd-resume-2"}),
+    );
+    assert_eq!(resume.status, 200, "{}", resume.text());
+    let row = agent_row(server.port, &cookie, "hunter-a");
+    assert_eq!(row["state"], json!("busy"), "{}", row);
+    assert!(row.get("stopped_at").is_none(), "resume clears the stop stamp: {}", row);
+    assert!(row.get("paused_from").is_none(), "{}", row);
+}
+
+#[test]
+fn api_agent_control_rebuilds_a_duplicate_from_an_existing_event() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
+
+    let first = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-dup"}),
+    );
+    assert_eq!(first.status, 200, "{}", first.text());
+    let event_seq = first.json()["event_seq"].as_i64().unwrap();
+
+    // Simulate an event queued without its audit row: the next attempt must
+    // replay it, not fail or queue a second event.
+    t.db().execute("DELETE FROM agent_control_audit", []).unwrap();
+    let replay = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-dup"}),
+    );
+    assert_eq!(replay.status, 200, "{}", replay.text());
+    let body = replay.json();
+    assert_eq!(body["deduplicated"], json!(true));
+    assert_eq!(body["event_seq"], json!(event_seq));
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
+}
+
+#[test]
+fn api_agent_control_refuses_a_corrupt_presence_row() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
+    t.db()
+        .execute("UPDATE agent_presence SET data = 'not-json' WHERE agent = 'hunter-a'", [])
+        .unwrap();
+
+    let resp = control_post(
+        server.port,
+        "hunter-a",
+        Some(&cookie),
+        &json!({"action": "pause", "command_id": "cmd-corrupt"}),
+    );
+    assert_eq!(resp.status, 409, "{}", resp.text());
+    assert!(
+        resp.json()["error"].as_str().unwrap().contains("corrupt"),
+        "{}",
+        resp.text()
+    );
+    // Refused, not overwritten, and the whole transaction rolled back.
+    let stored: String = t
+        .db()
+        .query_row("SELECT data FROM agent_presence WHERE agent = 'hunter-a'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, "not-json");
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 0);
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 0);
+}
+
+#[test]
+fn api_agent_control_concurrent_identical_posts_apply_once() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
+    let port = server.port;
+    let body = json!({"action": "pause", "command_id": "cmd-race"});
+    let (first, second) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| control_post(port, "hunter-a", Some(&cookie), &body));
+        let b = scope.spawn(|| control_post(port, "hunter-a", Some(&cookie), &body));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    for resp in [&first, &second] {
+        assert_eq!(resp.status, 200, "{}", resp.text());
+        assert_eq!(resp.json()["command_id"], json!("cmd-race"));
+    }
+    assert_eq!(
+        first.json()["event_seq"],
+        second.json()["event_seq"],
+        "both attempts report the one queued event"
+    );
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 1);
+}
+

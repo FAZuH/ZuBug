@@ -23,7 +23,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -45,6 +45,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS agent_events_created ON agent_events (created_at);
          CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     ),
+    (
+        4,
+        "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL);
+         CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id);",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -63,6 +68,8 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS agent_events_agent_seq ON agent_events (agent, seq)",
     "CREATE INDEX IF NOT EXISTS agent_events_created ON agent_events (created_at)",
     "CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
@@ -146,6 +153,21 @@ pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
 /// extends this list; the store validates against it so a typo never becomes
 /// a durable row no reader understands.
 pub const AGENT_EVENT_KINDS: &[&str] = &["claim_expiring", "control"];
+
+/// Control actions the web console may queue for an agent (#225). The
+/// action rides in the `control` event payload; pause/stop also mark
+/// presence and never touch the lane claim.
+pub const AGENT_CONTROL_ACTIONS: &[&str] = &["pause", "resume", "stop", "message", "focus_lane"];
+
+/// Outcome of one control command: applied, an idempotent replay of a
+/// command id already recorded, an agent with no presence row, or a
+/// presence row too corrupt to merge into (refused, never overwritten).
+pub enum AgentControlOutcome {
+    Applied(Value),
+    Duplicate(Value),
+    UnknownAgent,
+    CorruptPresence,
+}
 
 /// How long agent events are retained. A cursor older than this is refused
 /// instead of silently skipping the pruned events; seven days outlives any
@@ -2947,17 +2969,22 @@ impl Store {
     /// same tolerance the web readers apply to record blobs.
     pub fn presence_list_conn(conn: &Connection) -> Res<Vec<Value>> {
         let mut stmt = conn
-            .prepare("SELECT data FROM agent_presence ORDER BY agent")
+            .prepare("SELECT agent, data FROM agent_presence ORDER BY agent")
             .map_err(|e| sql_err("presence", e))?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(|e| sql_err("presence", e))?;
         let mut out = vec![];
         for row in rows {
-            let text = row.map_err(|e| sql_err("presence", e))?;
-            out.push(serde_json::from_str(&text).unwrap_or_else(|_| {
-                make_obj(vec![("_raw", Value::String(text))])
-            }));
+            let (agent, text) = row.map_err(|e| sql_err("presence", e))?;
+            let mut value = serde_json::from_str(&text)
+                .unwrap_or_else(|_| make_obj(vec![("_raw", Value::String(text))]));
+            // The primary key names the row even when its blob is corrupt:
+            // the panel keys rows by it and refuses to control a corrupt one.
+            if let Some(obj) = value.as_object_mut() {
+                obj.entry("agent").or_insert(Value::String(agent));
+            }
+            out.push(value);
         }
         Ok(out)
     }
@@ -3125,6 +3152,213 @@ impl Store {
             )
             .map_err(|e| sql_err("agent events", e))?;
         Ok(changed as i64)
+    }
+
+    /// Apply one web control command (#225) atomically: queue its `control`
+    /// event, append the audit row and update the agent's presence in one
+    /// IMMEDIATE transaction. `command_id` is the idempotency key: a replay
+    /// returns the original outcome as Duplicate and changes nothing. The
+    /// lane claim is never touched - pause/stop only mark presence.
+    ///
+    /// Presence effects: `pause` stores `state: paused` and remembers the
+    /// reported state in `paused_from`; `resume` restores it (idle when
+    /// unknown) and clears `paused_from`; `stop` pauses like `pause` and
+    /// stamps `stopped_at`; `message` and `focus_lane` only record
+    /// `last_control`. Every command stamps `last_control` and leaves
+    /// `last_seen` alone, so an offline agent still reads offline.
+    pub fn agent_control_apply(
+        &self,
+        agent: &str,
+        action: &str,
+        command_id: &str,
+        args: &Value,
+        actor: &str,
+    ) -> Res<AgentControlOutcome> {
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return zb_err("control: agent must not be empty");
+        }
+        if !AGENT_CONTROL_ACTIONS.contains(&action) {
+            return zb_err(format!(
+                "control: bad action: {} (allowed: {})",
+                mask_value_str(action),
+                AGENT_CONTROL_ACTIONS.join(", ")
+            ));
+        }
+        let command_id = command_id.trim();
+        if command_id.is_empty() {
+            return zb_err("control: command_id must not be empty");
+        }
+        let actor = actor.trim();
+        if actor.is_empty() {
+            return zb_err("control: actor must not be empty");
+        }
+        let Some(args) = args.as_object() else {
+            return zb_err("control: args must be a JSON object");
+        };
+        let mut conn = self.open_db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| sql_err("control", e))?;
+        let presence_text: Option<String> = tx
+            .query_row(
+                "SELECT data FROM agent_presence WHERE agent = ?1",
+                params![agent],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| sql_err("presence", e))?;
+        let Some(presence_text) = presence_text else {
+            return Ok(AgentControlOutcome::UnknownAgent);
+        };
+        let previous: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT action, event_seq FROM agent_control_audit
+                 WHERE agent = ?1 AND command_id = ?2",
+                params![agent, command_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| sql_err("control audit", e))?;
+        if let Some((recorded_action, event_seq)) = previous {
+            return Ok(AgentControlOutcome::Duplicate(make_obj(vec![
+                ("ok", Value::Bool(true)),
+                ("deduplicated", Value::Bool(true)),
+                ("agent", Value::String(agent.to_string())),
+                ("action", Value::String(recorded_action)),
+                ("command_id", Value::String(command_id.to_string())),
+                ("event_seq", Value::from(event_seq)),
+            ])));
+        }
+        let now = utc_now();
+        let mut payload = args.clone();
+        payload.insert("action".to_string(), Value::String(action.to_string()));
+        payload.insert(
+            "command_id".to_string(),
+            Value::String(command_id.to_string()),
+        );
+        payload.insert("actor".to_string(), Value::String(actor.to_string()));
+        payload.insert("queued_at".to_string(), Value::String(now.clone()));
+        let payload = Value::Object(payload);
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO agent_events (agent, kind, dedupe_key, payload, created_at)
+                 VALUES (?1, 'control', ?2, ?3, ?4)",
+                params![agent, command_id, compact_json(&payload), now],
+            )
+            .map_err(|e| sql_err("agent event", e))?;
+        if inserted == 0 {
+            // The event already exists without a matching audit row (a
+            // defensive path: both are written in this transaction).
+            // Rebuild the replay outcome from the queued event instead of
+            // failing the request.
+            let (event_seq, payload_text): (i64, String) = tx
+                .query_row(
+                    "SELECT seq, payload FROM agent_events
+                     WHERE agent = ?1 AND dedupe_key = ?2",
+                    params![agent, command_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| sql_err("agent event", e))?;
+            let recorded_action = serde_json::from_str::<Value>(&payload_text)
+                .ok()
+                .and_then(|payload| {
+                    payload.get("action").and_then(Value::as_str).map(str::to_string)
+                })
+                .unwrap_or_else(|| action.to_string());
+            return Ok(AgentControlOutcome::Duplicate(make_obj(vec![
+                ("ok", Value::Bool(true)),
+                ("deduplicated", Value::Bool(true)),
+                ("agent", Value::String(agent.to_string())),
+                ("action", Value::String(recorded_action)),
+                ("command_id", Value::String(command_id.to_string())),
+                ("event_seq", Value::from(event_seq)),
+            ])));
+        }
+        let event_seq = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO agent_control_audit
+             (agent, command_id, action, actor, payload, event_seq, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![agent, command_id, action, actor, compact_json(&payload), event_seq, now],
+        )
+        .map_err(|e| sql_err("control audit", e))?;
+        // A corrupt presence row is refused like the read path tolerates
+        // it: the caller gets a typed outcome (web: 409), and the rollback
+        // leaves the row exactly as it was instead of overwriting data the
+        // merge cannot understand.
+        let Ok(mut record) = serde_json::from_str::<Value>(&presence_text) else {
+            return Ok(AgentControlOutcome::CorruptPresence);
+        };
+        {
+            let Some(obj) = record.as_object_mut() else {
+                return Ok(AgentControlOutcome::CorruptPresence);
+            };
+            let reported = obj
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("idle")
+                .to_string();
+            obj.insert(
+                "last_control".to_string(),
+                make_obj(vec![
+                    ("action", Value::String(action.to_string())),
+                    ("command_id", Value::String(command_id.to_string())),
+                    ("at", Value::String(now.clone())),
+                ]),
+            );
+            match action {
+                "pause" => {
+                    if reported != "paused" {
+                        obj.insert("paused_from".to_string(), Value::String(reported));
+                    }
+                    obj.insert("state".to_string(), Value::String("paused".to_string()));
+                }
+                "resume" => {
+                    // Restore only while the paused state this control wrote
+                    // is still current: a heartbeat that reported busy/idle
+                    // meanwhile wins over the remembered pre-pause state.
+                    let current = obj
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("idle");
+                    if current == "paused" {
+                        let restored = obj
+                            .get("paused_from")
+                            .and_then(Value::as_str)
+                            .filter(|state| *state == "busy" || *state == "idle")
+                            .unwrap_or("idle")
+                            .to_string();
+                        obj.insert("state".to_string(), Value::String(restored));
+                    }
+                    obj.remove("paused_from");
+                    obj.remove("stopped_at");
+                }
+                "stop" => {
+                    if reported != "paused" {
+                        obj.insert("paused_from".to_string(), Value::String(reported));
+                    }
+                    obj.insert("state".to_string(), Value::String("paused".to_string()));
+                    obj.insert("stopped_at".to_string(), Value::String(now.clone()));
+                }
+                _ => {}
+            }
+        }
+        tx.execute(
+            "UPDATE agent_presence SET data = ?1 WHERE agent = ?2",
+            params![compact_json(&record), agent],
+        )
+        .map_err(|e| sql_err("presence", e))?;
+        tx.commit().map_err(|e| sql_err("control", e))?;
+        Ok(AgentControlOutcome::Applied(make_obj(vec![
+            ("ok", Value::Bool(true)),
+            ("deduplicated", Value::Bool(false)),
+            ("agent", Value::String(agent.to_string())),
+            ("action", Value::String(action.to_string())),
+            ("command_id", Value::String(command_id.to_string())),
+            ("event_seq", Value::from(event_seq)),
+            ("presence", record),
+        ])))
     }
 
     pub fn program_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
