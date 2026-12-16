@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { hostname } from "node:os"
 import { basename, dirname, isAbsolute, resolve } from "node:path"
 
 export const AGENT_ENV = "ZB_AGENT_ID"
@@ -17,6 +18,13 @@ export function sessionAgentName(sessionID: string): string {
 export function resolveAgentName(env: Record<string, string | undefined>, sessionID: string): string {
   const configured = env[AGENT_ENV]?.trim()
   return configured ? configured : sessionAgentName(sessionID)
+}
+
+// The machine named in a presence report: HOSTNAME when set (the zb CLI reads
+// the same), otherwise the kernel host name.
+export function machineName(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.HOSTNAME?.trim()
+  return configured ? configured : hostname()
 }
 
 // The project key is the session directory, canonicalized through git's common

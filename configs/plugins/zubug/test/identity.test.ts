@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { mkdirSync } from "node:fs"
+import { hostname } from "node:os"
 import { join } from "node:path"
-import { canonicalProject, resolveAgentName, sessionAgentName } from "../src/identity.ts"
+import { canonicalProject, machineName, resolveAgentName, sessionAgentName } from "../src/identity.ts"
 import { cleanupAll, commitFile, run, scratchDir, scratchRepo } from "./harness.ts"
 
 afterEach(cleanupAll)
@@ -13,6 +14,12 @@ test("ZB_AGENT_ID wins and is trimmed", () => {
 test("a missing or blank ZB_AGENT_ID falls back to the session-derived name", () => {
   expect(resolveAgentName({}, "ses_test_a")).toBe(sessionAgentName("ses_test_a"))
   expect(resolveAgentName({ ZB_AGENT_ID: "   " }, "ses_test_a")).toBe(sessionAgentName("ses_test_a"))
+})
+
+test("the machine name prefers a set HOSTNAME and falls back to the kernel host name", () => {
+  expect(machineName({ HOSTNAME: "  hunter-box  " })).toBe("hunter-box")
+  expect(machineName({ HOSTNAME: "   " })).toBe(hostname())
+  expect(machineName({})).toBe(hostname())
 })
 
 test("the session-derived name is deterministic, distinct per session and path-free", () => {
