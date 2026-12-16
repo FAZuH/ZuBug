@@ -861,7 +861,7 @@ immediately. The server is plain HTTP, so keep it on loopback, a
 tailnet, or behind a TLS terminator; `https` URLs are refused by the
 client.
 
-The same listener also serves the web UI and its read-only API. `GET /`
+The same listener also serves the web UI and its API. `GET /`
 serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
@@ -874,7 +874,14 @@ through the in-process MCP dispatch. `/api/agents` lists the agent
 presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
-never rewrites the stored row. Tool count is 91.
+never rewrites the stored row. `POST /api/agents/{name}/control` is the one
+write route: with the session cookie it queues one addressed `control` event
+for that agent (`pause`, `resume`, `stop`, `message`, `focus_lane`) in a single
+transaction that also writes an `agent_control_audit` row, keyed by the
+caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
+presence `paused` and never release the lane claim; `resume` restores the
+pre-pause state unless a newer heartbeat changed it. The notice reaches the
+agent only through the plugin that injects it. Tool count is 91.
 
 Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor

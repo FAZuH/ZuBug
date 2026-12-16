@@ -58,12 +58,15 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 ## Architecture
 
 - Direct SQLite reads (RO). The web handlers in zb serve open the store
-  read-only per request. If that fails at startup (WAL restrictions), serve
+  read-only per request. The one write path is agent control: it goes
+  through the Store (never the read-only web connection) and only appends
+  an agent event, an audit row and a presence mark. If that fails at startup (WAL restrictions), serve
   takes a backup-API snapshot (temp file 0600, required tables validated,
   atomically renamed) and serves from it instead. /api/health probes the
   store on every request (required tables present) and reports store_mode:
-  live_ro, snapshot (plus snapshot_mtime), or unavailable. The live store
-  is never written by web handlers and never opened read-write there.
+  live_ro, snapshot (plus snapshot_mtime), or unavailable. Web reads never
+  write the live store; only control commands do, and they write to the
+  live store even in snapshot mode, where the panel read may lag.
 - Lanes via zb MCP, never reimplemented. Lane derivation (claimable,
   expiry, focus overlap, priority sort) lives only in zb (lane_list). The
   /api/lanes handler calls it in-process through the same dispatch as the
@@ -113,11 +116,12 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
 | GET /api/lanes | session | Parsed lane_list array via the in-process MCP dispatch; 502 {error} on upstream failure |
 | GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, lanes, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
+| POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message\|focus_lane, command_id, text?/lane?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release the lane claim |
 | GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |
 | GET /api/events?program=&event=&actor=&limit=&offset= | session | Event log newest-first with the filtered total; projects {seq, ts, event, actor, program, finding, data} |
 | POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
-router library; views are Overview, Board, Active, Programs, Findings,
-Hunts, Events and Settings.
+router library; views are Overview, Board, Active, Agents, Programs,
+Findings, Hunts, Events and Settings.

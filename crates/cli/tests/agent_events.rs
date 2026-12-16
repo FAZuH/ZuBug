@@ -160,7 +160,7 @@ fn agent_events_cursor_older_than_retention_errors() {
 }
 
 #[test]
-fn init_migrates_a_v2_store_to_v3_agent_events() {
+fn init_migrates_a_v2_store_to_the_current_schema() {
     let t = T::new();
     t.init();
     // Rewind to v2, the presence schema: no agent events yet.
@@ -168,15 +168,25 @@ fn init_migrates_a_v2_store_to_v3_agent_events() {
     conn.execute_batch(
         "DROP TABLE agent_events;
          DROP TABLE agent_event_meta;
+         DROP TABLE agent_control_audit;
          UPDATE schema_version SET version = 2;",
     )
     .unwrap();
     t.zb_ok(&["init"]);
+    let audit: i64 = t
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_control_audit'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit, 1, "the v4 migration created the audit table");
     let version: i64 = t
         .db()
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, zb_core::store::SCHEMA_VERSION);
     let indexes: Vec<String> = t
         .db()
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_events' ORDER BY name")

@@ -617,7 +617,7 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     let segments = crate::web::path_segments(path);
     let query = crate::web::parse_query(&request.target);
-    let response = crate::web::dispatch_api(&state.web, method, &segments, &query);
+    let response = crate::web::dispatch_api(&state.web, method, &segments, &query, &request.body);
     let _ = httpd::write_response(stream, &response);
 }
 
