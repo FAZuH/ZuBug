@@ -1,0 +1,43 @@
+# Stub: this file must exist so GitHub can resolve _release.yml's build-job
+# reusable-workflow reference at run startup. Resolution happens even when
+# the caller skips the job with build-binaries: false + run-build: false
+# (the first Release run failed at startup with zero jobs because this file
+# was missing). Reaching the job below is a caller configuration error, so
+# it fails loudly instead of silently succeeding. If binary artifacts are
+# ever wanted, replace this stub with a real build mirroring this interface
+# (see the fleet sibling build workflows this interface was copied from).
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      cargo-build-args:
+        description: 'Arguments to pass to cargo build'
+        required: false
+        type: string
+        default: ''
+      upload-binary:
+        description: 'Whether to upload the binary artifact'
+        required: false
+        type: boolean
+        default: false
+      release:
+        description: 'Whether this is a release build (affects artifact path)'
+        required: false
+        type: boolean
+        default: false
+      require-patched-cargo:
+        description: 'Fail if patched Cargo.toml artifact is not found'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail - binary builds not configured
+        run: |
+          echo "::error::build.yml is a stub: binary builds are not configured in this repository. _release.yml must be called with build-binaries: false and run-build: false (as release.yml does). Replace this stub with a real build workflow to enable binary artifacts."
+          exit 1
