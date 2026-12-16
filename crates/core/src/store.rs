@@ -23,18 +23,29 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
 /// errors when a version in between has no step here. Fresh stores start at
 /// SCHEMA_VERSION, so v1 is the initial SCHEMA below and needs no step. The
 /// whole upgrade is one transaction and rolls back on error, so a step may
-/// retry after a failure.
-const MIGRATIONS: &[(i64, &str)] = &[(
-    2,
-    "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
-)];
+/// retry after a failure. Steps are append-only: never renumber or rewrite
+/// one a released store may already have run.
+const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        2,
+        "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    ),
+    (
+        3,
+        "CREATE TABLE IF NOT EXISTS agent_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, kind TEXT NOT NULL, dedupe_key TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL, acked_at TEXT);
+         CREATE UNIQUE INDEX IF NOT EXISTS agent_events_dedupe ON agent_events (agent, dedupe_key) WHERE dedupe_key IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS agent_events_agent_seq ON agent_events (agent, seq);
+         CREATE INDEX IF NOT EXISTS agent_events_created ON agent_events (created_at);
+         CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    ),
+];
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -47,6 +58,11 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS events_program_seq ON events (program, seq)",
     "CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS agent_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, kind TEXT NOT NULL, dedupe_key TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL, acked_at TEXT)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS agent_events_dedupe ON agent_events (agent, dedupe_key) WHERE dedupe_key IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS agent_events_agent_seq ON agent_events (agent, seq)",
+    "CREATE INDEX IF NOT EXISTS agent_events_created ON agent_events (created_at)",
+    "CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
@@ -125,6 +141,72 @@ pub const PRESENCE_STATES: &[&str] = &["busy", "idle", "paused"];
 /// How long a presence report stays trusted: the plugin reports every ~30s,
 /// so two minutes is four missed reports.
 pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
+
+/// Event kinds an addressed agent event may carry. The control API (#225)
+/// extends this list; the store validates against it so a typo never becomes
+/// a durable row no reader understands.
+pub const AGENT_EVENT_KINDS: &[&str] = &["claim_expiring", "control"];
+
+/// How long agent events are retained. A cursor older than this is refused
+/// instead of silently skipping the pruned events; seven days outlives any
+/// plugin outage a hunter would come back from.
+pub const AGENT_EVENT_RETENTION_SECONDS: i64 = 7 * 24 * 3600;
+
+/// Page bounds for one agent events poll.
+pub const AGENT_EVENTS_DEFAULT_LIMIT: i64 = 100;
+pub const AGENT_EVENTS_MAX_LIMIT: i64 = 1000;
+
+/// Drop agent events older than retention and remember, per agent, the
+/// highest pruned seq in agent_event_meta. A cursor at or below that mark is
+/// refused by the poll: the events it would replay are gone, and skipping
+/// them silently would break at-least-once. The delete and the watermark
+/// upserts are one IMMEDIATE transaction: a crash between them can neither
+/// lose a watermark (a later poll would skip the pruned events) nor keep
+/// rows it already describes. Callers hold the connection.
+fn prune_agent_events(conn: &mut Connection, now: chrono::DateTime<chrono::Utc>) -> Res<()> {
+    let cutoff = fmt_ts(&(now - chrono::Duration::seconds(AGENT_EVENT_RETENTION_SECONDS)));
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| sql_err("agent events", e))?;
+    let rows: Vec<(String, i64)> = {
+        let mut stmt = tx
+            .prepare("SELECT agent, MAX(seq) FROM agent_events WHERE created_at < ?1 GROUP BY agent")
+            .map_err(|e| sql_err("agent events", e))?;
+        let rows = stmt
+            .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| sql_err("agent events", e))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| sql_err("agent events", e))?;
+        rows
+    };
+    if !rows.is_empty() {
+        tx.execute("DELETE FROM agent_events WHERE created_at < ?1", params![cutoff])
+            .map_err(|e| sql_err("agent events", e))?;
+        for (agent, seq) in rows {
+            tx.execute(
+                "INSERT INTO agent_event_meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE CAST(excluded.value AS INTEGER) > CAST(agent_event_meta.value AS INTEGER)",
+                params![format!("pruned:{}", agent), seq.to_string()],
+            )
+            .map_err(|e| sql_err("agent events", e))?;
+        }
+    }
+    tx.commit().map_err(|e| sql_err("agent events", e))
+}
+
+/// Highest seq pruned for one agent (0 when nothing was ever pruned).
+fn agent_events_pruned_through(conn: &Connection, agent: &str) -> Res<i64> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM agent_event_meta WHERE key = ?1",
+            params![format!("pruned:{}", agent)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| sql_err("agent events", e))?;
+    Ok(value.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0))
+}
 
 pub fn is_terminal_finding_state(state: &str) -> bool {
     FINDING_TERMINAL_STATES.contains(&state)
@@ -2880,6 +2962,171 @@ impl Store {
         Ok(out)
     }
 
+    // ------------------------------------------------------ agent events
+
+    /// Append one addressed event for `agent`. `dedupe_key` makes the append
+    /// idempotent per (agent, key): a second append with the same key is
+    /// dropped and returns None, so a producer can re-run its scan freely.
+    /// Returns the new seq.
+    pub fn agent_event_append(
+        &self,
+        agent: &str,
+        kind: &str,
+        payload: &Value,
+        dedupe_key: Option<&str>,
+    ) -> Res<Option<i64>> {
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return zb_err("agent event: agent must not be empty");
+        }
+        if !AGENT_EVENT_KINDS.contains(&kind) {
+            return zb_err(format!(
+                "agent event: bad kind: {} (allowed: {})",
+                mask_value_str(kind),
+                AGENT_EVENT_KINDS.join(", ")
+            ));
+        }
+        if !payload.is_object() {
+            return zb_err("agent event: payload must be a JSON object");
+        }
+        let dedupe = match dedupe_key {
+            Some(key) if key.trim().is_empty() => {
+                return zb_err("agent event: dedupe key must not be empty")
+            }
+            Some(key) => Some(key.trim().to_string()),
+            None => None,
+        };
+        let conn = self.open_db()?;
+        let changed = conn
+            .execute(
+                "INSERT OR IGNORE INTO agent_events (agent, kind, dedupe_key, payload, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![agent, kind, dedupe, compact_json(payload), utc_now()],
+            )
+            .map_err(|e| sql_err("agent event", e))?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Ok(Some(conn.last_insert_rowid()))
+    }
+
+    /// One page of addressed events for `agent`, oldest first: seq greater
+    /// than `cursor` (default 0) and not acked. The cursor is the caller's
+    /// position, so an unacked event is redelivered until it is acked. A
+    /// cursor older than retention is an error, never a silent skip. Also
+    /// prunes expired events. Returns the page as JSON.
+    pub fn agent_events_poll(&self, agent: &str, cursor: Option<i64>, limit: i64) -> Res<Value> {
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return zb_err("agent events: agent must not be empty");
+        }
+        let cursor = cursor.unwrap_or(0);
+        if cursor < 0 {
+            return zb_err("agent events: cursor must be >= 0");
+        }
+        if !(1..=AGENT_EVENTS_MAX_LIMIT).contains(&limit) {
+            return zb_err(format!(
+                "agent events: limit must be 1-{}",
+                AGENT_EVENTS_MAX_LIMIT
+            ));
+        }
+        let mut conn = self.open_db()?;
+        prune_agent_events(&mut conn, chrono::Utc::now())?;
+        let pruned = agent_events_pruned_through(&conn, agent)?;
+        if cursor < pruned {
+            return zb_err(format!(
+                "agent events cursor {} is older than retention ({}s): events for {} through seq {} were pruned and cannot be replayed; resume from a newer cursor (latest_cursor from a poll, or poll with a large cursor to skip ahead)",
+                cursor, AGENT_EVENT_RETENTION_SECONDS, agent, pruned
+            ));
+        }
+        let acked_through: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM agent_events WHERE agent = ?1 AND acked_at IS NOT NULL",
+                params![agent],
+                |row| row.get(0),
+            )
+            .map_err(|e| sql_err("agent events", e))?;
+        let latest: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM agent_events WHERE agent = ?1",
+                params![agent],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| sql_err("agent events", e))?
+            .max(pruned);
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, kind, payload, created_at, acked_at FROM agent_events
+                 WHERE agent = ?1 AND seq > ?2 AND acked_at IS NULL
+                 ORDER BY seq LIMIT ?3",
+            )
+            .map_err(|e| sql_err("agent events", e))?;
+        let rows = stmt
+            .query_map(params![agent, cursor, limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(|e| sql_err("agent events", e))?;
+        let mut events: Vec<Value> = vec![];
+        for row in rows {
+            let (seq, kind, payload, created_at, acked_at) =
+                row.map_err(|e| sql_err("agent events", e))?;
+            // Same tolerance as the presence reader: a corrupt payload is
+            // reported as _raw instead of failing the whole page.
+            let payload = serde_json::from_str::<Value>(&payload)
+                .unwrap_or_else(|_| make_obj(vec![("_raw", Value::String(payload))]));
+            events.push(make_obj(vec![
+                ("seq", Value::from(seq)),
+                ("kind", Value::String(kind)),
+                ("payload", payload),
+                ("created_at", Value::String(created_at)),
+                (
+                    "acked_at",
+                    acked_at.map(Value::String).unwrap_or(Value::Null),
+                ),
+            ]));
+        }
+        let next_cursor = events
+            .last()
+            .and_then(|event| event.get("seq"))
+            .and_then(Value::as_i64)
+            .unwrap_or(cursor);
+        Ok(make_obj(vec![
+            ("agent", Value::String(agent.to_string())),
+            ("cursor", Value::from(cursor)),
+            ("acked_through", Value::from(acked_through)),
+            ("events", Value::Array(events)),
+            ("next_cursor", Value::from(next_cursor)),
+            ("latest_cursor", Value::from(latest)),
+        ]))
+    }
+
+    /// Acknowledge every event for `agent` up to `up_to` (inclusive). Acked
+    /// events are never redelivered. Returns how many were newly acked.
+    pub fn agent_events_ack(&self, agent: &str, up_to: i64) -> Res<i64> {
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return zb_err("agent events: agent must not be empty");
+        }
+        if up_to < 0 {
+            return zb_err("agent events: ack must be >= 0");
+        }
+        let conn = self.open_db()?;
+        let changed = conn
+            .execute(
+                "UPDATE agent_events SET acked_at = ?1
+                 WHERE agent = ?2 AND seq <= ?3 AND acked_at IS NULL",
+                params![utc_now(), agent, up_to],
+            )
+            .map_err(|e| sql_err("agent events", e))?;
+        Ok(changed as i64)
+    }
+
     pub fn program_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         if reference.contains('/') {
             let (p, h) = split_program_ref(reference)?;
@@ -3384,5 +3631,170 @@ mod tests {
             .find(|row| row.get("_raw").is_some())
             .expect("corrupt row is reported, not fatal");
         assert_eq!(get_str(broken, "_raw").as_deref(), Some("not-json"));
+    }
+
+    fn append_control(store: &Store, agent: &str, action: &str) -> i64 {
+        store
+            .agent_event_append(
+                agent,
+                "control",
+                &make_obj(vec![("action", Value::String(action.to_string()))]),
+                None,
+            )
+            .unwrap()
+            .expect("a fresh event is inserted")
+    }
+
+    fn seqs(poll: &Value) -> Vec<i64> {
+        poll["events"]
+            .as_array()
+            .expect("events array")
+            .iter()
+            .map(|event| event["seq"].as_i64().expect("seq"))
+            .collect()
+    }
+
+    #[test]
+    fn agent_events_replay_from_a_cursor_across_a_store_reopen() {
+        let store = test_store();
+        let first = append_control(&store, "hunter-a", "pause");
+        let second = append_control(&store, "hunter-a", "resume");
+        // A new instance on the same root is a restarted process: the events
+        // are in SQLite, not in memory.
+        let reopened = Store::new(store.root.clone());
+        let poll = reopened.agent_events_poll("hunter-a", Some(0), 100).unwrap();
+        assert_eq!(seqs(&poll), vec![first, second]);
+        assert_eq!(poll["next_cursor"], Value::from(second));
+        assert_eq!(poll["latest_cursor"], Value::from(second));
+        // An explicit cursor replays exactly what the caller has not seen.
+        let poll = reopened.agent_events_poll("hunter-a", Some(first), 100).unwrap();
+        assert_eq!(seqs(&poll), vec![second]);
+        // The same cursor polled twice redelivers: at-least-once until acked.
+        let again = reopened.agent_events_poll("hunter-a", Some(0), 100).unwrap();
+        assert_eq!(seqs(&again), vec![first, second]);
+    }
+
+    #[test]
+    fn agent_events_ack_stops_redelivery() {
+        let store = test_store();
+        let first = append_control(&store, "hunter-a", "pause");
+        let second = append_control(&store, "hunter-a", "resume");
+        let poll = store.agent_events_poll("hunter-a", None, 100).unwrap();
+        assert_eq!(seqs(&poll), vec![first, second]);
+        assert_eq!(poll["acked_through"], Value::from(0));
+        assert_eq!(store.agent_events_ack("hunter-a", second).unwrap(), 2);
+        // Acked events are never redelivered, not even from an old cursor.
+        for cursor in [None, Some(0)] {
+            let poll = store.agent_events_poll("hunter-a", cursor, 100).unwrap();
+            assert!(seqs(&poll).is_empty(), "cursor {:?}: {}", cursor, poll);
+        }
+        let poll = store.agent_events_poll("hunter-a", None, 100).unwrap();
+        assert_eq!(poll["acked_through"], Value::from(second));
+        // Acking again changes nothing.
+        assert_eq!(store.agent_events_ack("hunter-a", second).unwrap(), 0);
+    }
+
+    #[test]
+    fn agent_events_are_addressed_to_one_agent() {
+        let store = test_store();
+        let a = append_control(&store, "hunter-a", "pause-a");
+        let b = append_control(&store, "hunter-b", "pause-b");
+        let poll_a = store.agent_events_poll("hunter-a", None, 100).unwrap();
+        assert_eq!(seqs(&poll_a), vec![a]);
+        assert_eq!(poll_a["events"][0]["payload"]["action"], Value::from("pause-a"));
+        let poll_b = store.agent_events_poll("hunter-b", None, 100).unwrap();
+        assert_eq!(seqs(&poll_b), vec![b]);
+        // An ack is addressed too: acking A leaves B untouched.
+        store.agent_events_ack("hunter-a", a).unwrap();
+        let poll_b = store.agent_events_poll("hunter-b", None, 100).unwrap();
+        assert_eq!(seqs(&poll_b), vec![b]);
+    }
+
+    #[test]
+    fn agent_event_dedupe_key_inserts_once_per_agent() {
+        let store = test_store();
+        let key = "claim_expiring:hunt1/video:nonce-1:1:2026-12-17T12:00:00Z";
+        let payload = make_obj(vec![("lane", Value::String("hunt1/video".to_string()))]);
+        let first = store
+            .agent_event_append("hunter-a", "claim_expiring", &payload, Some(key))
+            .unwrap();
+        assert!(first.is_some());
+        let again = store
+            .agent_event_append("hunter-a", "claim_expiring", &payload, Some(key))
+            .unwrap();
+        assert_eq!(again, None, "the same window is enqueued once");
+        // The key is scoped to the addressed agent, not global.
+        let other = store
+            .agent_event_append("hunter-b", "claim_expiring", &payload, Some(key))
+            .unwrap();
+        assert!(other.is_some());
+        assert_eq!(seqs(&store.agent_events_poll("hunter-a", None, 100).unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn agent_events_cursor_older_than_retention_is_an_expiry_error() {
+        let store = test_store();
+        let old = append_control(&store, "hunter-a", "pause");
+        let fresh = append_control(&store, "hunter-a", "resume");
+        // Age the first event past retention and prune at now.
+        let mut conn = store.open_db().unwrap();
+        conn.execute(
+            "UPDATE agent_events SET created_at = '2000-01-01T00:00:00Z' WHERE seq = ?1",
+            params![old],
+        )
+        .unwrap();
+        prune_agent_events(&mut conn, chrono::Utc::now()).unwrap();
+        let err = store
+            .agent_events_poll("hunter-a", Some(0), 100)
+            .unwrap_err();
+        assert!(err.contains("retention"), "{}", err);
+        assert!(err.contains("cursor 0"), "{}", err);
+        // The watermark is the resume point: nothing older can be asked for,
+        // and the surviving event is still delivered.
+        let poll = store.agent_events_poll("hunter-a", Some(old), 100).unwrap();
+        assert_eq!(seqs(&poll), vec![fresh]);
+    }
+
+    #[test]
+    fn prune_rolls_back_the_delete_when_the_watermark_write_fails() {
+        let store = test_store();
+        let old = append_control(&store, "hunter-a", "pause");
+        let mut conn = store.open_db().unwrap();
+        conn.execute(
+            "UPDATE agent_events SET created_at = '2000-01-01T00:00:00Z' WHERE seq = ?1",
+            params![old],
+        )
+        .unwrap();
+        // Force the watermark upsert to fail after the delete ran: with the
+        // two statements in one transaction the delete must roll back, so a
+        // crash can never prune events without recording their watermark.
+        conn.execute_batch("DROP TABLE agent_event_meta").unwrap();
+        assert!(prune_agent_events(&mut conn, chrono::Utc::now()).is_err());
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_events WHERE seq = ?1",
+                params![old],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 1, "the delete rolled back with the failed watermark");
+    }
+
+    #[test]
+    fn agent_event_append_validates_agent_kind_and_payload() {
+        let store = test_store();
+        let payload = make_obj(vec![]);
+        let err = store
+            .agent_event_append("hunter-a", "not-a-kind", &payload, None)
+            .unwrap_err();
+        assert!(err.contains("bad kind") && err.contains("claim_expiring"), "{}", err);
+        let err = store
+            .agent_event_append("  ", "control", &payload, None)
+            .unwrap_err();
+        assert!(err.contains("agent"), "{}", err);
+        let err = store
+            .agent_event_append("hunter-a", "control", &Value::String("x".to_string()), None)
+            .unwrap_err();
+        assert!(err.contains("payload"), "{}", err);
     }
 }
