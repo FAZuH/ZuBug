@@ -8,6 +8,7 @@ export type RouteName =
   | "board"
   | "overview"
   | "active"
+  | "agents"
   | "programs"
   | "programDetail"
   | "findings"
@@ -37,6 +38,7 @@ export function parseRoute(pathname: string): Route {
   if (seg.length === 0) return { name: "board" };
   if (seg[0] === "overview") return { name: "overview" };
   if (seg[0] === "active") return { name: "active" };
+  if (seg[0] === "agents") return { name: "agents" };
   if (seg[0] === "events") return { name: "events" };
   if (seg[0] === "settings") return { name: "settings" };
   if (seg[0] === "programs") {

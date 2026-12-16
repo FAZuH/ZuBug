@@ -138,7 +138,7 @@ fn init_migrates_a_v1_store_to_the_current_schema() {
         .db()
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, zb_core::store::SCHEMA_VERSION);
     t.zb_ok(&[
         "agent", "status", "--agent", AGENT, "--machine", "machine-a", "--state", "busy", "--json",
     ]);
