@@ -326,7 +326,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -2180,6 +2180,34 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_gc_registry_list(parsed.flag("json")))
+        }
+        ("agent", "status") => {
+            let spec = Spec {
+                values: &["agent", "machine", "session", "project", "state"],
+                bools: &["json"],
+                multis: &["lane"],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]",
+                    "  --agent NAME          agent id this presence belongs to (required)\n  --machine M           machine running the agent (default: this host's name when the agent has no stored machine)\n  --session S           harness session id\n  --project P           project the agent works in\n  --lane L              lane the agent currently holds (repeatable; replaces the stored set)\n  --state S             busy, idle or paused\n  --json                print the stored record as JSON\n\nOmitted fields keep their stored value; last_seen is stamped now and first_seen kept.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let agent = req_opt(&parsed, "agent")?;
+            zb(cmd_agent_status(
+                store,
+                agent,
+                parsed.get("machine"),
+                parsed.get("session"),
+                parsed.get("project"),
+                parsed.all("lane"),
+                parsed.get("state"),
+                parsed.flag("json"),
+            ))
         }
         ("lane", "open") => {
             let spec = Spec {
