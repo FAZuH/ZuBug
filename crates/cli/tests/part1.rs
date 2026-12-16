@@ -90,6 +90,135 @@ fn test_path_missing_exits_one() {
     assert!(err.contains("does not exist"), "{}", err);
 }
 
+/// A `zb path` value is reachable from the caller when it resolves as an
+/// absolute path, or as a store-relative identity (join it with the store
+/// root) whose record row still exists while its artifact directory is
+/// absent on this host.
+fn path_value_reachable(t: &T, out: &str) -> bool {
+    let p = Path::new(out);
+    if out.is_empty() || p == Path::new(".") {
+        return false;
+    }
+    if p.is_absolute() {
+        return p.exists();
+    }
+    if p.starts_with("..") {
+        return false;
+    }
+    let dir = t.root.join(p);
+    dir.exists()
+        || ["finding.json", "hunt.json", "program.json"]
+            .iter()
+            .any(|name| t.record_exists(&dir.join(name)))
+}
+
+fn path_fixture(t: &T) {
+    t.init();
+    t.zb_ok(&["platform", "add", "hackerone", "--name", "HackerOne"]);
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/cache-poison",
+        "--title",
+        "Cache poisoning",
+        "--hunt",
+        "lane1",
+    ]);
+}
+
+#[test]
+fn test_path_values_have_no_trailing_newline() {
+    let t = T::new();
+    path_fixture(&t);
+    for args in [
+        &["path"][..],
+        &["path", "--program", "hackerone/acme"][..],
+        &["path", "--hunt", "lane1"][..],
+        &["path", "--finding", "hackerone/acme/cache-poison"][..],
+        &["path", "--platform", "hackerone"][..],
+        &["path", "--ledger"][..],
+    ] {
+        let out = t.zb_ok(args);
+        assert!(
+            !out.contains('\n'),
+            "zb {:?} output carries a newline: {:?}",
+            args,
+            out
+        );
+    }
+}
+
+#[test]
+fn test_path_selectors_point_at_reachable_locations() {
+    let t = T::new();
+    path_fixture(&t);
+    for args in [
+        &["path"][..],
+        &["path", "--program", "hackerone/acme"][..],
+        &["path", "--hunt", "lane1"][..],
+        &["path", "--finding", "hackerone/acme/cache-poison"][..],
+    ] {
+        let out = t.zb_ok(args);
+        assert!(
+            path_value_reachable(&t, &out),
+            "zb {:?} printed an unreachable location: {:?}",
+            args,
+            out
+        );
+    }
+}
+
+#[test]
+fn test_path_missing_artifact_dirs_print_store_relative_identity() {
+    let t = T::new();
+    path_fixture(&t);
+    let hunt = t.zb_ok(&["path", "--hunt", "lane1"]);
+    let hunt_rel = Path::new(&hunt)
+        .strip_prefix(&t.root)
+        .expect("hunt path under the store root")
+        .to_path_buf();
+    // A served or migrated store can hold the rows while the artifact
+    // directories are absent on this host; finding show still resolves them.
+    fs::remove_dir_all(t.root.join("findings/hackerone/acme/cache-poison")).unwrap();
+    fs::remove_dir_all(t.root.join("programs/hackerone/acme")).unwrap();
+    fs::remove_dir_all(t.root.join(&hunt_rel)).unwrap();
+    t.zb_ok(&["finding", "show", "hackerone/acme/cache-poison"]);
+    for (args, expected) in [
+        (
+            &["path", "--program", "hackerone/acme"][..],
+            "programs/hackerone/acme".to_string(),
+        ),
+        (
+            &["path", "--hunt", "lane1"][..],
+            hunt_rel.display().to_string(),
+        ),
+        (
+            &["path", "--finding", "hackerone/acme/cache-poison"][..],
+            "findings/hackerone/acme/cache-poison".to_string(),
+        ),
+    ] {
+        let out = t.zb_ok(args);
+        assert_eq!(out, expected, "zb {:?}", args);
+        assert!(
+            path_value_reachable(&t, &out),
+            "zb {:?} printed an unreachable location: {:?}",
+            args,
+            out
+        );
+    }
+}
+
+#[test]
+fn test_path_missing_record_still_exits_one() {
+    let t = T::new();
+    t.init();
+    let (code, _out, err) = t.run(&["path", "--finding", "hackerone/acme/nope"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("finding not found"), "{}", err);
+}
+
 #[test]
 fn test_root_flag_after_subcommand() {
     let t = T::new();

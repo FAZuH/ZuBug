@@ -896,6 +896,26 @@ fn call_text(response: &Value) -> String {
 }
 
 #[test]
+fn mcp_path_selector_returns_store_relative_identity_without_newline() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    // The row survives without its artifact directory on this host.
+    std::fs::remove_dir_all(t.root.join("findings/hackerone/acme/x")).unwrap();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "path", "arguments": {"finding": "hackerone/acme/x"}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(responses.len(), 1, "{}", stderr);
+    assert_eq!(responses[0]["result"]["isError"], json!(false));
+    assert_eq!(call_text(&responses[0]), "findings/hackerone/acme/x");
+}
+
+#[test]
 fn mcp_cvss_score_call() {
     let t = T::new();
     t.init();
