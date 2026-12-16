@@ -159,7 +159,7 @@ pub const FINGERPRINT_FIELDS: &[&str] = &[
     "prerequisites",
 ];
 
-fn block_of<'a>(record: &'a Value, name: &str) -> Option<&'a Value> {
+pub fn block_of<'a>(record: &'a Value, name: &str) -> Option<&'a Value> {
     record.get(name).filter(|v| v.is_object())
 }
 
@@ -308,8 +308,8 @@ fn evidence_package_lines(dir: &Path) -> String {
     }
     let mut out = String::new();
     for (name, path) in &entries {
-        match std::fs::read(path) {
-            Ok(bytes) => out.push_str(&format!("- {} {}\n", name, sha256_hex(&bytes))),
+        match sha256_file_hex(path) {
+            Ok(hash) => out.push_str(&format!("- {} {}\n", name, hash)),
             Err(_) => out.push_str(&format!("- {} (unreadable)\n", name)),
         }
     }

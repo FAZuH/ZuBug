@@ -1874,7 +1874,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             println!("{}", directory.display());
         }
         "show" => {
-            let (_, record) = store.load_finding(&reference.unwrap())?;
+            let (path, record) = store.load_finding(&reference.unwrap())?;
             let view = crate::severity::view(&record)?;
             let mut shown = record.clone();
             let obj = obj_mut(&mut shown)?;
@@ -1886,6 +1886,13 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 .unwrap_or(false)
             {
                 obj.insert("severity_derived".to_string(), view.derived_json());
+            }
+            if crate::stages::block_of(&record, "report").is_some() {
+                let dir = path.parent().unwrap_or(&path);
+                obj.insert(
+                    "report_body".to_string(),
+                    Value::String(crate::stages::render_report(dir, &record)),
+                );
             }
             print_json(&shown);
         }

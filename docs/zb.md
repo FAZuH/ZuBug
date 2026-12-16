@@ -545,6 +545,20 @@ default). JSON is `{"group_by": "...", "total": N, "buckets": [{...,
 line. An unknown severity is its own bucket, so the counts always sum to
 `total`.
 
+`finding show <ref>` prints the record as JSON. When the record has a
+`report` block it also carries `report_body`: the rendered hunter report
+(the same renderer that writes `.scratch/stages/10_HUNTER_REPORT.md`), so a
+lane reads a prior finding's report text in one call. The record's `report`
+block and `FORM.md` are the source; the generated view is a cache of that
+render, and `finding show` renders on demand instead of reading the view
+back (`finding search --in reports` is the reader of the generated view).
+The body is returned whole, never truncated: it is the report, so budget
+for its token cost. Rendering hashes every file under the finding's
+`evidence/` directory (streamed with a fixed buffer, so memory stays
+constant), which costs time in proportion to the evidence size. A finding
+without a report block is unchanged, and `finding search` never adds
+`report_body`.
+
 `finding search <text>` is a case-insensitive substring search over the
 finding metadata fields (`id`, `program`, `title`, `state`, `hunt`,
 `asset`, `cwe`, `severity`, `severity_raw`, `severity_type`, `cvss_vector`,
