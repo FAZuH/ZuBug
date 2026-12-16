@@ -2209,6 +2209,43 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.flag("json"),
             ))
         }
+        ("agent", "events") => {
+            let spec = Spec {
+                values: &["agent", "cursor", "ack", "limit"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "--agent NAME [--cursor N] [--ack N] [--limit N] [--json]",
+                    "  --agent NAME          agent the events are addressed to (required)
+  --cursor N            only events with seq > N (default 0)
+  --ack N               acknowledge every event up to seq N before polling
+  --limit N             page size, 1-1000 (default 100)
+  --json                print the full page as JSON
+
+Every poll also scans lane claims and enqueues one claim_expiring event per
+claim warning window min(ttl/4, 900)s. Unacked events are redelivered; acked
+ones are not. Events are retained for 7 days and an older cursor is an error.
+",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let agent = req_opt(&parsed, "agent")?;
+            zb(cmd_agent_events(
+                store,
+                AgentEventsOpts {
+                    agent,
+                    cursor: parse_i64_opt(&parsed, "cursor")?,
+                    ack: parse_i64_opt(&parsed, "ack")?,
+                    limit: parse_i64_opt(&parsed, "limit")?,
+                    as_json: parsed.flag("json"),
+                },
+            ))
+        }
         ("lane", "open") => {
             let spec = Spec {
                 values: &[

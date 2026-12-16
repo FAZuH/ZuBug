@@ -356,7 +356,7 @@ fn mcp_watch_twins_are_read_only_and_read_lanes_and_events() {
     let (code, responses, err) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "{}", err);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 90);
+    assert_eq!(tools.len(), 91);
     for (name, read_only) in [("watch_lane", false), ("watch_events", true)] {
         let tool = tools
             .iter()

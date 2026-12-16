@@ -894,6 +894,74 @@ fn last_claim_attempt(store: &Store, id: &LaneId) -> Res<i64> {
     Ok(highest)
 }
 
+/// Poll-driven claim-expiry producer for the addressed agent channel
+/// (#224): scan every live lane claim and enqueue exactly one
+/// `claim_expiring` agent event per warning window - the claim identity
+/// (lane, nonce, attempt) plus the lease deadline it warns about - once
+/// `lease_until - now` enters `min(ttl/4, 900)s`. The agent_events dedupe
+/// index makes the scan idempotent, so a restarted server needs no
+/// background task: the lane files and the event table are the whole state.
+/// Returns how many events were newly enqueued.
+pub fn enqueue_claim_expiry_events(store: &Store) -> Res<usize> {
+    let now = now_utc();
+    let (records, malformed) = lane_records(store);
+    for bad in &malformed {
+        eprintln!("zb agent events: {}", bad);
+    }
+    let mut enqueued = 0;
+    for (_, record) in records {
+        let Some(claim) = live_claim(&record, now) else {
+            continue;
+        };
+        let Some(lease) = claim_lease_until(claim) else {
+            continue;
+        };
+        let expires_in = (lease - now).num_seconds();
+        let ttl = claim
+            .get("ttl_seconds")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(LANE_DEFAULT_TTL_SECONDS);
+        let window = expiry_window(ttl);
+        if expires_in > window {
+            continue;
+        }
+        let agent = get_str(claim, "agent").unwrap_or_default();
+        if agent.trim().is_empty() {
+            continue;
+        }
+        let lane = get_str(&record, "lane").unwrap_or_default();
+        let nonce = get_str(claim, "nonce").unwrap_or_default();
+        let attempt = claim.get("attempt").and_then(|v| v.as_i64()).unwrap_or(0);
+        let lease_text = fmt_ts(&lease);
+        let dedupe = format!(
+            "claim_expiring:{}:{}:{}:{}",
+            lane, nonce, attempt, lease_text
+        );
+        let payload = make_obj(vec![
+            ("lane", Value::String(lane)),
+            ("hunt", record.get("hunt").cloned().unwrap_or(Value::Null)),
+            ("kind", record.get("kind").cloned().unwrap_or(Value::Null)),
+            ("agent", Value::String(agent.clone())),
+            (
+                "machine",
+                claim.get("machine").cloned().unwrap_or(Value::Null),
+            ),
+            ("nonce", Value::String(nonce)),
+            ("attempt", Value::from(attempt)),
+            ("lease_until", Value::String(lease_text)),
+            ("expires_in_seconds", Value::from(expires_in)),
+            ("warning_window_seconds", Value::from(window)),
+        ]);
+        if store
+            .agent_event_append(&agent, "claim_expiring", &payload, Some(&dedupe))?
+            .is_some()
+        {
+            enqueued += 1;
+        }
+    }
+    Ok(enqueued)
+}
+
 fn expiring_event_exists(store: &Store, id: &LaneId, attempt: i64) -> Res<bool> {
     let path = lane_events_path(store);
     let text = match std::fs::read_to_string(&path) {
