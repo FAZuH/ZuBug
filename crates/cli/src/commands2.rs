@@ -408,127 +408,6 @@ pub fn cmd_finding_commit(
     Ok(0)
 }
 
-fn validate_sync_server_dir(server_dir: &str) -> Res<()> {
-    let ok = server_dir.starts_with('/')
-        && !server_dir.split('/').any(|seg| seg == "..")
-        && server_dir
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
-    if !ok {
-        return zb_err(format!(
-            "sync: --server-dir must be an absolute path with safe characters, got '{}'",
-            server_dir
-        ));
-    }
-    Ok(())
-}
-
-fn discover_server_dir(host: &str, reference: &str) -> Res<String> {
-    use std::process::{Command, Stdio};
-    let safe_ref = !reference.is_empty()
-        && !reference.starts_with('-')
-        && !reference.split('/').any(|seg| seg == "..")
-        && reference
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
-    if !safe_ref {
-        return zb_err(format!(
-            "sync: cannot discover server finding dir for unsafe finding ref '{}'; pass --server-dir <path> explicitly",
-            reference
-        ));
-    }
-    let remote_cmd = format!(
-        "env HOME=$HOME PATH=$HOME/.local/bin:/usr/bin:/bin zb path --finding {}",
-        reference
-    );
-    let out = Command::new("ssh")
-        .arg(host)
-        .arg(&remote_cmd)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            format!(
-                "sync: cannot run ssh {} to discover the server finding dir: {}; remedy: pass --server-dir <path> explicitly",
-                host,
-                os_error_text(&e)
-            )
-        })?;
-    if !out.status.success() {
-        return zb_err(format!(
-            "sync: server dir discovery via ssh {} failed (exit {}): {}; remedy: pass --server-dir <path> explicitly, or fix the alias/zb-on-server setup",
-            host,
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let Some(last) = stdout.lines().rev().find(|l| !l.trim().is_empty()) else {
-        return zb_err(format!(
-            "sync: server dir discovery via ssh {} returned no path; remedy: pass --server-dir <path> explicitly",
-            host
-        ));
-    };
-    let discovered = last.trim();
-    validate_sync_server_dir(discovered).map_err(|_| {
-        format!(
-            "sync: discovered server dir '{}' is not a safe absolute path; remedy: pass --server-dir <path> explicitly",
-            discovered
-        )
-    })?;
-    Ok(discovered.to_string())
-}
-
-fn derive_server_dir(
-    server_dir: &Option<String>,
-    remote_url: &Option<String>,
-    host: &Option<String>,
-    canonical_ref: &str,
-) -> Res<String> {
-    if let Some(s) = server_dir {
-        validate_sync_server_dir(s)?;
-        return Ok(s.clone());
-    }
-    if remote_url.is_some() {
-        return Ok(String::new());
-    }
-    let Some(h) = host else {
-        return zb_err(
-            "sync: --host <ssh-alias> is required to discover the server finding dir (or pass --server-dir <path>, or --remote-url <url> test seam)"
-                .to_string(),
-        );
-    };
-    check_component("host", h)?;
-    discover_server_dir(h, canonical_ref)
-}
-
-fn sync_remote_url(
-    cmd: &str,
-    host: &Option<String>,
-    server_dir: &str,
-    remote_url: &Option<String>,
-) -> Res<String> {
-    if let Some(u) = remote_url {
-        if u.trim().is_empty() {
-            return zb_err(format!("{}: --remote-url must not be empty", cmd));
-        }
-        if u.starts_with('-') {
-            return zb_err(format!(
-                "{}: --remote-url must not start with '-' (option injection guard)",
-                cmd
-            ));
-        }
-        return Ok(u.clone());
-    }
-    let Some(h) = host else {
-        return zb_err(format!(
-            "{}: --host <ssh-alias> is required (or --remote-url <url> test seam)",
-            cmd
-        ));
-    };
-    check_component("host", h)?;
-    Ok(format!("{}:{}", h, server_dir))
-}
-
 fn resolve_local_finding_dir(store: &Store, reference: &str) -> Res<(PathBuf, String)> {
     match store.load_finding(reference) {
         Ok((path, record)) => {
@@ -571,26 +450,32 @@ fn canonical_finding_ref(dir: &Path) -> Res<String> {
 }
 
 fn normalize_git_origin(raw: &str) -> Res<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or("");
-    if rest.is_empty()
-        || rest.starts_with('/')
-        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return zb_err(format!(
-            "invalid git endpoint URL: {} (expected http://HOST[:PORT])",
-            mask_value_str(raw)
-        ));
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return zb_err(
+            "invalid git endpoint URL: value is empty (expected an http:// or https:// origin)",
+        );
     }
-    Ok(trimmed.to_string())
+    let origin = crate::client::parse_origin(trimmed).map_err(|e| {
+        format!(
+            "invalid git endpoint URL: {} (expected an http:// or https:// origin)",
+            e
+        )
+    })?;
+    Ok(origin.normalized())
 }
 
 fn default_git_origin(store: &Store) -> Res<String> {
     let config = crate::misc::load_config(store)?;
     let server = config.get("server");
+    if let Some(origin) = server.and_then(|s| s.get("origin")) {
+        let raw = origin.as_str().ok_or_else(|| {
+            "config.json: server.origin must be an http:// or https:// origin string".to_string()
+        })?;
+        return crate::client::parse_origin(raw)
+            .map(|origin| origin.normalized())
+            .map_err(|e| format!("config.json: server.origin: {}", e));
+    }
     let bind = server
         .and_then(|s| s.get("bind"))
         .and_then(|v| v.as_str())
@@ -601,7 +486,7 @@ fn default_git_origin(store: &Store) -> Res<String> {
         .unwrap_or(0);
     if port <= 0 {
         return zb_err(
-            "zb serve has no fixed port (server.port is 0 or unset); set it with zb config set server.port=8765 or pass --url http://HOST:PORT",
+            "zb serve has no fixed port (server.port is 0 or unset); set it with zb config set server.port=8765 or set server.origin, or pass --url http://HOST:PORT",
         );
     }
     let host = if bind == "0.0.0.0" {
@@ -638,101 +523,6 @@ pub fn cmd_finding_remote(store: &Store, reference: &str, url: Option<String>) -
     Ok(0)
 }
 
-fn git_url_host(url: &str) -> Option<&str> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))?;
-    let authority = rest.split('/').next().unwrap_or("");
-    if let Some(stripped) = authority.strip_prefix('[') {
-        return stripped.split(']').next();
-    }
-    Some(authority.split(':').next().unwrap_or(""))
-}
-
-fn git_url_is_loopback(url: &str) -> bool {
-    match git_url_host(url) {
-        Some(host) => {
-            host == "localhost" || host == "::1" || host == "0.0.0.0" || host.starts_with("127.")
-        }
-        None => false,
-    }
-}
-
-/// A loopback origin discovered over ssh points at the client, not the
-/// server: substitute the host actually reached, keeping scheme, port and
-/// path.
-fn git_url_for_host(url: &str, host: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let (authority, tail) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, ""),
-    };
-    let port = authority.rsplit(':').next().unwrap_or("");
-    let port = if authority.contains(':')
-        && !port.is_empty()
-        && port.chars().all(|c| c.is_ascii_digit())
-    {
-        format!(":{}", port)
-    } else {
-        String::new()
-    };
-    format!("{}://{}{}{}", scheme, host, port, tail)
-}
-
-fn discover_git_remote(host: &str, canonical_ref: &str) -> Option<String> {
-    let output = std::process::Command::new("ssh")
-        .arg(host)
-        .args(["zb", "finding", "remote", canonical_ref])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let last = text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    if !(last.starts_with("http://") || last.starts_with("https://")) {
-        return None;
-    }
-    if git_url_is_loopback(last) {
-        let rewritten = git_url_for_host(last, host);
-        eprintln!(
-            "zb: note: {} reported a loopback git endpoint ({}); trying {}",
-            host, last, rewritten
-        );
-        return Some(rewritten);
-    }
-    Some(last.to_string())
-}
-
-fn try_server_updateinstead(host: &str, server_dir: &str) {
-    use std::process::{Command, Stdio};
-    let remote_cmd = format!(
-        "git -C {} config receive.denyCurrentBranch updateInstead",
-        server_dir
-    );
-    let result = Command::new("ssh")
-        .arg(host)
-        .arg(&remote_cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let ok = matches!(result, Ok(status) if status.success());
-    if !ok {
-        eprintln!(
-            "zb: warning: could not set receive.denyCurrentBranch=updateInstead on {}:{}; set it manually: ssh {} {}",
-            host, server_dir, host, remote_cmd
-        );
-    }
-}
-
 fn print_ahead_behind(dir: &Path, name: &str) -> Res<()> {
     let branch = git_line(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_else(|_| "HEAD".to_string());
@@ -764,84 +554,149 @@ fn print_ahead_behind(dir: &Path, name: &str) -> Res<()> {
     Ok(())
 }
 
+fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '=' | ':' | ',')
+        })
+    {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn git_credential_helper() -> Res<String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot locate the zb executable: {}", os_error_text(&e)))?;
+    let stable = crate::mcp_connect::stable_exe_path_for_connect(&exe);
+    Ok(format!(
+        "!{} auth git-credential",
+        shell_quote(&stable.to_string_lossy())
+    ))
+}
+
+fn run_git_with_credential(dir: &Path, helper: &str, args: &[&str]) -> Res<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .arg("-c")
+        .arg(format!("credential.helper={}", helper))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "git is not installed".to_string()
+            } else {
+                format!("git {} failed: {}", args.join(" "), os_error_text(&e))
+            }
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr.trim();
+        let detail = if detail.is_empty() {
+            stdout.trim()
+        } else {
+            detail
+        };
+        return zb_err(format!(
+            "git {} failed (exit {}): {}",
+            args.join(" "),
+            output.status,
+            detail
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn ensure_repo_credential_helper(dir: &Path, helper: &str) -> Res<()> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--local", "--get-all", "credential.helper"])
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "git is not installed".to_string()
+            } else {
+                os_error_text(&e)
+            }
+        })?;
+    if output.status.success() {
+        let existing = String::from_utf8_lossy(&output.stdout);
+        if existing.lines().any(|line| line.trim_end() == helper) {
+            return Ok(());
+        }
+    }
+    git_line(
+        dir,
+        &["config", "--local", "--add", "credential.helper", helper],
+    )?;
+    Ok(())
+}
+
+fn sync_endpoint_failure(what: &str, origin: &str, detail: &str) -> String {
+    format!(
+        "sync-setup: {} {}: {}; remedy: check that zb serve is running and reachable at {} and that the saved credential matches the server token (run: zb auth login --url {})",
+        what, origin, detail, origin, origin
+    )
+}
+
 pub fn cmd_finding_sync_setup(
     store: &Store,
     reference: &str,
-    host: Option<String>,
-    server_dir: Option<String>,
     remote_name: Option<String>,
-    remote_url: Option<String>,
+    url: Option<String>,
 ) -> Res<i32> {
     let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
     let name = remote_name.unwrap_or_else(|| "host".to_string());
     check_component("remote name", &name)?;
-    // Prefer the zb-managed git endpoint: ask the host for the stable URL
-    // (zb finding remote) so the client config never stores a store path.
-    let discovered = if remote_url.is_none() && server_dir.is_none() {
-        host.as_deref().and_then(|h| {
-            check_component("host", h).ok()?;
-            discover_git_remote(h, &canonical_ref)
-        })
-    } else {
-        None
+    let origin = match url {
+        Some(url) => normalize_git_origin(&url)?,
+        None => default_git_origin(store)?,
     };
-    let endpoint_url = discovered.and_then(|candidate| {
-        match git_line(&store.root, &["ls-remote", &candidate, "HEAD"]) {
-            Ok(_) => Some(candidate),
-            Err(e) => {
-                eprintln!(
-                    "zb: note: git endpoint {} is not reachable ({}); falling back to the ssh store path",
-                    candidate, e
-                );
-                None
-            }
+    let key = crate::client::parse_origin(&origin)?.key();
+    match crate::auth::saved_token(&key)? {
+        Some(token) if token.is_empty() || token.chars().any(|c| c.is_control()) => {
+            return zb_err(format!(
+                "sync-setup: saved credential for {} is malformed; run: zb auth login --url {}",
+                key, origin
+            ));
         }
-    });
-    let (url, server_dir_str, endpoint) = match endpoint_url {
-        Some(url) => (url, String::new(), true),
+        Some(_) => {}
         None => {
-            let server_dir_str =
-                derive_server_dir(&server_dir, &remote_url, &host, &canonical_ref)?;
-            let url = sync_remote_url("sync-setup", &host, &server_dir_str, &remote_url)?;
-            (url, server_dir_str, false)
-        }
-    };
-    let server_label = if server_dir_str.is_empty() {
-        "<remote-url>"
-    } else {
-        server_dir_str.as_str()
-    };
-    if !endpoint {
-        git_line(&store.root, &["ls-remote", &url, "HEAD"]).map_err(|e| {
-            format!(
-                "sync-setup: cannot reach {} (server dir {}): {}; remedy: check the ssh alias resolves in ~/.ssh/config and your key is authorized for the account the alias logs in as (install your public key into that account's ~/.ssh/authorized_keys), then retry",
-                url, server_label, e
-            )
-        })?;
-    }
-    if !endpoint && remote_url.is_none() {
-        if let Some(h) = &host {
-            try_server_updateinstead(h, &server_dir_str);
+            return zb_err(format!(
+                "sync-setup: no saved credential for {}; run: zb auth login --url {}",
+                origin, origin
+            ));
         }
     }
+    let helper = git_credential_helper()?;
+    let endpoint = format!("{}/git/{}", origin, canonical_ref);
+    run_git_with_credential(&store.root, &helper, &["ls-remote", &endpoint, "HEAD"])
+        .map_err(|e| sync_endpoint_failure("cannot reach git endpoint", &origin, &e))?;
     if dir.join(".git").exists() {
         match git_line(&dir, &["remote", "get-url", &name]) {
             Ok(existing) => {
-                if existing.trim() != url {
+                if existing.trim() != endpoint {
                     return zb_err(format!(
-                        "sync-setup: remote '{}' already points to {} (wanted {}); refusing to overwrite — remove or rename the remote first",
+                        "sync-setup: remote '{}' already points to {} (wanted {}); refusing to overwrite — remove it first: git remote remove {}",
                         name,
                         existing.trim(),
-                        url
+                        endpoint,
+                        name
                     ));
                 }
             }
             Err(_) => {
-                git_line(&dir, &["remote", "add", &name, &url])?;
+                git_line(&dir, &["remote", "add", &name, &endpoint])?;
             }
         }
-        git_line(&dir, &["fetch", &name])?;
-        println!("remote {} -> {}", name, url);
+        run_git_with_credential(&dir, &helper, &["fetch", &name])
+            .map_err(|e| sync_endpoint_failure("cannot fetch from git endpoint", &origin, &e))?;
+        ensure_repo_credential_helper(&dir, &helper)?;
+        println!("remote {} -> {}", name, endpoint);
         print_ahead_behind(&dir, &name)?;
     } else if dir.exists()
         && std::fs::read_dir(&dir)
@@ -859,104 +714,17 @@ pub fn cmd_finding_sync_setup(
             std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
         }
         let anchor = dir.parent().unwrap_or(&store.root);
-        git_line(anchor, &["clone", &url, &dir.display().to_string()])?;
+        run_git_with_credential(
+            anchor,
+            &helper,
+            &["clone", &endpoint, &dir.display().to_string()],
+        )
+        .map_err(|e| sync_endpoint_failure("cannot clone from git endpoint", &origin, &e))?;
         if name != "origin" {
             git_line(&dir, &["remote", "rename", "origin", &name])?;
         }
-        println!("cloned {} -> {} (remote {})", url, dir.display(), name);
-    }
-    Ok(0)
-}
-
-fn blob_rel_paths(finding_dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    if let Ok(target) = std::fs::read_link(finding_dir.join("POC.mp4")) {
-        let rel = target
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        let safe =
-            target.is_relative() && !rel.is_empty() && !rel.split('/').any(|seg| seg == "..");
-        if safe {
-            out.push(rel);
-        } else {
-            eprintln!(
-                "zb: warning: fetch-blobs: skipping unsafe POC.mp4 target '{}' (absolute or contains '..')",
-                target.display()
-            );
-        }
-    }
-    out.push(".scratch/evidence/".to_string());
-    let slug = finding_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if !slug.is_empty() {
-        out.push(format!(".scratch/{}-evidence.zip", slug));
-        out.push(format!(".scratch/{}-evidence.zip.sha256", slug));
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
-pub fn cmd_finding_fetch_blobs(
-    store: &Store,
-    reference: &str,
-    host: Option<String>,
-    server_dir: Option<String>,
-    remote_url: Option<String>,
-) -> Res<i32> {
-    use std::process::Command;
-    let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
-    if !store.record_exists(&dir.join("finding.json")) {
-        return zb_err(format!(
-            "fetch-blobs: finding {} not found locally ({}); run zb finding sync-setup {} first",
-            reference,
-            dir.display(),
-            reference
-        ));
-    }
-    let server_dir_str = derive_server_dir(&server_dir, &remote_url, &host, &canonical_ref)?;
-    let base = sync_remote_url("fetch-blobs", &host, &server_dir_str, &remote_url)?;
-    let blobs = blob_rel_paths(&dir);
-    for rel in &blobs {
-        let trimmed = rel.trim_end_matches('/');
-        let src = format!("{}/{}", base.trim_end_matches('/'), rel);
-        let dst = dir.join(trimmed);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
-        }
-        let out = Command::new("rsync")
-            .arg("-a")
-            .arg(&src)
-            .arg(&dst)
-            .output()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    "fetch-blobs: rsync is not installed; install rsync or copy blobs manually from the server finding directory".to_string()
-                } else {
-                    os_error_text(&e)
-                }
-            })?;
-        if !out.status.success() {
-            let optional = rel.ends_with("-evidence.zip") || rel.ends_with("-evidence.zip.sha256");
-            if optional {
-                eprintln!(
-                    "zb: warning: fetch-blobs: optional blob {} not fetched ({}); package evidence on the server first if needed",
-                    rel,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-                continue;
-            }
-            return zb_err(format!(
-                "fetch-blobs: rsync failed for {}: {}",
-                rel,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        println!("fetched {}", rel);
+        ensure_repo_credential_helper(&dir, &helper)?;
+        println!("cloned {} -> {} (remote {})", endpoint, dir.display(), name);
     }
     Ok(0)
 }
@@ -3729,25 +3497,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn git_url_helpers_treat_loopback_and_substitute_the_reached_host() {
-        assert!(git_url_is_loopback("http://127.0.0.1:8765/git/a/b/c"));
-        assert!(git_url_is_loopback("https://[::1]:8765/git/a"));
-        assert!(git_url_is_loopback("http://localhost/git/a"));
-        assert!(git_url_is_loopback("http://0.0.0.0:1/git/a"));
-        assert!(!git_url_is_loopback("http://hunt-host:8765/git/a"));
-        assert!(!git_url_is_loopback("not-a-url"));
-
+    fn normalize_git_origin_accepts_http_https_and_rejects_ssh_or_local_paths() {
         assert_eq!(
-            git_url_for_host("http://127.0.0.1:8765/git/a/b/c", "hunt-host"),
-            "http://hunt-host:8765/git/a/b/c"
+            normalize_git_origin("http://127.0.0.1:8765/").unwrap(),
+            "http://127.0.0.1:8765"
         );
         assert_eq!(
-            git_url_for_host("http://127.0.0.1/git/a", "hunt-host"),
-            "http://hunt-host/git/a"
+            normalize_git_origin("https://zb.example.com/prefix/").unwrap(),
+            "https://zb.example.com/prefix"
         );
-        assert_eq!(
-            git_url_for_host("https://[::1]:9000/git/a", "hunt-host"),
-            "https://hunt-host:9000/git/a"
-        );
+        for bad in [
+            "",
+            "ssh://host/path",
+            "host:path",
+            "/tmp/store",
+            "file:///tmp/store",
+            "http://user:pass@host:1",
+            "https://host/path?x=1",
+            "https://host/path#frag",
+            "https://host:notaport",
+            "http://host/a b",
+            "http://host/../escape",
+        ] {
+            assert!(
+                normalize_git_origin(bad).is_err(),
+                "{:?} must be rejected",
+                bad
+            );
+        }
     }
 }

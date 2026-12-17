@@ -93,13 +93,15 @@ plus retention (see Recording stage state). Nine lanes once filled
 The finding directory is a local git repo. It tracks only `FORM.md`,
 `NOTES.md`, `finding.json`, `.gitignore` and the `POC.mp4` symlink
 (git stores the link, not the video). `.scratch/` and `attachments/`
-symlinks are never tracked. The hunting-host copy is canonical: sync by
-native git: `finding_sync_setup(ref: <ref>, host: <ssh-alias>)` clones or
-adds the `host` remote and fetches; day-to-day sync is git
-fetch/pull/push (divergence shows as ahead/behind and normal merge
-conflicts). Untracked blobs (video target, `.scratch/evidence/`,
-evidence zips) move with `finding_fetch_blobs(ref: <ref>, host: <alias>)`;
-tracked files are never rsynced. The record itself is not in the repo
+symlinks are never tracked. The hunting-host copy is canonical: sync
+tracked files over the authenticated `/git/` endpoint:
+`finding_sync_setup(ref: <ref>)` (optional `url`, defaults to
+`server.origin`, then `server.bind`/`server.port`; http(s) only) clones or
+adds the remote, fetches, and installs the repo-local git credential helper
+for the saved `zb auth login --url <origin>` credential. Day-to-day sync is
+plain git fetch/pull/push (divergence shows as ahead/behind and normal merge
+conflicts). Untracked blobs (video target, `.scratch/evidence/`, evidence
+zips) are not synced. The record itself is not in the repo
 (`zb` writes no `finding.json` there; a leftover pre-SQLite one is never
 read): reviewers and clones read it from the shared store (the same
 store directory, or the `zb serve` / MCP endpoint), and no exported
