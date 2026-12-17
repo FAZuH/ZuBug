@@ -1094,6 +1094,7 @@ fn test_ledger_verdict_enum_accepts_every_documented_verdict() {
         "provisional",
         "partial",
         "escalated",
+        "not_escalated",
     ] {
         let target = format!("acme/{}", verdict);
         let created: Value = serde_json::from_str(
@@ -1110,7 +1111,7 @@ fn test_ledger_verdict_enum_accepts_every_documented_verdict() {
         assert_eq!(hits.len(), 1, "{}: {}", verdict, Value::Array(hits.clone()));
         assert_eq!(hits[0]["target"], target);
     }
-    assert_eq!(t.ledger_len(), 6);
+    assert_eq!(t.ledger_len(), 7);
 }
 
 #[test]
@@ -1128,6 +1129,7 @@ fn test_ledger_bad_verdict_lists_allowed_set_and_writes_no_row() {
         "provisional",
         "partial",
         "escalated",
+        "not_escalated",
     ] {
         assert!(err.contains(allowed), "{} missing from {}", allowed, err);
     }
