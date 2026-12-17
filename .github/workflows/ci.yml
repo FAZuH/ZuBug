@@ -105,6 +105,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.3"
+      # The ZuBug plugin has no dependencies: bun alone runs its suites.
+      - name: ZuBug plugin tests
+        working-directory: configs/plugins/zubug
+        run: bun test
       - name: Install web dependencies
         run: npm ci
       - name: Build web
