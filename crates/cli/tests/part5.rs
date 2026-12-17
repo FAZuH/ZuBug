@@ -526,25 +526,42 @@ fn test_install_sh_e2e_doctor_and_links_after_install() {
 }
 
 #[test]
-fn test_install_sh_requires_agent_installed_locally() {
+fn test_install_sh_succeeds_without_agent_installed() {
     let t = T::new();
     let repo = t.make_repo();
-    let empty_agent = t.tmp.join("no-agent");
-    fs::create_dir_all(&empty_agent).unwrap();
-    let ws = t.tmp.join("ws");
+    let workspace = t.tmp.join("ws");
+    let missing_agent = t.tmp.join("no-agent");
     let out = std::process::Command::new("bash")
         .arg(repo.join("install.sh"))
-        .arg(ws.to_str().unwrap())
+        .arg(workspace.to_str().unwrap())
         .env("HOME", &t.home)
         .env("ZUBUG_DATA", t.root.display().to_string())
+        .env("ZUBUG_CACHE", "")
         .env("ZB_BINARY_PATH", zb_bin())
-        .env("FAZUH_AGENT_HOME", &empty_agent)
+        .env("ZB_SKIP_MCP_CONNECT", "1")
+        .env("ZB_SKIP_WIKI_INIT", "1")
+        .env("FAZUH_AGENT_HOME", &missing_agent)
         .current_dir(&t.tmp)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(err.contains("not installed"), "{}", err);
-    assert!(err.contains("FAZUH_AGENT_HOME"), "{}", err);
-    assert!(!t.root.exists());
+    assert!(
+        out.status.success(),
+        "install.sh must not require FAZuH/agent: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(t.root.join("config.json").is_file());
+    assert!(t.root.join("configs/current").exists());
+    let (code, dout, derr) = t.run(&["doctor"]);
+    assert_eq!(code, 0, "{}{}", dout, derr);
+    assert!(dout.contains("doctor: 0 errors"), "{}", dout);
+    for link_name in [
+        "AGENTS.md",
+        ".opencode/agents",
+        ".opencode/commands",
+        ".opencode/plugins",
+        ".agents/skills",
+    ] {
+        let p = workspace.join(link_name);
+        assert!(p.exists(), "{} must resolve", link_name);
+    }
 }

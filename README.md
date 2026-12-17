@@ -16,7 +16,7 @@
 
 ## Installation
 
-Requires `git`, `curl`, `python3`, and [FAZuH/agent](https://github.com/FAZuH/agent) installed locally.
+Requires [OpenCode](https://opencode.ai), `git`, `curl`, and `python3`.
 
 ```bash
 ./install.sh <workspace>
@@ -33,7 +33,7 @@ Run `./install.sh` again from the repo checkout to install a new release. `zb in
 
 ## Usage
 
-The main OpenCode session runs the orchestrator from [FAZuH/agent](https://github.com/FAZuH/agent). ZuBug ships the agents and rules it routes to.
+The main OpenCode session is the orchestrator: it reads the workspace `AGENTS.md` and skills and delegates to the shipped agents.
 
 Open `<workspace>` in OpenCode, then check the install:
 

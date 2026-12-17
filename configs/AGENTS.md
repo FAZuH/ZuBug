@@ -79,6 +79,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | video-review | Gates the capture. | poc-video-production, zubug-data |
 | drafter | Builds the local packet; never opens the platform. | submit-report, hackerone-report-format, zubug-data, zubug-scope |
 | critic | Adversarial review before the user decision. | zubug-hunting, submit-report, zubug-data, zubug-scope, hackerone-report-format (HackerOne only) |
+| research-synthesis | Read-only research per axis to try to invalidate a finding; returns verdict, evidence and confidence. | zubug-data, zubug-scope |
 
 ## Skill map
 
