@@ -42,14 +42,6 @@ done
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-# 1. FAZuH/agent must be installed locally.
-AGENT_HOME=$(expand_tilde "${FAZUH_AGENT_HOME:-${HOME:-}/.local/share/fazuh-agent}")
-if [ ! -f "$AGENT_HOME/config/instructions/global-instruction.md" ]; then
-  err "FAZuH/agent is not installed at $AGENT_HOME (missing config/instructions/global-instruction.md)"
-  err "install it first (https://github.com/FAZuH/agent) or set FAZUH_AGENT_HOME to its checkout"
-  exit 1
-fi
-
 if ! command -v python3 >/dev/null 2>&1; then
   err "python3 is required by install.sh and was not found on PATH"
   exit 1
@@ -59,7 +51,7 @@ if ! command -v git >/dev/null 2>&1; then
   exit 1
 fi
 
-# 2. Refuse a dirty repo (configs/ or install.sh) unless --allow-dirty.
+# 1. Refuse a dirty repo (configs/ or install.sh) unless --allow-dirty.
 DIRTY=0
 if [ -n "$(git -C "$REPO" status --porcelain -- configs install.sh 2>/dev/null)" ]; then
   DIRTY=1
@@ -86,7 +78,7 @@ case "$CACHE" in
   *) CACHE="$PWD/$CACHE" ;;
 esac
 
-# 3. Resolve the workspace for rendering and initialize the store layout.
+# 2. Resolve the workspace for rendering and initialize the store layout.
 WORKSPACE=$(STORE="$STORE" DIR_ARG="$DIR_ARG" python3 - <<'PYEOF'
 import json, os, sys
 from pathlib import Path
@@ -197,7 +189,7 @@ for name in ("programs", "hunts", "findings", "archive"):
 PYEOF
 mkdir -p "$STORE/configs/releases"
 
-# 4. Binary: ZB_BINARY_PATH override, else download the release asset.
+# 3. Binary: ZB_BINARY_PATH override, else download the release asset.
 BIN_TMP=""
 SWAPPED=0
 FINAL_CREATED=0
@@ -380,7 +372,7 @@ printf 'commit:    %s%s\n' "$COMMIT" "$([ "$DIRTY" -eq 1 ] && printf ' (dirty)')
 printf 'workspace: %s\n' "$WORKSPACE"
 printf 'files:     %s\n' "$FILES"
 
-# 5. Set up (or repair) the workspace with the installed binary.
+# 4. Set up (or repair) the workspace with the installed binary.
 export ZUBUG_DATA="$STORE"
 CURRENT_BIN="$STORE/configs/current/bin/zb"
 if [ -n "$DIR_ARG" ]; then
@@ -389,7 +381,7 @@ else
   "$CURRENT_BIN" init
 fi
 
-# 6. Best-effort: register this zb binary in the workspace's project
+# 5. Best-effort: register this zb binary in the workspace's project
 # OpenCode config (.opencode/opencode.json) so hunt sessions can call
 # zb MCP tools right away. Same code path as the standalone
 # "zb mcp connect --workspace <ws>" command; a missing opencode binary
@@ -401,9 +393,9 @@ if [ "${ZB_SKIP_MCP_CONNECT:-}" != "1" ]; then
   fi
 fi
 
-# 7. Best-effort: clone the vulnerability-class wiki into the cache so
+# 6. Best-effort: clone the vulnerability-class wiki into the cache so
 # hunt sessions can read class references right away. Same warn-not-fail
-# posture as step 6: a network-less install still succeeds. Opt out
+# posture as step 5: a network-less install still succeeds. Opt out
 # with ZB_SKIP_WIKI_INIT=1.
 if [ "${ZB_SKIP_WIKI_INIT:-}" != "1" ]; then
   if ! "$CURRENT_BIN" wiki init; then
@@ -411,7 +403,7 @@ if [ "${ZB_SKIP_WIKI_INIT:-}" != "1" ]; then
   fi
 fi
 
-# 8. Scaffold the Discord notification secrets directory with a README so a
+# 7. Scaffold the Discord notification secrets directory with a README so a
 # missing webhook is a documented setup step instead of a silent dead
 # channel. Never overwrites an existing file, never creates a key. Opt out
 # with ZB_SKIP_DISCORD_SECRETS=1.
