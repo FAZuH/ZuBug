@@ -7,11 +7,17 @@ import { cleanupAll, memoryStorage, scratchDir, scratchRepo, setupPlugin } from 
 
 afterEach(cleanupAll)
 
-test("setup registers the prompt hook and the whoami tool; cleanup disposes both", async () => {
+test("setup registers its hooks and the whoami tool; cleanup disposes every registration", async () => {
   const harness = await setupPlugin()
   expect(harness.tools.has("zubug_whoami")).toBe(true)
   await harness.stop()
-  expect(harness.disposed.sort()).toEqual(["context", "experimental.idle", "prompt", "tool"])
+  expect(harness.disposed.sort()).toEqual([
+    "context",
+    "experimental.idle",
+    "prompt",
+    "tool",
+    "tool.execute.before",
+  ])
 })
 
 test("a prompt binds identity from ZB_AGENT_ID and whoami reports it", async () => {
