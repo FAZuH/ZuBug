@@ -1279,7 +1279,8 @@ Start with lane_show (zb lane show hunt/video); renew with lane_heartbeat (zb la
 ```
 
 Controls (`control` with `action`): `pause` and `resume` also change the
-presence state; `stop`, `message` and `focus_lane` are notice-only.
+presence state and drive the control gate below; `stop`, `message` and
+`focus_lane` are notice-only.
 
 ```text
 <zubug event="control" action="pause">
@@ -1310,6 +1311,33 @@ Re-check the WAF bypass before you submit.
 ZuBug control: focus on lane hunt/video.
 </zubug>
 ```
+
+### Plugin control gate
+
+`pause` is enforced, not only announced: while the agent is paused, the
+plugin's `execute.before` tool hook refuses every tool call except the
+read-only built-ins (`read`, `grep`, `glob`, `list`, `webfetch`),
+`zubug_whoami`, `lane_heartbeat` and `path`, and zb tools ending in
+`_list`, `_show`, `_search` or `_status` - so the claim stays renewable
+and the resume notice stays deliverable. The host names an MCP tool
+`zb-<server id>.<tool>` (`zb-86d53d1e.lane_heartbeat`), the client exposes
+`zb.<tool>` and a permission rule matches `zb_<tool>`: every spelling
+normalizes to the bare tool name before it is classified. `agent_status` and
+`agent_events` are never allowed (the plugin calls them itself; a session call
+could overwrite presence or ack the resume). A refused call fails with an
+error that names the paused state, the tool and the way out:
+
+```text
+ZuBug: bash did not run: the agent is paused by the operator. Read-only and status tools stay available. Resume from the ZuBug web panel to continue.
+```
+
+`resume` lifts the gate immediately, and operator controls (pause, resume,
+stop) bypass the wake budget, so a resume is injected even when it is spent;
+messages, focus_lane and assignments keep it. The paused set is runtime only
+and independent of the heartbeat (the heartbeat reports presence, it never
+decides a tool call): a plugin restart starts unpaused, an unbound session, a
+pruned agent or a non-paused agent is never gated (fail open), so no state can
+permanently wedge a session. `stop` is not gated.
 
 ## Wiki
 

@@ -72,9 +72,10 @@ test("one scenario drives status push and notice injection together", async () =
   expect(String(harness.syntheticCalls[2].text)).toContain("ZuBug control: resume.")
   expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "busy" })
 
-  // The wake budget (10 per prompt) stands at 3: seven of the next ten events
-  // are injected and acked, three stay deferred.
-  for (let i = 0; i < 10; i += 1) channel.append("control", { action: "stop" })
+  // The wake budget (10 per prompt) stands at 3: seven of the next ten
+  // messages are injected and acked, three stay deferred. Messages are not
+  // operator controls, so they spend the budget.
+  for (let i = 0; i < 10; i += 1) channel.append("control", { action: "message", message: `note ${i}` })
   await sweep()
   expect(harness.syntheticCalls.length).toBe(10)
   expect(channel.acks()).toEqual([1, 2, 3, 10])

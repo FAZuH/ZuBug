@@ -55,6 +55,23 @@ export interface ToolEditorLike {
   add(tool: ToolInfoLike): void
 }
 
+// The execute.before payload (the host adds agent, messageID and id; the gate
+// only reads the session and the tool name).
+export interface ExecuteBeforeEventLike {
+  sessionID: string
+  tool: string
+  input?: unknown
+  id?: string
+}
+
+export interface ToolDomainLike {
+  transform(callback: (editor: ToolEditorLike) => void): Promise<RegistrationLike>
+  hook(
+    name: "execute.before",
+    callback: (event: ExecuteBeforeEventLike) => Promise<void> | void,
+  ): Promise<RegistrationLike>
+}
+
 export interface PromptEventLike {
   sessionID: string
 }
@@ -110,9 +127,7 @@ export interface PluginContextLike {
   storage?: StorageLike
   event: EventDomainLike
   session: SessionLike
-  tool: {
-    transform(callback: (editor: ToolEditorLike) => void): Promise<RegistrationLike>
-  }
+  tool: ToolDomainLike
 }
 
 // Compile-time tie to the real v2 API: the import above is type-only (erased
@@ -131,6 +146,46 @@ type _ToolContextIsSubset = Assert<RealToolContext extends ToolContextLike ? tru
 type _ToolResultIsValid = Assert<ToolResultLike extends RealToolResult ? true : false>
 
 export const TOOL_ID = "zubug_whoami"
+
+// Hard gate allowlist (#230). The host names an MCP tool
+// `zb-<server id>.<tool>` (e.g. `zb-86d53d1e.lane_heartbeat`), while a
+// permission rule spells it `zb_<tool>`: every spelling normalizes to the
+// bare CLI tool name before it is classified. While an agent is paused only
+// these run: read-only built-ins, whoami, the claim's heartbeat and the store
+// path, plus the read side of the zb CLI (_list/_show/_search/_status), so the
+// claim stays renewable and the resume notice stays deliverable. Every
+// mutating tool (write, edit, bash/shell, patch, lane claim/release/submit,
+// ledger add, finding and hunt writes, gate_check) is refused.
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "list", "webfetch"])
+const COORDINATION_TOOLS: ReadonlySet<string> = new Set([TOOL_ID, "lane_heartbeat", "path"])
+// The plugin calls these itself over MCP. A session tool call with the same
+// name could ack a control event (the resume) or overwrite presence, so it
+// never runs while paused - agent_status ends like a read tool but is a write.
+const SESSION_DENIED_TOOLS: ReadonlySet<string> = new Set(["agent_status", "agent_events"])
+const READ_ONLY_ZB_SUFFIX = /_(list|show|search|status)$/
+
+// The zb tool behind a session tool name, or undefined when it is not zb:
+// `zb-<id>.<tool>` and `zb.<tool>` are the host spellings, `zb_<tool>` the
+// permission-rule one. Another MCP server's `x.list` is never a zb read.
+function zbToolName(tool: string): string | undefined {
+  const last = tool.lastIndexOf(".")
+  if (last !== -1) {
+    const server = tool.slice(0, last)
+    if (server !== "zb" && !server.startsWith("zb-")) return undefined
+    return tool.slice(last + 1)
+  }
+  return tool.startsWith("zb_") ? tool.slice("zb_".length) : undefined
+}
+
+function allowedWhilePaused(tool: string): boolean {
+  // Built-ins and the plugin's own tool carry no MCP server segment.
+  if (READ_ONLY_TOOLS.has(tool) || tool === TOOL_ID) return true
+  const name = zbToolName(tool)
+  if (name === undefined) return false
+  if (SESSION_DENIED_TOOLS.has(name)) return false
+  if (COORDINATION_TOOLS.has(name)) return true
+  return name === "status" || READ_ONLY_ZB_SUFFIX.test(name)
+}
 
 const server = {
   id: "zubug",
@@ -353,11 +408,24 @@ const server = {
       throw lastError ?? new Error("no session to inject into")
     }
 
+    // The hard gate's state: agents paused by the operator, updated by the
+    // control notice handler. It is independent of heartbeat tracking and
+    // runtime only - a restart starts unpaused (fail open), and resume removes
+    // the agent, so no persisted state can wedge a session.
+    const pausedAgents = new Set<string>()
+
     // pause/resume are the only controls that change plugin state: pause wins
     // over a busy aggregate, resume clears it and the sessions decide again.
+    // pausedAgents is the gate's authority; heartbeat.setState is presence
+    // only (it reports the row, it never decides a tool call).
     const applyControl = (agent: string, action: ControlAction): void => {
-      if (action === "pause") heartbeat.setState(agent, "paused")
-      else if (action === "resume") heartbeat.setState(agent, "idle")
+      if (action === "pause") {
+        pausedAgents.add(agent)
+        heartbeat.setState(agent, "paused")
+      } else if (action === "resume") {
+        pausedAgents.delete(agent)
+        heartbeat.setState(agent, "idle")
+      }
     }
 
     const isRetentionError = (error: unknown): boolean =>
@@ -440,6 +508,9 @@ const server = {
           pruned = true
         }
       }
+      // A pause lives only while its agent has a session: a pruned agent that
+      // rebinds later starts unpaused (fail open), never stale-gated.
+      for (const agent of pausedAgents) if (!agents.has(agent)) pausedAgents.delete(agent)
       if (pruned) await persist()
     }
 
@@ -469,6 +540,28 @@ const server = {
     }
 
     schedule()
+
+    // Hard gate (#230): a paused agent's tool calls are refused by throwing
+    // from execute.before (the watchdog plugin's refusal shape). Fail open:
+    // an unbound session, an agent that is not paused, and a fresh process
+    // all pass - nothing but the live set can refuse, and resume clears it.
+    if (typeof ctx.tool?.hook === "function") {
+      registrations.push(
+        await ctx.tool.hook("execute.before", (event) => {
+          const entry = state.sessions[event.sessionID]
+          if (!entry || !pausedAgents.has(entry.agent)) return
+          if (allowedWhilePaused(event.tool)) return
+          throw new Error(
+            `ZuBug: ${event.tool} did not run: the agent is paused by the operator. ` +
+              "Read-only and status tools stay available. Resume from the ZuBug web panel to continue.",
+          )
+        }),
+      )
+    } else {
+      // A host without the hook loses the gate only: presence and the event
+      // polling continue.
+      log(new Error("pause gate off: the host has no execute.before tool hook"))
+    }
 
     registrations.push(
       await ctx.tool.transform((editor) => {
