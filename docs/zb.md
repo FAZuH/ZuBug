@@ -2209,23 +2209,18 @@ zb workspace move <workspace2>
 
 Prerequisites: `git`, `curl` and `python3` on PATH. The `zb` binary itself
 needs only `git` and `curl` at runtime; `python3` is required by
-`install.sh` alone. "FAZuH/agent installed" means the agent setup deployed
-on this machine: `$FAZUH_AGENT_HOME` (default `~/.local/share/fazuh-agent`)
-contains `config/instructions/global-instruction.md`. `install.sh` checks
-only that marker file exists; deploying the agent itself follows
-FAZuH/agent's own instructions.
+`install.sh` alone. There is no external agent prerequisite: `install.sh`
+renders everything it needs from `configs/`.
 
 The first install creates the workspace, so its target must be absent or
-empty. `install.sh` requires FAZuH/agent installed locally
-(`$FAZUH_AGENT_HOME`, default `~/.local/share/fazuh-agent`), downloads the
-prebuilt `zb` binary for the detected OS/arch from the latest GitHub release
-(assets are named `zb-<os>-<arch>`; set `ZB_BINARY_PATH` to use a local
-binary instead), and refuses a repo with changes under `configs/` or
-`install.sh` unless `--allow-dirty` is given. It copies `configs/` into a
-staging directory, renders `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}` (from
-`$ZUBUG_CACHE`, default `~/.cache/zubug`) and `{{ZUBUG_WORKSPACE}}`, copies
-the binary to `bin/zb`, renames the staging directory to
-`releases/<release>` and makes it read-only. The release id is
+empty. `install.sh` downloads the prebuilt `zb` binary for the detected
+OS/arch from the latest GitHub release (assets are named `zb-<os>-<arch>`; set
+`ZB_BINARY_PATH` to use a local binary instead), and refuses a repo with
+changes under `configs/` or `install.sh` unless `--allow-dirty` is given. It
+copies `configs/` into a staging directory, renders `{{ZUBUG_DATA}}`,
+`{{ZUBUG_CACHE}}` (from `$ZUBUG_CACHE`, default `~/.cache/zubug`) and
+`{{ZUBUG_WORKSPACE}}`, copies the binary to `bin/zb`, renames the staging
+directory to `releases/<release>` and makes it read-only. The release id is
 `<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps `configs/current`
 atomically, records the release in `config.json`, and runs `zb init [DIR]`
 from the new release, which repairs the workspace links and marker, saves

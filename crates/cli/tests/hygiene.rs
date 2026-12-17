@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-14 (407 entries, 9 agents including
+// captured from the tree on 2026-12-14 (461 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -812,6 +812,43 @@ zb_poc_section | * | allow
 zb_poc_checklist | * | allow
 zb_poc_verdict | * | allow
 zb_stages_generate | * | allow
+# research-synthesis.md
+* | * | ask
+external_directory | {{ZUBUG_DATA}}/* | allow
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+webfetch | * | allow
+websearch | * | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+shell | rg * | allow
+shell | jq * | allow
+shell | find * | allow
+shell | sort * | allow
+zb_* | * | deny
+zb_path | * | allow
+zb_status | * | allow
+zb_program_show | * | allow
+zb_program_list | * | allow
+zb_policy_show | * | allow
+zb_hunt_show | * | allow
+zb_finding_show | * | allow
+zb_finding_list | * | allow
+zb_ledger_search | * | allow
+shell | zb init * | deny
+shell | zb config * | deny
+shell | zb policy fetch * | deny
+shell | zb gate check * | deny
+shell | zb program set * | deny
+shell | zb hunt set * | deny
+shell | zb finding set * | deny
+shell | zb finding attach * | deny
+shell | zb ledger add * | deny
+shell | zb import * | deny
 # review-desk.md
 # scout.md
 * | * | ask
