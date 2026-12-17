@@ -742,7 +742,16 @@ The registered entry is `mcp.servers.zb-<hash>` as
 `{"type": "local", "command": [<absolute path to this zb>, "mcp"],
 "environment": {"ZUBUG_DATA": <store>}}` — replacing any existing
 entry under that name wholesale (including a remote or disabled one)
-and preserving every other key and server. On every write, stale zb
+and preserving every other key and server. For an installed release
+the `command` path is the stable `<store>/configs/current/bin/zb`,
+not `<store>/configs/releases/<release>/bin/zb`, where `<store>` is
+derived from the executable path — the store the binary was installed
+into — not necessarily a store given with `--root`. The registration
+follows later release swaps instead of pinning one release directory,
+and a development build keeps its own absolute path. If
+`<store>/configs/current/bin/zb` is not a file (missing `current`
+symlink, broken target, missing `bin/zb`, or a non-file), connect
+falls back to the real executable path. On every write, stale zb
 entries in the project file are pruned: a legacy direct `mcp.zb`
 entry, a plain `mcp.servers.zb`, numeric `zb-<n>` overflow keys in
 either shape, and suffixed names belonging to other workspaces. After
