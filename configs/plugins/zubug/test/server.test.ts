@@ -71,9 +71,15 @@ test("state round-trips agent, project, cursor and wake count", async () => {
 
   await harness.prompt("ses_test_a")
   const saved = storage.data.get(STATE_KEY) as
-    | { sessions: Record<string, { agent: string; project: string; cursor: number | null; wakes: number }> }
+    | {
+        sessions: Record<string, { agent: string; project: string; last_active: number }>
+        agents: Record<string, { cursor: number | null; wakes: number; notified: number[] }>
+      }
     | undefined
-  expect(saved?.sessions.ses_test_a).toEqual({ agent: "hunter/one", project: repo, cursor: 42, wakes: 0 })
+  expect(saved?.sessions.ses_test_a).toMatchObject({ agent: "hunter/one", project: repo })
+  expect(typeof saved?.sessions.ses_test_a.last_active).toBe("number")
+  // The prompt re-armed the agent's wake budget; the cursor survives it.
+  expect(saved?.agents["hunter/one"]).toEqual({ cursor: 42, wakes: 0, notified: [] })
 })
 
 test("malformed stored sessions are dropped and the rest normalized", async () => {

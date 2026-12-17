@@ -117,6 +117,9 @@ export interface HarnessOptions {
   env?: Record<string, string | undefined>
   // Plugin options, for the private test seams (_mcpFetch, _log).
   options?: Record<string, unknown>
+  // Run the agent_events poller. Off by default so the other suites' MCP call
+  // counts only see the code they exercise; the events suite opts in.
+  events?: boolean
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -134,8 +137,12 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const disposed: string[] = []
   // Every call that would wake or prompt the session; the heartbeat must add none.
   const sessionCalls: string[] = []
+  // Each accepted synthetic injection, in order, plus a way to make the next
+  // injections reject (a session that refuses to wake).
+  const syntheticCalls: Array<Record<string, unknown>> = []
+  let syntheticFailures = 0
   const ctx = {
-    options: options.options ?? {},
+    options: { _events: options.events ?? false, ...options.options },
     location: { directory: options.locationDirectory ?? options.sessionDirectory ?? "/work/repo" },
     storage,
     event: { subscribe: events.subscribe },
@@ -148,7 +155,14 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         handlers.set(name, callback)
         return { dispose: async () => void disposed.push(name) }
       },
-      synthetic: async () => void sessionCalls.push("synthetic"),
+      synthetic: async (input: Record<string, unknown>) => {
+        sessionCalls.push("synthetic")
+        if (syntheticFailures > 0) {
+          syntheticFailures -= 1
+          throw new Error("synthetic rejected")
+        }
+        syntheticCalls.push(input)
+      },
       prompt: async () => void sessionCalls.push("prompt"),
       interrupt: async () => void sessionCalls.push("interrupt"),
     },
@@ -176,6 +190,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     storage,
     disposed,
     sessionCalls,
+    syntheticCalls,
+    failSynthetic: (times = 1) => {
+      syntheticFailures = times
+    },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),
     context: (sessionID: string) => trigger("context", sessionID),
@@ -267,12 +285,19 @@ export interface RecordedMcpCall {
   headers: Record<string, string>
 }
 
+// The server answered but the tool failed (MCP result.isError), unlike a
+// transport rejection: the fake turns this into an isError response.
+export class ToolError extends Error {}
+
 export interface FakeMcp {
   calls: RecordedMcpCall[]
   fetch: FetchLike
   down: (value: boolean) => void
-  toolCalls: () => RecordedMcpCall[]
-  toolArgs: () => Array<Record<string, unknown>>
+  // Answer one tool by name; the handler returns the tool's JSON value and may
+  // throw to fail that call (a tool error, not a dead transport).
+  onTool: (name: string, handler: (args: Record<string, unknown>) => unknown) => void
+  toolCalls: (name?: string) => RecordedMcpCall[]
+  toolArgs: (name?: string) => Array<Record<string, unknown>>
 }
 
 // A stand-in for the ZuBug MCP endpoint: answers the initialize handshake with
@@ -280,6 +305,7 @@ export interface FakeMcp {
 // inspect the agent_status arguments. `down` makes the transport reject.
 export function fakeMcp(): FakeMcp {
   const calls: RecordedMcpCall[] = []
+  const toolHandlers = new Map<string, (args: Record<string, unknown>) => unknown>()
   let down = false
   let session = 0
   const fetchImpl: FetchLike = async (_url, init) => {
@@ -307,12 +333,28 @@ export function fakeMcp(): FakeMcp {
     }
     if (body.method === "notifications/initialized") return new Response("", { status: 202 })
     if (body.method === "tools/call") {
+      const name = body.params?.name
       const args = (body.params?.arguments ?? {}) as Record<string, unknown>
+      const handler = typeof name === "string" ? toolHandlers.get(name) : undefined
+      let value: unknown
+      try {
+        value = handler ? handler(args) : { agent: args.agent ?? null }
+      } catch (error) {
+        if (!(error instanceof ToolError)) throw error
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: error.message }], isError: true },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      }
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",
           id: body.id,
-          result: { content: [{ type: "text", text: JSON.stringify({ agent: args.agent ?? null }) }] },
+          result: { content: [{ type: "text", text: JSON.stringify(value) }] },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       )
@@ -322,16 +364,83 @@ export function fakeMcp(): FakeMcp {
       { status: 200, headers: { "Content-Type": "application/json" } },
     )
   }
+  const toolCalls = (name?: string): RecordedMcpCall[] =>
+    calls.filter((call) => call.method === "tools/call" && (name === undefined || call.params?.name === name))
   return {
     calls,
     fetch: fetchImpl,
     down: (value) => {
       down = value
     },
-    toolCalls: () => calls.filter((call) => call.method === "tools/call"),
-    toolArgs: () =>
-      calls
-        .filter((call) => call.method === "tools/call")
-        .map((call) => (call.params?.arguments ?? {}) as Record<string, unknown>),
+    onTool: (name, handler) => {
+      toolHandlers.set(name, handler)
+    },
+    toolCalls,
+    toolArgs: (name?: string) =>
+      toolCalls(name).map((call) => (call.params?.arguments ?? {}) as Record<string, unknown>),
+  }
+}
+
+export interface FakeAgentEvent {
+  seq: number
+  kind: string
+  payload: unknown
+  acked: boolean
+}
+
+export interface FakeAgentEvents {
+  append: (kind: string, payload: unknown) => number
+  pending: () => FakeAgentEvent[]
+  polls: () => Array<Record<string, unknown>>
+  acks: () => number[]
+  ackCalls: () => Array<Record<string, unknown>>
+  handler: (args: Record<string, unknown>) => unknown
+}
+
+// The server's agent_events semantics, in memory: the cursor is a floor over
+// unacked events, and an ack through a seq is authoritative. Tests append
+// events and read back what the plugin polled and acked.
+export function fakeAgentEvents(agent = "hunter/one"): FakeAgentEvents {
+  const events: FakeAgentEvent[] = []
+  const polls: Array<Record<string, unknown>> = []
+  const acked: number[] = []
+  const ackCalls: Array<Record<string, unknown>> = []
+  let latest = 0
+  return {
+    append(kind, payload) {
+      latest += 1
+      events.push({ seq: latest, kind, payload, acked: false })
+      return latest
+    },
+    pending: () => events.filter((event) => !event.acked),
+    polls: () => polls,
+    acks: () => acked,
+    ackCalls: () => ackCalls,
+    handler(args) {
+      if (typeof args.ack === "number") {
+        ackCalls.push(args)
+        acked.push(args.ack)
+        for (const event of events) if (event.seq <= args.ack) event.acked = true
+        return { agent, acked: args.ack }
+      }
+      polls.push(args)
+      const cursor = typeof args.cursor === "number" ? args.cursor : 0
+      const limit = typeof args.limit === "number" ? args.limit : 100
+      const page = events.filter((event) => event.seq > cursor && !event.acked).slice(0, limit)
+      return {
+        agent,
+        cursor,
+        acked_through: events.reduce((max, event) => (event.acked ? Math.max(max, event.seq) : max), 0),
+        events: page.map((event) => ({
+          seq: event.seq,
+          kind: event.kind,
+          payload: event.payload,
+          created_at: "2026-12-17T00:00:00Z",
+          acked_at: null,
+        })),
+        next_cursor: page.at(-1)?.seq ?? cursor,
+        latest_cursor: latest,
+      }
+    },
   }
 }
