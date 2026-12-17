@@ -1,10 +1,27 @@
 import type { Plugin } from "@opencode/plugin"
 import { discoverConnection } from "./config.js"
+import {
+  EVENT_PAGE_LIMIT,
+  EVENT_POLL_INTERVAL_MS,
+  EVENT_POLL_MAX_BACKOFF_MS,
+  MAX_WAKES,
+  parseEventPage,
+  processEventPage,
+  type ControlAction,
+  type EventPage,
+  type Notice,
+} from "./events.js"
 import { createHeartbeat, type PresenceActivity, type PresenceReport } from "./heartbeat.js"
 import { canonicalProject, machineName, resolveAgentName } from "./identity.js"
 import { asRecord } from "./json.js"
 import { McpClient, type FetchLike } from "./mcp.js"
-import { parseState, STATE_KEY, type PluginState, type SessionState } from "./state.js"
+import {
+  parseState,
+  STATE_KEY,
+  type AgentEventsState,
+  type PluginState,
+  type SessionState,
+} from "./state.js"
 
 // The subset of the OpenCode v2 plugin Context this plugin uses. It is
 // structural so the package has no runtime dependency: the SDK import above is
@@ -62,8 +79,17 @@ export interface EventDomainLike {
 
 // The session hooks the plugin listens to: a prompt or a model request means a
 // turn is running (busy), the idle hook means it finished (idle).
+export interface SyntheticInputLike {
+  sessionID: string
+  text: string
+  description?: string
+  metadata?: Record<string, unknown>
+  resume?: boolean
+}
+
 export interface SessionLike {
   get(input: { sessionID: string }): Promise<unknown>
+  synthetic(input: SyntheticInputLike): Promise<unknown>
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,
@@ -111,7 +137,7 @@ const server = {
   async setup(ctx: PluginContextLike): Promise<() => Promise<void>> {
     let storageAvailable =
       typeof ctx.storage?.get === "function" && typeof ctx.storage?.set === "function"
-    let state: PluginState = { sessions: {} }
+    let state: PluginState = { sessions: {}, agents: {} }
     if (storageAvailable) {
       try {
         state = parseState(await ctx.storage!.get(STATE_KEY))
@@ -154,10 +180,10 @@ const server = {
         const entry: SessionState = {
           agent: resolveAgentName(process.env, sessionID),
           project: canonicalProject(await sessionDirectory(sessionID)),
-          cursor: null,
-          wakes: 0,
+          last_active: Date.now(),
         }
         state.sessions[sessionID] = entry
+        state.agents[entry.agent] ??= { cursor: null, wakes: 0, notified: [] }
         await persist()
         return entry
       })()
@@ -210,9 +236,12 @@ const server = {
     // Only sessions this plugin has bound to an identity report presence:
     // parent and subagent sessions of one agent aggregate into its one row,
     // and a session nobody bound is ignored instead of tracked forever.
+    // Every hook and execution event also stamps activity: the newest session
+    // of an agent receives its notices, and idle entries are pruned.
     const updatePresence = (sessionID: string, activity: PresenceActivity): void => {
       const entry = state.sessions[sessionID]
       if (!entry) return
+      entry.last_active = Date.now()
       heartbeat.activity(entry.agent, sessionID, activity)
     }
 
@@ -220,13 +249,14 @@ const server = {
 
     registrations.push(
       await ctx.session.hook("prompt", async (event) => {
-        // A user prompt resets the wake budget; the cursor survives it.
-        const entry = state.sessions[event.sessionID]
-        if (entry && entry.wakes !== 0) {
-          entry.wakes = 0
+        const entry = await bind(event.sessionID)
+        entry.last_active = Date.now()
+        // A user prompt re-arms the agent's wake budget; the cursor survives it.
+        const eventsState = state.agents[entry.agent]
+        if (eventsState && eventsState.wakes !== 0) {
+          eventsState.wakes = 0
           await persist()
         }
-        await bind(event.sessionID)
         updatePresence(event.sessionID, "busy")
       }),
     )
@@ -281,6 +311,156 @@ const server = {
     }
     void followEvents()
 
+    // Addressed agent events (#228): one poll per agent (events are addressed
+    // to the agent and the ack is agent-wide), each event injected as one
+    // fenced notice into the agent's newest active session, then acked. The
+    // prompt hook re-arms the wake budget; the cursor only moves past what was
+    // acked, so a deferred event comes back on a later poll. Off only when the
+    // test harness opts out (`_events: false`): production passes no option.
+    const eventsEnabled = ctx.options?._events !== false
+    // A session entry idle this long is pruned: its agent rebinds on use.
+    const SESSION_STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+    let pollDelay = EVENT_POLL_INTERVAL_MS
+
+    // The agent's sessions, best target first: newest activity, then most
+    // recently bound (stable sort keeps insertion order for equal stamps).
+    const sessionsOf = (agent: string): Array<[string, SessionState]> =>
+      Object.entries(state.sessions)
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ entry }) => entry[1].agent === agent)
+        .sort((a, b) => b.entry[1].last_active - a.entry[1].last_active || b.index - a.index)
+        .map(({ entry }) => entry)
+
+    // A closed session's synthetic can reject: fall back to the agent's next
+    // session instead of retrying the dead one until it is pruned.
+    const injectNotice = async (agent: string, notice: Notice): Promise<void> => {
+      let lastError: unknown
+      for (const [sessionID] of sessionsOf(agent)) {
+        try {
+          await ctx.session.synthetic({
+            sessionID,
+            text: notice.text,
+            description: notice.description,
+            metadata: notice.metadata,
+            resume: true,
+          })
+          return
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError ?? new Error("no session to inject into")
+    }
+
+    // pause/resume are the only controls that change plugin state: pause wins
+    // over a busy aggregate, resume clears it and the sessions decide again.
+    const applyControl = (agent: string, action: ControlAction): void => {
+      if (action === "pause") heartbeat.setState(agent, "paused")
+      else if (action === "resume") heartbeat.setState(agent, "idle")
+    }
+
+    const isRetentionError = (error: unknown): boolean =>
+      error instanceof Error && error.message.includes("older than retention")
+
+    // Returns whether the injection failed (the page is retried with backoff).
+    const pollAgent = async (agent: string, eventsState: AgentEventsState): Promise<boolean> => {
+      const target = sessionsOf(agent)[0]
+      if (!target) return false
+      const entry = target[1]
+      const discovered = discoverConnection({ projectDir: entry.project, env: process.env })
+      if (!discovered.url) return false
+      const client = clientFor(discovered.url, discovered.token)
+      const poll = (cursor?: number): Promise<unknown> =>
+        client.callTool("agent_events", {
+          agent,
+          ...(cursor === undefined ? {} : { cursor }),
+          limit: EVENT_PAGE_LIMIT,
+        })
+      let page: EventPage | undefined
+      try {
+        page = parseEventPage(await poll(eventsState.cursor ?? undefined))
+      } catch (error) {
+        if (!isRetentionError(error)) throw error
+        // The cursor fell behind the retention watermark: skip ahead to the
+        // newest seq the server still has (the documented latest_cursor
+        // recovery) instead of erroring forever.
+        const ahead = parseEventPage(await poll(Number.MAX_SAFE_INTEGER))
+        eventsState.cursor = ahead?.latestCursor ?? null
+        await persist()
+        log(error)
+        return false
+      }
+      if (!page) return false
+      const result = await processEventPage({
+        state: eventsState,
+        page,
+        inject: (notice) => injectNotice(agent, notice),
+        onControl: (action) => applyControl(agent, action),
+        onProgress: persist,
+        log,
+      })
+      // Ack before the cursor moves: the cursor is a floor, so moving it first
+      // would skip an event whose ack failed. The ack call polls too, hence the
+      // cursor: without it a pruned history would fail the ack call itself.
+      if (result.handled > (eventsState.cursor ?? 0)) {
+        await client.callTool("agent_events", {
+          agent,
+          ack: result.handled,
+          cursor: result.handled,
+        })
+        eventsState.cursor = result.handled
+        await persist()
+      }
+      return result.failed
+    }
+
+    const pruneState = async (): Promise<void> => {
+      const cutoff = Date.now() - SESSION_STATE_TTL_MS
+      let pruned = false
+      for (const [sessionID, entry] of Object.entries(state.sessions)) {
+        if (entry.last_active < cutoff) {
+          delete state.sessions[sessionID]
+          pruned = true
+        }
+      }
+      const agents = new Set(Object.values(state.sessions).map((entry) => entry.agent))
+      for (const agent of Object.keys(state.agents)) {
+        if (!agents.has(agent)) {
+          delete state.agents[agent]
+          pruned = true
+        }
+      }
+      if (pruned) await persist()
+    }
+
+    const pollAll = async (): Promise<void> => {
+      let failed = false
+      for (const [agent, eventsState] of Object.entries(state.agents)) {
+        try {
+          if (await pollAgent(agent, eventsState)) failed = true
+        } catch (error) {
+          // One unreachable agent never starves the others.
+          failed = true
+          log(error)
+        }
+      }
+      await pruneState()
+      // A spent wake budget is not an error: keep the cadence so a prompt can
+      // re-arm it promptly.
+      pollDelay = failed ? Math.min(pollDelay * 2, EVENT_POLL_MAX_BACKOFF_MS) : EVENT_POLL_INTERVAL_MS
+      schedule()
+    }
+
+    const schedule = (): void => {
+      if (!eventsEnabled || stopped) return
+      const timer = setTimeout(() => void pollAll(), pollDelay)
+      ;(timer as { unref?: () => void }).unref?.()
+      pollTimer = timer
+    }
+
+    schedule()
+
     registrations.push(
       await ctx.tool.transform((editor) => {
         editor.add({
@@ -320,6 +500,7 @@ const server = {
 
     return async () => {
       stopped = true
+      if (pollTimer !== undefined) clearTimeout(pollTimer)
       heartbeat.stop()
       // Not awaited: a pending next() only settles once the subscription ends.
       void events.return?.()?.catch(() => undefined)

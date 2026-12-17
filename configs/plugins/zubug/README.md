@@ -3,8 +3,9 @@
 OpenCode v2 plugin that binds each session to a ZuBug agent identity, discovers
 the ZuBug connection configuration, keeps the plugin state in OpenCode storage,
 and reports each session's presence to the ZuBug server. Issue #226 added the
-core; #227 adds the heartbeat (it still injects no notices and never wakes a
-session).
+core; #227 adds the heartbeat; #228 adds the addressed-event poller, which
+injects claim-expiry and control notices into the session under a wake budget
+(at most 10 wakes between two user prompts).
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
