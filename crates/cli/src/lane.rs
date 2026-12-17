@@ -1990,6 +1990,33 @@ pub fn claim_json(outcome: &ClaimOutcome) -> Value {
     ])
 }
 
+/// Enqueue the addressed `assignment` event that wakes the agent holding a
+/// new claim (#232). The dedupe key is the claim identity (lane + nonce), so a
+/// replay of the same claim can never wake the agent twice. Returns the new
+/// seq, or None when the event already exists.
+fn enqueue_assignment_event(
+    store: &Store,
+    id: &LaneId,
+    agent: &str,
+    machine: &str,
+    attempt: i64,
+    nonce: &str,
+    lease_until: &str,
+) -> Res<Option<i64>> {
+    let dedupe = format!("assignment:lane:{}:{}", id.as_string(), nonce);
+    let payload = make_obj(vec![
+        ("lane", Value::String(id.as_string())),
+        ("hunt", Value::String(id.hunt.clone())),
+        ("kind", Value::String(id.kind.clone())),
+        ("agent", Value::String(agent.to_string())),
+        ("machine", Value::String(machine.to_string())),
+        ("attempt", Value::from(attempt)),
+        ("nonce", Value::String(nonce.to_string())),
+        ("lease_until", Value::String(lease_until.to_string())),
+    ]);
+    store.agent_event_append(agent, "assignment", &payload, Some(&dedupe))
+}
+
 /// The claim protocol under the per-lane lock: exactly one process wins the
 /// O_EXCL lock and writes the claim; everyone else re-reads and is told who
 /// holds it. Expired leases are claimable, and the new attempt fences the old
@@ -2056,6 +2083,7 @@ pub fn attempt_claim(
         ("lease_until", Value::String(lease.clone())),
         ("ttl_seconds", Value::from(ttl)),
     ]);
+    let before = record.clone();
     obj_mut(&mut record)?.insert("claim".to_string(), claim);
     obj_mut(&mut record)?.insert("state".to_string(), Value::String("claimed".to_string()));
     // A new attempt makes the previous attempt's result and progress stale.
@@ -2068,6 +2096,26 @@ pub fn attempt_claim(
     }
     validate_lane_record(&record)?;
     save_json(&path, &record)?;
+    // Wake the agent that won the claim. The lane record and the event queue
+    // are two stores (a JSON file and SQLite), so they cannot share one
+    // transaction: the append runs right after the claim is saved, and a
+    // failed append puts the previous record back - a failed enqueue never
+    // leaves a claimed lane. A crash between the two writes is the one
+    // window this cannot close.
+    if let Err(error) =
+        enqueue_assignment_event(store, id, agent, &machine, attempt, &nonce, &lease)
+    {
+        if let Err(restore) = save_json(&path, &before) {
+            return zb_err(format!(
+                "lane claim: assignment event failed ({}) and the claim could not be rolled back ({})",
+                error, restore
+            ));
+        }
+        return zb_err(format!(
+            "lane claim: assignment event failed, claim rolled back: {}",
+            error
+        ));
+    }
     if let Some(old) = &previous {
         append_lane_event(
             store,
@@ -3939,5 +3987,49 @@ mod tests {
         assert_eq!(row["parts"], Value::Null);
         assert!(row["last_activity_at"].is_string());
         assert!(row.get("expires_in_seconds").is_none());
+    }
+
+    #[test]
+    fn assignment_events_are_deduped_per_claim_identity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/lane-assignment")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(dir);
+        store.init().unwrap();
+        let id = LaneId::base("lane1", "video");
+        let lease = "2026-12-17T12:00:00Z";
+        let first = enqueue_assignment_event(
+            &store, &id, "hunter-a", "machine-a", 1, "nonce-1", lease,
+        )
+        .unwrap();
+        assert!(first.is_some());
+        // A replay of the same claim identity is dropped, not queued twice.
+        let again = enqueue_assignment_event(
+            &store, &id, "hunter-a", "machine-a", 1, "nonce-1", lease,
+        )
+        .unwrap();
+        assert_eq!(again, None);
+        let page = store.agent_events_poll("hunter-a", None, 100).unwrap();
+        let events = page["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], json!("assignment"));
+        assert_eq!(events[0]["payload"]["lane"], json!("lane1/video"));
+        assert_eq!(events[0]["payload"]["agent"], json!("hunter-a"));
+        // Addressed: another agent has nothing.
+        let other = store.agent_events_poll("hunter-b", None, 100).unwrap();
+        assert!(other["events"].as_array().unwrap().is_empty());
+        // A new claim (new nonce) is a new assignment.
+        let next = enqueue_assignment_event(
+            &store, &id, "hunter-a", "machine-a", 2, "nonce-2", lease,
+        )
+        .unwrap();
+        assert!(next.is_some());
     }
 }

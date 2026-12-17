@@ -67,6 +67,34 @@ test("each event is injected once as a fenced notice with resume, then acked", a
   expect(channel.acks()).toEqual([second])
 })
 
+test("an assignment event wakes the agent once with a resume notice", async () => {
+  const { harness, channel } = await setup()
+  jest.setSystemTime(new Date("2026-12-17T12:00:00Z"))
+  // An assignment wakes only an idle agent (see the busy test below).
+  await harness.idle("ses_test_a")
+  channel.append("assignment", {
+    lane: "hunt/video",
+    lease_until: "2026-12-17T12:12:00Z",
+    attempt: 1,
+  })
+  await sweep()
+
+  expect(harness.syntheticCalls.length).toBe(1)
+  const wake = harness.syntheticCalls[0]
+  expect(wake.resume).toBe(true)
+  expect(wake.text).toBe(
+    [
+      '<zubug event="assignment" lane="hunt/video">',
+      // The sweep advances the fake clock 5 s before the poll: 715 s left.
+      "Lane hunt/video assigned to you: claim expires in 11 min.",
+      "Start with lane_show (zb lane show hunt/video); renew with lane_heartbeat (zb lane heartbeat hunt/video).",
+      "</zubug>",
+    ].join("\n"),
+  )
+  expect(wake.metadata).toMatchObject({ source: "zubug", kind: "assignment", seq: 1, lane: "hunt/video" })
+  expect(channel.acks()).toEqual([1])
+})
+
 test("an acked event is never redelivered or injected again", async () => {
   const { harness, channel } = await setup()
   channel.append("control", { action: "pause" })
@@ -97,17 +125,92 @@ test("the wake cap defers events unacked until a user prompt re-arms it", async 
   expect(channel.acks()).toEqual([10, 12])
 })
 
+test("an assignment waits while the agent is busy and a control does not", async () => {
+  const { harness, channel } = await setup() // the prompt hook marks the agent busy
+  channel.append("assignment", { lane: "hunt/video", expires_in_seconds: 600 })
+  channel.append("control", { action: "stop" })
+  await sweep()
+
+  // The control is injected; the assignment is left unacked for later, and
+  // the ack floor stays before it so nothing is skipped.
+  expect(harness.syntheticCalls.length).toBe(1)
+  expect(String(harness.syntheticCalls[0].text)).toContain('<zubug event="control"')
+  expect(channel.acks()).toEqual([])
+  expect(channel.pending().map((event) => event.kind)).toEqual(["assignment", "control"])
+
+  // Idle settles the aggregation: the assignment arrives, the control is not
+  // injected twice (the ring covers its redelivery), and both are acked.
+  await harness.idle("ses_test_a")
+  await sweep()
+  expect(harness.syntheticCalls.length).toBe(2)
+  expect(String(harness.syntheticCalls[1].text)).toContain('<zubug event="assignment"')
+  expect(channel.acks()).toEqual([2])
+  expect(channel.pending()).toEqual([])
+})
+
+test("an assignment over the wake budget is blocked unacked", async () => {
+  const injected: string[] = []
+  const result = await processEventPage({
+    state: { cursor: null, wakes: 10, notified: [] },
+    page: {
+      events: [{ seq: 5, kind: "assignment", payload: { lane: "hunt/audio", expires_in_seconds: 60 } }],
+      nextCursor: 5,
+    },
+    inject: async (notice) => void injected.push(notice.text),
+  })
+  expect(injected).toEqual([])
+  expect(result.blocked).toBe(true)
+  expect(result.handled).toBe(0)
+})
+
+test("a deferred notice holds the ack floor while later notices run", async () => {
+  const state = { cursor: null, wakes: 0, notified: [] as number[] }
+  const page = {
+    events: [
+      { seq: 1, kind: "assignment", payload: { lane: "hunt/video", expires_in_seconds: 60 } },
+      { seq: 2, kind: "control", payload: { action: "stop" } },
+    ],
+    nextCursor: 2,
+  }
+  const injected: string[] = []
+
+  const first = await processEventPage({
+    state,
+    page,
+    inject: async (notice) => void injected.push(notice.metadata.kind as string),
+    defer: (notice) => notice.metadata.kind === "assignment",
+  })
+  expect(injected).toEqual(["control"])
+  expect(first.deferred).toBe(true)
+  expect(first.handled).toBe(0) // never acks past the assignment
+
+  // The assignment is delivered later; the control's seq is in the ring.
+  const second = await processEventPage({
+    state,
+    page,
+    inject: async (notice) => void injected.push(notice.metadata.kind as string),
+  })
+  expect(injected).toEqual(["control", "assignment"])
+  expect(second.handled).toBe(2)
+})
+
 test("malformed events are skipped and acked, never injected", async () => {
   const { harness, channel } = await setup()
+  await harness.idle("ses_test_a")
   channel.append("claim_expiring", { expires_in_seconds: 60 }) // no lane
+  channel.append("assignment", {}) // no lane: skipped although assignment is supported
   channel.append("mystery", {}) // unknown kind
   channel.append("control", {}) // no action
   channel.append("control", "not-an-object") // payload is not an object
+  // A valid assignment in the same sweep proves the line above was skipped
+  // for its missing lane, not for an unknown kind.
+  channel.append("assignment", { lane: "hunt/video", expires_in_seconds: 60 })
   const valid = channel.append("control", { action: "message", message: "Carry on" })
   await sweep()
 
-  expect(harness.syntheticCalls.length).toBe(1)
-  expect(String(harness.syntheticCalls[0].text)).toContain("Carry on")
+  expect(harness.syntheticCalls.length).toBe(2)
+  expect(String(harness.syntheticCalls[0].text)).toContain('<zubug event="assignment" lane="hunt/video">')
+  expect(String(harness.syntheticCalls[1].text)).toContain("Carry on")
   expect(channel.acks()).toEqual([valid])
 })
 
@@ -264,6 +367,25 @@ test("a persisted dedupe ring survives a restart", async () => {
   })
   expect(injected).toEqual([])
   expect(result.handled).toBe(1)
+})
+
+test("a redelivered assignment in the dedupe ring is not injected twice", async () => {
+  const state = { cursor: null, wakes: 0, notified: [] as number[] }
+  const page = {
+    events: [{ seq: 3, kind: "assignment", payload: { lane: "hunt/audio", expires_in_seconds: 60 } }],
+    nextCursor: 3,
+  }
+  const injected: string[] = []
+  const first = await processEventPage({ state, page, inject: async (notice) => void injected.push(notice.text) })
+  expect(first.injected).toBe(1)
+  expect(injected.length).toBe(1)
+  expect(injected[0]).toContain('<zubug event="assignment" lane="hunt/audio">')
+
+  // The ack failed and the server redelivers seq 3: the ring drops it.
+  const again = await processEventPage({ state, page, inject: async (notice) => void injected.push(notice.text) })
+  expect(again.injected).toBe(0)
+  expect(injected.length).toBe(1)
+  expect(again.handled).toBe(3)
 })
 
 test("a malformed tail still advances through next_cursor", async () => {

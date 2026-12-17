@@ -5,8 +5,8 @@ the ZuBug connection configuration, keeps the plugin state in OpenCode storage,
 and reports the agent's presence to the ZuBug server (one row per agent,
 aggregated over its sessions). Issue #226 added the
 core, #227 the heartbeat, and #228 the addressed-event poller, which injects
-claim-expiry and control notices into the session under a wake budget (at
-most 10 wakes between two user prompts).
+claim-expiry, assignment and control notices into the session under a wake
+budget (at most 10 wakes between two user prompts).
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -97,7 +97,9 @@ session of an agent for notice injection and prunes entries idle for 7 days.
 `cursor` is the acked event cursor, `wakes` the wake budget since the last user
 prompt (a prompt resets it to 0; the cursor survives), and `notified` the
 bounded ring of injected seqs that keeps a redelivery from being injected
-twice. Malformed stored entries are dropped on load, and a failing storage
+twice. An assignment notice is deferred (left unacked, delivered on a later
+poll) while the agent is busy or paused; control notices are never deferred.
+Malformed stored entries are dropped on load, and a failing storage
 leaves the plugin working in memory. Presence state itself is runtime only and
 is not persisted.
 
