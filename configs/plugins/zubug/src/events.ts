@@ -49,6 +49,8 @@ export interface ProcessResult {
   injected: number
   // An event was left unacked because the wake budget is spent.
   blocked: boolean
+  // An event was left unacked because the caller deferred it.
+  deferred: boolean
   // An injection rejected: its event stays for the next poll.
   failed: boolean
 }
@@ -114,6 +116,21 @@ function claimNotice(payload: Record<string, unknown>, seq: number, now: number)
   }
 }
 
+// A lane was assigned to this agent (a claim won, or a reassignment after
+// expiry): wake it with the lane and the time left on the claim.
+function assignmentNotice(payload: Record<string, unknown>, seq: number, now: number): Notice | undefined {
+  const lane = nonEmptyText(payload.lane)
+  if (!lane) return undefined
+  return {
+    text: fence({ event: "assignment", lane }, [
+      `Lane ${lane} assigned to you: ${timeLeftText(secondsLeft(payload, now))}.`,
+      `Start with lane_show (zb lane show ${lane}); renew with lane_heartbeat (zb lane heartbeat ${lane}).`,
+    ]),
+    description: `ZuBug: lane assigned: ${lane}`,
+    metadata: { source: "zubug", kind: "assignment", seq, lane },
+  }
+}
+
 const CONTROL_LINES = {
   pause: "ZuBug control: pause. Do not start new work; finish or hand off the current step.",
   resume: "ZuBug control: resume. Continue your work.",
@@ -165,6 +182,7 @@ export function formatNotice(raw: unknown, now: number = Date.now()): Notice | u
   const payload = asRecord(record.payload)
   if (!payload) return undefined
   if (record.kind === "claim_expiring") return claimNotice(payload, seq, now)
+  if (record.kind === "assignment") return assignmentNotice(payload, seq, now)
   if (record.kind === "control") return controlNotice(payload, seq)
   return undefined
 }
@@ -192,6 +210,10 @@ export interface ProcessOptions {
   now?: number
   // Called after a control notice was injected successfully.
   onControl?: (action: ControlAction) => void
+  // Called before injecting: true leaves this notice for a later poll (e.g.
+  // an assignment while the agent is busy). Later events still run, but the
+  // ack never passes the deferred one; it is retried on the next poll.
+  defer?: (notice: Notice) => boolean
   // Awaited after each event, so the dedupe ring and the budget are durable
   // before the ack.
   onProgress?: () => Promise<void>
@@ -203,10 +225,20 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
   const maxWakes = options.maxWakes ?? MAX_WAKES
   const now = options.now ?? Date.now()
   const log = options.log ?? ((): void => {})
-  const result: ProcessResult = { handled: state.cursor ?? 0, injected: 0, blocked: false, failed: false }
+  const result: ProcessResult = {
+    handled: state.cursor ?? 0,
+    injected: 0,
+    blocked: false,
+    deferred: false,
+    failed: false,
+  }
+  // The lowest seq left for a later poll: the ack floor never passes it, so
+  // the event is redelivered even when later events were handled.
+  let deferredAt: number | undefined
 
   const handle = (seq: number): void => {
-    if (seq > result.handled) result.handled = seq
+    const ceiling = deferredAt === undefined ? seq : Math.min(seq, deferredAt - 1)
+    if (ceiling > result.handled) result.handled = ceiling
   }
 
   for (const raw of options.page.events) {
@@ -221,6 +253,11 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
       // A malformed event with a seq is skipped permanently; one without a
       // seq is covered by the page's next_cursor below.
       if (seq !== undefined) handle(seq)
+      continue
+    }
+    if (options.defer?.(notice)) {
+      result.deferred = true
+      if (seq !== undefined) deferredAt = deferredAt === undefined ? seq : Math.min(deferredAt, seq)
       continue
     }
     if (state.wakes >= maxWakes) {
@@ -245,7 +282,7 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
   // A fully scanned page is handled up to its last seq even when its tail was
   // malformed: every event in it was seen.
   const next = options.page.nextCursor
-  if (!result.blocked && !result.failed && next !== undefined && next > result.handled) {
+  if (!result.blocked && !result.deferred && !result.failed && next !== undefined && next > result.handled) {
     result.handled = next
   }
   return result

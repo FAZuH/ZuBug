@@ -399,6 +399,15 @@ const server = {
         onControl: (action) => applyControl(agent, action),
         onProgress: persist,
         log,
+        // An assignment waits while the agent's aggregation says a turn is
+        // running or it is paused: it stays unacked and arrives on a later
+        // poll once idle. An untracked agent is not deferred (fail-open).
+        // Controls exist for a busy agent and are never deferred.
+        defer: (notice) => {
+          if (notice.metadata.kind !== "assignment") return false
+          const state = heartbeat.stateOf(agent)
+          return state === "busy" || state === "paused"
+        },
       })
       // Ack before the cursor moves: the cursor is a floor, so moving it first
       // would skip an event whose ack failed. The ack call polls too, hence the

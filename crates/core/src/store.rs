@@ -149,10 +149,11 @@ pub const PRESENCE_STATES: &[&str] = &["busy", "idle", "paused"];
 /// so two minutes is four missed reports.
 pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
 
-/// Event kinds an addressed agent event may carry. The control API (#225)
-/// extends this list; the store validates against it so a typo never becomes
-/// a durable row no reader understands.
-pub const AGENT_EVENT_KINDS: &[&str] = &["claim_expiring", "control"];
+/// Event kinds an addressed agent event may carry: a lane claim warning, a
+/// control command (#225), or a lane assignment to the claiming agent (#232).
+/// The store validates against it so a typo never becomes a durable row no
+/// reader understands.
+pub const AGENT_EVENT_KINDS: &[&str] = &["claim_expiring", "control", "assignment"];
 
 /// Control actions the web console may queue for an agent (#225). The
 /// action rides in the `control` event payload; pause/stop also mark
