@@ -96,4 +96,23 @@ test("one scenario drives status push and notice injection together", async () =
   await sweep()
   expect(harness.syntheticCalls.length).toBe(13)
   expect(channel.acks()).toEqual([1, 2, 3, 10, 13])
+
+  // The third event kind, assignment, is a wake only for an idle agent: the
+  // prompt above left the agent busy, so it waits unacked, then arrives once
+  // the idle hook settles the aggregation.
+  channel.append("assignment", { lane: "hunt/video", expires_in_seconds: 600 })
+  await sweep()
+  expect(harness.syntheticCalls.length).toBe(13)
+  expect(channel.pending().length).toBe(1)
+
+  await harness.idle("ses_test_a")
+  await sweep()
+  expect(harness.syntheticCalls.length).toBe(14)
+  expect(harness.syntheticCalls[13]).toMatchObject({ sessionID: "ses_test_a", resume: true })
+  expect(String(harness.syntheticCalls[13].text)).toContain('<zubug event="assignment" lane="hunt/video">')
+  expect(channel.acks()).toEqual([1, 2, 3, 10, 13, 14])
+
+  // Acked, so the assignment is not redelivered.
+  await sweep()
+  expect(harness.syntheticCalls.length).toBe(14)
 })

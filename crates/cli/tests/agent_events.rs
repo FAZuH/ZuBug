@@ -38,6 +38,18 @@ fn event_list(poll: &Value) -> &Vec<Value> {
     poll["events"].as_array().expect("events array")
 }
 
+fn events_of<'a>(poll: &'a Value, kind: &str) -> Vec<&'a Value> {
+    event_list(poll)
+        .iter()
+        .filter(|event| event["kind"] == json!(kind))
+        .collect()
+}
+
+fn lane_record(t: &T, hunt: &str, stem: &str) -> Value {
+    let path = t.root.join("lanes").join(hunt).join(format!("{}.json", stem));
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
 #[test]
 fn claim_expiry_producer_emits_one_event_per_window() {
     let t = T::new();
@@ -50,9 +62,8 @@ fn claim_expiry_producer_emits_one_event_per_window() {
     set_lease(&t, &hunt, "video", 600);
 
     let first = poll(&t, AGENT);
-    let list = event_list(&first);
+    let list = events_of(&first, "claim_expiring");
     assert_eq!(list.len(), 1, "{}", first);
-    assert_eq!(list[0]["kind"], json!("claim_expiring"));
     let payload = &list[0]["payload"];
     assert_eq!(payload["lane"], json!(format!("{}/video", hunt)));
     assert_eq!(payload["agent"], json!(AGENT));
@@ -64,19 +75,20 @@ fn claim_expiry_producer_emits_one_event_per_window() {
     // The unacked event is redelivered, but the producer does not enqueue a
     // second one for the same claim window.
     let second = poll(&t, AGENT);
-    assert_eq!(event_list(&second).len(), 1, "{}", second);
-    assert_eq!(event_list(&second)[0]["seq"], list[0]["seq"]);
+    let redelivered = events_of(&second, "claim_expiring");
+    assert_eq!(redelivered.len(), 1, "{}", second);
+    assert_eq!(redelivered[0]["seq"], list[0]["seq"]);
 
     // A moved lease deadline is a new window: one more warning, about the
     // new deadline only.
     set_lease(&t, &hunt, "video", 500);
     let third = poll(&t, AGENT);
-    assert_eq!(event_list(&third).len(), 2, "{}", third);
-    assert_ne!(event_list(&third)[1]["seq"], list[0]["seq"]);
-    let path = t.root.join("lanes").join(&hunt).join("video.json");
-    let record: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let warnings = events_of(&third, "claim_expiring");
+    assert_eq!(warnings.len(), 2, "{}", third);
+    assert_ne!(warnings[1]["seq"], list[0]["seq"]);
+    let record = lane_record(&t, &hunt, "video");
     assert_eq!(
-        event_list(&third)[1]["payload"]["lease_until"],
+        warnings[1]["payload"]["lease_until"],
         record["claim"]["lease_until"]
     );
 }
@@ -91,10 +103,92 @@ fn claim_expiry_producer_ignores_claims_outside_the_window() {
     ]);
     // Two hours left is far outside the 900s window.
     set_lease(&t, &hunt, "video", 7200);
-    assert!(event_list(&poll(&t, AGENT)).is_empty());
+    assert!(events_of(&poll(&t, AGENT), "claim_expiring").is_empty());
     // An expired claim is not a warning: the lease already passed.
     set_lease(&t, &hunt, "video", -60);
-    assert!(event_list(&poll(&t, AGENT)).is_empty());
+    assert!(events_of(&poll(&t, AGENT), "claim_expiring").is_empty());
+}
+
+#[test]
+fn lane_claim_enqueues_one_assignment_event_for_the_claiming_agent() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    t.zb_ok(&["lane", "claim", "lane1/video", "--agent", AGENT, "--ttl", "2h"]);
+
+    let page = poll(&t, AGENT);
+    let assignments = events_of(&page, "assignment");
+    assert_eq!(assignments.len(), 1, "{}", page);
+    let payload = &assignments[0]["payload"];
+    let record = lane_record(&t, &hunt, "video");
+    assert_eq!(payload["lane"], json!(format!("{}/video", hunt)));
+    assert_eq!(payload["hunt"], json!(hunt));
+    assert_eq!(payload["agent"], json!(AGENT));
+    assert_eq!(payload["attempt"], json!(1));
+    assert_eq!(payload["nonce"], record["claim"]["nonce"]);
+    assert_eq!(payload["lease_until"], record["claim"]["lease_until"]);
+
+    // Addressed to the holder: another agent's channel is empty.
+    assert!(event_list(&poll(&t, "hunter-b")).is_empty());
+
+    // A redelivered page repeats the same event, never a second one.
+    let again = poll(&t, AGENT);
+    let repeated = events_of(&again, "assignment");
+    assert_eq!(repeated.len(), 1, "{}", again);
+    assert_eq!(repeated[0]["seq"], assignments[0]["seq"]);
+
+    // Reassignment: once the lease expired, the next agent to claim gets its
+    // own assignment (attempt 2) and the old holder's event is untouched.
+    set_lease(&t, &hunt, "video", -60);
+    t.zb_ok(&["lane", "claim", "lane1/video", "--agent", "hunter-b", "--ttl", "2h"]);
+    let b = poll(&t, "hunter-b");
+    let b_assignments = events_of(&b, "assignment");
+    assert_eq!(b_assignments.len(), 1, "{}", b);
+    assert_eq!(b_assignments[0]["payload"]["agent"], json!("hunter-b"));
+    assert_eq!(b_assignments[0]["payload"]["attempt"], json!(2));
+    assert_eq!(events_of(&poll(&t, AGENT), "assignment").len(), 1);
+}
+
+#[test]
+fn a_failed_assignment_append_rolls_the_claim_back() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    // Force the wake append to fail after the claim was written.
+    t.db().execute("DROP TABLE agent_events", []).unwrap();
+    let (code, _out, err) = t.run(&[
+        "lane", "claim", "lane1/video", "--agent", AGENT, "--ttl", "2h",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("assignment event failed"), "{}", err);
+    let record = lane_record(&t, &hunt, "video");
+    assert!(record["claim"].is_null(), "the claim rolled back: {}", record);
+    assert_eq!(record["state"], json!("open"));
+}
+
+#[test]
+fn a_failed_reassignment_append_restores_the_previous_claim() {
+    let t = T::new();
+    let hunt = setup(&t);
+    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
+    t.zb_ok(&["lane", "claim", "lane1/video", "--agent", AGENT, "--ttl", "2h"]);
+    // The lease expired: another agent may take the lane.
+    set_lease(&t, &hunt, "video", -60);
+    let before = lane_record(&t, &hunt, "video");
+    // Force the wake append of the reassignment to fail.
+    t.db().execute("DROP TABLE agent_events", []).unwrap();
+    let (code, _out, err) = t.run(&[
+        "lane", "claim", "lane1/video", "--agent", "hunter-b", "--ttl", "2h",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("assignment event failed"), "{}", err);
+    // Exactly the previous claim: same holder, nonce, attempt and state.
+    let after = lane_record(&t, &hunt, "video");
+    assert_eq!(after, before);
+    assert_eq!(after["claim"]["agent"], json!(AGENT));
+    assert_eq!(after["claim"]["nonce"], before["claim"]["nonce"]);
+    assert_eq!(after["claim"]["attempt"], json!(1));
+    assert_eq!(after["state"], json!("claimed"));
 }
 
 #[test]
@@ -114,13 +208,19 @@ fn agent_events_are_addressed_and_acked() {
 
     let a = poll(&t, "hunter-a");
     let b = poll(&t, "hunter-b");
-    assert_eq!(event_list(&a).len(), 1, "{}", a);
-    assert_eq!(event_list(&b).len(), 1, "{}", b);
-    assert_eq!(event_list(&a)[0]["payload"]["agent"], json!("hunter-a"));
-    assert_eq!(event_list(&b)[0]["payload"]["agent"], json!("hunter-b"));
+    // The claim queued an assignment and the poll a claim warning: two
+    // addressed events each, none for the other agent.
+    assert_eq!(event_list(&a).len(), 2, "{}", a);
+    assert_eq!(event_list(&b).len(), 2, "{}", b);
+    assert!(event_list(&a)
+        .iter()
+        .all(|event| event["payload"]["agent"] == json!("hunter-a")));
+    assert!(event_list(&b)
+        .iter()
+        .all(|event| event["payload"]["agent"] == json!("hunter-b")));
 
-    // Ack A's event: it stops being redelivered, B's event is untouched.
-    let seq = event_list(&a)[0]["seq"].as_i64().unwrap();
+    // Ack A through its last event: A stops being redelivered, B is untouched.
+    let seq = event_list(&a).last().unwrap()["seq"].as_i64().unwrap();
     let acked: Value = serde_json::from_str(&t.zb_ok(&[
         "agent", "events", "--agent", "hunter-a", "--ack", &seq.to_string(), "--json",
     ]))
@@ -128,7 +228,7 @@ fn agent_events_are_addressed_and_acked() {
     assert_eq!(acked["acked_through"], json!(seq));
     assert!(event_list(&acked).is_empty(), "{}", acked);
     assert!(event_list(&poll(&t, "hunter-a")).is_empty());
-    assert_eq!(event_list(&poll(&t, "hunter-b")).len(), 1);
+    assert_eq!(event_list(&poll(&t, "hunter-b")).len(), 2);
 }
 
 #[test]
@@ -141,9 +241,10 @@ fn agent_events_cursor_older_than_retention_errors() {
     ]);
     set_lease(&t, &hunt, "video", 600);
     let first = poll(&t, AGENT);
-    assert_eq!(event_list(&first).len(), 1, "{}", first);
+    // The claim's assignment plus its claim warning.
+    assert_eq!(event_list(&first).len(), 2, "{}", first);
 
-    // Age the event past retention; the next poll prunes it and refuses the
+    // Age the events past retention; the next poll prunes it and refuses the
     // old cursor instead of silently skipping the event.
     t.db()
         .execute(

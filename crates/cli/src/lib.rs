@@ -2228,8 +2228,10 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
   --json                print the full page as JSON
 
 Every poll also scans lane claims and enqueues one claim_expiring event per
-claim warning window min(ttl/4, 900)s. Unacked events are redelivered; acked
-ones are not. Events are retained for 7 days and an older cursor is an error.
+claim warning window min(ttl/4, 900)s. A successful lane claim enqueues one
+assignment event for the claiming agent. Unacked events are redelivered;
+acked ones are not. Events are retained for 7 days and an older cursor is an
+error.
 ",
                 ),
             )?;
