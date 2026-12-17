@@ -6,7 +6,8 @@ and reports the agent's presence to the ZuBug server (one row per agent,
 aggregated over its sessions). Issue #226 added the
 core, #227 the heartbeat, and #228 the addressed-event poller, which injects
 claim-expiry, assignment and control notices into the session under a wake
-budget (at most 10 wakes between two user prompts).
+budget (at most 10 wakes between two user prompts), and #230 the pause
+gate that refuses a paused agent's mutating tool calls.
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -102,6 +103,28 @@ poll) while the agent is busy or paused; control notices are never deferred.
 Malformed stored entries are dropped on load, and a failing storage
 leaves the plugin working in memory. Presence state itself is runtime only and
 is not persisted.
+
+## Control gate
+
+A `pause` control is enforced, not only announced. The plugin registers an
+`execute.before` tool hook: while the session's agent is paused it refuses
+every tool call except read-only built-ins (`read`, `grep`, `glob`, `list`,
+`webfetch`), `zubug_whoami`, `lane_heartbeat` and `path`, and zb tools ending
+in `_list`, `_show`, `_search` or `_status`. The host names an MCP tool
+`zb-<server id>.<tool>` (`zb-86d53d1e.lane_heartbeat`), the client docs say
+`zb.<tool>` and a permission rule matches `zb_<tool>`: every spelling
+normalizes to the same bare tool name before it is classified.
+`agent_status` and `agent_events` are never allowed - the plugin makes those
+calls itself, and a session call could overwrite presence or ack the resume.
+
+A refused call throws an error naming the paused state, the tool and the
+ZuBug web panel as the way to resume; `resume` lifts the gate. Operator
+controls (pause, resume, stop) bypass the wake budget, so a resume is injected
+even when it is spent; messages, focus_lane and assignments keep it. The
+paused set is runtime only and independent of the heartbeat (the heartbeat
+reports presence, it never decides a tool call): a restart, an unbound
+session, a pruned agent or a non-paused agent is never gated (fail open), so
+no state can wedge a session. `stop` stays notice-only.
 
 ## Tools
 
