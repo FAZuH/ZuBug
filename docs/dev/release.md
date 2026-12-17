@@ -1,14 +1,15 @@
 # Release
 
-`.github/workflows/_release.yml` builds, publishes and releases a version.
-It runs the release preview script for the tag and changelog body, then
-commits `CHANGELOG.md`, tags, and pushes the `release` and `main` branches.
-The preview script is documented in `docs/dev/commit-changelog.md`.
+The release workflow (`.github/workflows/_release.yml`) builds, publishes and
+releases a version. It runs the release preview script for the tag and
+changelog body, then commits `CHANGELOG.md`, tags, and pushes the `release`
+and `main` branches. The preview script is documented in
+`docs/dev/commit-changelog.md`.
 
 ## ZuBot Jr app token
 
-A protected `main` ruleset rejects pushes from the workflow token. The
-workflow creates a GitHub App token instead when the repository has both
+A protected `main` ruleset rejects pushes from the workflow token. Release
+workflows create a GitHub App token instead when the repository has both
 secrets:
 
 - `APP_ID` - the App ID. ZuBot Jr is `6260445`.
