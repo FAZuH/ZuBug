@@ -427,7 +427,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 91, "full parity over HTTP");
+    assert_eq!(tools.len(), 90, "full parity over HTTP");
     assert!(tools
         .iter()
         .any(|tool| tool["name"] == json!("auth_status")));
@@ -686,6 +686,119 @@ fn auth_login_status_logout_roundtrip() {
 }
 
 #[test]
+fn auth_https_origins_and_git_credential_helper() {
+    let t = T::new();
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &["auth", "login", "--url", "https://zb.example.com/prefix/"],
+        &[],
+        "https-token-one\n",
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(out.contains("https://zb.example.com:443"), "{}", out);
+    assert!(!out.contains("https-token-one") && !err.contains("https-token-one"));
+    let path = t.home.join(".config/zubug/credentials.json");
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["servers"]["https://zb.example.com:443"]["token"],
+        json!("https-token-one")
+    );
+
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &[
+            "auth",
+            "login",
+            "--url",
+            "https://zb.example.com:8443/prefix",
+        ],
+        &[],
+        "https-token-two\n",
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(out.contains("https://zb.example.com:8443"), "{}", out);
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["servers"]["https://zb.example.com:8443"]["token"],
+        json!("https-token-two")
+    );
+
+    let (code, out, _err) = t.run(&[
+        "auth",
+        "status",
+        "--json",
+        "--url",
+        "https://zb.example.com/prefix",
+    ]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("https-token-one") && !out.contains("https-token-two"));
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        status["servers"][0]["url"],
+        json!("https://zb.example.com:443")
+    );
+
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &["auth", "git-credential", "get"],
+        &[],
+        "protocol=https\nhost=zb.example.com\n\n",
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(out, "username=zb\npassword=https-token-one\n");
+    assert!(err.is_empty(), "no token or noise on stderr: {}", err);
+
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &["auth", "git-credential", "get"],
+        &[],
+        "protocol=https\nhost=zb.example.com:8443\n\n",
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(out, "username=zb\npassword=https-token-two\n");
+    assert!(err.is_empty(), "{}", err);
+
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &["auth", "git-credential", "get"],
+        &[],
+        "protocol=https\nhost=missing.example\n\n",
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert_eq!(out, "");
+    assert!(err.is_empty(), "{}", err);
+
+    for action in ["store", "erase"] {
+        let (code, out, err) = run_with_stdin(
+            &t,
+            &["auth", "git-credential", action],
+            &[],
+            "protocol=https\nhost=zb.example.com\nusername=zb\npassword=do-not-save\n\n",
+        );
+        assert_eq!(code, 0, "{} {} {}", action, out, err);
+        assert_eq!(out, "");
+        assert!(err.is_empty(), "{}", err);
+    }
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(!after.contains("do-not-save"));
+    assert!(after.contains("https-token-one"));
+    assert!(after.contains("https-token-two"));
+
+    let (code, out, _err) = t.run(&["auth", "logout", "--url", "https://zb.example.com"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("removed"), "{}", out);
+    assert!(out.contains("https://zb.example.com:443"), "{}", out);
+    let (code, out, _err) = t.run(&["auth", "status", "--json"]);
+    assert_eq!(code, 0);
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        status["servers"][0]["url"],
+        json!("https://zb.example.com:8443")
+    );
+}
+
+#[test]
 fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     let t = T::new();
     t.init();
@@ -741,7 +854,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        91
+        90
     );
     assert_eq!(server.shutdown(), 0);
 }
@@ -846,12 +959,66 @@ fn config_server_keys_set_and_validate() {
     assert!(errors.contains("server.token_file"), "{}", errors);
 }
 
+#[test]
+fn config_server_origin_validates_and_normalizes() {
+    let t = T::new();
+    t.init();
+    t.zb_ok(&[
+        "config",
+        "set",
+        "server.origin=https://zb.example.com:8443/prefix/",
+    ]);
+    let config = t.read_json(&t.root.join("config.json"));
+    assert_eq!(
+        config["server"]["origin"],
+        json!("https://zb.example.com:8443/prefix")
+    );
+    for (kv, needle) in [
+        ("server.origin=ssh://host/path", "origin"),
+        ("server.origin=/tmp/local", "origin"),
+        ("server.origin=file:///tmp/store", "origin"),
+        (
+            "server.origin=http://user:super-secret@host:1",
+            "credentials",
+        ),
+        ("server.origin=http://host:1/path?x=1", "query or fragment"),
+        ("server.origin=http://host:1/path#frag", "query or fragment"),
+        ("server.origin=http://host:1/a b", "origin"),
+        ("server.origin=http://host:notaport", "origin"),
+        ("server.origin=not-a-url", "origin"),
+    ] {
+        let (code, _out, err) = t.run(&["config", "set", kv]);
+        assert_eq!(code, 1, "{} must fail", kv);
+        assert!(err.contains(needle), "{}: {}", kv, err);
+        assert!(!err.contains("super-secret"), "{}", err);
+    }
+    let config = t.read_json(&t.root.join("config.json"));
+    assert_eq!(
+        config["server"]["origin"],
+        json!("https://zb.example.com:8443/prefix"),
+        "failed sets must not overwrite"
+    );
+    t.write_json(
+        &t.root.join("config.json"),
+        &json!({"workspace": null, "server": {"origin": "ssh://host/path"}}),
+    );
+    let (code, out, _err) = t.run(&["doctor", "--json"]);
+    assert_eq!(code, 1);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        report["errors"].to_string().contains("server.origin"),
+        "{}",
+        report
+    );
+}
+
 fn git_at(t: &T, cwd: &Path, args: &[&str], token: Option<&str>) -> std::process::Output {
     let mut cmd = Command::new("git");
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("HOME", &t.home)
+        .env("XDG_CONFIG_HOME", t.home.join(".config"))
         .current_dir(cwd);
     if let Some(token) = token {
         cmd.arg("-c")
@@ -885,6 +1052,58 @@ fn finding_repo(t: &T) -> PathBuf {
     t.write_text(&dir.join("NOTES.md"), "# Notes\n");
     t.zb_ok(&["finding", "commit", "hackerone/acme/x", "--kind", "form"]);
     dir
+}
+
+fn zb_at(t: &T, root: &Path, args: &[&str]) -> (i32, String, String) {
+    let root_text = root.display().to_string();
+    let mut full: Vec<String> = vec!["--root".to_string(), root_text];
+    full.extend(args.iter().map(|s| s.to_string()));
+    let refs: Vec<&str> = full.iter().map(|s| s.as_str()).collect();
+    t.run_no_root(&refs)
+}
+
+fn zb_at_ok(t: &T, root: &Path, args: &[&str]) -> String {
+    let (code, out, err) = zb_at(t, root, args);
+    assert_eq!(code, 0, "zb_at {:?} failed: {}", args, err);
+    out
+}
+
+fn login_saved(t: &T, origin: &str, token: &str) {
+    let (code, out, err) = run_with_stdin(
+        t,
+        &["auth", "login", "--url", origin],
+        &[],
+        &format!("{}\n", token),
+    );
+    assert_eq!(code, 0, "login failed: {} {}", out, err);
+    assert!(!out.contains(token), "{}", out);
+    assert!(!err.contains(token), "{}", err);
+}
+
+fn client_finding_repo(t: &T) -> (PathBuf, PathBuf) {
+    let root = t.tmp.join("client-store");
+    zb_at_ok(t, &root, &["init"]);
+    zb_at_ok(t, &root, &["program", "add", "hackerone/acme"]);
+    zb_at_ok(
+        t,
+        &root,
+        &[
+            "finding",
+            "new",
+            "hackerone/acme/x",
+            "--title",
+            "Client bug",
+        ],
+    );
+    let dir = root.join("findings/hackerone/acme/x");
+    t.write_text(&dir.join("FORM.md"), "client form\n");
+    t.write_text(&dir.join("NOTES.md"), "# Client notes\n");
+    zb_at_ok(
+        t,
+        &root,
+        &["finding", "commit", "hackerone/acme/x", "--kind", "form"],
+    );
+    (root, dir)
 }
 
 #[test]
@@ -1045,9 +1264,45 @@ fn finding_remote_prints_the_stable_url() {
         .trim(),
         "https://zb.example.com/prefix/git/hackerone/acme/x"
     );
-    let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", "ftp://nope"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("http"), "{}", err);
+    t.zb_ok(&[
+        "config",
+        "set",
+        "server.origin=https://public.example.com/prefix/",
+    ]);
+    assert_eq!(
+        t.zb_ok(&["finding", "remote", "hackerone/acme/x"]).trim(),
+        "https://public.example.com/prefix/git/hackerone/acme/x"
+    );
+    assert_eq!(
+        t.zb_ok(&[
+            "finding",
+            "remote",
+            "x",
+            "--url",
+            "http://override.example:1234/"
+        ])
+        .trim(),
+        "http://override.example:1234/git/hackerone/acme/x"
+    );
+    for bad in [
+        "ftp://nope",
+        "ssh://host/path",
+        "/tmp/local-store",
+        "host:path",
+        "http://user:super-secret@host:1",
+        "https://host:1/path?x=1",
+    ] {
+        let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", bad]);
+        assert_eq!(code, 1, "{}", bad);
+        assert!(
+            err.contains("http://") || err.contains("https://") || err.contains("origin"),
+            "{}: {}",
+            bad,
+            err
+        );
+        assert!(!err.contains("super-secret"), "{}: {}", bad, err);
+        assert!(!err.contains("ssh"), "{}: {}", bad, err);
+    }
     fs::remove_dir_all(t.root.join("findings/hackerone/acme/x/.git")).unwrap();
     let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", "http://h:1"]);
     assert_eq!(code, 1);
@@ -1055,80 +1310,419 @@ fn finding_remote_prints_the_stable_url() {
 }
 
 #[test]
-fn sync_setup_prefers_the_git_endpoint_url_over_the_ssh_store_path() {
+fn sync_setup_clones_pushes_pulls_and_persists_repo_credential_helper() {
     let t = T::new();
-    finding_repo(&t);
+    let server_dir = finding_repo(&t);
     let server = Serve::start(&t);
-    let shimdir = t.tmp.join("shimbin");
-    fs::create_dir_all(&shimdir).unwrap();
-    let log = t.tmp.join("ssh.log");
-    let script = format!(
-        r#"#!/usr/bin/env bash
-printf '%s
-' "$*" >> "{log}"
-case "$*" in
-  *"zb finding remote"*) echo "http://127.0.0.1:{port}/git/hackerone/acme/x" ;;
-  *) echo "shim: unsupported: $*" >&2; exit 255 ;;
-esac
-"#,
-        log = log.display(),
-        port = server.port
-    );
-    let shim = shimdir.join("ssh");
-    t.write_text(&shim, &script);
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let origin = server.url();
+    login_saved(&t, &origin, TOKEN);
 
-    let gitconfig = t.tmp.join("gitconfig");
-    t.write_text(
-        &gitconfig,
-        &format!(
-            "[http]
-	extraHeader = Authorization: Bearer {}
-",
-            TOKEN
-        ),
-    );
-    let path_env = format!(
-        "{}:{}",
-        shimdir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let (code, out, err) = t.run_env(
+    let client_root = t.tmp.join("roundtrip-client");
+    zb_at_ok(&t, &client_root, &["init"]);
+    zb_at_ok(&t, &client_root, &["program", "add", "hackerone/acme"]);
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
         &[
             "finding",
             "sync-setup",
             "hackerone/acme/x",
-            "--host",
-            "localhost",
-        ],
-        &[
-            ("PATH", &path_env),
-            ("GIT_CONFIG_GLOBAL", &gitconfig.display().to_string()),
+            "--url",
+            origin.as_str(),
         ],
     );
-    assert_eq!(code, 0, "out={} err={}", out, err);
-    let dir = t.root.join("findings/hackerone/acme/x");
-    let config = git_at(&t, &dir, &["remote", "get-url", "host"], None);
-    assert!(config.status.success());
+    assert_eq!(code, 0, "sync-setup clone failed: out={} err={}", out, err);
+    assert!(out.contains("cloned"), "{}", out);
+    assert!(!out.contains(TOKEN) && !err.contains(TOKEN));
+
+    let dir = client_root.join("findings/hackerone/acme/x");
     assert_eq!(
-        String::from_utf8_lossy(&config.stdout).trim(),
-        format!("http://localhost:{}/git/hackerone/acme/x", server.port),
-        "the client remote is the endpoint URL (the reported loopback host is rewritten to the host that was reached), not a store path"
+        fs::read_to_string(dir.join("FORM.md")).unwrap(),
+        "form v1\n"
     );
-    let log_text = fs::read_to_string(&log).unwrap_or_default();
+    let expected_url = format!("{}/git/hackerone/acme/x", origin);
+    let remote = git_at(&t, &dir, &["remote", "get-url", "host"], None);
     assert!(
-        log_text.contains("zb finding remote hackerone/acme/x"),
-        "discovery call in log: {:?}",
-        log_text
+        remote.status.success(),
+        "remote get-url failed: {}",
+        String::from_utf8_lossy(&remote.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), expected_url);
+
+    let helper_out = git_at(
+        &t,
+        &dir,
+        &["config", "--local", "--get-all", "credential.helper"],
+        None,
     );
     assert!(
-        !log_text.contains("zb path --finding"),
-        "the store path is not discovered when the endpoint answers: {:?}",
-        log_text
+        helper_out.status.success(),
+        "helper query failed: {}",
+        String::from_utf8_lossy(&helper_out.stderr)
     );
+    let helper_values: Vec<String> = String::from_utf8_lossy(&helper_out.stdout)
+        .lines()
+        .map(|line| line.to_string())
+        .collect();
+    assert_eq!(helper_values.len(), 1, "{:?}", helper_values);
     assert!(
-        !log_text.contains("receive.denyCurrentBranch"),
-        "the endpoint owns updateInstead, no ssh config call: {:?}",
-        log_text
+        helper_values[0].contains("auth git-credential"),
+        "{:?}",
+        helper_values
     );
+    assert!(!helper_values[0].contains(TOKEN), "{:?}", helper_values);
+    let repo_config = fs::read_to_string(dir.join(".git/config")).unwrap();
+    assert!(
+        !repo_config.contains(TOKEN),
+        "token must never enter the repo config"
+    );
+
+    t.write_text(&dir.join("FORM.md"), "form v2 from client\n");
+    assert_git_ok(git_at(&t, &dir, &["add", "FORM.md"], None), "add");
+    assert_git_ok(
+        git_at(
+            &t,
+            &dir,
+            &[
+                "-c",
+                "user.name=Client",
+                "-c",
+                "user.email=client@example.invalid",
+                "commit",
+                "-qm",
+                "client edit",
+            ],
+            None,
+        ),
+        "commit",
+    );
+    assert_git_ok(
+        git_at(&t, &dir, &["push", "host", "HEAD:main"], None),
+        "plain git push with repo-local credential helper",
+    );
+    assert_eq!(
+        fs::read_to_string(server_dir.join("FORM.md")).unwrap(),
+        "form v2 from client\n"
+    );
+
+    t.write_text(&server_dir.join("FORM.md"), "form v3 from server\n");
+    t.zb_ok(&["finding", "commit", "hackerone/acme/x", "--kind", "form"]);
+    assert_git_ok(
+        git_at(&t, &dir, &["pull", "--ff-only", "host", "main"], None),
+        "plain git pull with repo-local credential helper",
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("FORM.md")).unwrap(),
+        "form v3 from server\n"
+    );
+
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 0, "rerun sync-setup failed: out={} err={}", out, err);
+    assert!(out.contains("remote host ->"), "{}", out);
+    assert!(out.contains("ahead/behind"), "{}", out);
+    let helper_out = git_at(
+        &t,
+        &dir,
+        &["config", "--local", "--get-all", "credential.helper"],
+        None,
+    );
+    assert!(helper_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&helper_out.stdout).lines().count(),
+        1,
+        "helper is added idempotently"
+    );
+
+    t.write_text(&server_dir.join("FORM.md"), "dirty server worktree\n");
+    t.write_text(&dir.join("FORM.md"), "form v4 from client\n");
+    assert_git_ok(git_at(&t, &dir, &["add", "FORM.md"], None), "add v4");
+    assert_git_ok(
+        git_at(
+            &t,
+            &dir,
+            &[
+                "-c",
+                "user.name=Client",
+                "-c",
+                "user.email=client@example.invalid",
+                "commit",
+                "-qm",
+                "second client edit",
+            ],
+            None,
+        ),
+        "commit v4",
+    );
+    let refused = git_at(&t, &dir, &["push", "host", "HEAD:main"], None);
+    assert!(
+        !refused.status.success(),
+        "dirty server worktree must refuse the push"
+    );
+    assert_eq!(
+        fs::read_to_string(server_dir.join("FORM.md")).unwrap(),
+        "dirty server worktree\n",
+        "server worktree stays untouched"
+    );
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn sync_setup_uses_server_origin_by_default_and_url_overrides() {
+    let t = T::new();
+    let _server_dir = finding_repo(&t);
+    let server = Serve::start(&t);
+    let origin = server.url();
+    login_saved(&t, &origin, TOKEN);
+
+    let client_root = t.tmp.join("origin-client");
+    zb_at_ok(&t, &client_root, &["init"]);
+    zb_at_ok(&t, &client_root, &["program", "add", "hackerone/acme"]);
+    let origin_setting = format!("server.origin={}/", origin);
+    zb_at_ok(
+        &t,
+        &client_root,
+        &["config", "set", origin_setting.as_str(), "server.port=9"],
+    );
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
+        &["finding", "sync-setup", "hackerone/acme/x"],
+    );
+    assert_eq!(
+        code, 0,
+        "default server.origin sync failed: out={} err={}",
+        out, err
+    );
+    assert!(out.contains("cloned"), "{}", out);
+    let dir = client_root.join("findings/hackerone/acme/x");
+    assert_eq!(
+        fs::read_to_string(dir.join("FORM.md")).unwrap(),
+        "form v1\n"
+    );
+
+    zb_at_ok(
+        &t,
+        &client_root,
+        &["config", "set", "server.origin=http://127.0.0.1:1"],
+    );
+    let (code, _out, err) = zb_at(
+        &t,
+        &client_root,
+        &["finding", "sync-setup", "hackerone/acme/x"],
+    );
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("no saved credential for http://127.0.0.1:1")
+            && err.contains("zb auth login --url http://127.0.0.1:1"),
+        "{}",
+        err
+    );
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 0, "--url override failed: out={} err={}", out, err);
+    assert!(out.contains("ahead/behind"), "{}", out);
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn sync_setup_requires_a_saved_credential_and_rejects_unsupported_urls() {
+    let t = T::new();
+    let _server_dir = finding_repo(&t);
+    let server = Serve::start(&t);
+    let origin = server.url();
+    let client_root = t.tmp.join("negative-client");
+    zb_at_ok(&t, &client_root, &["init"]);
+    zb_at_ok(&t, &client_root, &["program", "add", "hackerone/acme"]);
+    let (code, _out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 1);
+    let expected = format!(
+        "sync-setup: no saved credential for {}; run: zb auth login --url {}",
+        origin, origin
+    );
+    assert!(err.contains(&expected), "{}", err);
+    assert!(!client_root.join("findings/hackerone/acme/x").exists());
+
+    for bad in [
+        "ssh://host/path",
+        "/tmp/local-store",
+        "file:///tmp/store",
+        "host:path",
+        "http://user:super-secret@host:1",
+        "https://host:1/path?x=1",
+        "https://host:1/path#frag",
+    ] {
+        let (code, _out, err) = zb_at(
+            &t,
+            &client_root,
+            &["finding", "sync-setup", "hackerone/acme/x", "--url", bad],
+        );
+        assert_eq!(code, 1, "{:?}: {}", bad, err);
+        assert!(
+            err.contains("http://")
+                || err.contains("https://")
+                || err.contains("origin")
+                || err.contains("credentials"),
+            "{:?}: {}",
+            bad,
+            err
+        );
+        assert!(!err.contains("super-secret"), "{:?}: {}", bad, err);
+        assert!(!err.contains("falling back"), "{:?}: {}", bad, err);
+        assert!(!err.contains("ssh"), "{:?}: {}", bad, err);
+    }
+
+    login_saved(&t, &origin, "wrong-token");
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("cannot reach git endpoint"), "{}", err);
+    assert!(err.contains("credential"), "{}", err);
+    assert!(err.contains("zb auth login"), "{}", err);
+    assert!(!err.contains("wrong-token") && !out.contains("wrong-token"));
+    assert!(!err.contains(TOKEN) && !out.contains(TOKEN));
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn sync_setup_existing_remote_mismatch_legacy_dir_and_attach_with_custom_name() {
+    let t = T::new();
+    let _server_dir = finding_repo(&t);
+    let server = Serve::start(&t);
+    let origin = server.url();
+    login_saved(&t, &origin, TOKEN);
+    let (client_root, dir) = client_finding_repo(&t);
+    let expected_url = format!("{}/git/hackerone/acme/x", origin);
+
+    assert_git_ok(
+        git_at(
+            &t,
+            &dir,
+            &["remote", "add", "host", "/nonexistent/old-path"],
+            None,
+        ),
+        "add old remote",
+    );
+    let (code, _out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("/nonexistent/old-path"), "{}", err);
+    assert!(err.contains(&expected_url), "{}", err);
+    assert!(err.contains("git remote remove host"), "{}", err);
+    let old = git_at(&t, &dir, &["remote", "get-url", "host"], None);
+    assert_eq!(
+        String::from_utf8_lossy(&old.stdout).trim(),
+        "/nonexistent/old-path"
+    );
+
+    assert_git_ok(
+        git_at(&t, &dir, &["remote", "remove", "host"], None),
+        "remove old remote",
+    );
+    let (code, out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+            "--remote-name",
+            "up",
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "attach with custom remote failed: out={} err={}",
+        out, err
+    );
+    assert!(out.contains("remote up ->"), "{}", out);
+    assert!(
+        out.contains("1/1"),
+        "diverged ahead/behind expected: {}",
+        out
+    );
+    let up = git_at(&t, &dir, &["remote", "get-url", "up"], None);
+    assert_eq!(String::from_utf8_lossy(&up.stdout).trim(), expected_url);
+    let helpers = git_at(
+        &t,
+        &dir,
+        &["config", "--local", "--get-all", "credential.helper"],
+        None,
+    );
+    assert!(helpers.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&helpers.stdout).lines().count(),
+        1,
+        "repo-local helper written"
+    );
+
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    let (code, _out, err) = zb_at(
+        &t,
+        &client_root,
+        &[
+            "finding",
+            "sync-setup",
+            "hackerone/acme/x",
+            "--url",
+            origin.as_str(),
+        ],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("not a git repository"), "{}", err);
+    assert!(err.contains("move"), "remedy named: {}", err);
+    assert_eq!(
+        fs::read_to_string(dir.join("FORM.md")).unwrap(),
+        "client form\n",
+        "legacy files untouched"
+    );
+    assert_eq!(server.shutdown(), 0);
 }

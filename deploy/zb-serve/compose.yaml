@@ -16,7 +16,7 @@ services:
     volumes:
       - data:/data
     # Authenticated MCP probe: initialize, then tools/list must report
-    # exactly 91 tools (one inputSchema key per tool object).
+    # exactly 90 tools (one inputSchema key per tool object).
     healthcheck:
       test:
         - CMD-SHELL
@@ -30,7 +30,7 @@ services:
           SID=$(grep -i '^Mcp-Session-Id:' "$$H" | tail -1 | tr -d '\r' | awk '{print $$2}')
           OUT=$(curl -fsS -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' http://127.0.0.1:7700/mcp)
           N=$(printf %s "$$OUT" | grep -o '"inputSchema":' | wc -l)
-          [ "$$N" = "91" ]
+          [ "$$N" = "90" ]
       interval: 30s
       timeout: 5s
       retries: 3

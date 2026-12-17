@@ -11,6 +11,6 @@ Rank by, in order:
 2. lowest chance it is a duplicate or out of scope;
 3. highest estimated bounty.
 
-For each candidate read the finding record (`finding_show(ref: <ref>)`), the latest .scratch/video/review/*/REVIEW.md, .scratch/critic/*/CRITIQUE.md and the payout band in NOTES.md. Pull the winner with `finding_sync_setup(ref: <ref>, host: <ssh-alias>)` (+ `finding_fetch_blobs(ref: <ref>, host: <ssh-alias>)` for untracked blobs).
+For each candidate read the finding record (`finding_show(ref: <ref>)`), the latest .scratch/video/review/*/REVIEW.md, .scratch/critic/*/CRITIQUE.md and the payout band in NOTES.md. Pull the winner with `finding_sync_setup(ref: <ref>)` (optional `url`, defaults to `server.origin`) over the authenticated `/git/` endpoint after `zb auth login --url <origin>`; untracked blobs are not synced.
 
 Reply with the winner and why, one line per rejected candidate, and the pull path.

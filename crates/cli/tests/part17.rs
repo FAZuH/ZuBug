@@ -268,7 +268,7 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 91, "full parity tool count");
+    assert_eq!(tools.len(), 90, "full parity tool count");
     for name in [
         "wiki_status",
         "wiki_init",

@@ -168,7 +168,7 @@ pub fn config_problems(config: &Value) -> Vec<String> {
         } else if let Some(server_obj) = server_value.as_object() {
             let mut unknown: Vec<String> = server_obj
                 .keys()
-                .filter(|k| !["bind", "port", "token_file"].contains(&k.as_str()))
+                .filter(|k| !["bind", "port", "token_file", "origin"].contains(&k.as_str()))
                 .cloned()
                 .collect();
             unknown.sort();
@@ -209,6 +209,18 @@ pub fn config_problems(config: &Value) -> Vec<String> {
                     );
                 }
             }
+            if let Some(origin) = server_obj.get("origin") {
+                let ok = origin
+                    .as_str()
+                    .map(|s| crate::client::parse_origin(s).is_ok())
+                    .unwrap_or(false);
+                if !ok {
+                    problems.push(
+                        "config.json: server.origin must be an http:// or https:// origin (host[:port] with optional path prefix, no credentials, query, fragment or whitespace)"
+                            .to_string(),
+                    );
+                }
+            }
         }
     }
     problems.extend(crate::hooks::hook_config_problems(config));
@@ -222,6 +234,7 @@ const CONFIG_KEYS: &[&str] = &[
     "server.bind",
     "server.port",
     "server.token_file",
+    "server.origin",
 ];
 
 fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
@@ -371,6 +384,15 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                         return zb_err("server.token_file must not be empty");
                     }
                     server_obj.insert("token_file".to_string(), Value::String(value.to_string()));
+                }
+                "server.origin" => {
+                    let value = raw.trim();
+                    if value.is_empty() {
+                        return zb_err("server.origin must not be empty");
+                    }
+                    let origin = crate::client::parse_origin(value)
+                        .map_err(|e| format!("server.origin: {}", e))?;
+                    server_obj.insert("origin".to_string(), Value::String(origin.normalized()));
                 }
                 _ => return zb_err("unknown server config key"),
             }

@@ -46,9 +46,9 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   call the tool by its bare name (`finding_list`, `program_show`,
   `gate_check`, ...). The CLI stays for the leaves with no MCP twin
   (`gc dedup`/`sweep`, `finding migrate`/`remote`, `serve`, `mcp proxy`,
-  `auth login`/`logout`, `video record`/`frames`/`scan`/`fillcheck`) and for
-  a shell pipeline whose point is the pipe (`jq`, `rg`, redirects, command
-  substitution). Never wrap an MCP twin in `zb ...` shell.
+  `auth login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`)
+  and for a shell pipeline whose point is the pipe (`jq`, `rg`, redirects,
+  command substitution). Never wrap an MCP twin in `zb ...` shell.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`
   or `session_reset`; close only your own tab. Assert URL and title before
   typing or clicking; never type into an authenticated account, profile,
@@ -94,4 +94,4 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
-| finding sync (native git) | Moved to `finding_sync_setup`/`finding_fetch_blobs` (see zubug-workflow); the old finding-sync rsync skill is retired. |
+| finding sync (native git) | `finding_sync_setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |

@@ -145,9 +145,7 @@ zb path --program example                  # also --vendor, --platform, --hunt,
                                           # path relative to the store root (join it
                                           # with the root, no trailing newline). On
                                           # the host that owns the store an existing
-                                          # directory prints absolute, which is what
-                                          # remote helpers such as sync discovery
-                                          # consume.
+                                          # directory prints absolute.
 
 zb platform add hackerone --name HackerOne --url https://hackerone.com
 zb platform show hackerone
@@ -185,9 +183,8 @@ zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
 zb finding show cache-poison
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
-zb finding sync-setup cache-poison --host <ssh-alias>   # native git: clone or add host remote + fetch
-zb finding remote cache-poison --url http://hunt-host:8765  # the git endpoint URL for this finding
-zb finding fetch-blobs cache-poison --host <ssh-alias>  # rsync untracked blobs only (video target, evidence, evidence zips)
+zb finding sync-setup cache-poison --url http://hunt-host:8765  # native git: clone or add /git remote + fetch
+zb finding remote cache-poison --url http://hunt-host:8765      # the git endpoint URL for this finding
 zb finding set cache-poison state=poc severity=medium cwe=CWE-349
 zb finding set cache-poison risk.level=medium \
   'risk.reasons={"duplicate-likely":"same sink as #1234","custom-code":"agent-named factor"}' \
@@ -275,9 +272,10 @@ zb mcp connect [--json] [--workspace PATH]  # register suffixed zb in the projec
 zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
 zb mcp proxy --url <url>                  # bridge stdio MCP to a zb serve HTTP endpoint (saved credential)
 zb serve [--bind ADDR] [--port N] [--token-file PATH]     # HTTP MCP server (see HTTP endpoint)
-zb auth login --url <url> [--token-file PATH]             # save the client credential at 0600 (token from stdin)
-zb auth status [--url <url>] [--json]                     # which server URLs have a saved credential
-zb auth logout [--url <url>]                              # remove one or all saved credentials
+zb auth login --url <origin> [--token-file PATH]          # save an http(s) origin credential at 0600 (token from stdin)
+zb auth status [--url <origin>] [--json]                  # which origins have a saved credential
+zb auth logout [--url <origin>]                           # remove one or all saved credentials
+zb auth git-credential                                    # internal git credential helper (get; store/erase no-op)
 
 zb wiki status                             # clone present? path, commit, remote, dirty, file count (JSON)
 zb wiki init                               # clone the upstream wiki into the cache if absent (idempotent)
@@ -359,21 +357,28 @@ labels the commit subject prefix and body: staging is always the whitelist
 `zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
 when a git repo is present: the dirty warning fires only once the repo has
 a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
-warning fires regardless. Native git sync replaces rsync for tracked
-files: `finding sync-setup <ref> --host <ssh-alias>` first asks the host
-for its git endpoint URL via `ssh <alias> zb finding remote <ref>` and
-clones or adds the `host` remote from that URL; when the host does not
-report one it falls back to the store path discovered via
-`ssh <alias> zb path --finding <ref>` (override with `--server-dir`).
-It fetches and, when attaching an existing repo, prints ahead/behind
-counts. `finding remote <ref> [--url URL]` prints the stable URL
-`<origin>/git/<platform>/<handle>/<slug>`: `--url` wins, otherwise the
-origin is `server.bind`/`server.port` (a wildcard bind prints loopback),
-so a remote client passes the reachable origin. Use it with
-`git remote add` or pass it to `sync-setup --remote-url`.
-`finding fetch-blobs` rsyncs only untracked blobs (video target,
-`.scratch/evidence/`, evidence zips) and never tracked files. Both accept
-`--remote-url` as a test seam replacing alias:path construction.
+warning fires regardless. Tracked finding files sync over the
+authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
+`finding sync-setup <ref> [--url URL]
+[--remote-name NAME]` clones or adds the remote from
+`<origin>/git/<platform>/<handle>/<slug>`, fetches, and, when attaching an
+existing repo, prints ahead/behind counts. The origin is `--url`, else
+`server.origin` (http or https, optional path prefix), else
+`server.bind`/`server.port` (a wildcard bind prints loopback); ssh URLs and
+local paths are rejected. `sync-setup` requires a saved credential for the
+origin (`zb auth login --url <origin>`) and fails with that remedy when it
+is missing or wrong. It runs git non-interactively with the internal `zb
+auth git-credential` helper, then writes that helper idempotently into the
+repo-local git config as a multi-value `credential.helper`, so later plain
+`git fetch`/`pull`/`push` authenticate from the saved credential with no
+token in argv or config. An existing remote with a different URL is
+refused; remove it with `git remote remove` and rerun. `finding remote
+<ref> [--url URL]` prints the same endpoint URL. The MCP twin
+`finding_sync_setup` takes `ref`, optional `url` and `remoteName`.
+Untracked blobs (video target, `.scratch/evidence/`, evidence zips) are
+not synced. Breaking change: the old SSH sync flags, SSH fallback and the
+untracked-blob fetch command/tool are removed; tracked files sync through
+git.
 
 finding and hunt `set` appends an event to the owning program's event
 log (the `events` table in `store.db`); finding events carry
@@ -840,6 +845,7 @@ instead of mounting the store.
 zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token
 zb serve                      # server.bind / server.port / server.token_file from config.json
 zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token
+zb config set server.origin=https://hunt-host.example/zb   # public origin + optional path prefix
 ```
 
 Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
@@ -867,8 +873,9 @@ there is no CORS surface for MCP or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
-tailnet, or behind a TLS terminator; `https` URLs are refused by the
-client.
+tailnet, or behind a TLS terminator; https origins work for `zb auth` and
+finding git sync through a git subprocess, while the MCP HTTP client
+(`zb mcp connect --http`, `zb mcp proxy`) stays http-only.
 
 The same listener also serves the web UI and its API. `GET /`
 serves the embedded frontend build (see web/; Docker builds run
@@ -890,7 +897,7 @@ transaction that also writes an `agent_control_audit` row, keyed by the
 caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
 presence `paused` and never release the lane claim; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
-agent only through the plugin that injects it. Tool count is 91.
+agent only through the plugin that injects it. Tool count is 90.
 
 Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
@@ -947,13 +954,18 @@ pair serves push. `<ref>` is a finding ref (slug or
 that already has a git repo is served. Before receive-pack the endpoint
 re-applies `receive.denyCurrentBranch=updateInstead`, so a push updates the
 finding's working tree exactly like `finding git-init` configured it, and
-the whitelist `.gitignore` is unchanged. `zb finding remote <ref>` prints
-the URL:
+the whitelist `.gitignore` is unchanged. `zb finding remote <ref>` and
+`zb finding sync-setup <ref>` build `<origin>/git/<platform>/<handle>/<slug>`:
+`--url` wins, then `server.origin` (http or https, optional path prefix),
+then `server.bind`/`server.port` (a wildcard bind prints loopback).
+`finding sync-setup` clones or adds the remote, fetches, and installs the
+repo-local `credential.helper` for the saved credential. Example:
 
 ```bash
 zb finding remote cache-poison --url http://hunt-host:8765
-git clone http://hunt-host:8765/git/hackerone/acme/cache-poison   # git asks; the token is the password
-# non-interactive: keep the header in a 0600 file, never in argv
+zb finding sync-setup cache-poison --url http://hunt-host:8765   # clone/add remote + install credential helper
+git clone http://hunt-host:8765/git/hackerone/acme/cache-poison   # manual: git asks; the token is the password
+# non-interactive without zb auth: keep the header in a 0600 file, never in argv
 # ~/.config/zubug/git-auth: [http] extraHeader = Authorization: Bearer <token>
 git -c include.path=$HOME/.config/zubug/git-auth clone http://hunt-host:8765/git/hackerone/acme/cache-poison
 ```
@@ -964,13 +976,24 @@ request bounds above still apply (the 1 MiB body cap limits pushes);
 responses stream pack data without a length cap.
 
 The client credential is separate from the server token. `zb auth login
---url http://127.0.0.1:8765` reads the token from stdin (a hidden prompt on
-a terminal, or `--token-file`), never from argv, and saves it at mode
-`0600` under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`, one
-entry per server origin. `zb auth status` reports the saved origins
+--url <origin>` accepts http:// and https:// origins, reads the token from
+stdin (a hidden prompt on a terminal, or `--token-file`), never from argv,
+and saves it at mode `0600` under
+`${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`, one entry per
+origin (scheme, host and port). `zb auth status` reports the saved origins
 (never the token) and `zb auth logout` removes one or all. The credential
 file's directory is `0700`; the file is refused if it is group/other
 readable.
+
+`zb auth git-credential` is the CLI-only git credential helper: `get`
+prints the saved token as the Basic password for a matching
+`protocol`/`host` origin; `store` and `erase` are no-ops. `sync-setup`
+runs git non-interactively with this helper (`GIT_TERMINAL_PROMPT=0`) and
+then adds it idempotently to the repo-local git config as a multi-value
+`credential.helper`, so later plain `git fetch`/`pull`/`push` use the saved
+credential without a token in argv or config. Direct git without zb auth
+can prompt with the token as the Basic password or use a `0600` include
+file carrying `Authorization: Bearer <token>` as shown above.
 
 `zb mcp connect --http http://127.0.0.1:8765` registers the stdio proxy
 with OpenCode instead of a direct server: the entry is
@@ -986,16 +1009,18 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 91
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 90
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
 `gc_registry_list` cover the registry side); `zb finding remote` only
 prints the git endpoint URL for git clients; `zb finding migrate` is a
 hidden store-wide migration; `zb serve` and
 `zb mcp proxy` are long-running processes a request/response tool call
-could never return from; `zb auth login` and `zb auth logout` handle the
-client credential (a secret read from a tty/stdin, and its lifecycle), while
-`zb auth status` is twinned as `auth_status`. The video engines are CLI-only:
+could never return from; `zb auth login`, `zb auth logout` and
+`zb auth git-credential` handle the client credential and the internal git
+credential helper (a secret read from a tty/stdin, credential lookup),
+while `zb auth status` is twinned as `auth_status`. The video engines are
+CLI-only:
 `zb video record` drives an X display for a whole capture, and
 `zb video frames|scan|fillcheck` are file utilities around
 ffmpeg/ffprobe/tesseract that read and write a caller-given directory outside
@@ -1484,6 +1509,7 @@ refuses it.
 {
   "workspace": "<abs path or null>",
   "payout_gate": "<string or null>",
+  "server": {"bind": "127.0.0.1", "port": 8765, "token_file": "~/.config/zubug/server-token", "origin": "https://hunt-host.example/zb"},
   "hooks": [{"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}],
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
@@ -1499,6 +1525,14 @@ broken when no live process holds it (the holder keeps a kernel `flock`):
 a crashed process's lock is reclaimed after that age, a wedged but live
 process keeps its lock until it exits, and a waiter gives up after about a
 second with `another writer holds it`.
+
+The optional `server` block holds `zb serve` settings (`bind`, `port`,
+`token_file`) and `origin`: the public http or https origin (optional path
+prefix) that `zb finding remote` and `zb finding sync-setup` use when
+`--url` is absent. Without `server.origin` they fall back to
+`server.bind`/`server.port` (a wildcard bind prints loopback).
+`server.origin` rejects userinfo, query, fragment, whitespace, ssh URLs and
+local paths.
 
 `zb status [--since DATE] [--json]` is read-only. It prints open and blocked
 hunts, findings grouped by state, findings submitted or resolved since

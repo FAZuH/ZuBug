@@ -177,8 +177,7 @@ fn read_token_stdin() -> Res<String> {
 }
 
 pub fn cmd_login(url: &str, token_file: Option<&str>) -> Res<i32> {
-    let parsed = crate::client::parse_url(url)?;
-    let key = parsed.key();
+    let key = crate::client::parse_origin_key(url)?;
     let token = match token_file {
         Some(path) => read_token_file(&expanduser_str(path))?,
         None => read_token_stdin()?,
@@ -210,7 +209,7 @@ pub fn cmd_logout(url: Option<&str>) -> Res<i32> {
     };
     match url {
         Some(url) => {
-            let key = crate::client::parse_url(url)?.key();
+            let key = crate::client::parse_origin_key(url)?;
             if servers.remove(&key).is_some() {
                 save_credentials(&credentials)?;
                 println!("credential removed for {}", key);
@@ -232,7 +231,7 @@ pub fn cmd_status(url: Option<&str>, as_json: bool) -> Res<i32> {
     let path = credentials_path();
     let credentials = load_credentials()?;
     let filter = match url {
-        Some(url) => Some(crate::client::parse_url(url)?.key()),
+        Some(url) => Some(crate::client::parse_origin_key(url)?),
         None => None,
     };
     let servers = credentials
@@ -277,6 +276,70 @@ pub fn cmd_status(url: Option<&str>, as_json: bool) -> Res<i32> {
         }
     }
     Ok(0)
+}
+
+fn git_credential_input() -> Res<Vec<(String, String)>> {
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let mut pairs = vec![];
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).map_err(|e| os_error_text(&e))?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            pairs.push((key.to_string(), value.to_string()));
+        }
+    }
+    Ok(pairs)
+}
+
+pub fn cmd_git_credential(action: &str) -> Res<i32> {
+    let pairs = git_credential_input()?;
+    match action {
+        "get" => {
+            let protocol = pairs
+                .iter()
+                .find(|(key, _)| key == "protocol")
+                .map(|(_, value)| value.trim().to_ascii_lowercase());
+            let host = pairs
+                .iter()
+                .find(|(key, _)| key == "host")
+                .map(|(_, value)| value.trim().to_string());
+            let (Some(protocol), Some(host)) = (protocol, host) else {
+                return Ok(0);
+            };
+            if (protocol != "http" && protocol != "https") || host.is_empty() {
+                return Ok(0);
+            }
+            let Ok(origin) = crate::client::parse_origin(&format!("{}://{}", protocol, host))
+            else {
+                return Ok(0);
+            };
+            let key = origin.key();
+            let Some(token) = saved_token(&key)? else {
+                return Ok(0);
+            };
+            if token.is_empty() || token.chars().any(|c| c.is_control()) {
+                return zb_err(
+                    "saved credential is malformed (empty or control characters); run: zb auth login",
+                );
+            }
+            println!("username=zb");
+            println!("password={}", token);
+            Ok(0)
+        }
+        "store" | "erase" => Ok(0),
+        other => zb_err(format!(
+            "unknown git credential action: {} (expected get, store or erase)",
+            name_text_str(other)
+        )),
+    }
 }
 
 #[cfg(test)]
