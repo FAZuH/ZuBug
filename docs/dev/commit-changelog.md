@@ -83,9 +83,8 @@ commits and commits it to the release branch.
 release, the CI renames the topmost `## [Unreleased]` section to
 `## <version> (<date>)` and commits the change. The GitHub release body and
 the Discord embed read the renamed section. Version bumping and tag creation
-still happen automatically. On a pull request, the preview bot shows the
-materialized release body (the `[Unreleased]` section renamed to
-`## <version> (<date>)`), matching what the release will post.
+still happen automatically. The preview script materializes the same
+section, so you can check the release body before releasing.
 
 If the topmost section is not `## [Unreleased]` (or the file has none), the
 tooling inserts one before materializing it. The inserted section is then
@@ -96,46 +95,33 @@ carry the real entries.
 
 The file is project-local. `sync.sh` never ships it, and never pulls it.
 
-## PR-level overrides (auto mode only)
+## Previewing the next release
 
-On every pull request, the preview bot posts the generated changelog with
-the next version and the crate bump table. A maintainer can override the
-auto-detection. Add the sections in the PR description or in a comment on
-the PR. The bot uses the latest maintainer comment that contains the
-sections.
+No bot comments on pull requests. Run the preview script instead:
 
-### `## Bump` — manual version bumps
-
-```
-## Bump
-natmap: minor
-auto-discover: patch
+```sh
+npm ci --prefix .github   # once: installs the pinned dependencies
+node .github/scripts/release-preview.cjs
 ```
 
-Each line sets one member's bump type. The format is
-`<name>: <major|minor|patch>`. The section overrides the automatic
-per-member detection in the preview.
+The script prints the next version and the changelog body the release will
+publish. The release workflow runs the same script, so the preview and the
+release cannot drift apart.
 
-### `## Override Changelog` — full changelog replacement
+By default the range is the latest `v*` tag up to `HEAD`. Useful flags:
 
+```sh
+node .github/scripts/release-preview.cjs --from origin/main    # only what this branch adds
+node .github/scripts/release-preview.cjs --bump minor          # force the bump type
+node .github/scripts/release-preview.cjs --tag v2.0.0          # force the version
+node .github/scripts/release-preview.cjs --body-file notes.md  # replace the body
+node .github/scripts/release-preview.cjs --json                # machine-readable output
 ```
-## Override Changelog
-### Breaking Changes
-- Dropped support for the legacy config format
 
-### Features
-- Added a multi-threaded file watcher
-```
-
-This text replaces the generated changelog in the preview comment. It does
-not affect the release. The release still generates its own changelog.
-
-Both sections are optional and can appear in the same comment. If neither
-is present, the preview falls back to the auto-generated output.
-
-The overrides apply only in `auto` mode. In `manual` mode the preview shows
-the materialized release body (the `[Unreleased]` section renamed to
-`## <version> (<date>)`). It ignores both overrides.
+`--bump` replaces the old `## Bump` PR comment override and `--body-file`
+replaces `## Override Changelog`. The flags apply in both modes. In `manual`
+mode the body is the `[Unreleased]` section renamed to
+`## <version> (<date>)`.
 
 ## Generated vs manual
 
@@ -144,5 +130,5 @@ the materialized release body (the `[Unreleased]` section renamed to
 | CHANGELOG.md | generated and committed by the release | hand-written; `[Unreleased]` header renamed to version + date by the release |
 | GitHub release body | generated changelog | renamed `[Unreleased]` section (version + date) |
 | Discord embed | generated changelog | renamed `[Unreleased]` section (version + date) |
-| PR preview | changelog + version + bump table | materialized release body + version |
+| Preview | `release-preview.cjs` output | same script, materialized body |
 | Version bump and tag | automatic | automatic |
