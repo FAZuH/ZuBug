@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Start the official GitHub MCP server as ZuBot Jr, with a fresh installation
+# token, so agents comment on issues and pull requests as the bot instead of
+# FAZuH's account.
+#
+# The token lasts an hour and the server reads it once at start, so a session
+# that runs longer must restart this server to keep writing. For one-off writes
+# use github-bot-review, which mints a token per call.
+# The token never goes in argv: docker receives the variable by name only.
+set -euo pipefail
+
+mint="${ZUBOT_TOKEN_HELPER:-$(command -v zubot-token 2>/dev/null || true)}"
+if [ -z "$mint" ] || [ ! -x "$mint" ]; then
+  echo "github-bot-mcp: set ZUBOT_TOKEN_HELPER or put zubot-token on PATH" >&2
+  exit 1
+fi
+
+GITHUB_PERSONAL_ACCESS_TOKEN="$("$mint")"
+export GITHUB_PERSONAL_ACCESS_TOKEN
+
+image="${GITHUB_MCP_IMAGE:-ghcr.io/github/github-mcp-server:v2.3.0}"
+exec docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN "$image" \
+  stdio --toolsets=issues,pull_requests --features=mcp_apps_disable_form_deferral "$@"
