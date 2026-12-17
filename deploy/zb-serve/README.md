@@ -79,6 +79,6 @@ ignores.
 - Port 7700; `/` web UI, `/mcp` MCP, `/api/*` web API, `/git/*` git routes.
 - Named volume `data` at `/data` (store.db, auth.db, serve-token).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 91 tools) using the token file in the volume.
+  expecting 90 tools) using the token file in the volume.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.

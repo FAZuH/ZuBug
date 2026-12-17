@@ -218,9 +218,6 @@ permissions:
   - action: zb_finding_sync_setup
     resource: "*"
     effect: allow
-  - action: zb_finding_fetch_blobs
-    resource: "*"
-    effect: allow
   - action: zb_ledger_search
     resource: "*"
     effect: allow

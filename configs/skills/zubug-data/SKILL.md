@@ -31,7 +31,8 @@ Keep the CLI only for:
 
 - a leaf with no MCP twin: `gc dedup`, `gc sweep`, `finding migrate`,
   `finding remote`, `serve`, `mcp proxy`, `auth login`, `auth logout`,
-  `video record`, `video frames`, `video scan`, `video fillcheck`;
+  `auth git-credential`, `video record`, `video frames`, `video scan`,
+  `video fillcheck`;
 - a shell pipeline whose point is the pipe: `| jq`, `| rg`, redirects,
   `$(...)` capture.
 
