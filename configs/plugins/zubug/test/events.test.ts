@@ -109,7 +109,10 @@ test("an acked event is never redelivered or injected again", async () => {
 
 test("the wake cap defers events unacked until a user prompt re-arms it", async () => {
   const { harness, channel } = await setup()
-  Array.from({ length: 12 }, () => channel.append("control", { action: "stop" }))
+  // Messages are not operator controls, so they spend the wake budget.
+  Array.from({ length: 12 }, (_, i) =>
+    channel.append("control", { action: "message", message: `notice ${i}` }),
+  )
   await sweep()
   expect(harness.syntheticCalls.length).toBe(10)
   expect(channel.acks()).toEqual([10])
@@ -159,6 +162,24 @@ test("an assignment over the wake budget is blocked unacked", async () => {
     inject: async (notice) => void injected.push(notice.text),
   })
   expect(injected).toEqual([])
+  expect(result.blocked).toBe(true)
+  expect(result.handled).toBe(0)
+})
+
+test("an operator control runs past a blocked notice without acking it", async () => {
+  const injected: string[] = []
+  const result = await processEventPage({
+    state: { cursor: null, wakes: 10, notified: [] },
+    page: {
+      events: [
+        { seq: 1, kind: "assignment", payload: { lane: "hunt/audio", expires_in_seconds: 60 } },
+        { seq: 2, kind: "control", payload: { action: "resume" } },
+      ],
+      nextCursor: 2,
+    },
+    inject: async (notice) => void injected.push(String(notice.metadata.action ?? notice.metadata.kind)),
+  })
+  expect(injected).toEqual(["resume"])
   expect(result.blocked).toBe(true)
   expect(result.handled).toBe(0)
 })

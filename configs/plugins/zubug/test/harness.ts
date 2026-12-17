@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { dirname, join } from "node:path"
 import plugin from "../index.ts"
 import type { FetchLike } from "../src/mcp.ts"
-import type { PluginContextLike, ToolContextLike, ToolInfoLike, ToolResultLike } from "../src/server.ts"
+import type {
+  ExecuteBeforeEventLike,
+  PluginContextLike,
+  ToolContextLike,
+  ToolInfoLike,
+  ToolResultLike,
+} from "../src/server.ts"
 
 const cleanups: Array<() => void | Promise<void>> = []
 
@@ -120,6 +126,9 @@ export interface HarnessOptions {
   // Run the agent_events poller. Off by default so the other suites' MCP call
   // counts only see the code they exercise; the events suite opts in.
   events?: boolean
+  // A host without the execute.before tool hook: setup must still succeed and
+  // presence/event polling must keep working with the gate off.
+  toolHookMissing?: boolean
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -133,6 +142,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const storage = options.storage ?? memoryStorage()
   const events = fakeEvents()
   const handlers = new Map<string, (event: { sessionID: string }) => Promise<void> | void>()
+  const toolHooks = new Map<string, (event: ExecuteBeforeEventLike) => Promise<void> | void>()
   const tools = new Map<string, ToolInfoLike>()
   const disposed: string[] = []
   // Every call that would wake or prompt the session; the heartbeat must add none.
@@ -171,6 +181,15 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         transform({ add: (tool) => void tools.set(tool.name, tool) })
         return { dispose: async () => void disposed.push("tool") }
       },
+      hook: options.toolHookMissing
+        ? undefined
+        : async (
+            name: string,
+            callback: (event: ExecuteBeforeEventLike) => Promise<void> | void,
+          ) => {
+            toolHooks.set(name, callback)
+            return { dispose: async () => void disposed.push(`tool.${name}`) }
+          },
     },
   }
   const cleanup = await plugin.setup(ctx as unknown as PluginContextLike)
@@ -200,6 +219,13 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     idle: (sessionID: string) => trigger("experimental.idle", sessionID),
     emit: (type: string, sessionID: string) => events.emit(type, sessionID),
     eventReturns: () => events.returns(),
+    // Invoke the execute.before tool hook the plugin registered, as the host
+    // would before running a tool: a thrown error is the refused call.
+    executeBefore: async (event: ExecuteBeforeEventLike): Promise<void> => {
+      const hook = toolHooks.get("execute.before")
+      if (!hook) throw new Error("no execute.before hook registered")
+      await hook(event)
+    },
     callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
         {},

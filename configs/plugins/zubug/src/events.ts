@@ -235,9 +235,14 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
   // The lowest seq left for a later poll: the ack floor never passes it, so
   // the event is redelivered even when later events were handled.
   let deferredAt: number | undefined
+  // The lowest seq left for a spent wake budget. Operator controls still run
+  // past it (a resume must never be starved), but the ack never passes it.
+  let blockedAt: number | undefined
 
   const handle = (seq: number): void => {
-    const ceiling = deferredAt === undefined ? seq : Math.min(seq, deferredAt - 1)
+    let ceiling = seq
+    if (deferredAt !== undefined) ceiling = Math.min(ceiling, deferredAt - 1)
+    if (blockedAt !== undefined) ceiling = Math.min(ceiling, blockedAt - 1)
     if (ceiling > result.handled) result.handled = ceiling
   }
 
@@ -260,9 +265,16 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
       if (seq !== undefined) deferredAt = deferredAt === undefined ? seq : Math.min(deferredAt, seq)
       continue
     }
-    if (state.wakes >= maxWakes) {
+    // Operator controls (pause, resume, stop) are the escape hatch: a spent
+    // wake budget must never starve a resume, or the gate they drive could
+    // stay closed forever. Messages, focus_lane and assignments keep the
+    // budget; a blocked event stays unacked and is scanned past, never acked.
+    const operatorControl =
+      notice.control === "pause" || notice.control === "resume" || notice.control === "stop"
+    if (!operatorControl && state.wakes >= maxWakes) {
       result.blocked = true
-      break
+      if (seq !== undefined) blockedAt = blockedAt === undefined ? seq : Math.min(blockedAt, seq)
+      continue
     }
     try {
       await options.inject(notice)
