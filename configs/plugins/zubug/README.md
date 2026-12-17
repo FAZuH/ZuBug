@@ -2,10 +2,11 @@
 
 OpenCode v2 plugin that binds each session to a ZuBug agent identity, discovers
 the ZuBug connection configuration, keeps the plugin state in OpenCode storage,
-and reports each session's presence to the ZuBug server. Issue #226 added the
-core; #227 adds the heartbeat; #228 adds the addressed-event poller, which
-injects claim-expiry and control notices into the session under a wake budget
-(at most 10 wakes between two user prompts).
+and reports the agent's presence to the ZuBug server (one row per agent,
+aggregated over its sessions). Issue #226 added the
+core, #227 the heartbeat, and #228 the addressed-event poller, which injects
+claim-expiry and control notices into the session under a wake budget (at
+most 10 wakes between two user prompts).
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -61,8 +62,8 @@ to an identity are not reported.
 - `idle` - `experimental.idle`, `session.idle`, or an execution that succeeded,
   failed or was interrupted says the turn finished. The idle hook alone is not
   enough: it does not run after an interruption, a failure or control-only work.
-- `paused` - reserved for the pause command (#228). The heartbeat exposes the
-  state seam (`setState`), and a pause holds until it is cleared.
+- `paused` - a `pause` control event. It wins over busy until a `resume`
+  clears it, then the sessions decide again.
 
 The machine is `HOSTNAME` when set, otherwise the kernel host name - the same
 order the `zb` CLI uses. Lanes are omitted: the plugin holds no claim, and the
@@ -84,12 +85,19 @@ or prompts a session. An unconfigured server is skipped silently.
 `ctx.storage` key `zubug.state.v1`:
 
 ```json
-{ "sessions": { "<session id>": { "agent": "...", "project": "...", "cursor": null, "wakes": 0 } } }
+{
+  "sessions": { "<session id>": { "agent": "...", "project": "...", "last_active": 0 } },
+  "agents": { "<agent>": { "cursor": null, "wakes": 0, "notified": [] } }
+}
 ```
 
-`cursor` is the event cursor (unused until polling lands) and `wakes` is the
-wake budget since the last user prompt: a prompt resets it to 0 and the cursor
-survives. Malformed stored entries are dropped on load, and a failing storage
+`sessions` is the per-session identity binding: `last_active` picks the newest
+session of an agent for notice injection and prunes entries idle for 7 days.
+`agents` is the per-agent event state shared by all of that agent's sessions:
+`cursor` is the acked event cursor, `wakes` the wake budget since the last user
+prompt (a prompt resets it to 0; the cursor survives), and `notified` the
+bounded ring of injected seqs that keeps a redelivery from being injected
+twice. Malformed stored entries are dropped on load, and a failing storage
 leaves the plugin working in memory. Presence state itself is runtime only and
 is not persisted.
 
@@ -100,7 +108,11 @@ is not persisted.
 
 ## Tests
 
-`bun test` in this directory. Fixtures are created under the repository
-`.scratch/` (gitignored) and removed after each test. Heartbeat tests use
-Bun's fake timers and a fake MCP transport, so nothing sleeps and no server is
-needed.
+`bun test` in this directory (CI runs it in the `web` job).
+`test/harness.ts` is the fake OpenCode context plus the fake ZuBug MCP
+endpoint: hooks are callable, `synthetic` records injections, and the MCP
+transport answers the handshake and any tool a test registers, so nothing
+sleeps and no server is needed. `test/e2e.test.ts` drives both channels in one
+scenario (presence push and event injection). Fixtures are created under the
+repository `.scratch/` (gitignored) and removed after each test; heartbeat and
+poller tests use Bun's fake timers.

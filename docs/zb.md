@@ -1126,6 +1126,174 @@ denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
 close the CLI path, and the `zb_*` deny closes every MCP tool the lane does
 not allow, so neither entry point widens the lane.
 
+## OpenCode plugin (zubug)
+
+`configs/plugins/zubug/` is an OpenCode v2 directory plugin. It runs inside
+the agent process, where the MCP server cannot reach: it binds each session
+to a ZuBug agent identity, pushes that agent's presence to the server, and
+injects addressed server events into the session as notices. OpenCode
+discovers it by path - the workspace links `.opencode/plugins` to
+`<store>/configs/current/plugins` - so it loads from
+`.opencode/plugins/zubug/` with no `opencode.json` entry. `index.ts` is
+the shim OpenCode loads and `src/server.ts` is the plugin; it imports the
+SDK for types only, so it runs and tests with no `node_modules`.
+
+### Plugin configuration
+
+There are no public plugin options: everything is environment or project
+file. Project files live in `<project>/.opencode/zubug/`, where the project
+is the session directory canonicalized through
+`git rev-parse --git-common-dir` (every worktree of one repository shares
+one config; a directory git cannot resolve is used as given). There is no
+default server: unconfigured means "not configured", never a baked-in host.
+
+Precedence, highest first:
+
+| Setting | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
+| Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
+| Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<project>/.opencode/zubug/token` |
+
+`plugin.json` is a JSON object and `config.env` is `KEY=VALUE` lines
+(comments ignored, surrounding quotes stripped). The token file is read and
+trimmed: a missing, unreadable or blank file means no token, and an
+explicitly named token file never falls back to the default one. It is a
+secret: keep it mode `0600` and gitignored.
+
+`ZB_AGENT_ID` is the agent identity - the same agent id the `zb` CLI uses
+for lane claims - when set and non-empty; otherwise the plugin derives
+`opencode-<first 8 hex of sha256(session id)>`. The identity is bound once
+per session and persisted, so a restart keeps it even if the environment
+changes. Presence reports name the machine from `HOSTNAME` when set,
+otherwise the kernel host name (the same order the `zb` CLI uses). The only
+plugin options are private test seams (`_mcpFetch`, `_log`, `_events`)
+that the test harness sets; production passes none.
+
+A hunter workspace example ships with the package under
+`configs/plugins/zubug/examples/hunter/`.
+
+### Plugin state
+
+`ctx.storage` key `zubug.state.v1`:
+
+```json
+{
+  "sessions": { "<session id>": { "agent": "hunter/one", "project": "/work/ws", "last_active": 0 } },
+  "agents": { "hunter/one": { "cursor": null, "wakes": 0, "notified": [] } }
+}
+```
+
+`sessions` is the per-session identity binding: `last_active` (ms) picks
+the newest session of an agent for notice injection and prunes entries idle
+for 7 days. `agents` is the per-agent event state every session of that
+agent shares: `cursor` is the acked event seq, `wakes` the wake budget
+since the last user prompt, and `notified` the bounded (200) ring of
+injected seqs that keeps a redelivery from being injected twice. Malformed
+entries are dropped on load; failing storage leaves the plugin working in
+memory. Presence state is runtime only and is not persisted.
+
+### Plugin tools
+
+- `zubug_whoami` - the session's agent, project, server URL with its source
+  (`env`, `plugin.json` or `config.env`) and whether a token is configured
+  (the token file only ever sources the token). The token itself is never
+  shown.
+
+### Plugin presence heartbeat
+
+While a session is bound, one `agent_status` MCP tool call per agent keeps
+that agent's row current over the configured server's `POST /mcp` endpoint
+(bearer token, `Mcp-Session-Id` from `initialize`, `zb_api.protocol` 1).
+The report carries `agent`, `machine`, `session` and `state`; parent and
+subagent sessions of one agent aggregate into one row (busy if any is busy)
+whose `session` is the first session seen for the agent, so the row never
+flaps between them. Sessions nobody bound to an identity are not reported.
+
+- `busy` - a `prompt` or `context` session hook, or a
+  `session.execution.started` event.
+- `idle` - `experimental.idle`, `session.idle`, or an execution that
+  succeeded, failed or was interrupted. The idle hook alone is not enough:
+  it does not run after an interruption, a failure or control-only work.
+- `paused` - a `pause` control event. It wins over busy until a
+  `resume` clears it, then the sessions decide again.
+
+Nothing is reported at setup: the first beat goes out when the first hook
+fires, then one beat every 30 s, plus one as soon as a state change is
+observed while the server is healthy (a change during backoff waits for the
+next retry). A failed beat backs off exponentially (60 s, 120 s, then 120 s)
+and a success returns to 30 s. Errors are logged and swallowed: the
+heartbeat never blocks a turn and never wakes or prompts a session. An
+unconfigured server is skipped silently. Constants live in
+`src/heartbeat.ts` (`HEARTBEAT_INTERVAL_MS`, `HEARTBEAT_MAX_BACKOFF_MS`).
+
+### Plugin events, notices and the wake budget
+
+While a session is bound, the plugin polls the `agent_events` MCP tool once
+per agent (events are addressed to the agent and the ack is agent-wide) with
+the stored cursor and a page limit of 50, every 5 s. Each event becomes one
+fenced notice injected into the agent's newest active session with
+`resume: true` (a synthetic message); the event is acked only after its
+notice was injected, and the cursor only moves past what was acked, so a
+deferred or failed event comes back on a later poll. A failed poll or
+injection doubles the delay up to 60 s and a success returns to 5 s. A
+cursor older than the 7-day event retention is skipped ahead to
+`latest_cursor` instead of erroring forever. If a session's synthetic call
+rejects, the agent's next session is tried. After each poll, sessions idle
+for 7 days and the event state of agents with no sessions left are pruned.
+Constants live in `src/events.ts` (`EVENT_POLL_INTERVAL_MS`,
+`EVENT_POLL_MAX_BACKOFF_MS`, `EVENT_PAGE_LIMIT`, `MAX_WAKES`,
+`MAX_NOTIFIED`).
+
+At most 10 notices may wake the agent between two user prompts
+(`MAX_WAKES`); a user prompt resets the count and the cursor survives.
+Events over the budget stay unacked and are injected after the next prompt.
+The fence is `<zubug ...>...</zubug>`: a payload that contains a closing tag
+is escaped, and attribute values are flattened to one line.
+
+Claim expiry (`claim_expiring`; the time left comes from `lease_until` when
+present, else `expires_in_seconds`):
+
+```text
+<zubug event="claim_expiring" lane="hunt/video">
+Lane hunt/video: claim expires in 12 min.
+Renew with lane_heartbeat (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.
+</zubug>
+```
+
+Controls (`control` with `action`): `pause` and `resume` also change the
+presence state; `stop`, `message` and `focus_lane` are notice-only.
+
+```text
+<zubug event="control" action="pause">
+ZuBug control: pause. Do not start new work; finish or hand off the current step.
+</zubug>
+```
+
+```text
+<zubug event="control" action="resume">
+ZuBug control: resume. Continue your work.
+</zubug>
+```
+
+```text
+<zubug event="control" action="stop">
+ZuBug control: stop. Stop working now and report where you stopped.
+</zubug>
+```
+
+```text
+<zubug event="control" action="message">
+Re-check the WAF bypass before you submit.
+</zubug>
+```
+
+```text
+<zubug event="control" action="focus_lane" lane="hunt/video">
+ZuBug control: focus on lane hunt/video.
+</zubug>
+```
+
 ## Wiki
 
 `zb wiki` fronts an external vulnerability-class reference clone
