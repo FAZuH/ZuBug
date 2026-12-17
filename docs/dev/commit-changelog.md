@@ -66,9 +66,10 @@ A visible commit can also declare a breaking change. Add `!` after the type,
 or add a `BREAKING CHANGE:` footer to the body. The changelog then shows the
 entry under a "Breaking Changes" section.
 
-Workspace members (crates) are bumped independently. The CI detects changed
-members by file path under `crates/<member>/`, not by commit scope. Commit
-scope is a human-readable convention. It has no effect on the bump logic.
+In Rust projects, workspace members (crates) are bumped independently. The
+Rust release workflow detects changed members by file path under
+`crates/<member>/`, not by commit scope. Commit scope is a human-readable
+convention. It has no effect on the bump logic.
 
 ## Per-repo changelog mode
 
@@ -105,8 +106,8 @@ node .github/scripts/release-preview.cjs
 ```
 
 The script prints the next version and the changelog body the release will
-publish. The release workflow runs the same script, so the preview and the
-release cannot drift apart.
+publish. The Rust, Python, TypeScript and release module release workflows
+all run the same script, so their previews and releases cannot drift apart.
 
 By default the range is the latest `v*` tag up to `HEAD`. Useful flags:
 
@@ -130,5 +131,5 @@ mode the body is the `[Unreleased]` section renamed to
 | CHANGELOG.md | generated and committed by the release | hand-written; `[Unreleased]` header renamed to version + date by the release |
 | GitHub release body | generated changelog | renamed `[Unreleased]` section (version + date) |
 | Discord embed | generated changelog | renamed `[Unreleased]` section (version + date) |
-| Preview | `release-preview.cjs` output | same script, materialized body |
+| Preview | `release-preview.cjs` output | `release-preview.cjs` materialized body |
 | Version bump and tag | automatic | automatic |
