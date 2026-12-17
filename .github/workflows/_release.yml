@@ -47,6 +47,10 @@ on:
         required: false
       CARGO_REGISTRY_TOKEN:
         required: false
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
 
 concurrency:
   group: release-job-${{ github.ref }}
@@ -61,7 +65,7 @@ jobs:
       tag: ${{ steps.changelog.outputs.tag }}
       skipped: ${{ steps.changelog.outputs.skipped }}
       changelog: ${{ steps.changelog.outputs.changelog }}
-      mode: ${{ steps.mode.outputs.mode }}
+      mode: ${{ steps.changelog.outputs.mode }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,35 +76,19 @@ jobs:
       - name: Fetch All Tags
         run: git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
 
-      - name: Read changelog mode
-        id: mode
-        run: |
-          MODE=$(cat .github/changelog-mode 2>/dev/null || echo auto)
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-
-      - name: Set Up version.json
-        run: |
-          LATEST_TAG=$(git tag -l 'v*' --sort=-version:refname | head -1)
-          echo "{\"version\":\"${LATEST_TAG:-v0.0.0}\"}" > version.json
-
       - name: Install changelog dependencies
-        run: |
-          npm install --no-save --no-package-lock conventional-changelog-conventionalcommits@7.0.2
+        run: npm ci --prefix .github --no-audit --no-fund
 
       - name: Generate Changelog (dry run)
         id: changelog
-        uses: TriPSs/conventional-changelog-action@v6
-        with:
-          skip-commit: true
-          skip-tag: true
-          github-token: ${{ github.token }}
-          config-file-path: ./.github/.config.cjs
-          version-file: ./version.json
-          preset: conventionalcommits
-          skip-version-file: true
-          skip-git-pull: true
-          skip-on-empty: false
-          fallback-version: ${{ inputs.version }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          ARGS=()
+          if [ -n "$VERSION" ]; then
+            ARGS+=(--tag "v${VERSION#v}")
+          fi
+          node .github/scripts/release-preview.cjs "${ARGS[@]}" --github-output "$GITHUB_OUTPUT"
 
   patch-version:
     name: Patch Version
@@ -172,24 +160,43 @@ jobs:
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped')
     outputs:
-      tag: ${{ steps.final-tag.outputs.tag }}
-      changelog-body: ${{ steps.manual-body.outputs.body }}
+      tag: ${{ steps.changelog.outputs.tag }}
+      changelog-body: ${{ steps.changelog.outputs.changelog }}
     runs-on: ubuntu-latest
     steps:
+      # The pushes below land on release and main. On a protected main the
+      # ZuBot Jr app token bypasses the ruleset; without the APP_ID and
+      # APP_PRIVATE_KEY secrets this falls back to the workflow token.
+      - name: Check GitHub App credentials
+        id: app-creds
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub App token
+        id: app-token
+        if: ${{ steps.app-creds.outputs.configured == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: true
+          token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Fetch All Tags
         run: git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
-
-      - name: Set Up version.json
-        run: |
-          LATEST_TAG=$(git tag -l 'v*' --sort=-version:refname | head -1)
-          echo "{\"version\":\"${LATEST_TAG:-v0.0.0}\"}" > version.json
 
       - name: Restore patched manifests
         env:
@@ -203,73 +210,35 @@ jobs:
           git add crates/*/Cargo.toml 2>/dev/null || true
 
       - name: Install changelog dependencies
-        run: |
-          npm install --no-save --no-package-lock conventional-changelog-conventionalcommits@7.0.2
+        run: npm ci --prefix .github --no-audit --no-fund
 
-      - name: Commit, Tag, Push
-        id: commit
-        uses: TriPSs/conventional-changelog-action@v6
-        with:
-          github-token: ${{ github.token }}
-          git-user-name: "faz-bot"
-          git-user-email: "faz-bot@users.noreply.github.com"
-          config-file-path: ./.github/.config.cjs
-          version-file: ./version.json
-          preset: conventionalcommits
-          skip-version-file: true
-          skip-git-pull: true
-          skip-on-empty: false
-          fallback-version: ${{ inputs.version }}
-          output-file: ${{ needs.changelog.outputs.mode == 'manual' && 'false' || 'CHANGELOG.md' }}
-          git-push: false
-
-      - name: Resolve final tag
-        id: final-tag
+      - name: Write release changelog
+        id: changelog
         env:
-          COMPUTED_TAG: ${{ steps.commit.outputs.tag }}
-          VERSION_INPUT: ${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
         run: |
-          TAG="$COMPUTED_TAG"
-          if [ -n "$VERSION_INPUT" ]; then
-            TAG="v${VERSION_INPUT#v}"
+          ARGS=(--write-changelog)
+          if [ -n "$VERSION" ]; then
+            ARGS+=(--tag "v${VERSION#v}")
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          node .github/scripts/release-preview.cjs "${ARGS[@]}" --github-output "$GITHUB_OUTPUT"
 
-      - name: Materialize [Unreleased] section
-        id: manual-body
-        if: needs.changelog.outputs.mode == 'manual'
+      - name: Check the release tag matches the preview
         run: |
-          BODY="$(node ./.github/scripts/materialize-unreleased.cjs CHANGELOG.md "${{ steps.final-tag.outputs.tag }}" "$(date -u +%Y-%m-%d)")"
-          git add CHANGELOG.md 2>/dev/null || true
-          {
-            echo "body<<EOF"
-            printf '%s\n' "$BODY"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.changelog.outputs.tag }}" != "${{ needs.changelog.outputs.tag }}" ]; then
+            echo "::error::Recomputed tag ${{ steps.changelog.outputs.tag }} does not match the previewed tag ${{ needs.changelog.outputs.tag }}: a commit or tag moved between jobs."
+            exit 1
+          fi
 
       - name: Clean stale artifacts and push release
         id: clean
         env:
-          TAG: ${{ steps.final-tag.outputs.tag }}
-          COMPUTED_TAG: ${{ steps.commit.outputs.tag }}
+          TAG: ${{ steps.changelog.outputs.tag }}
           VERSION_INPUT: ${{ inputs.version }}
         run: |
           git config user.name "faz-bot"
           git config user.email "faz-bot@users.noreply.github.com"
           git rm --cached -rf --ignore-unmatch node_modules/ version.json
-          if [ -n "$TAG" ] && [ -n "$COMPUTED_TAG" ] && [ "$TAG" != "$COMPUTED_TAG" ]; then
-            if [ -f CHANGELOG.md ]; then
-              COMPUTED_ESCAPED=$(printf '%s' "$COMPUTED_TAG" | sed 's/\./\\./g')
-              sed -i "s/\b${COMPUTED_ESCAPED}\b/${TAG}/g" CHANGELOG.md
-              git add CHANGELOG.md
-            fi
-            git tag -d "$COMPUTED_TAG"
-            if git rev-parse -q --verify "refs/tags/$COMPUTED_TAG" >/dev/null; then
-              echo "::error::computed tag $COMPUTED_TAG still exists locally; refusing to push"
-              exit 1
-            fi
-          fi
-          git commit --amend --no-edit
           git fetch origin release
           git fetch origin main
           # Retry path: if the final tag already exists on origin and sits on
@@ -281,10 +250,10 @@ jobs:
           # a tag can never land without its commit. A merge landing after the
           # fetch still fails the run, loudly and without moving the tag.
           # Sync-back re-attempt on the skip path: only when an explicit
-          # VERSION_INPUT was given and origin/main still lags the tagged
-          # version (an earlier sync failed after the push). Already-synced
-          # main skips it, so re-runs stay idempotent; empty VERSION_INPUT
-          # keeps the fleet default (skip path never syncs).
+          # VERSION_INPUT was given and origin/main does not contain the
+          # published tag commit (an earlier sync failed after the push).
+          # Already-synced main skips it, so re-runs stay idempotent; empty
+          # VERSION_INPUT keeps the fleet default (skip path never syncs).
           PUSHED=true
           SYNC_NEEDED=true
           REMOTE_TAG_COMMIT=""
@@ -299,19 +268,25 @@ jobs:
             echo "tag $TAG already published; skipping branch/tag push"
             PUSHED=false
             SYNC_NEEDED=false
+            git reset --hard HEAD
           else
+            git add CHANGELOG.md
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): $TAG [skip ci]"
+            fi
+            git rebase origin/release
             if [ -n "$TAG" ]; then
               git tag -f "$TAG"
             fi
-            git rebase origin/release
             git push --atomic origin release --tags
           fi
           if [ "$PUSHED" = false ] && [ -n "$VERSION_INPUT" ]; then
-            MAIN_VERSION=$(git show origin/main:Cargo.toml 2>/dev/null | grep '^version = ' | head -n1 | sed 's/version = "\(.*\)"/\1/' || true)
-            if [ -z "$MAIN_VERSION" ]; then
-              echo "::warning::could not read workspace version from origin/main:Cargo.toml; skipping sync-back re-attempt"
-            elif [ "$MAIN_VERSION" != "${TAG#v}" ]; then
-              echo "main Cargo version $MAIN_VERSION lags tag $TAG; re-attempting sync-back"
+            if [ -z "$REMOTE_TAG_COMMIT" ]; then
+              echo "::warning::could not resolve the remote commit for tag $TAG; skipping sync-back re-attempt"
+            elif git merge-base --is-ancestor "$REMOTE_TAG_COMMIT" origin/main; then
+              echo "origin/main already contains tag $TAG; skipping sync-back"
+            else
+              echo "origin/main does not contain tag $TAG; re-attempting sync-back"
               SYNC_NEEDED=true
             fi
           fi
@@ -325,9 +300,10 @@ jobs:
         run: |
           git config user.name "faz-bot"
           git config user.email "faz-bot@users.noreply.github.com"
+          git fetch origin release
           git fetch origin main
           git checkout -B main origin/main
-          git merge release --no-edit -m "chore(release): sync version bump to main [skip ci]"
+          git merge origin/release --no-edit -m "chore(release): sync version bump to main [skip ci]"
           git push origin main
 
   release-github:
@@ -364,23 +340,6 @@ jobs:
           find artifacts -mindepth 2 -maxdepth 2 -type f -exec cp {} release/ \;
           # upload-artifact does not keep permissions, so every copy arrives 0644.
           chmod +x release/* 2>/dev/null || true
-
-      - name: Align release body tag
-        if: ${{ inputs.version != '' && needs.publish-changelog.outputs.tag != needs.changelog.outputs.tag }}
-        env:
-          RELEASE_BODY_IN: ${{ needs.changelog.outputs.mode != 'manual' && needs.changelog.outputs.changelog || needs.publish-changelog.outputs.changelog-body }}
-          COMPUTED_TAG: ${{ needs.changelog.outputs.tag }}
-          FINAL_TAG: ${{ needs.publish-changelog.outputs.tag }}
-        run: |
-          set -euo pipefail
-          COMPUTED_ESCAPED=$(printf '%s' "$COMPUTED_TAG" | sed 's/\./\\./g')
-          printf '%s\n' "$RELEASE_BODY_IN" | sed "s/\b${COMPUTED_ESCAPED}\b/${FINAL_TAG}/g" > "$RUNNER_TEMP/release-body.txt"
-          DELIMITER="RELEASE_BODY_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_$$_EOF"
-          {
-            echo "RELEASE_BODY<<$DELIMITER"
-            cat "$RUNNER_TEMP/release-body.txt"
-            echo "$DELIMITER"
-          } >> "$GITHUB_ENV"
 
       - name: Create Release
         id: release
