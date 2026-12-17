@@ -129,6 +129,7 @@ pub const LEDGER_VERDICTS: &[&str] = &[
     "provisional",
     "partial",
     "escalated",
+    "not_escalated",
 ];
 pub const FINDING_TERMINAL_STATES: &[&str] = &[
     "submitted",
