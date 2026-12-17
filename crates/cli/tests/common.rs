@@ -122,7 +122,6 @@ pub struct T {
     pub tmp: PathBuf,
     pub root: PathBuf,
     pub home: PathBuf,
-    pub agent_home: Option<PathBuf>,
     cleanups: std::cell::RefCell<Vec<PathBuf>>,
 }
 
@@ -170,7 +169,6 @@ impl T {
             tmp: tmp.clone(),
             root,
             home,
-            agent_home: None,
             cleanups: std::cell::RefCell::new(vec![base]),
         }
     }
@@ -191,7 +189,6 @@ impl T {
         self.home = self.tmp.join("home");
         fs::create_dir_all(&self.home).unwrap();
         self.root = self.tmp.join("store");
-        self.agent_home = None;
     }
 
     pub fn run(&self, args: &[&str]) -> (i32, String, String) {
@@ -644,19 +641,6 @@ impl T {
         );
     }
 
-    pub fn fake_agent_home(&mut self) -> PathBuf {
-        if let Some(p) = &self.agent_home {
-            return p.clone();
-        }
-        let p = self.tmp.join("agent-home");
-        self.write_text(
-            &p.join("config/instructions/global-instruction.md"),
-            "agent\n",
-        );
-        self.agent_home = Some(p.clone());
-        p
-    }
-
     pub fn install_sh(&mut self, repo: &Path, args: &[&str]) -> (i32, String, String) {
         self.install_sh_env(repo, args, &[])
     }
@@ -667,7 +651,6 @@ impl T {
         args: &[&str],
         extra: &[(&str, &str)],
     ) -> (i32, String, String) {
-        let agent = self.fake_agent_home();
         let mut cmd = Command::new("bash");
         cmd.arg(repo.join("install.sh"))
             .args(args)
@@ -680,7 +663,6 @@ impl T {
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("OPENCODE_CONFIG_DIR", self.home.join(".config/opencode"))
             .env("ZB_SKIP_WIKI_INIT", "1")
-            .env("FAZUH_AGENT_HOME", &agent)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .current_dir(&self.tmp);
