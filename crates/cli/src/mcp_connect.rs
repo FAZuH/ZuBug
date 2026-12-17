@@ -10,6 +10,46 @@ use crate::util::*;
 pub const SERVER_NAME: &str = "zb";
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Map an executable under `<root>/configs/releases/<release>/bin/<name>`
+/// to `<root>/configs/current/bin/<name>` so a registered MCP command
+/// follows release swaps. Any other path is returned unchanged.
+pub fn stable_exe_path(exe: &Path) -> PathBuf {
+    fn mapped(exe: &Path) -> Option<PathBuf> {
+        let name = exe.file_name()?;
+        let bin_dir = exe.parent()?;
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return None;
+        }
+        let release_dir = bin_dir.parent()?;
+        if release_dir.file_name().is_none() {
+            return None;
+        }
+        let releases_dir = release_dir.parent()?;
+        if releases_dir.file_name() != Some(std::ffi::OsStr::new("releases")) {
+            return None;
+        }
+        let configs_dir = releases_dir.parent()?;
+        if configs_dir.file_name() != Some(std::ffi::OsStr::new("configs")) {
+            return None;
+        }
+        let root = configs_dir.parent()?;
+        Some(root.join("configs").join("current").join("bin").join(name))
+    }
+    mapped(exe).unwrap_or_else(|| exe.to_path_buf())
+}
+
+/// Stable installed path when the current symlink resolves to a real
+/// file; otherwise the real executable, so a missing current target
+/// cannot leave OpenCode pointing at a nonexistent binary.
+pub fn stable_exe_path_for_connect(exe: &Path) -> PathBuf {
+    let stable = stable_exe_path(exe);
+    if stable != exe && stable.is_file() {
+        stable
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 /// Canonical workspace path: symlink-resolved when it exists, otherwise
 /// absolutized against the cwd with lexical normalization.
 pub fn resolve_workspace_path(workspace: &Path) -> PathBuf {
@@ -646,6 +686,7 @@ pub fn cmd_mcp_connect(
 ) -> Res<i32> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate current zb executable: {}", os_error_text(&e)))?;
+    let exe = stable_exe_path_for_connect(&exe);
     let exe_str = exe.display().to_string();
     let store = resolve_root(root_arg);
     let target = connect_target_for(&exe_str, &store, remote, remote_store, http)?;
@@ -1474,6 +1515,98 @@ mod tests {
                 "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"],
             })
         );
+    }
+
+    #[test]
+    fn stable_exe_path_maps_release_bin_to_current_bin() {
+        assert_eq!(
+            stable_exe_path(Path::new(
+                "/srv/store/configs/releases/20261217T120000-abc1234/bin/zb"
+            )),
+            PathBuf::from("/srv/store/configs/current/bin/zb")
+        );
+    }
+
+    #[test]
+    fn stable_exe_path_preserves_the_binary_file_name() {
+        assert_eq!(
+            stable_exe_path(Path::new(
+                "/srv/store/configs/releases/20261217T120000-abc1234/bin/zb.exe"
+            )),
+            PathBuf::from("/srv/store/configs/current/bin/zb.exe")
+        );
+    }
+
+    #[test]
+    fn stable_exe_path_leaves_dev_builds_unchanged() {
+        assert_eq!(
+            stable_exe_path(Path::new("/home/dev/ZuBug/target/debug/zb")),
+            PathBuf::from("/home/dev/ZuBug/target/debug/zb")
+        );
+    }
+
+    #[test]
+    fn stable_exe_path_leaves_already_current_paths_unchanged() {
+        assert_eq!(
+            stable_exe_path(Path::new("/srv/store/configs/current/bin/zb")),
+            PathBuf::from("/srv/store/configs/current/bin/zb")
+        );
+    }
+
+    #[test]
+    fn stable_exe_path_leaves_releases_lookalike_paths_unchanged() {
+        assert_eq!(
+            stable_exe_path(Path::new("/srv/store/configs/releases/r1/zb")),
+            PathBuf::from("/srv/store/configs/releases/r1/zb")
+        );
+        assert_eq!(
+            stable_exe_path(Path::new("/srv/store/releases/r1/bin/zb")),
+            PathBuf::from("/srv/store/releases/r1/bin/zb")
+        );
+        assert_eq!(
+            stable_exe_path(Path::new("/srv/store/configs/releases/bin/zb")),
+            PathBuf::from("/srv/store/configs/releases/bin/zb")
+        );
+        assert_eq!(
+            stable_exe_path(Path::new("/srv/store/configs/releases/r1/lib/zb")),
+            PathBuf::from("/srv/store/configs/releases/r1/lib/zb")
+        );
+    }
+
+    #[test]
+    fn stable_exe_path_for_connect_maps_release_bin_when_current_target_exists() {
+        let root = temp_dir("stableexe-ok");
+        let release_dir = root.join("configs/releases/r1");
+        std::fs::create_dir_all(release_dir.join("bin")).unwrap();
+        let real_exe = release_dir.join("bin/zb");
+        std::fs::write(&real_exe, "binary").unwrap();
+        std::os::unix::fs::symlink(
+            root.join("configs/releases/r1"),
+            root.join("configs/current"),
+        )
+        .unwrap();
+        assert_eq!(
+            stable_exe_path_for_connect(&real_exe),
+            root.join("configs/current/bin/zb")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stable_exe_path_for_connect_falls_back_when_current_target_missing() {
+        let root = temp_dir("stableexe-missing");
+        let release_dir = root.join("configs/releases/r2");
+        std::fs::create_dir_all(release_dir.join("bin")).unwrap();
+        let real_exe = release_dir.join("bin/zb");
+        std::fs::write(&real_exe, "binary").unwrap();
+        assert_eq!(stable_exe_path_for_connect(&real_exe), real_exe);
+        std::os::unix::fs::symlink(
+            root.join("configs/releases/gone"),
+            root.join("configs/current"),
+        )
+        .unwrap();
+        assert_eq!(stable_exe_path_for_connect(&real_exe), real_exe);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

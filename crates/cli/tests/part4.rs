@@ -265,8 +265,9 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
     assert_eq!(entry["type"], "local");
     let command = entry["command"].as_array().expect("command array");
     assert_eq!(command.len(), 2, "{}", entry);
-    assert!(
-        command[0].as_str().unwrap().ends_with("/bin/zb"),
+    assert_eq!(
+        command[0].as_str().unwrap(),
+        t.root.join("configs/current/bin/zb").display().to_string(),
         "{}",
         entry
     );
