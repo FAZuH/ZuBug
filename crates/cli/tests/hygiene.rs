@@ -674,7 +674,6 @@ zb_finding_attach | * | allow
 zb_finding_commit | * | allow
 zb_finding_git_init | * | allow
 zb_finding_sync_setup | * | allow
-zb_finding_fetch_blobs | * | allow
 zb_ledger_search | * | allow
 zb_ledger_add | * | allow
 zb_report_set | * | allow

@@ -1130,7 +1130,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("finding", "sync-setup") => {
             let spec = Spec {
-                values: &["host", "server-dir", "remote-name", "remote-url"],
+                values: &["url", "remote-name"],
                 bools: &[],
                 multis: &[],
             };
@@ -1139,18 +1139,16 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "ref --host ALIAS [--server-dir PATH] [--remote-name NAME] [--remote-url URL]",
-                    "clone or add the host remote for a finding and fetch (native git sync)\n",
+                    "ref [--url URL] [--remote-name NAME]",
+                    "  --url URL            override the git endpoint origin (default: server.origin or server.bind/port)\n  --remote-name NAME   git remote name to add or check (default: host)\n\nclone or add the git endpoint remote for a finding and fetch (native git sync)\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_finding_sync_setup(
                 store,
                 &parsed.pos[0],
-                parsed.get("host"),
-                parsed.get("server-dir"),
                 parsed.get("remote-name"),
-                parsed.get("remote-url"),
+                parsed.get("url"),
             ))
         }
         ("finding", "remote") => {
@@ -1170,30 +1168,6 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_finding_remote(store, &parsed.pos[0], parsed.get("url")))
-        }
-        ("finding", "fetch-blobs") => {
-            let spec = Spec {
-                values: &["host", "server-dir", "remote-url"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "ref --host ALIAS [--server-dir PATH] [--remote-url URL]",
-                    "rsync untracked finding blobs (video target, evidence) from the server; tracked files are git's\n",
-                ),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
-            zb(cmd_finding_fetch_blobs(
-                store,
-                &parsed.pos[0],
-                parsed.get("host"),
-                parsed.get("server-dir"),
-                parsed.get("remote-url"),
-            ))
         }
         ("finding", "set") => {
             let parsed = parse_leaf(
@@ -2591,7 +2565,7 @@ error.
                 leaf_help(
                     &cmd_path,
                     "--url URL [--token-file PATH]",
-                    "  --url URL            server origin, for example http://127.0.0.1:8765\n  --token-file PATH    read the bearer token from a 0600 file instead of stdin\n",
+                    "  --url URL            server origin (http:// or https://), for example http://127.0.0.1:8765\n  --token-file PATH    read the bearer token from a 0600 file instead of stdin\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -2627,6 +2601,19 @@ error.
             let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--url URL]", ""))?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(crate::auth::cmd_logout(parsed.get("url").as_deref()))
+        }
+        ("auth", "git-credential") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "get|store|erase",
+                    "  git credential helper: read protocol/host on stdin; get prints username and the saved token as password, store and erase are no-ops\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["action"])?;
+            zb(crate::auth::cmd_git_credential(&parsed.pos[0]))
         }
         ("workspace", "show") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;

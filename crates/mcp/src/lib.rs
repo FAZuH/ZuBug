@@ -1,5 +1,4 @@
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Write};
 
 pub const CLI_LEAVES: &[&[&str]] = &[
     &["init"],
@@ -27,7 +26,6 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "commit"],
     &["finding", "sync-setup"],
     &["finding", "remote"],
-    &["finding", "fetch-blobs"],
     &["finding", "set"],
     &["finding", "attach"],
     &["finding", "video-check"],
@@ -86,6 +84,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["auth", "login"],
     &["auth", "status"],
     &["auth", "logout"],
+    &["auth", "git-credential"],
     &["gc", "plan"],
     &["gc", "dedup"],
     &["gc", "sweep"],
@@ -617,18 +616,10 @@ static TOOLS: &[Tool] = &[
         str_opt("title", "--title", false),
         str_opt("note", "--note", false),
     ], Ann::Write, false),
-    tool("finding_sync_setup", "zb finding sync-setup: clone or add the host git remote for a finding (ssh alias or --remote-url test seam), verify reachability via ls-remote, fetch, and print ahead/behind counts.", &["finding", "sync-setup"], &[
+    tool("finding_sync_setup", "zb finding sync-setup: clone or add the authenticated /git/ endpoint remote for a finding (origin from --url, server.origin, or server.bind/port), verify reachability via ls-remote, fetch, persist the zb credential helper in the finding repo, and print ahead/behind counts. Requires a saved credential for the origin (zb auth login).", &["finding", "sync-setup"], &[
         str_pos("ref", true),
-        str_opt("host", "--host", false),
-        str_opt("serverDir", "--server-dir", false),
+        str_opt("url", "--url", false),
         str_opt("remoteName", "--remote-name", false),
-        str_opt("remoteUrl", "--remote-url", false),
-    ], Ann::Write, false),
-    tool("finding_fetch_blobs", "zb finding fetch-blobs: rsync untracked blobs only (video target, .scratch/evidence/, evidence zips) from the server finding directory; tracked files are never copied and local extras are never deleted.", &["finding", "fetch-blobs"], &[
-        str_pos("ref", true),
-        str_opt("host", "--host", false),
-        str_opt("serverDir", "--server-dir", false),
-        str_opt("remoteUrl", "--remote-url", false),
     ], Ann::Write, false),
     tool("finding_attach", "zb finding attach: link files into the finding attachments/ directory as relative symlinks (gitignored); idempotent, never repoints an existing link.", &["finding", "attach"], &[
         str_pos("ref", true),
@@ -799,7 +790,7 @@ static TOOLS: &[Tool] = &[
         str_opt("http", "--http", false),
         str_opt("workspace", "--workspace", false),
     ], Ann::WriteIdempotent, true),
-    tool("auth_status", "zb auth status: report saved client credentials per server URL (never the token itself) as JSON {credentials_file, servers[{url, saved, saved_at}]}, optionally filtered to one --url. The credential lives at 0600 under the user config dir; zb auth login/logout are CLI-only operator commands with no MCP twin.", &["auth", "status"], &[
+    tool("auth_status", "zb auth status: report saved client credentials per server origin (never the token itself) as JSON {credentials_file, servers[{url, saved, saved_at}]}, optionally filtered to one --url. The credential lives at 0600 under the user config dir; zb auth login/logout and auth git-credential are CLI-only commands with no MCP twin.", &["auth", "status"], &[
         str_opt("url", "--url", false),
     ], Ann::Read, true),
 ];
@@ -1483,6 +1474,8 @@ mod tests {
         // - auth login/logout: credential lifecycle reads a secret from a tty or
         //   stdin and rewrites the invoking user's credential file; auth status
         //   is twinned as auth_status so agents can see what is saved.
+        // - auth git-credential: git credential helper subprocess helper that
+        //   prints the saved token on stdout for git, never through an MCP tool.
         // - finding remote: prints the git URL for the serve endpoint; git
         //   clients consume it outside MCP, and the endpoint is not a tool.
         // - video record: drives an X display and can capture for minutes; a
@@ -1499,6 +1492,7 @@ mod tests {
             vec!["mcp".to_string(), "proxy".to_string()],
             vec!["auth".to_string(), "login".to_string()],
             vec!["auth".to_string(), "logout".to_string()],
+            vec!["auth".to_string(), "git-credential".to_string()],
             vec!["video".to_string(), "record".to_string()],
             vec!["video".to_string(), "frames".to_string()],
             vec!["video".to_string(), "scan".to_string()],
@@ -1511,10 +1505,10 @@ mod tests {
             .collect();
         assert_eq!(
             mcp_paths, expected_mcp,
-            "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, video record/frames/scan/fillcheck)"
+            "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, auth git-credential, video record/frames/scan/fillcheck)"
         );
         assert_eq!(cli_paths.len(), 103);
-        assert_eq!(mcp_paths.len(), 91);
+        assert_eq!(mcp_paths.len(), 90);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);
