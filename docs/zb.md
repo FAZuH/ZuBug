@@ -886,7 +886,11 @@ agent only through the plugin that injects it. Tool count is 91.
 Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
 and gets only its own events, acks what it processed, and unacked events are
-redelivered (at-least-once). Every poll also runs the claim-expiry producer:
+redelivered (at-least-once). A successful lane claim (including a
+reassignment after an expiry) also enqueues one `assignment` event for the
+claiming agent, carrying the lane, attempt, nonce and lease deadline; the
+dedupe key is the claim identity, so a replayed claim cannot wake the agent
+twice. Every poll also runs the claim-expiry producer:
 each live lane claim whose lease enters the warning window
 `min(ttl/4, 900)` seconds enqueues exactly one `claim_expiring` event per
 claim identity and lease deadline, deduped in the store, so a restarted
@@ -1258,6 +1262,19 @@ present, else `expires_in_seconds`):
 <zubug event="claim_expiring" lane="hunt/video">
 Lane hunt/video: claim expires in 12 min.
 Renew with lane_heartbeat (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.
+</zubug>
+```
+
+Lane assignment (`assignment`; queued by a successful `zb lane claim`,
+including a reassignment after an expiry, and the time left comes from
+`lease_until`). It is deferred while the agent's aggregated presence is
+`busy`: it stays unacked and arrives on a later poll once the agent is idle,
+while control notices are never deferred (they exist for a busy agent):
+
+```text
+<zubug event="assignment" lane="hunt/video">
+Lane hunt/video assigned to you: claim expires in 12 min.
+Start with lane_show (zb lane show hunt/video); renew with lane_heartbeat (zb lane heartbeat hunt/video).
 </zubug>
 ```
 
@@ -1987,7 +2004,11 @@ zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
   preserves a handoff note. TTL accepts
   `2h`, `30m`, `90s`, `1d` or plain seconds, at most 30 days (a larger
   value is refused, including a configured default); the default comes from
-  config.
+  config. A winning claim also enqueues an addressed `assignment` event for
+  the claiming agent (deduped by claim identity) so an idle hunter wakes; a
+  failed enqueue rolls the claim back. The claim file and the event table are
+  separate stores, so a crash between the two writes can still leave a claim
+  without its event; nothing else is left half-written.
 - **Exclusivity** is the O_EXCL lock: exactly one process wins, the loser
   re-reads and reports `lane claimed by <agent>`.
 - **Fencing**: heartbeat and release require the current nonce and refuse a
