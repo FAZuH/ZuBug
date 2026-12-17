@@ -638,7 +638,7 @@ static TOOLS: &[Tool] = &[
         str_pos("ref", true),
         kv_field("kv", true),
     ], Ann::Write, false),
-    tool("ledger_add", "zb ledger add: append a ledger entry for a target and verdict (verdict: finding, rejected, duplicate, provisional, partial, escalated). json is a JSON object merged into the ledger record. Returns the created entry as JSON: {id, ts, record}; id is the store row id (SQLite seq) for the store read API, ts is the record timestamp, record is the stored record. The ledger.jsonl:N refs printed by search and doctor are file ordinals and can differ from id once rows are removed.", &["ledger", "add"], &[
+    tool("ledger_add", "zb ledger add: append a ledger entry for a target and verdict (verdict: finding, rejected, duplicate, provisional, partial, escalated, not_escalated). json is a JSON object merged into the ledger record. Returns the created entry as JSON: {id, ts, record}; id is the store row id (SQLite seq) for the store read API, ts is the record timestamp, record is the stored record. The ledger.jsonl:N refs printed by search and doctor are file ordinals and can differ from id once rows are removed.", &["ledger", "add"], &[
         str_opt("target", "--target", true),
         str_opt("verdict", "--verdict", true),
         str_opt("component", "--component", false),
