@@ -10,7 +10,7 @@ description: >-
 
 # ZuBug data
 
-Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).
+Hunt data lives outside git in the store root (`--root` > `$ZUBUG_DATA` > nearest `.zubug` marker > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`).
 Records, events and the ledger are rows in `store.db` (SQLite, WAL);
 finding and hunt directories hold artifacts (reports, `FORM.md`,
 `NOTES.md`, evidence, git repos). `zb` is the only writer of record rows;
@@ -143,9 +143,9 @@ snapshot, is the truth.
 ## Never in the store
 
 No credentials, API keys, cookies, session IDs, OTPs, tokens, private keys or
-personal data. No source clones or build output: those go to `$ZUBUG_CACHE`
-(default `~/.cache/zubug`). `zb` refuses secret-looking records and `zb doctor`
-reports them.
+personal data. No source clones or build output: those go to the cache root
+(`$ZUBUG_CACHE` > `$XDG_CACHE_HOME/zubug` > `~/.cache/zubug`). `zb` refuses
+secret-looking records and `zb doctor` reports them.
 
 Run `zb --help` or `zb <command> --help` for the CLI reference, or list the
 MCP tools for the tool schemas.

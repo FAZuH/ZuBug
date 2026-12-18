@@ -10,6 +10,19 @@ BIN=""
 PROBE_SERVER_RC=0
 DOCTOR_LOG=""
 
+# Every spawned zb process gets the same isolation the cargo/tear harnesses
+# use: scrub inherited ZUBUG_* and XDG_* overrides plus the test-only env
+# list, then pin HOME/config/cache explicitly.
+ENV_SCRUB_ARGS=()
+while IFS= read -r _env_name; do
+  case "$_env_name" in
+    XDG_* | ZUBUG_* | TMPDIR | DISCORD_NOTIFY_SECRETS_FILE | ZB_BUGCROWD_TOKEN_FILE | ZB_BUGCROWD_API_TOKEN | ZB_AGENT_ID | ZB_BINARY_PATH | ZB_SKIP_MCP_CONNECT | ZB_SKIP_DISCORD_SECRETS | ZB_SKIP_WIKI_INIT | FAZUH_AGENT_HOME)
+      ENV_SCRUB_ARGS+=(-u "$_env_name")
+      ;;
+  esac
+done < <(compgen -e)
+unset _env_name
+
 usage() {
   cat <<'USAGE'
 usage: control-zb <subcommand> ...
@@ -167,7 +180,16 @@ make_tree_writable() {
 pinned_env() {
   local home=$1
   shift
-  env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" OPENCODE_CONFIG_DIR="$home/.config/opencode" ZUBUG_DATA= ZUBUG_CACHE= USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$@"
+  env "${ENV_SCRUB_ARGS[@]}" \
+    HOME="$home" \
+    XDG_CONFIG_HOME="$home/.config" \
+    OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+    ZUBUG_DATA= \
+    ZUBUG_CACHE= \
+    USER=tester \
+    GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_SYSTEM=/dev/null \
+    "$@"
 }
 
 binary_missing_reason() {
@@ -586,8 +608,15 @@ cmd_serve_probe() {
   : >"$log"
   (
     CDPATH= cd -- "$run" || exit 127
-    exec env -u ZUBUG_INSTALL_REEXEC HOME="$home" XDG_CONFIG_HOME="$home/.config" OPENCODE_CONFIG_DIR="$home/.config/opencode" ZUBUG_DATA= ZUBUG_CACHE= USER=tester \
-      GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    exec env "${ENV_SCRUB_ARGS[@]}" \
+      HOME="$home" \
+      XDG_CONFIG_HOME="$home/.config" \
+      OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+      ZUBUG_DATA= \
+      ZUBUG_CACHE= \
+      USER=tester \
+      GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_CONFIG_SYSTEM=/dev/null \
       "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
   ) >"$run/evidence/serve.out" 2>"$log" &
   pid=$!
@@ -694,7 +723,16 @@ gc_env_run() {
   mkdir -p "$cache" || return 1
   (
     CDPATH= cd -- "$run" || exit 127
-    env -u ZUBUG_INSTALL_REEXEC HOME="$home" ZUBUG_DATA= ZUBUG_CACHE="$cache" USER=tester GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$BIN" --root "$store" "$@"
+    env "${ENV_SCRUB_ARGS[@]}" \
+      HOME="$home" \
+      XDG_CONFIG_HOME="$home/.config" \
+      OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+      ZUBUG_DATA= \
+      ZUBUG_CACHE="$cache" \
+      USER=tester \
+      GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_CONFIG_SYSTEM=/dev/null \
+      "$BIN" --root "$store" "$@"
   )
 }
 
@@ -943,6 +981,7 @@ cmd_ws_env() {
   fi
   ws=$(require_ws "$name") || return 1
   home="$ws/instance/home"
+  printf '%s\n' 'unset DISCORD_NOTIFY_SECRETS_FILE ZB_BUGCROWD_TOKEN_FILE ZB_BUGCROWD_API_TOKEN ZUBUG_INSTALL_REEXEC ZUBUG_PROJECT_CONFIG_DIR ZUBUG_CONFIG_DIR ZUBUG_BIN_DIR ZUBUG_WEB_DATA_DIR ZUBUG_SNAPSHOT ZUBUG_SERVE_TOKEN_FILE XDG_CACHE_HOME XDG_DATA_HOME XDG_BIN_HOME'
   printf 'export HOME=%q\n' "$home"
   printf 'export XDG_CONFIG_HOME=%q\n' "$home/.config"
   printf 'export OPENCODE_CONFIG_DIR=%q\n' "$home/.config/opencode"

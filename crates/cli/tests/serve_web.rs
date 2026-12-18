@@ -1758,6 +1758,40 @@ fn fresh_web_data_dir_is_created_private_for_auth_and_snapshot() {
 }
 
 #[test]
+fn fresh_nested_web_data_dir_tree_is_private_at_creation() {
+    let t = T::new();
+    t.init();
+    let parent = t.tmp.join("relocated");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    let web_data = parent.join("nested/web-data");
+    assert!(!web_data.exists(), "web state dir must start absent");
+    let web_data_s = web_data.display().to_string();
+    let server = Serve::start_with_env(&t, &[("ZUBUG_WEB_DATA_DIR", web_data_s.as_str())]);
+    let parent_mode = fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        parent_mode, 0o755,
+        "existing ancestor mode must be preserved"
+    );
+    let nested_mode = fs::metadata(parent.join("nested"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        nested_mode, 0o700,
+        "fresh intermediate web data dir must be private at creation"
+    );
+    let dir_mode = fs::metadata(&web_data).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700, "web state dir must be private");
+    assert!(
+        web_data.join("auth.db").is_file(),
+        "auth.db must be created under the fresh web data dir"
+    );
+    server.shutdown();
+}
+
+#[test]
 fn existing_web_data_dir_mode_is_preserved() {
     let t = T::new();
     t.init();

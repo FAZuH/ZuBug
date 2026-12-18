@@ -23,7 +23,8 @@ store (zb init once), and a zb serve token file (mode 0600).
 
 Open http://127.0.0.1:7700/ (Board is the home view). First run asks you to
 set the single-operator web password (stored as an argon2id credential in
-<store-root>/auth.db); later visits ask for that password. Data endpoints
+auth.db under the web state dir, default <store-root> and relocatable with
+ZUBUG_WEB_DATA_DIR); later visits ask for that password. Data endpoints
 require the session cookie; /api/health and the static shell are public.
 
 To develop the frontend with Vite hot reload instead, run zb serve as
@@ -52,8 +53,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | Var | Default | Purpose |
 |---|---|---|
 | ZUBUG_FORCE_SNAPSHOT=1 | off | Always snapshot the store at serve startup (tests the snapshot path) |
-| ZUBUG_SNAPSHOT | <root>/web-snapshot.db | Snapshot file path, used if read-only open fails |
-| ZUBUG_WEB_DATA_DIR | unset | Directory holding snapshot.db when ZUBUG_SNAPSHOT is unset |
+| ZUBUG_SNAPSHOT | store root/web-snapshot.db | Snapshot file path, used if read-only open fails; when unset the resolver is ZUBUG_SNAPSHOT > ZUBUG_WEB_DATA_DIR/snapshot.db > <store>/web-snapshot.db |
+| ZUBUG_WEB_DATA_DIR | unset (store root) | Web state dir holding auth.db and the snapshot fallback (snapshot.db under it when ZUBUG_SNAPSHOT is unset and this override is set) |
 
 ## Architecture
 
@@ -76,7 +77,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
   zb's fallback chain (handoff to progress to result to parts). Upstream
   failures become 502 {error} with a generic message (detail stays in the
   server log).
-- Auth. Web login uses a separate <root>/auth.db: one argon2id credential
+- Auth. Web login uses a separate auth.db in the web state dir (default <root>, relocatable via ZUBUG_WEB_DATA_DIR): one argon2id credential
   and SHA-256-hashed session tokens (7-day zb_session cookie, HttpOnly,
   SameSite=Lax). Setup runs exactly once. State-changing API posts require
   a present Origin to match Host. The MCP bearer token is separate and
