@@ -166,25 +166,28 @@ pub fn bin_dir() -> PathBuf {
 }
 
 /// Web state directory: ZUBUG_WEB_DATA_DIR > store root.
-pub fn web_data_dir_from(zubug_web_data_dir: Option<&str>, store_root: &Path) -> PathBuf {
+/// Returns the resolved directory and whether it came from the env override.
+pub fn web_data_dir(store_root: &Path) -> (PathBuf, bool) {
+    let override_dir = env("ZUBUG_WEB_DATA_DIR");
+    if nonempty(override_dir.as_deref()).is_some() {
+        (
+            web_data_dir_from(override_dir.as_deref(), store_root, &home_dir()),
+            true,
+        )
+    } else {
+        (store_root.to_path_buf(), false)
+    }
+}
+
+pub fn web_data_dir_from(
+    zubug_web_data_dir: Option<&str>,
+    store_root: &Path,
+    home: &Path,
+) -> PathBuf {
     if let Some(dir) = nonempty(zubug_web_data_dir) {
-        return PathBuf::from(dir);
+        return expand_with_home(dir, home);
     }
     store_root.to_path_buf()
-}
-
-pub fn web_data_dir(store_root: &Path) -> PathBuf {
-    let override_dir = env("ZUBUG_WEB_DATA_DIR");
-    web_data_dir_from(override_dir.as_deref(), store_root)
-}
-
-pub fn auth_db_path_from(zubug_web_data_dir: Option<&str>, store_root: &Path) -> PathBuf {
-    web_data_dir_from(zubug_web_data_dir, store_root).join("auth.db")
-}
-
-pub fn auth_db_path(store_root: &Path) -> PathBuf {
-    let override_dir = env("ZUBUG_WEB_DATA_DIR");
-    auth_db_path_from(override_dir.as_deref(), store_root)
 }
 
 /// Snapshot file resolution:
@@ -193,12 +196,13 @@ pub fn snapshot_path_from(
     zubug_snapshot: Option<&str>,
     zubug_web_data_dir: Option<&str>,
     store_root: &Path,
+    home: &Path,
 ) -> PathBuf {
     if let Some(file) = nonempty(zubug_snapshot) {
-        return PathBuf::from(file);
+        return expand_with_home(file, home);
     }
     if let Some(dir) = nonempty(zubug_web_data_dir) {
-        return PathBuf::from(dir).join("snapshot.db");
+        return expand_with_home(dir, home).join("snapshot.db");
     }
     store_root.join("web-snapshot.db")
 }
@@ -206,7 +210,7 @@ pub fn snapshot_path_from(
 pub fn snapshot_path(store_root: &Path) -> PathBuf {
     let snapshot = env("ZUBUG_SNAPSHOT");
     let web_dir = env("ZUBUG_WEB_DATA_DIR");
-    snapshot_path_from(snapshot.as_deref(), web_dir.as_deref(), store_root)
+    snapshot_path_from(snapshot.as_deref(), web_dir.as_deref(), store_root, &home_dir())
 }
 
 #[cfg(test)]
@@ -352,23 +356,14 @@ mod tests {
     fn web_data_dir_override_replaces_store_root_and_empty_falls_back() {
         let store = Path::new("/srv/store");
         assert_eq!(
-            web_data_dir_from(Some("/srv/web-state"), store),
+            web_data_dir_from(Some("/srv/web-state"), store, &home()),
             PathBuf::from("/srv/web-state")
         );
-        assert_eq!(web_data_dir_from(None, store), store.to_path_buf());
-        assert_eq!(web_data_dir_from(Some(""), store), store.to_path_buf());
-    }
-
-    #[test]
-    fn auth_db_lives_under_web_data_dir_with_store_root_default() {
-        let store = Path::new("/srv/store");
+        assert_eq!(web_data_dir_from(None, store, &home()), store.to_path_buf());
+        assert_eq!(web_data_dir_from(Some(""), store, &home()), store.to_path_buf());
         assert_eq!(
-            auth_db_path_from(Some("/srv/web-state"), store),
-            PathBuf::from("/srv/web-state/auth.db")
-        );
-        assert_eq!(
-            auth_db_path_from(None, store),
-            PathBuf::from("/srv/store/auth.db")
+            web_data_dir_from(Some("  "), store, &home()),
+            store.to_path_buf()
         );
     }
 
@@ -379,16 +374,17 @@ mod tests {
             snapshot_path_from(
                 Some("/srv/custom.sqlite"),
                 Some("/srv/web-state"),
-                store
+                store,
+                &home()
             ),
             PathBuf::from("/srv/custom.sqlite")
         );
         assert_eq!(
-            snapshot_path_from(None, Some("/srv/web-state"), store),
+            snapshot_path_from(None, Some("/srv/web-state"), store, &home()),
             PathBuf::from("/srv/web-state/snapshot.db")
         );
         assert_eq!(
-            snapshot_path_from(None, None, store),
+            snapshot_path_from(None, None, store, &home()),
             PathBuf::from("/srv/store/web-snapshot.db")
         );
     }
@@ -397,13 +393,14 @@ mod tests {
     fn snapshot_empty_overrides_fall_back_to_store_default() {
         let store = Path::new("/srv/store");
         assert_eq!(
-            snapshot_path_from(Some("  "), Some(""), store),
+            snapshot_path_from(Some("  "), Some(""), store, &home()),
             PathBuf::from("/srv/store/web-snapshot.db")
         );
     }
 
     #[test]
     fn tilde_overrides_expand_against_the_given_home() {
+        let store = Path::new("/srv/store");
         assert_eq!(
             config_dir_from(Some("~/custom-zubug"), None, &home()),
             PathBuf::from("/home/tester/custom-zubug")
@@ -416,5 +413,22 @@ mod tests {
             bin_dir_from(Some("~/.bin"), None, &home()),
             PathBuf::from("/home/tester/.bin")
         );
+        assert_eq!(
+            web_data_dir_from(Some("~/web-state"), store, &home()),
+            PathBuf::from("/home/tester/web-state")
+        );
+        assert_eq!(
+            snapshot_path_from(Some("~/custom.sqlite"), Some("~/web-state"), store, &home()),
+            PathBuf::from("/home/tester/custom.sqlite")
+        );
+        assert_eq!(
+            snapshot_path_from(None, Some("~/web-state"), store, &home()),
+            PathBuf::from("/home/tester/web-state/snapshot.db")
+        );
+        assert_eq!(
+            snapshot_path_from(Some("~"), None, store, &home()),
+            home()
+        );
+        assert_eq!(web_data_dir_from(Some("~"), store, &home()), home());
     }
 }

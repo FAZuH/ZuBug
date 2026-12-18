@@ -135,6 +135,8 @@ jobs:
             ${{ runner.os }}-cargo-
       - name: Build zb client (MCP proxy probe)
         run: cargo build --bin zb --manifest-path Cargo.toml
+      - name: Test compose render
+        run: deploy/zb-serve/test-compose-render.sh
       - name: Build zb-serve image
         run: docker build -f deploy/zb-serve/Dockerfile -t zb-serve:ci .
       - name: Smoke test image

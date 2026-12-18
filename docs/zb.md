@@ -100,11 +100,21 @@ every root):
 
 ## Runtime directories
 
-Every runtime directory root resolves through one chain (first match wins; in
-the Rust and plugin resolvers an empty or whitespace-only environment value
-counts as unset; leading `~`/`~/` expands through `$HOME` where the resolver
-accepts it). The Rust resolver lives in `zb_core::dirs` and the plugins mirror
-the same chains where they resolve paths in TypeScript.
+Every runtime directory root resolves through one chain (first match wins). An
+empty or whitespace-only environment value counts as unset in the Rust resolver
+and in the TypeScript plugins. For the `zb_core::dirs` roots below, the Rust
+resolver keeps a non-empty value verbatim (no surrounding-whitespace trim),
+while the TypeScript plugin helpers trim it; `ZB_BUGCROWD_TOKEN_FILE` is a
+separate file-path override whose Rust resolver trims a non-empty value (and
+expands `~`), and `ZB_BUGCROWD_API_TOKEN` is trimmed as well. A leading `~` or
+`~/` expands through `$HOME` for every root below where the Rust resolver
+accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
+`ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
+`ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
+override is trimmed by the `discord-notify` plugin helper and does not expand
+`~`. Shell callers such as `install.sh` and the container entrypoint check
+only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
+the plugins mirror the same chains where they resolve paths in TypeScript.
 
 | Root | Resolution order (highest first) | Default |
 |---|---|---|
@@ -905,8 +915,11 @@ OAuth layer. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
 header without extra configuration; their 401 advertises
 `Basic realm="zb"`. The token file path is `--token-file`, then
-`ZUBUG_SERVE_TOKEN_FILE`, then `server.token_file` in `config.json`; the
-token value itself is never argv or config. That file must be mode
+`ZUBUG_SERVE_TOKEN_FILE`, then `server.token_file` in `config.json`; an
+empty or whitespace-only `ZUBUG_SERVE_TOKEN_FILE` falls back to
+`server.token_file`, and a non-empty value is kept untrimmed like the other
+Rust resolver overrides. The token value itself is never argv or config. That
+file must be mode
 `0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401` with an empty body. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
