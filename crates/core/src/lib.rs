@@ -27,7 +27,7 @@ mod tests {
 
     #[test]
     fn version_constants_are_pinned() {
-        assert_eq!(API_VERSION, "0.2.0");
+        assert_eq!(API_VERSION, "0.3.0");
         assert_eq!(PROTOCOL_VERSION, 1);
         assert_eq!(MIN_SUPPORTED_PROTOCOL, 1);
         assert_eq!(MAX_SUPPORTED_PROTOCOL, 1);

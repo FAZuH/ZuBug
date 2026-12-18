@@ -1346,12 +1346,12 @@ mod tests {
     fn initialize_matching_zb_api_succeeds() {
         let resp = init_with(json!({"capabilities": {"zb_api": zb_api_capabilities()}}));
         assert!(resp.get("error").is_none(), "{}", resp);
-        assert_eq!(resp["result"]["serverInfo"]["version"], json!("0.2.0"));
+        assert_eq!(resp["result"]["serverInfo"]["version"], json!("0.3.0"));
         assert_eq!(
             resp["result"]["capabilities"]["zb_api"]["protocol"],
             json!(1)
         );
-        assert_eq!(resp["result"]["capabilities"]["zb_api"]["api"], json!("0.2.0"));
+        assert_eq!(resp["result"]["capabilities"]["zb_api"]["api"], json!("0.3.0"));
         assert_eq!(
             resp["result"]["capabilities"]["zb_api"]["min_protocol"],
             json!(1)
@@ -1369,7 +1369,7 @@ mod tests {
         let msg = resp["error"]["message"].as_str().expect("error message");
         assert!(msg.contains("client protocol 0"), "{}", msg);
         assert!(msg.contains("server protocol 1"), "{}", msg);
-        assert!(msg.contains("api 0.2.0"), "{}", msg);
+        assert!(msg.contains("api 0.3.0"), "{}", msg);
         assert!(msg.contains("[1, 1]"), "{}", msg);
     }
 

@@ -810,7 +810,7 @@ mod tests {
         assert!(is_init);
         let v: Value = serde_json::from_str(&wire).unwrap();
         assert_eq!(v["params"]["capabilities"]["zb_api"]["protocol"], json!(1));
-        assert_eq!(v["params"]["capabilities"]["zb_api"]["api"], json!("0.2.0"));
+        assert_eq!(v["params"]["capabilities"]["zb_api"]["api"], json!("0.3.0"));
         assert_eq!(v["params"]["clientInfo"]["name"], json!("x"));
         let (wire2, is_init2) = prepare_proxy_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         assert!(!is_init2);

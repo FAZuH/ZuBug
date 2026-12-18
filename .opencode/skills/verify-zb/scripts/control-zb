@@ -231,7 +231,7 @@ probe_run() {
   local stderr_file="$run/evidence/mcp-stderr.log"
   local assertions="$run/evidence/mcp-assertions.txt"
   cat >"$input" <<'BATCH'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"verify-zb","version":"0"}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"verify-zb","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
@@ -606,15 +606,15 @@ cmd_serve_probe() {
   base="http://127.0.0.1:$port"
   out="$run/evidence/serve-http"
 
-  status=$(serve_http "$base" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-unauth.json")
+  status=$(serve_http "$base" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}}}}' "$out-unauth.json")
   if [ "$status" = 401 ] && [ ! -s "$out-unauth.json" ]; then
     noauth=ok
   fi
-  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-badtoken.json")
+  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}}}}' "$out-badtoken.json")
   if [ "$status" = 401 ]; then
     badtoken=ok
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.2.0","min_protocol":1,"max_protocol":1}}}}' "$out-init.json" "" "$out-init.headers")
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}}}}' "$out-init.json" "" "$out-init.headers")
   sid=$(grep -i '^Mcp-Session-Id:' "$out-init.headers" 2>/dev/null | tail -1 | tr -d '\r' | awk '{print $2}')
   if [ "$status" = 200 ] && [ -n "$sid" ] && grep -q '"protocolVersion":"2025-11-25"' "$out-init.json"; then
     init=ok
