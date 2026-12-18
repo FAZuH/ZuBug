@@ -42,8 +42,9 @@ finding_list(state: "submitted")           # what already went out
 exactly one bucket, so the totals are the honest picture of the pipeline.
 
 State is the orchestrator's claim, not proof the artifacts exist. For the
-winner, confirm the package on disk: `path(finding: <ref>)`, `FORM.md`,
-`NOTES.md`, `POC.mp4`.
+winner, confirm the package on disk: `path(finding: <ref>)`,
+`finding_artifact_list(ref: <ref>)` (for `FORM.md` and `NOTES.md`, with
+`finding_artifact_show` to quote one), and `POC.mp4`.
 
 ## 2. Resolve the price
 
