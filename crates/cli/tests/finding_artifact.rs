@@ -480,7 +480,7 @@ fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
         Some(req_line(
             json!("init-prepend"),
             "initialize",
-            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}}),
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
         ))
     };
     {
