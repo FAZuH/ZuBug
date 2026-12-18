@@ -28,7 +28,9 @@ release; a standalone workspace copies this package to
 The plugin reads `.opencode/zubug/` from the project root: the session
 directory canonicalized through `git rev-parse --git-common-dir` (for a
 non-git workspace, the directory itself). A config in a subdirectory of the
-workspace is not read.
+workspace is not read. Set `ZUBUG_PROJECT_CONFIG_DIR` to override the project
+config directory (absolute, `~` via `HOME`, or relative to the project
+directory).
 
 ## Identity
 

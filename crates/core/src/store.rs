@@ -371,39 +371,7 @@ pub fn marker_data(path: &Path) -> Value {
 }
 
 pub fn resolve_root(root_arg: Option<&str>) -> PathBuf {
-    if let Some(r) = root_arg {
-        if !r.is_empty() {
-            return resolve_path(Path::new(r));
-        }
-    }
-    if let Ok(env_root) = std::env::var("ZUBUG_DATA") {
-        if !env_root.is_empty() {
-            return resolve_path(Path::new(&env_root));
-        }
-    }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let cwd_resolved = resolve_path(&cwd);
-    let mut candidate = Some(cwd_resolved.clone());
-    while let Some(cand) = candidate {
-        let marker = cand.join(MARKER);
-        if marker.is_file() {
-            let data = marker_data(&marker);
-            if get_str(&data, "role").as_deref() == Some(WORKSPACE_ROLE) {
-                if let Some(store) = get_str(&data, "store") {
-                    if !store.is_empty() {
-                        let sp = expanduser_str(&store);
-                        let joined = if sp.is_absolute() { sp } else { cand.join(sp) };
-                        return resolve_path(&joined);
-                    }
-                }
-                // continue walking up
-            } else {
-                return cand;
-            }
-        }
-        candidate = cand.parent().map(|p| p.to_path_buf());
-    }
-    resolve_path(&home_dir().join(".local/share/zubug"))
+    crate::dirs::store_root(root_arg)
 }
 
 pub fn check_component(kind: &str, value: &str) -> Res<String> {

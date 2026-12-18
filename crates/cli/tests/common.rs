@@ -137,6 +137,47 @@ impl Drop for T {
 
 static CTR: AtomicU64 = AtomicU64::new(0);
 
+const ENV_SCRUB_EXACT: &[&str] = &[
+    "TMPDIR",
+    "DISCORD_NOTIFY_SECRETS_FILE",
+    "ZB_BUGCROWD_TOKEN_FILE",
+    "ZB_BUGCROWD_API_TOKEN",
+    "ZB_AGENT_ID",
+    "ZB_BINARY_PATH",
+    "ZB_SKIP_MCP_CONNECT",
+    "ZB_SKIP_DISCORD_SECRETS",
+    "ZB_SKIP_WIKI_INIT",
+    "FAZUH_AGENT_HOME",
+];
+
+pub fn scrub_path_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let name = name.as_ref();
+        if name.starts_with("ZUBUG_")
+            || name.starts_with("XDG_")
+            || ENV_SCRUB_EXACT.iter().any(|v| *v == name)
+        {
+            cmd.env_remove(&key);
+        }
+    }
+    for name in ENV_SCRUB_EXACT {
+        cmd.env_remove(name);
+    }
+}
+
+pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
+    scrub_path_env(cmd);
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("OPENCODE_CONFIG_DIR", home.join(".config/opencode"))
+        .env("ZUBUG_DATA", "")
+        .env("ZUBUG_CACHE", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+}
+
 pub fn repo_root() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -221,17 +262,9 @@ impl T {
         }
         argv.extend(args.iter().map(|s| s.to_string()));
         let mut cmd = Command::new(zb_bin());
-        cmd.args(&argv)
-            .env("HOME", &self.home)
-            .env("XDG_CONFIG_HOME", self.home.join(".config"))
-            .env("OPENCODE_CONFIG_DIR", self.home.join(".config/opencode"))
-            .env("ZUBUG_DATA", "")
-            .env("ZUBUG_CACHE", "")
-            .env("USER", "tester")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env_remove("ZUBUG_INSTALL_REEXEC")
-            .current_dir(cwd.unwrap_or(&self.tmp));
+        cmd.args(&argv);
+        isolate_zb_env(&mut cmd, &self.home);
+        cmd.current_dir(cwd.unwrap_or(&self.tmp));
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -652,19 +685,12 @@ impl T {
         extra: &[(&str, &str)],
     ) -> (i32, String, String) {
         let mut cmd = Command::new("bash");
-        cmd.arg(repo.join("install.sh"))
-            .args(args)
-            .env("HOME", &self.home)
-            .env("ZUBUG_DATA", self.root.display().to_string())
-            .env("ZUBUG_CACHE", "")
-            .env("USER", "tester")
+        cmd.arg(repo.join("install.sh")).args(args);
+        isolate_zb_env(&mut cmd, &self.home);
+        cmd.env("ZUBUG_DATA", self.root.display().to_string())
             .env("ZB_BINARY_PATH", zb_bin())
             .env("ZB_SKIP_MCP_CONNECT", "1")
-            .env("XDG_CONFIG_HOME", self.home.join(".config"))
-            .env("OPENCODE_CONFIG_DIR", self.home.join(".config/opencode"))
             .env("ZB_SKIP_WIKI_INIT", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .current_dir(&self.tmp);
         for (k, v) in extra {
             cmd.env(k, v);

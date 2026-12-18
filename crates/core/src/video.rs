@@ -1306,6 +1306,17 @@ impl Drop for Recorder {
     }
 }
 
+/// The X11 socket and display-lock paths are fixed by the X server/display
+/// number convention: Xvfb always listens on /tmp/.X11-unix/Xn and writes
+/// /tmp/.Xn-lock; they are not configurable.
+fn x11_socket_path(display: u32) -> PathBuf {
+    PathBuf::from(format!("/tmp/.X11-unix/X{}", display))
+}
+
+fn x11_lock_path(display: u32) -> PathBuf {
+    PathBuf::from(format!("/tmp/.X{}-lock", display))
+}
+
 impl Recorder {
     fn size_text(&self) -> String {
         format!("{}x{}", self.plan.width, self.plan.height)
@@ -1320,8 +1331,8 @@ impl Recorder {
     fn start_display(&mut self) -> Res<()> {
         let mut chosen = None;
         for n in 99..=199u32 {
-            let sock = PathBuf::from(format!("/tmp/.X11-unix/X{}", n));
-            let lock = PathBuf::from(format!("/tmp/.X{}-lock", n));
+            let sock = x11_socket_path(n);
+            let lock = x11_lock_path(n);
             if !sock.exists() && !lock.exists() {
                 chosen = Some(n);
                 break;
@@ -1345,7 +1356,7 @@ impl Recorder {
             .map_err(|e| os_error_text(&e))?;
         self.xvfb = Some(child);
         for _ in 0..50 {
-            if PathBuf::from(format!("/tmp/.X11-unix/X{}", n)).exists() {
+            if x11_socket_path(n).exists() {
                 return Ok(());
             }
             sleep_s(0.1);

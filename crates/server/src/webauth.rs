@@ -93,8 +93,8 @@ pub fn clear_cookie_header() -> String {
 }
 
 /// The web login database: one argon2id credential plus hashed session
-/// tokens, in root/auth.db, separate from the store database. Only the
-/// serve process opens it.
+/// tokens, in <web data dir>/auth.db (default <root>/auth.db), separate
+/// from the store database. Only the serve process opens it.
 #[derive(Clone, Debug)]
 pub struct AuthDb {
     path: PathBuf,

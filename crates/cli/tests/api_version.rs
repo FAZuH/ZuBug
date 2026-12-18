@@ -120,13 +120,10 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
     fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
     t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok.to_str().unwrap()]);
 
-    let mut proxy = Command::new(zb_bin())
-        .args(["mcp", "proxy", "--url", &url])
-        .env("HOME", &t.home)
-        .env("XDG_CONFIG_HOME", t.home.join(".config"))
-        .env("ZUBUG_DATA", "")
-        .env("ZUBUG_CACHE", "")
-        .env("USER", "tester")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["mcp", "proxy", "--url", &url]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut proxy = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

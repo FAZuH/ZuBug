@@ -133,12 +133,7 @@ pub fn require_known_categories(names: Vec<String>) -> Res<Vec<String>> {
 }
 
 pub fn resolve_cache_root() -> PathBuf {
-    if let Ok(env_root) = std::env::var("ZUBUG_CACHE") {
-        if !env_root.is_empty() {
-            return resolve_path(Path::new(&env_root));
-        }
-    }
-    resolve_path(&home_dir().join(".cache/zubug"))
+    crate::dirs::cache_root()
 }
 
 fn gc_today() -> chrono::NaiveDate {

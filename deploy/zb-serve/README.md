@@ -2,10 +2,54 @@
 
 One container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), and git smart-HTTP routes (`/git/*`) on a
-single address, port 7700. The store, the web auth database, and the MCP
-token file all live in the `data` volume mounted at `/data`.
+single listener. The defaults keep the historical single-volume layout under
+`/data`, and every runtime path is environment-driven so a deployment can
+relocate roots (in Compose `.env` or the service environment) without
+editing the Dockerfile or `compose.yaml`.
 
-    zb serve --root /data --bind 0.0.0.0 --port 7700 --token-file /data/serve-token
+The image entrypoint is equivalent to:
+
+    zb serve --root "${ZUBUG_DATA:-/data}" \
+      --bind "${ZUBUG_SERVE_BIND:-0.0.0.0}" \
+      --port "${ZUBUG_SERVE_PORT:-7700}" \
+      --token-file "${ZUBUG_SERVE_TOKEN_FILE:-${ZUBUG_DATA:-/data}/serve-token}"
+
+## Runtime paths
+
+| Path | Resolution (highest first) | Image / Compose default |
+|---|---|---|
+| Store root | `--root` > `ZUBUG_DATA` > marker > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `/data` (`--root "$ZUBUG_DATA"`) |
+| Config dir (credentials, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `/data/.config/zubug` (`HOME=/data`) |
+| Cache root | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `/data/.cache/zubug` (`HOME=/data`) |
+| Web auth database | `<web state dir>/auth.db`; web state dir is `ZUBUG_WEB_DATA_DIR` > store root | `/data/auth.db` |
+| Web snapshot fallback | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `/data/web-snapshot.db` |
+| MCP serve token file | `--token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `server.token_file` | `/data/serve-token` (entrypoint passes `--token-file`) |
+| Install bin dir (not used by this image) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | n/a |
+
+`ZUBUG_SERVE_BIND` (default `0.0.0.0`) and `ZUBUG_SERVE_PORT` (default `7700`)
+drive the listener. The image sets `HOME=/data`, so relocating `ZUBUG_DATA`
+alone does not move config/cache; set `ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and
+`ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or use the Compose variables below).
+Empty values fall back to the next source (and Rust/plugin resolvers also treat
+whitespace-only values as unset). `ZUBUG_DATA` should be an absolute path
+(the entrypoint passes it to the resolver, which resolves relative values
+against the working directory `/data`).
+
+`compose.yaml` passes the relocation variables into the container and mounts
+the named volume `data` at `ZUBUG_DATA` (default `/data`):
+`ZUBUG_DATA`, `ZUBUG_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ZUBUG_CACHE`,
+`XDG_CACHE_HOME`, `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
+`ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_SERVE_PORT`, and `ZUBUG_SERVE_BIND` (the
+container listener bind, default `0.0.0.0`). The published host port is
+`${ZB_SERVE_BIND:-127.0.0.1}:${ZUBUG_SERVE_PORT:-7700}`; `ZB_SERVE_BIND`
+selects the host interface and is not the container bind.
+The healthcheck computes the token path and port from `ZUBUG_SERVE_TOKEN_FILE`,
+`ZUBUG_DATA` and `ZUBUG_SERVE_PORT`, so overrides work without editing the
+healthcheck. If `ZUBUG_DATA` is moved to a path outside `/data`, pre-create
+that directory (or seed the volume there) owned by the container user
+`10001:10001`; the image only creates and chowns `/data`. `ZUBUG_SERVE_BIND`
+is not used by the healthcheck, which probes `127.0.0.1`; keep the container
+bind on loopback/all interfaces as appropriate.
 
 ## Build and run
 
@@ -18,7 +62,7 @@ Or through Compose (from this directory):
 
     docker compose up -d --build
 
-`compose.yaml` publishes port 7700 on `${ZB_SERVE_BIND:-127.0.0.1}`. Point
+`compose.yaml` publishes the port on `${ZB_SERVE_BIND:-127.0.0.1}`. Point
 `ZB_SERVE_BIND` at the host bridge address your ingress/TLS terminator
 proxies to; do not publish beyond that. zb itself does no TLS: plain HTTP
 on a private network only, or behind a TLS terminator.
@@ -31,6 +75,11 @@ builders is not assumed; the gate compares against the binary produced by
 this build.
 
 ## Seed the volume (first start)
+
+The paths below use the defaults (`ZUBUG_DATA=/data`, token at
+`/data/serve-token`). If you set relocation variables, create/seed the
+corresponding paths instead and make sure the token file passed via
+`ZUBUG_SERVE_TOKEN_FILE` (or `${ZUBUG_DATA}/serve-token` by default) exists.
 
 Stop the previous writer first: only one process may own the store (SQLite
 WAL needs local filesystem semantics). Then copy an initialised store and
@@ -50,13 +99,20 @@ a token file into the volume before first start:
          --user root --entrypoint sh zb-serve:0.3.0 -c \
          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
 
+   For a relocated `ZUBUG_DATA`, mount the volume at that target (Compose
+   does this automatically via `data:${ZUBUG_DATA:-/data}`) and adjust the
+   destination path and ownership in the copy step; the directory must be
+   writable by uid 10001.
+
 4. `docker compose up -d`. Open the web UI, complete first-run setup (set
    the web password), and verify the MCP healthcheck turns healthy
    (`docker compose ps`). Later token rotation is done from the web
-   Settings page; it rewrites `/data/serve-token` in place.
+   Settings page; it rewrites the token file in place (`/data/serve-token`
+   by default, or `ZUBUG_SERVE_TOKEN_FILE`).
 
 The volume persists across container recreation: store.db, auth.db (web
-password + sessions), and a rotated serve-token all survive.
+password + sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the web
+snapshot (if taken), and a rotated serve-token all survive.
 
 ## Upgrade
 
@@ -69,16 +125,21 @@ reports the schema as behind and `/api/agents` cannot read the table.
 ## Rollback
 
 Stop the container (`docker compose down`, keep the volume) and restart
-the previous `zb serve` with the same root and token file. The previous
-binary reads the same store; note the newer binary may have created
-`auth.db` and the web snapshot inside the root, which the old binary
-ignores.
+the previous `zb serve` with the same root and token file (and any
+relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/config/cache env). The
+previous binary reads the same store; note the newer binary may have
+created `auth.db` and the web snapshot under the web state dir, which the
+old binary ignores.
 
 ## Contract
 
-- Port 7700; `/` web UI, `/mcp` MCP, `/api/*` web API, `/git/*` git routes.
-- Named volume `data` at `/data` (store.db, auth.db, serve-token).
+- Listener defaults to port 7700 (`ZUBUG_SERVE_PORT`) and bind `0.0.0.0`
+  (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/git/*`
+  git routes.
+- Named volume `data` mounted at `ZUBUG_DATA` (default `/data`) holds
+  store.db, auth.db (default; relocatable via `ZUBUG_WEB_DATA_DIR`) and
+  serve-token (default; relocatable via `ZUBUG_SERVE_TOKEN_FILE`).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 90 tools) using the token file in the volume.
+  expecting 90 tools) using the resolved token file and port from env.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.

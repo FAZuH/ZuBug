@@ -137,6 +137,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     ZUBUG_SERVER_URL: undefined,
     ZUBUG_TOKEN: undefined,
     ZUBUG_TOKEN_FILE: undefined,
+    ZUBUG_PROJECT_CONFIG_DIR: undefined,
     ...options.env,
   })
   const storage = options.storage ?? memoryStorage()

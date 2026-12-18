@@ -509,7 +509,7 @@ pub fn link_zb_binary(store: &Store) -> Option<String> {
         .join("current")
         .join("bin")
         .join("zb");
-    let link = home_dir().join(".local").join("bin").join("zb");
+    let link = crate::dirs::bin_dir().join("zb");
     if let Some(parent) = link.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return Some(format!("cannot create {}: {}", parent.display(), e));

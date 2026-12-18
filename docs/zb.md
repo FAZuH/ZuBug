@@ -18,7 +18,7 @@ The store holds data. The workspace is the directory agents work in. They are
 separate.
 
 ```text
-<store>/                          $ZUBUG_DATA, default ~/.local/share/zubug
+<store>/                          resolved store root (see Runtime directories)
 ├── .zubug                        {"version": 1, "role": "store"}
 ├── config.json                   {workspace, payout_gate, installed, releases}
 ├── store.db                      SQLite (WAL): the record store
@@ -88,13 +88,50 @@ the next `./install.sh`.
 
 ## Root
 
-Resolution order, first match wins:
+Store root resolution order, first match wins (see Runtime directories for
+every root):
 
 1. `--root PATH` on the command line
 2. `$ZUBUG_DATA`
 3. nearest ancestor of the current directory containing a `.zubug` marker:
    a store marker means that directory; a workspace marker means its `store`
-4. `~/.local/share/zubug`
+4. `$XDG_DATA_HOME/zubug`
+5. `~/.local/share/zubug`
+
+## Runtime directories
+
+Every runtime directory root resolves through one chain (first match wins; in
+the Rust and plugin resolvers an empty or whitespace-only environment value
+counts as unset; leading `~`/`~/` expands through `$HOME` where the resolver
+accepts it). The Rust resolver lives in `zb_core::dirs` and the plugins mirror
+the same chains where they resolve paths in TypeScript.
+
+| Root | Resolution order (highest first) | Default |
+|---|---|---|
+| Store root (`store.db`, records, release tree) | `--root` > `ZUBUG_DATA` > nearest `.zubug` marker (workspace marker `store`) > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `~/.local/share/zubug` |
+| Config dir (`credentials.json`, `bugcrowd-token`, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
+| Cache root (wiki clone, gc logs, temporary staging) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
+| Web state dir (`auth.db`) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
+| Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
+| Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
+| Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
+| Plugin project config dir (`plugin.json`, `config.env`, `token`) | `ZUBUG_PROJECT_CONFIG_DIR` > `<project>/.opencode/zubug` | `<project>/.opencode/zubug` |
+| Discord notify secrets file | `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` | `<config dir>/secrets/discord/notify.key` |
+| Bugcrowd policy token file | `ZB_BUGCROWD_TOKEN_FILE` > `<config dir>/bugcrowd-token` (with `ZB_BUGCROWD_API_TOKEN` ahead of both) | `<config dir>/bugcrowd-token` |
+| Workspace pointer | `zb init DIR` / `--workspace PATH` / `config.json` `workspace` | none |
+
+Existing `config.json` keys stay unchanged: `workspace` stores the workspace
+pointer and `server.token_file` stores the serve token path. No directory root
+is configured in `config.json`; relocation is through the environment, XDG
+variables and explicit flags above. Fixed relative layout names inside each
+root (`findings/`, `configs/releases/`, `.opencode/`, ...) do not change when
+a root moves.
+
+X11 capture limitation: Xvfb's display socket and lock are fixed by the X11
+display-number convention at `/tmp/.X11-unix/X<n>` and `/tmp/.X<n>-lock`;
+there is no override for those two paths. Other capture outputs go to the
+caller-provided out-dir (for example `zb video record <plan> [<out-dir>]`),
+not necessarily under the configured store/cache roots.
 
 Old store markers `{"version": 1}` are still read as stores. `zb init`
 creates the root, the store marker, the artifact directories and
@@ -297,8 +334,9 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
 1. The official Hacker API, when a Bugcrowd credential resolves to a
    non-empty value. Resolution precedence is: (1) `ZB_BUGCROWD_API_TOKEN`,
    then (2) a token file whose path is `ZB_BUGCROWD_TOKEN_FILE` when set to
-   a non-empty value, otherwise
-   `${XDG_CONFIG_HOME:-~/.config}/zubug/bugcrowd-token`; an empty or
+   a non-empty value, otherwise `<config dir>/bugcrowd-token` where the
+   config dir is `ZUBUG_CONFIG_DIR` > `$XDG_CONFIG_HOME/zubug` >
+   `~/.config/zubug` (see Runtime directories); an empty or
    whitespace-only `ZB_BUGCROWD_TOKEN_FILE` is treated as unset, so the
    default path then applies. The env value, the `ZB_BUGCROWD_TOKEN_FILE`
    path, and the file content are trimmed of surrounding whitespace. A missing,
@@ -690,7 +728,7 @@ validated against the command output by the test suite.
 drive the store and its tools directly, with no shell in between.
 
 ```bash
-zb mcp                      # store from $ZUBUG_DATA or the nearest .zubug marker
+zb mcp                      # store from --root, $ZUBUG_DATA, marker, XDG or home
 zb --root <store> mcp       # store fixed for every tool call
 ```
 
@@ -764,8 +802,9 @@ a successful run there is exactly one registered `zb-<hash>` entry
 (non-family servers such as `zb-backup` are preserved). There is no
 `enabled` field: OpenCode v2 enables a local server by default. The
 `ZUBUG_DATA` pin is the store resolved at connect time (`--root`, then
-`$ZUBUG_DATA`, then the nearest `.zubug` workspace
-marker, then `~/.local/share/zubug`); re-run `zb mcp connect` after moving
+`$ZUBUG_DATA`, then the nearest `.zubug` workspace marker, then
+`$XDG_DATA_HOME/zubug`, then `~/.local/share/zubug`); re-run
+`zb mcp connect` after moving
 the store. No token or other secret is involved or read.
 
 For a store on another host, pass both `--remote <ssh-dest>` and
@@ -843,6 +882,7 @@ instead of mounting the store.
 
 ```bash
 zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token
+ZUBUG_SERVE_TOKEN_FILE=~/.config/zubug/server-token zb serve
 zb serve                      # server.bind / server.port / server.token_file from config.json
 zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token
 zb config set server.origin=https://hunt-host.example/zb   # public origin + optional path prefix
@@ -864,9 +904,10 @@ loopback; there is no unauthenticated MCP endpoint and no separate MCP
 OAuth layer. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
 header without extra configuration; their 401 advertises
-`Basic realm="zb"`. The token is read only from `--token-file` /
-`server.token_file` (never argv, never a config value), that file must
-be mode `0600` (group/other bits are refused), and it is never logged.
+`Basic realm="zb"`. The token file path is `--token-file`, then
+`ZUBUG_SERVE_TOKEN_FILE`, then `server.token_file` in `config.json`; the
+token value itself is never argv or config. That file must be mode
+`0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401` with an empty body. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
 there is no CORS surface for MCP or git. Rotate by replacing the file and
@@ -923,8 +964,9 @@ skipping events, including when the rows it points at were already acked
 cursor or reading `latest_cursor`: the pruned range cannot be replayed. The
 SSE stream is not this channel: it is process-wide and unaddressed.
 
-Web login is single-operator, stored separately from the store in
-`<root>/auth.db`: one argon2id credential (minimum password length 8,
+Web login is single-operator, stored separately from the store in the web
+state dir (`ZUBUG_WEB_DATA_DIR`, default the store root) as `auth.db`: one
+argon2id credential (minimum password length 8,
 PHC-encoded) plus SHA-256-hashed session tokens. `GET /api/auth/me`
 reports `{authenticated, credential_exists, needs_setup}`;
 `POST /api/auth/setup` creates the credential exactly once (`409`
@@ -966,8 +1008,8 @@ zb finding remote cache-poison --url http://hunt-host:8765
 zb finding sync-setup cache-poison --url http://hunt-host:8765   # clone/add remote + install credential helper
 git clone http://hunt-host:8765/git/hackerone/acme/cache-poison   # manual: git asks; the token is the password
 # non-interactive without zb auth: keep the header in a 0600 file, never in argv
-# ~/.config/zubug/git-auth: [http] extraHeader = Authorization: Bearer <token>
-git -c include.path=$HOME/.config/zubug/git-auth clone http://hunt-host:8765/git/hackerone/acme/cache-poison
+# <config dir>/git-auth (~/.config/zubug/git-auth by default): [http] extraHeader = Authorization: Bearer <token>
+git -c include.path="${ZUBUG_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/zubug}/git-auth" clone http://hunt-host:8765/git/hackerone/acme/cache-poison
 ```
 
 A review workspace can be such a clone instead of a plain copy: it keeps
@@ -978,9 +1020,9 @@ responses stream pack data without a length cap.
 The client credential is separate from the server token. `zb auth login
 --url <origin>` accepts http:// and https:// origins, reads the token from
 stdin (a hidden prompt on a terminal, or `--token-file`), never from argv,
-and saves it at mode `0600` under
-`${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`, one entry per
-origin (scheme, host and port). `zb auth status` reports the saved origins
+and saves it at mode `0600` under `<config dir>/credentials.json`
+(`ZUBUG_CONFIG_DIR` > `$XDG_CONFIG_HOME/zubug` > `~/.config/zubug`; see
+Runtime directories), one entry per origin (scheme, host and port). `zb auth status` reports the saved origins
 (never the token) and `zb auth logout` removes one or all. The credential
 file's directory is `0700`; the file is refused if it is group/other
 readable.
@@ -1179,11 +1221,14 @@ SDK for types only, so it runs and tests with no `node_modules`.
 ### Plugin configuration
 
 There are no public plugin options: everything is environment or project
-file. Project files live in `<project>/.opencode/zubug/`, where the project
-is the session directory canonicalized through
-`git rev-parse --git-common-dir` (every worktree of one repository shares
-one config; a directory git cannot resolve is used as given). There is no
-default server: unconfigured means "not configured", never a baked-in host.
+file. Project files live in the plugin project config dir:
+`ZUBUG_PROJECT_CONFIG_DIR` when set and non-empty (absolute, `~` via
+`HOME`, or relative to the project directory), otherwise
+`<project>/.opencode/zubug/`, where the project is the session directory
+canonicalized through `git rev-parse --git-common-dir` (every worktree of
+one repository shares one config; a directory git cannot resolve is used as
+given). There is no default server: unconfigured means "not configured",
+never a baked-in host.
 
 Precedence, highest first:
 
@@ -1191,7 +1236,7 @@ Precedence, highest first:
 |---|---|---|---|---|
 | Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
-| Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<project>/.opencode/zubug/token` |
+| Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
 
 `plugin.json` is a JSON object and `config.env` is `KEY=VALUE` lines
 (comments ignored, surrounding quotes stripped). The token file is read and
@@ -1381,9 +1426,9 @@ never in the repo or the store, and is refreshed in place. Shipped
 ZuBug text is only the `hunter-wiki` router skill (gates, signal
 router, handling rules); no upstream prose is vendored anywhere.
 
-Clone location: `$ZUBUG_CACHE/wiki/all-about-bug-bounty`, where the
-cache root is `$ZUBUG_CACHE` when set and non-empty, else
-`~/.cache/zubug`. Upstream is
+Clone location: `<cache root>/wiki/all-about-bug-bounty`, where the cache
+root is `$ZUBUG_CACHE`, else `$XDG_CACHE_HOME/zubug`, else
+`~/.cache/zubug` (see Runtime directories). Upstream is
 `https://github.com/daffainfo/AllAboutBugBounty.git`, cloned at init
 time and pinned by the recorded commit.
 
@@ -1430,11 +1475,13 @@ step: a network-less install still succeeds (it warns instead of
 failing), and `ZB_SKIP_WIKI_INIT=1` opts out.
 
 `install.sh` also scaffolds the Discord notification secrets directory
-(`${XDG_CONFIG_HOME:-~/.config}/zubug/secrets/discord`, mode 0700) with a
-README when it has none; it never overwrites an existing file and
-`ZB_SKIP_DISCORD_SECRETS=1` opts out. `discord-notify` reads `notify.key`
-there (two lines: webhook URL, numeric user ID; mode 0600), or
-`DISCORD_NOTIFY_SECRETS_FILE` when set.
+(`<config dir>/secrets/discord`, mode 0700; config dir is
+`ZUBUG_CONFIG_DIR` > `$XDG_CONFIG_HOME/zubug` > `~/.config/zubug`, see
+Runtime directories) with a README when it has none; it never overwrites an
+existing file and `ZB_SKIP_DISCORD_SECRETS=1` opts out. `discord-notify`
+resolves `DISCORD_NOTIFY_SECRETS_FILE` first, otherwise
+`<config dir>/secrets/discord/notify.key` (two lines: webhook URL, numeric
+user ID; mode 0600) — no path-ancestor search.
 
 Notes are an own-words overlay stored at `<store>/wiki-notes/<slug>.md`
 (store root by the usual resolution, including `--root`). `note add`
@@ -1748,8 +1795,9 @@ the orchestrator instead of force-deleting it.
 `configs/systemd/zb-gc.service` and `configs/systemd/zb-gc.timer` ship
 as templates. `install.sh` renders the whole `configs/` tree into each
 release, so after an install the rendered units are at
-`~/.local/share/zubug/configs/current/systemd/zb-gc.service` and
-`.../zb-gc.timer` (the unit files under `configs/current/systemd/`),
+`<store>/configs/current/systemd/zb-gc.service` and `.../zb-gc.timer` (by
+default `~/.local/share/zubug/configs/current/systemd/`; the unit files under
+`configs/current/systemd/`),
 with `{{ZUBUG_DATA}}` and `{{ZUBUG_CACHE}}` already substituted for
 this store and cache. Copy those rendered files out; do not edit the
 release copies (releases are read-only) and do not substitute the
@@ -1780,10 +1828,11 @@ the user manager running after logout. Without linger it stops at
 logout, the timer never fires while logged out, and `Persistent=true`
 catches up only at the next login.
 `zb-gc.service` is `oneshot`: it runs `zb gc plan` and appends the
-report to `zb-gc-plan-<yyyymmdd>.log` under `~/.cache/zubug/logs/`,
-then runs `zb gc sweep --approved-only` (plan errors and sweep output
+report to `zb-gc-plan-<yyyymmdd>.log` under `<cache root>/logs/`
+(`~/.cache/zubug/logs/` by default), then runs `zb gc sweep --approved-only`
+(plan errors and sweep output
 go to the journal). Both steps call the binary by its absolute
-rendered path, `~/.local/share/zubug/configs/current/bin/zb`, so each
+rendered path, `<store>/configs/current/bin/zb`, so each
 `install.sh` release swap updates the binary the unit runs without
 editing the unit; re-copy the units with `install -m 644` (which
 overwrites the previous copies) and run `daemon-reload` when the
@@ -2254,15 +2303,17 @@ and the repository is private so the download needs GitHub auth; fetch it
 with an authenticated client first and pass it via `ZB_BINARY_PATH` (see
 below). It refuses a repo with changes under `configs/` or `install.sh` unless
 `--allow-dirty` is given. It
-copies `configs/` into a staging directory, renders `{{ZUBUG_DATA}}`,
-`{{ZUBUG_CACHE}}` (from `$ZUBUG_CACHE`, default `~/.cache/zubug`) and
-`{{ZUBUG_WORKSPACE}}`, copies the binary to `bin/zb`, renames the staging
-directory to `releases/<release>` and makes it read-only. The release id is
-`<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`. Then it swaps `configs/current`
-atomically, records the release in `config.json`, and runs `zb init [DIR]`
-from the new release, which repairs the workspace links and marker, saves
-the workspace pointer and links `zb` into `~/.local/bin` (add that directory
-to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
+copies `configs/` into a staging directory, renders `{{ZUBUG_DATA}}` (store
+root: `$ZUBUG_DATA` > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`),
+`{{ZUBUG_CACHE}}` (`$ZUBUG_CACHE` > `$XDG_CACHE_HOME/zubug` >
+`~/.cache/zubug`) and `{{ZUBUG_WORKSPACE}}`, copies the binary to `bin/zb`,
+renames the staging directory to `releases/<release>` and makes it
+read-only. The release id is `<UTC yyyymmddTHHMMSS>-<short sha>[-dirty]`.
+Then it swaps `configs/current` atomically, records the release in
+`config.json`, and runs `zb init [DIR]` from the new release, which repairs
+the workspace links and marker, saves the workspace pointer and links `zb`
+into the install bin dir (`ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `~/.local/bin`;
+add that directory to PATH if needed, or call `zb` by its full path). Bare `zb init` with no
 workspace pointer only creates the store layout. If a release directory
 with the same id already exists, `install.sh` refuses before changing
 anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
@@ -2295,9 +2346,10 @@ release it rolls back to, so the check stays green after a move.
 - `zb` is a compiled binary (no interpreter to locate), but it shells out
   to `git` and `curl`; both must be on PATH in every shell that runs it.
   Subagent shells need the same PATH as the orchestrator shell.
-- If `zb` is not found, `~/.local/bin` is probably missing from PATH (see
-  `zb init` above), or no install has happened yet: run `./install.sh` from
-  the checkout first.
+- If `zb` is not found, the install bin dir (`ZUBUG_BIN_DIR` >
+  `XDG_BIN_HOME` > `~/.local/bin`; see Runtime directories) is probably
+  missing from PATH (see `zb init` above), or no install has happened yet:
+  run `./install.sh` from the checkout first.
 - A remote node whose `zb` account has no GitHub https credentials cannot
   `git fetch` origin. Apply by bundle instead: `git bundle create
   apply.bundle <old>..main` locally, copy it over, then as the store
@@ -2391,8 +2443,8 @@ A matched value is still an error.
 ## Never in the store
 Credentials, API keys, cookies, session IDs, OTPs, bearer tokens, private keys
 or personal data. `zb` refuses secret-looking records and `zb doctor` reports
-them. Source clones and build output go to `$ZUBUG_CACHE`
-(default `~/.cache/zubug`), never the store.
+them. Source clones and build output go to the cache root (`$ZUBUG_CACHE` >
+`$XDG_CACHE_HOME/zubug` > `~/.cache/zubug`), never the store.
 
 ## Doctor
 
