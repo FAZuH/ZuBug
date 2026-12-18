@@ -62,9 +62,9 @@ jobs:
     uses: ./.github/workflows/_release.yml
     with:
       version: ${{ needs.version.outputs.version }}
-      binary-name: ''
+      binary-name: zb
       platforms: linux
-      build-binaries: false
+      build-binaries: true
       run-build: false
       publish-crates: false
     secrets: inherit
