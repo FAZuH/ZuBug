@@ -169,11 +169,9 @@ fn test_reexec_init_from_old_release_binary() {
             t.root.to_str().unwrap(),
             "init",
             workspace.to_str().unwrap(),
-        ])
-        .env("HOME", &t.home)
-        .env("USER", "tester")
-        .env_remove("ZUBUG_INSTALL_REEXEC")
-        .current_dir(&t.tmp);
+        ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        cmd.current_dir(&t.tmp);
         for (k, v) in envs {
             cmd.env(k, v);
         }

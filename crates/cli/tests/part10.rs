@@ -669,11 +669,10 @@ fn check_finding_missing_form_is_an_error() {
 }
 
 fn run_mcp(t: &T, lines: &[String]) -> Vec<Value> {
-    let mut child = Command::new(zb_bin())
-        .args(["--root", &t.root.display().to_string(), "mcp"])
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

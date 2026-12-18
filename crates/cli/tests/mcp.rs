@@ -10,13 +10,10 @@ fn req_line(id: Value, method: &str, params: Value) -> String {
 }
 
 fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
-    let mut child = Command::new(zb_bin())
-        .args(["--root", &t.root.display().to_string(), "mcp"])
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -818,13 +815,10 @@ fn mcp_live_session_flushes_before_eof() {
     use std::io::BufRead;
     let t = T::new();
     t.init();
-    let mut child = Command::new(zb_bin())
-        .args(["--root", &t.root.display().to_string(), "mcp"])
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

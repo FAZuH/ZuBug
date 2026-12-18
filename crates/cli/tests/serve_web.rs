@@ -31,29 +31,32 @@ struct Serve {
 
 impl Serve {
     fn start(t: &T) -> Self {
+        Self::start_with_env(t, &[])
+    }
+
+    fn start_with_env(t: &T, extra: &[(&str, &str)]) -> Self {
         let token = write_token(&t.tmp);
-        let mut child = Command::new(zb_bin())
-            .args([
-                "--root",
-                &t.root.display().to_string(),
-                "serve",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                "0",
-                "--token-file",
-                &token.display().to_string(),
-            ])
-            .env("HOME", &t.home)
-            .env("ZUBUG_DATA", "")
-            .env("ZUBUG_CACHE", "")
-            .env("USER", "tester")
-            .current_dir(&t.tmp)
+        let mut cmd = Command::new(zb_bin());
+        cmd.args([
+            "--root",
+            &t.root.display().to_string(),
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-file",
+            &token.display().to_string(),
+        ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        cmd.current_dir(&t.tmp)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn zb serve");
+            .stderr(Stdio::piped());
+        for (key, value) in extra {
+            cmd.env(key, value);
+        }
+        let mut child = cmd.spawn().expect("spawn zb serve");
         let stderr = child.stderr.take().expect("serve stderr");
         let mut reader = BufReader::new(stderr);
         let mut seen = String::new();
@@ -1683,5 +1686,113 @@ fn api_agent_control_concurrent_identical_posts_apply_once() {
     );
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 1);
+}
+
+
+#[test]
+fn mcp_tool_child_inherits_config_dir_env_override() {
+    let t = T::new();
+    t.init();
+    let config_dir = t.tmp.join("relocated-config/zubug");
+    let config_dir_s = config_dir.display().to_string();
+    let server = Serve::start_with_env(&t, &[("ZUBUG_CONFIG_DIR", &config_dir_s)]);
+    let init = mcp(server.port, TOKEN, "initialize");
+    assert_eq!(init.status, 200, "{}", init.text());
+    let sid = init.header("mcp-session-id").expect("session").to_string();
+    let auth = format!("Bearer {TOKEN}");
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "auth_status", "arguments": {}}
+    })
+    .to_string()
+    .into_bytes();
+    let resp = http_request(
+        server.port,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", auth.as_str()),
+            ("Mcp-Session-Id", sid.as_str()),
+        ],
+        Some(&body),
+    );
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    let payload = resp.json();
+    let text = payload["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool text");
+    let tool_result: Value =
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("tool text not JSON ({e}): {text}"));
+    let expected = config_dir.join("credentials.json").display().to_string();
+    assert_eq!(tool_result["credentials_file"], json!(expected));
+}
+
+#[test]
+fn fresh_web_data_dir_is_created_private_for_auth_and_snapshot() {
+    let t = T::new();
+    t.init();
+    let web_data = t.tmp.join("relocated-web-data");
+    assert!(!web_data.exists(), "web state dir must start absent");
+    let web_data_s = web_data.display().to_string();
+    let server = Serve::start_with_env(
+        &t,
+        &[
+            ("ZUBUG_WEB_DATA_DIR", web_data_s.as_str()),
+            ("ZUBUG_FORCE_SNAPSHOT", "1"),
+        ],
+    );
+    let dir_mode = fs::metadata(&web_data).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700, "web state dir must be private");
+    let auth_db = web_data.join("auth.db");
+    assert!(auth_db.is_file(), "auth.db missing at {}", auth_db.display());
+    let auth_mode = fs::metadata(&auth_db).unwrap().permissions().mode() & 0o777;
+    assert_eq!(auth_mode, 0o600, "auth.db must be private");
+    assert!(
+        web_data.join("snapshot.db").is_file(),
+        "forced snapshot must live under the web state dir"
+    );
+    server.shutdown();
+}
+
+#[test]
+fn existing_web_data_dir_mode_is_preserved() {
+    let t = T::new();
+    t.init();
+    let web_data = t.tmp.join("existing-web-data");
+    fs::create_dir(&web_data).unwrap();
+    fs::set_permissions(&web_data, fs::Permissions::from_mode(0o755)).unwrap();
+    let web_data_s = web_data.display().to_string();
+    let server = Serve::start_with_env(&t, &[("ZUBUG_WEB_DATA_DIR", web_data_s.as_str())]);
+    let dir_mode = fs::metadata(&web_data).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        dir_mode, 0o755,
+        "existing web data dir mode must be preserved"
+    );
+    assert!(
+        web_data.join("auth.db").is_file(),
+        "auth.db must be created under the existing override dir"
+    );
+    server.shutdown();
+}
+
+#[test]
+fn default_store_root_mode_is_unchanged_by_serve() {
+    let t = T::new();
+    t.init();
+    fs::set_permissions(&t.root, fs::Permissions::from_mode(0o750)).unwrap();
+    let server = Serve::start(&t);
+    let root_mode = fs::metadata(&t.root).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        root_mode, 0o750,
+        "serve without ZUBUG_WEB_DATA_DIR must not chmod the store root"
+    );
+    assert!(
+        t.root.join("auth.db").is_file(),
+        "auth.db defaults to the store root"
+    );
+    server.shutdown();
 }
 

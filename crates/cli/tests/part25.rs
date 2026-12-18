@@ -24,17 +24,9 @@ fn hunt_component(t: &T, reference: &str) -> String {
 
 fn zb_command(t: &T, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(zb_bin());
-    cmd.arg("--root")
-        .arg(&t.root)
-        .args(args)
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("ZUBUG_CACHE", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("ZUBUG_INSTALL_REEXEC")
-        .current_dir(&t.tmp);
+    cmd.arg("--root").arg(&t.root).args(args);
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.current_dir(&t.tmp);
     for (key, value) in env {
         cmd.env(key, value);
     }

@@ -31,8 +31,11 @@ key. A directory git cannot resolve is used as given.
 
 ## Configuration
 
-Project files live in `<project>/.opencode/zubug/`. There is no default
-server: unconfigured means "not configured", never a baked-in host.
+Project files live in the plugin project config dir:
+`ZUBUG_PROJECT_CONFIG_DIR` when set and non-empty (absolute, `~` via
+`HOME`, or relative to the project directory), otherwise
+`<project>/.opencode/zubug/`. There is no default server: unconfigured means
+"not configured", never a baked-in host.
 
 Precedence, highest first:
 
@@ -40,13 +43,13 @@ Precedence, highest first:
 |---|---|---|---|---|
 | Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
-| Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<project>/.opencode/zubug/token` |
+| Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
 
 `plugin.json` is a JSON object, `config.env` is `KEY=VALUE` lines (comments
 ignored, surrounding quotes stripped). The token file is read and trimmed; a
 missing, unreadable or blank file means no token. An explicitly named token
 file never falls back to the default one. The token file is a secret: keep it
-mode 0600 and gitignored (it lives under `<project>/.opencode/zubug/`).
+mode 0600 and gitignored (by default it lives under `<project>/.opencode/zubug/`).
 
 ## Presence heartbeat
 

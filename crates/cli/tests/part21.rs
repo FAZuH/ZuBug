@@ -917,34 +917,27 @@ fn gc_register_lock_serializes_concurrent_writers() {
     let mut children = vec![];
     for i in 0..4 {
         let path = format!("clones/mirrors/c{i}.git");
-        children.push(
-            Command::new(zb_bin())
-                .arg("--root")
-                .arg(&t.root)
-                .args([
-                    "gc",
-                    "register",
-                    "--path",
-                    &path,
-                    "--kind",
-                    "mirror",
-                    "--remote",
-                    "https://example.com/Owner/Repo",
-                    "--head",
-                    HEAD_A,
-                    "--json",
-                ])
-                .env("HOME", &t.home)
-                .env("ZUBUG_DATA", "")
-                .env("ZUBUG_CACHE", &cache)
-                .env("USER", "tester")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        let mut cmd = Command::new(zb_bin());
+        cmd.arg("--root")
+            .arg(&t.root)
+            .args([
+                "gc",
+                "register",
+                "--path",
+                &path,
+                "--kind",
+                "mirror",
+                "--remote",
+                "https://example.com/Owner/Repo",
+                "--head",
+                HEAD_A,
+                "--json",
+            ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        cmd.env("ZUBUG_CACHE", &cache)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        children.push(cmd.spawn().unwrap());
     }
     for child in children {
         let out = child.wait_with_output().unwrap();
