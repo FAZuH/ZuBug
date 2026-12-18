@@ -216,7 +216,7 @@ jobs:
       - name: Save patched manifests
         uses: actions/cache/save@v4
         with:
-          key: release-manifests-${{ github.run_id }}-${{ github.run_attempt }}
+          key: release-manifests-${{ github.run_id }}
           path: |
             Cargo.toml
             Cargo.lock

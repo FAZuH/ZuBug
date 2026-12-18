@@ -46,11 +46,11 @@ class H(BaseHTTPRequestHandler):
             elif mode == "p99":
                 zb_api = {"protocol": 99, "api": "9.9.9", "min_protocol": 99, "max_protocol": 99}
             else:
-                zb_api = {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}
+                zb_api = {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}
             caps = {"tools": {}}
             if zb_api is not None:
                 caps["zb_api"] = zb_api
-            result = {"protocolVersion": "2025-11-25", "capabilities": caps, "serverInfo": {"name": "zb", "version": "0.2.0"}}
+            result = {"protocolVersion": "2025-11-25", "capabilities": caps, "serverInfo": {"name": "zb", "version": "0.3.0"}}
             extra = {"Mcp-Session-Id": "test-session-1"} if mode == "match" else None
             self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}), extra=extra)
         elif method == "tools/list":
@@ -201,7 +201,7 @@ fn version_flag_reports_api_and_protocol() {
     let t = T::new();
     let (code, out, _err) = t.run_no_root(&["--version"]);
     assert_eq!(code, 0);
-    assert!(out.contains("0.2.0"), "stdout: {out}");
+    assert!(out.contains("0.3.0"), "stdout: {out}");
     assert!(out.contains("protocol 1"), "stdout: {out}");
 }
 
