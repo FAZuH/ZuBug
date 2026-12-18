@@ -351,7 +351,7 @@ export function fakeMcp(): FakeMcp {
           result: {
             protocolVersion: "2025-11-25",
             capabilities: {},
-            serverInfo: { name: "zb", version: "0.2.0" },
+            serverInfo: { name: "zb", version: "0.3.0" },
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json", "mcp-session-id": `mcp-session-${session}` } },

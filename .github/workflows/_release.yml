@@ -105,6 +105,7 @@ jobs:
     if: ${{ needs.changelog.outputs.skipped != 'true' && (inputs.build-binaries || inputs.run-build) }}
     uses: ./.github/workflows/build.yml
     with:
+      binary-name: ${{ inputs.binary-name }}
       cargo-build-args: '--release --all-features --all-targets'
       upload-binary: ${{ inputs.build-binaries }}
       release: true
