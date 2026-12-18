@@ -433,6 +433,31 @@ fn serve_token_file_env_precedes_config_and_cli_precedes_env() {
 }
 
 #[test]
+fn serve_token_file_env_empty_or_whitespace_falls_back_to_config() {
+    let t = T::new();
+    t.init();
+    let config_token = t.tmp.join("config-server-token");
+    fs::write(&config_token, "").unwrap();
+    fs::set_permissions(&config_token, fs::Permissions::from_mode(0o600)).unwrap();
+    let config_s = config_token.display().to_string();
+    t.zb_ok(&["config", "set", &format!("server.token_file={}", config_s)]);
+
+    for value in ["", " ", "   ", " \t "] {
+        let (code, _out, err) = t.run_env(
+            &["serve", "--port", "0"],
+            &[("ZUBUG_SERVE_TOKEN_FILE", value)],
+        );
+        assert_eq!(code, 1, "value {:?} should fail on the config token file", value);
+        assert!(
+            err.contains(&config_s),
+            "value {:?} must fall back to the config token file: {}",
+            value,
+            err
+        );
+    }
+}
+
+#[test]
 fn serve_http_mcp_initialize_list_and_call() {
     let t = T::new();
     t.init();

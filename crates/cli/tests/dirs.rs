@@ -1,8 +1,11 @@
 mod common;
 use common::*;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[test]
 fn cli_relocated_roots_work_with_zubug_env_overrides() {
@@ -128,4 +131,249 @@ fn install_sh_honors_xdg_roots_when_zubug_env_is_empty() {
         !Path::new(&t.home).join(".local/bin/zb").exists(),
         "default bin dir must not receive the link"
     );
+}
+
+fn run_control_zb(
+    control: &Path,
+    extra_env: &[(String, String)],
+    args: &[&str],
+) -> (i32, String, String) {
+    let mut cmd = Command::new("bash");
+    cmd.arg(control).args(args);
+    cmd.env_clear();
+    cmd.env("PATH", std::env::var("PATH").unwrap_or_default());
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("spawn control-zb");
+    (
+        out.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn hostile_env(bin: &str, root: &Path, home: &Path) -> Vec<(String, String)> {
+    let path = |sub: &str| root.join(sub).display().to_string();
+    let mut env = vec![
+        ("HOME".to_string(), home.display().to_string()),
+        ("USER".to_string(), "hostile-user".to_string()),
+        ("ZB_BINARY_PATH".to_string(), bin.to_string()),
+        ("TMPDIR".to_string(), path("tmp")),
+        (
+            "DISCORD_NOTIFY_SECRETS_FILE".to_string(),
+            path("discord-notify.key"),
+        ),
+        ("ZB_BUGCROWD_TOKEN_FILE".to_string(), path("bugcrowd-token")),
+        (
+            "ZB_BUGCROWD_API_TOKEN".to_string(),
+            "hostile-env-token".to_string(),
+        ),
+        ("ZB_AGENT_ID".to_string(), "hostile-agent".to_string()),
+        ("ZB_SKIP_MCP_CONNECT".to_string(), "1".to_string()),
+        ("ZB_SKIP_DISCORD_SECRETS".to_string(), "1".to_string()),
+        ("ZB_SKIP_WIKI_INIT".to_string(), "1".to_string()),
+        ("FAZUH_AGENT_HOME".to_string(), path("fazuh-agent-home")),
+        ("ZUBUG_INSTALL_REEXEC".to_string(), "1".to_string()),
+        ("ZUBUG_SERVE_PORT".to_string(), "9999".to_string()),
+        ("ZUBUG_SERVE_BIND".to_string(), "10.9.9.9".to_string()),
+    ];
+    for (key, sub) in [
+        ("XDG_CONFIG_HOME", "xdg-config"),
+        ("XDG_CACHE_HOME", "xdg-cache"),
+        ("XDG_DATA_HOME", "xdg-data"),
+        ("XDG_BIN_HOME", "xdg-bin"),
+        ("ZUBUG_CONFIG_DIR", "zubug-config"),
+        ("ZUBUG_CACHE", "zubug-cache"),
+        ("ZUBUG_DATA", "zubug-data"),
+        ("ZUBUG_BIN_DIR", "zubug-bin"),
+        ("ZUBUG_WEB_DATA_DIR", "zubug-web"),
+        ("ZUBUG_SNAPSHOT", "zubug-snapshot.db"),
+        ("ZUBUG_SERVE_TOKEN_FILE", "zubug-serve-token"),
+        ("ZUBUG_PROJECT_CONFIG_DIR", "zubug-project-config"),
+    ] {
+        env.push((key.to_string(), path(sub)));
+    }
+    env
+}
+
+#[test]
+fn verify_zb_harness_scrubs_hostile_env() {
+    let t = T::new();
+    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let hostile_root = t.tmp.join("hostile");
+    let hostile_home = hostile_root.join("home");
+    fs::create_dir_all(&hostile_home).unwrap();
+    let env = hostile_env(zb_bin(), &hostile_root, &hostile_home);
+    let scrubbed_keys = [
+        "TMPDIR",
+        "DISCORD_NOTIFY_SECRETS_FILE",
+        "ZB_BUGCROWD_TOKEN_FILE",
+        "ZB_BUGCROWD_API_TOKEN",
+        "ZB_AGENT_ID",
+        "ZB_BINARY_PATH",
+        "ZB_SKIP_MCP_CONNECT",
+        "ZB_SKIP_DISCORD_SECRETS",
+        "ZB_SKIP_WIKI_INIT",
+        "FAZUH_AGENT_HOME",
+        "ZUBUG_INSTALL_REEXEC",
+        "ZUBUG_SERVE_PORT",
+        "ZUBUG_SERVE_BIND",
+    ];
+    for key in scrubbed_keys {
+        assert!(
+            env.iter().any(|(k, _)| k == key),
+            "hostile_env must inject {}",
+            key
+        );
+    }
+
+    let (code, out, err) = run_control_zb(&control, &env, &["new-run"]);
+    assert_eq!(code, 0, "new-run failed: {}", err);
+    let run = PathBuf::from(out.trim());
+    assert!(run.is_dir(), "new-run printed {}: {}", out, err);
+    t.own_cleanup(run.clone());
+
+    let run_arg = run.display().to_string();
+    let (code, out, err) = run_control_zb(
+        &control,
+        &env,
+        &["zb", &run_arg, "--", "auth", "status", "--json"],
+    );
+    assert_eq!(code, 0, "auth status failed: {} / {}", out, err);
+    let status: Value = serde_json::from_str(out.trim()).expect("auth status JSON");
+    assert_eq!(
+        status["credentials_file"],
+        Value::String(
+            run.join("instance/home/.config/zubug/credentials.json")
+                .display()
+                .to_string()
+        ),
+        "hostile config env must not redirect the pinned command"
+    );
+
+    let (code, out, err) = run_control_zb(
+        &control,
+        &env,
+        &["zb", &run_arg, "--", "wiki", "status", "--json"],
+    );
+    assert_eq!(code, 0, "wiki status failed: {} / {}", out, err);
+    let wiki: Value = serde_json::from_str(out.trim()).expect("wiki status JSON");
+    assert_eq!(
+        wiki["path"],
+        Value::String(
+            run.join("instance/home/.cache/zubug/wiki/all-about-bug-bounty")
+                .display()
+                .to_string()
+        ),
+        "hostile cache env must not redirect the pinned command"
+    );
+
+    let stub = t.tmp.join("env-stub");
+    fs::write(&stub, "#!/usr/bin/env bash\nenv\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let stub_env = hostile_env(&stub.display().to_string(), &hostile_root, &hostile_home);
+    let (code, out, err) = run_control_zb(&control, &stub_env, &["zb", &run_arg, "--", "probe"]);
+    assert_eq!(code, 0, "stub probe failed: {} / {}", out, err);
+    let child: BTreeMap<String, String> = out
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    assert_eq!(child.get("HOME").map(String::as_str), Some(run.join("instance/home").to_string_lossy().as_ref()));
+    assert_eq!(
+        child.get("XDG_CONFIG_HOME").map(String::as_str),
+        Some(run.join("instance/home/.config").to_string_lossy().as_ref())
+    );
+    assert_eq!(child.get("ZUBUG_DATA").map(String::as_str), Some(""));
+    assert_eq!(child.get("ZUBUG_CACHE").map(String::as_str), Some(""));
+    assert_eq!(child.get("OPENCODE_CONFIG_DIR").map(String::as_str), Some(run.join("instance/home/.config/opencode").to_string_lossy().as_ref()));
+    assert_eq!(child.get("USER").map(String::as_str), Some("tester"));
+    for key in child.keys() {
+        if key.starts_with("ZUBUG_") || key.starts_with("XDG_") {
+            assert!(
+                matches!(key.as_str(), "ZUBUG_DATA" | "ZUBUG_CACHE" | "XDG_CONFIG_HOME"),
+                "unexpected override leaked into pinned command: {}={:?}",
+                key,
+                child.get(key)
+            );
+        }
+    }
+    for key in scrubbed_keys {
+        assert!(
+            !child.contains_key(key),
+            "{} leaked into pinned command: {:?}",
+            key,
+            child.get(key)
+        );
+    }
+}
+
+#[test]
+fn verify_zb_ws_env_pins_and_unsets_overrides() {
+    let t = T::new();
+    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let hostile_root = t.tmp.join("hostile-ws");
+    let hostile_home = hostile_root.join("home");
+    fs::create_dir_all(&hostile_home).unwrap();
+    let env = hostile_env(zb_bin(), &hostile_root, &hostile_home);
+    let name = format!("envtest-{}", std::process::id());
+    let (code, out, err) = run_control_zb(&control, &env, &["ws-create", &name]);
+    assert_eq!(code, 0, "ws-create failed: {} / {}", out, err);
+    let ws = PathBuf::from(out.trim());
+    t.own_cleanup(ws.clone());
+
+    let (code, out, err) = run_control_zb(&control, &env, &["ws-env", &name]);
+    assert_eq!(code, 0, "ws-env failed: {} / {}", out, err);
+    let home = ws.join("instance/home");
+    let expected_exports = [
+        ("HOME", home.display().to_string()),
+        ("XDG_CONFIG_HOME", home.join(".config").display().to_string()),
+        (
+            "OPENCODE_CONFIG_DIR",
+            home.join(".config/opencode").display().to_string(),
+        ),
+        ("ZUBUG_DATA", ws.join("instance/store").display().to_string()),
+        ("ZUBUG_CACHE", ws.join("instance/cache").display().to_string()),
+        ("USER", "tester".to_string()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null".to_string()),
+        ("GIT_CONFIG_SYSTEM", "/dev/null".to_string()),
+    ];
+    for (key, expected) in expected_exports {
+        let line = format!("export {}={}", key, shell_quote(&expected));
+        assert!(
+            out.lines().any(|l| l == line),
+            "ws-env missing {} in:\n{}",
+            line,
+            out
+        );
+    }
+    let unset = out.lines().find(|line| line.starts_with("unset ")).expect("unset line");
+    let mut actual_unset: Vec<&str> = unset.split_whitespace().skip(1).collect();
+    actual_unset.sort_unstable();
+    let mut expected_unset = vec![
+        "DISCORD_NOTIFY_SECRETS_FILE",
+        "ZB_BUGCROWD_TOKEN_FILE",
+        "ZB_BUGCROWD_API_TOKEN",
+        "ZUBUG_INSTALL_REEXEC",
+        "ZUBUG_PROJECT_CONFIG_DIR",
+        "ZUBUG_CONFIG_DIR",
+        "ZUBUG_BIN_DIR",
+        "ZUBUG_WEB_DATA_DIR",
+        "ZUBUG_SNAPSHOT",
+        "ZUBUG_SERVE_TOKEN_FILE",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_BIN_HOME",
+    ];
+    expected_unset.sort_unstable();
+    assert_eq!(actual_unset, expected_unset, "ws-env unset line: {}", unset);
+}
+
+fn shell_quote(value: &str) -> String {
+    if value.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
 }
