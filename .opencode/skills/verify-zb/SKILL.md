@@ -7,7 +7,7 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose 90 tools mirror the CLI leaves except the CLI-only `zb gc dedup`,
+whose 92 tools mirror the CLI leaves except the CLI-only `zb gc dedup`,
 `zb gc sweep`, `zb finding migrate`, `zb finding remote`, `zb serve`,
 `zb mcp proxy`, `zb auth login`, `zb auth logout`, `zb auth git-credential`
 and the `zb video` record/frames/scan/fillcheck engines. There is no TUI and no daemon; the one long-lived process is
@@ -119,7 +119,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 90 tools.
+  exactly 92 tools.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -178,7 +178,7 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 90 tools, a `ping` result, and a
+`mcp-probe` asserts protocol `2025-11-25`, 92 tools, a `ping` result, and a
 `path` result containing the run store, then saves the transcript.
 
 Drive `zb serve` through its probe, which starts the server on loopback with
@@ -190,7 +190,7 @@ scripts/control-zb serve-probe "$RUN"
 ```
 
 `serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
-a wrong token (the MCP realm only), `initialize`, 90 tools, a `path` call,
+a wrong token (the MCP realm only), `initialize`, 92 tools, a `path` call,
 one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
@@ -256,10 +256,10 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 90 tools and protocol
+  save the transcript to `evidence/`, assert 92 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
-  a run-local 0600 token, assert 401s, initialize, 90 tools, a `path`
+  a run-local 0600 token, assert 401s, initialize, 92 tools, a `path`
   call, one SSE lane event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in

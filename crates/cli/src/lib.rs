@@ -1,3 +1,4 @@
+mod artifact;
 mod auth;
 mod check;
 mod client;
@@ -330,12 +331,16 @@ fn top_help() -> String {
 }
 
 fn group_help(group: &str) -> String {
-    let subs: Vec<&str> = CLI_LEAVES
+    let mut subs: Vec<&str> = vec![];
+    for leaf in CLI_LEAVES
         .iter()
         .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
         .filter(|leaf| !HIDDEN_LEAVES.contains(leaf))
-        .map(|leaf| leaf[1])
-        .collect();
+    {
+        if !subs.contains(&leaf[1]) {
+            subs.push(leaf[1]);
+        }
+    }
     let subs = subs.join(", ");
     help_text(
         &format!("{} [-h] {{subcommand}} ...", group),
@@ -1065,6 +1070,69 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     ..Default::default()
                 },
             ))
+        }
+        ("finding", "artifact") => {
+            if sub_rest.is_empty() {
+                return Err(ParseErr::Error(
+                    "the following arguments are required: subcommand".to_string(),
+                ));
+            }
+            if sub_rest[0] == "-h" || sub_rest[0] == "--help" {
+                return Err(ParseErr::Help(leaf_help(
+                    "finding artifact",
+                    "{list,show} ...",
+                    "  list <ref> [--kind all|form|notes|video-review|critic] [--json]\n  show <ref> <path>\n\n  Read finding markdown artifacts scoped to the finding directory.\n",
+                )));
+            }
+            let artifact_sub = sub_rest[0].as_str();
+            let artifact_rest = &sub_rest[1..];
+            match artifact_sub {
+                "list" => {
+                    let spec = Spec {
+                        values: &["kind"],
+                        bools: &["json"],
+                        multis: &[],
+                    };
+                    let parsed = parse_leaf(
+                        artifact_rest,
+                        spec,
+                        leaf_help(
+                            "finding artifact list",
+                            "<ref> [--kind all|form|notes|video-review|critic] [--json]",
+                            "  --kind KIND           artifact kind: all, form, notes, video-review, critic (default: all)\n  --json                print entries as a JSON array of {kind, round, path, bytes}\n",
+                        ),
+                    )?;
+                    check_pos_count(&parsed, 1, Some(1), &["ref"])?;
+                    let kind = parsed.get("kind").unwrap_or_else(|| "all".to_string());
+                    zb(crate::artifact::cmd_finding_artifact_list(
+                        store,
+                        &parsed.pos[0],
+                        &kind,
+                        parsed.flag("json"),
+                    ))
+                }
+                "show" => {
+                    let parsed = parse_leaf(
+                        artifact_rest,
+                        EMPTY_SPEC,
+                        leaf_help(
+                            "finding artifact show",
+                            "<ref> <path>",
+                            "  Read one finding markdown artifact verbatim. <path> is finding-relative with forward slashes and must be FORM.md, NOTES.md, or .scratch/**/*.md.\n",
+                        ),
+                    )?;
+                    check_pos_count(&parsed, 2, Some(2), &["ref", "path"])?;
+                    zb(crate::artifact::cmd_finding_artifact_show(
+                        store,
+                        &parsed.pos[0],
+                        &parsed.pos[1],
+                    ))
+                }
+                _ => Err(ParseErr::Error(format!(
+                    "argument artifact_command: invalid choice: {}",
+                    echo_mask(artifact_sub)
+                ))),
+            }
         }
         ("finding", "git-init") => {
             let parsed = parse_leaf(

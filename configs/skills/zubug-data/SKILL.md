@@ -14,8 +14,9 @@ Hunt data lives outside git in the store root (`--root` > `$ZUBUG_DATA` > neares
 Records, events and the ledger are rows in `store.db` (SQLite, WAL);
 finding and hunt directories hold artifacts (reports, `FORM.md`,
 `NOTES.md`, evidence, git repos). `zb` is the only writer of record rows;
-agents read records through `zb` (or `sqlite3`) and artifacts with `rg`
-and `jq`. The workspace (`AGENTS.md`, agent and skill files) is installed
+agents read records through the zb MCP tools (or `sqlite3`), finding markdown
+artifacts through `finding_artifact_list` / `finding_artifact_show`, and
+other artifacts with `rg` and `jq`. The workspace (`AGENTS.md`, agent and skill files) is installed
 by the operator with `./install.sh` and `zb init`; never edit the
 installed copies.
 
@@ -60,8 +61,19 @@ schema.
 - `ledger_search(text: "cache poisoning")`: prior work, all fields.
 - `hunt_list(state: "open", program: "example")`.
 - `finding_list(program: "example")`, `finding_show(ref: <slug>)`.
+- `finding_artifact_list(ref: <slug>, kind: "all|form|notes|video-review|critic")`:
+  read-only JSON array of `{kind, round, path, bytes}` for finding markdown
+  artifacts (`FORM.md`, `NOTES.md`, `.scratch/video/review/<round>/REVIEW.md`,
+  `.scratch/critic/<round>/CRITIQUE.md`); numeric non-symlink round dirs only,
+  missing items omitted, deterministic order (form, notes, video-review, critic;
+  rounds ascending).
+- `finding_artifact_show(ref: <slug>, path: "NOTES.md")`: one listed artifact
+  verbatim; path is finding-relative with forward slashes and must match
+  `FORM.md`, `NOTES.md`, or `.scratch/**/*.md`. Traversal, symlinks and
+  symlink escapes, non-regular files, >2 MiB and non-UTF-8 are refused.
 
-Never guess a record path: ask `path` first for artifacts, and the
+Never guess a record path: use `finding_artifact_list` / `finding_artifact_show`
+for finding markdown artifacts, ask `path` first for other files, and the
 `*_show` tool for records. `rg` is fine for text; use `jq` for JSON.
 
 Pipelines that need the CLI stay shell:

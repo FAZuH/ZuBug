@@ -484,7 +484,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 90, "full parity over HTTP");
+    assert_eq!(tools.len(), 92, "full parity over HTTP");
     assert!(tools
         .iter()
         .any(|tool| tool["name"] == json!("auth_status")));
@@ -909,7 +909,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        90
+        92
     );
     assert_eq!(server.shutdown(), 0);
 }
