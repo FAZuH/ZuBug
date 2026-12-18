@@ -855,7 +855,7 @@ fn mcp_lane_twins_cover_every_leaf() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!(2), "tools/list", json!({})),
@@ -896,7 +896,7 @@ fn mcp_lane_twins_cover_every_leaf() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         call(

@@ -713,7 +713,7 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
             req(
                 0,
                 "initialize",
-                json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}}),
+                json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
             ),
             req(1, "tools/list", json!({})),
             req(
