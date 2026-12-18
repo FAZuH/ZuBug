@@ -239,7 +239,7 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
         let init_body = rpc_body(
             json!(1),
             "initialize",
-            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}),
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}}),
         );
         let init = mcp_request(port, token, &init_body);
         if let Some(sid) = init.header("mcp-session-id") {
@@ -410,7 +410,7 @@ fn serve_http_mcp_initialize_list_and_call() {
     let init = mcp_request(
         port,
         Some(TOKEN),
-        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}})),
+        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}})),
     );
     assert_eq!(init.status, 200);
     assert_eq!(
@@ -519,7 +519,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
     t.init();
     let server = Serve::start(&t);
     let port = server.port;
-    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}));
+    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}}));
 
     for token in [None, Some("wrong-token")] {
         let response = mcp_request(port, token, &body);
@@ -829,7 +829,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
         writeln!(
             stdin,
             "{}",
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1, "api": "0.2.0", "min_protocol": 1, "max_protocol": 1}}}})
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}}})
         )
         .unwrap();
         writeln!(
