@@ -194,7 +194,7 @@ jobs:
             "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
           PROBE_OUT="$SMOKE_DIR/probe.jsonl"
           {
-            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}'
             printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
             printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
             printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'

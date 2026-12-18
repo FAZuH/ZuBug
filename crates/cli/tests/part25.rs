@@ -339,7 +339,7 @@ fn mcp_watch_twins_are_read_only_and_read_lanes_and_events() {
     let hunt = setup(&t);
     t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
     let lines = vec![
-        req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.3.0", "min_protocol": 1, "max_protocol": 1}}})),
+        req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}})),
         req_line(json!(2), "tools/list", json!({})),
         call(3, "watch_events", json!({"since": 0, "count": 1})),
         call(4, "watch_lane", json!({"kind": "video", "timeout": "5s"})),
