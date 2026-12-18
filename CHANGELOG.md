@@ -1,3 +1,16 @@
+## [0.4.0](https://github.com/FAZuH/ZuBug/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* add finding artifact list and show tools ([7fe08f9](https://github.com/FAZuH/ZuBug/commit/7fe08f978fec9b62d28030386f6fc414199f6148))
+* make runtime directories configurable ([a42d4ea](https://github.com/FAZuH/ZuBug/commit/a42d4ea80e55a1ce7ed397e3637f38cefa1d79f5))
+
+
+### Bug Fixes
+
+* isolate compose and verify-zb directory env ([c3d1f29](https://github.com/FAZuH/ZuBug/commit/c3d1f29f61b62f5d034da66772e44d89af1d746d))
+
 ## [0.3.0](https://github.com/FAZuH/ZuBug/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
