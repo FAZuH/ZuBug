@@ -27,29 +27,48 @@ The image entrypoint is equivalent to:
 | Install bin dir (not used by this image) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | n/a |
 
 `ZUBUG_SERVE_BIND` (default `0.0.0.0`) and `ZUBUG_SERVE_PORT` (default `7700`)
-drive the listener. The image sets `HOME=/data`, so relocating `ZUBUG_DATA`
-alone does not move config/cache; set `ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and
-`ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or use the Compose variables below).
-Empty values fall back to the next source (and Rust/plugin resolvers also treat
-whitespace-only values as unset). `ZUBUG_DATA` should be an absolute path
-(the entrypoint passes it to the resolver, which resolves relative values
-against the working directory `/data`).
+drive the container listener. The image sets `HOME=/data`, so relocating
+`ZUBUG_DATA` alone does not move config/cache; set
+`ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and `ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or
+use the Compose variables below). Empty values fall back to the next source.
+In the Rust resolver a whitespace-only value also counts as unset, while a
+non-empty value is kept untrimmed (no surrounding-whitespace trim); the
+TypeScript plugin helpers trim values before testing. The shell entrypoint and
+healthcheck check only for zero-length values. `ZUBUG_DATA` should be an
+absolute path (the entrypoint passes it to the resolver, which resolves
+relative values against the working directory `/data`).
 
-`compose.yaml` passes the relocation variables into the container and mounts
-the named volume `data` at `ZUBUG_DATA` (default `/data`):
-`ZUBUG_DATA`, `ZUBUG_CONFIG_DIR`, `XDG_CONFIG_HOME`, `ZUBUG_CACHE`,
-`XDG_CACHE_HOME`, `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
-`ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_SERVE_PORT`, and `ZUBUG_SERVE_BIND` (the
-container listener bind, default `0.0.0.0`). The published host port is
-`${ZB_SERVE_BIND:-127.0.0.1}:${ZUBUG_SERVE_PORT:-7700}`; `ZB_SERVE_BIND`
-selects the host interface and is not the container bind.
-The healthcheck computes the token path and port from `ZUBUG_SERVE_TOKEN_FILE`,
-`ZUBUG_DATA` and `ZUBUG_SERVE_PORT`, so overrides work without editing the
-healthcheck. If `ZUBUG_DATA` is moved to a path outside `/data`, pre-create
-that directory (or seed the volume there) owned by the container user
-`10001:10001`; the image only creates and chowns `/data`. `ZUBUG_SERVE_BIND`
-is not used by the healthcheck, which probes `127.0.0.1`; keep the container
-bind on loopback/all interfaces as appropriate.
+`compose.yaml` reads only compose-scoped `ZB_SERVE_*` host variables (from the
+shell or `.env`) and writes the resolved runtime variables into the container.
+Ambient host `XDG_*` and `ZUBUG_*` variables are never forwarded, so a default
+`docker compose config` or `up` keeps config and cache under `/data`
+regardless of the host shell:
+
+| Host variable (shell / `.env`) | Container env | Default |
+|---|---|---|
+| `ZB_SERVE_DATA` | `ZUBUG_DATA` | `/data` |
+| `ZB_SERVE_CONFIG_DIR` | `ZUBUG_CONFIG_DIR` | empty (falls back to `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug`) |
+| `ZB_SERVE_XDG_CONFIG_HOME` | `XDG_CONFIG_HOME` | empty (`HOME=/data` gives `/data/.config/zubug`) |
+| `ZB_SERVE_CACHE` | `ZUBUG_CACHE` | empty (falls back to `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug`) |
+| `ZB_SERVE_XDG_CACHE_HOME` | `XDG_CACHE_HOME` | empty (`HOME=/data` gives `/data/.cache/zubug`) |
+| `ZB_SERVE_WEB_DATA_DIR` | `ZUBUG_WEB_DATA_DIR` | empty (store root `/data`) |
+| `ZB_SERVE_SNAPSHOT` | `ZUBUG_SNAPSHOT` | empty (`/data/web-snapshot.db` via the store root default; `<web state dir>/snapshot.db` when `ZB_SERVE_WEB_DATA_DIR` is set) |
+| `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
+| `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published and container port) |
+| `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
+
+`ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
+the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
+The named volume `data` is mounted at `ZUBUG_DATA`
+(`${ZB_SERVE_DATA:-/data}`). The healthcheck computes the token path and port
+from `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_DATA` and `ZUBUG_SERVE_PORT`, so overrides
+work without editing the healthcheck. If `ZB_SERVE_DATA` is moved to a path
+outside `/data`, pre-create that directory (or seed the volume there) owned by
+the container user `10001:10001`; the image only creates and chowns `/data`.
+`ZB_SERVE_CONTAINER_BIND` is not used by the healthcheck, which probes
+`127.0.0.1`; keep the container bind on loopback/all interfaces as appropriate.
+`deploy/zb-serve/test-compose-render.sh` asserts the default,
+host-env-polluted, and relocated renders.
 
 ## Build and run
 
@@ -77,9 +96,10 @@ this build.
 ## Seed the volume (first start)
 
 The paths below use the defaults (`ZUBUG_DATA=/data`, token at
-`/data/serve-token`). If you set relocation variables, create/seed the
-corresponding paths instead and make sure the token file passed via
-`ZUBUG_SERVE_TOKEN_FILE` (or `${ZUBUG_DATA}/serve-token` by default) exists.
+`/data/serve-token`). If you set `ZB_SERVE_*` relocation variables in Compose,
+create/seed the corresponding paths instead and make sure the token file
+passed via `ZUBUG_SERVE_TOKEN_FILE` (or `${ZUBUG_DATA}/serve-token` by default)
+exists.
 
 Stop the previous writer first: only one process may own the store (SQLite
 WAL needs local filesystem semantics). Then copy an initialised store and
@@ -100,7 +120,7 @@ a token file into the volume before first start:
          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
 
    For a relocated `ZUBUG_DATA`, mount the volume at that target (Compose
-   does this automatically via `data:${ZUBUG_DATA:-/data}`) and adjust the
+   does this automatically via `data:${ZB_SERVE_DATA:-/data}`) and adjust the
    destination path and ownership in the copy step; the directory must be
    writable by uid 10001.
 
@@ -136,9 +156,10 @@ old binary ignores.
 - Listener defaults to port 7700 (`ZUBUG_SERVE_PORT`) and bind `0.0.0.0`
   (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/git/*`
   git routes.
-- Named volume `data` mounted at `ZUBUG_DATA` (default `/data`) holds
-  store.db, auth.db (default; relocatable via `ZUBUG_WEB_DATA_DIR`) and
-  serve-token (default; relocatable via `ZUBUG_SERVE_TOKEN_FILE`).
+- Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
+  `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; relocatable
+  via `ZUBUG_WEB_DATA_DIR` / `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
+  relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
   expecting 90 tools) using the resolved token file and port from env.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind

@@ -87,9 +87,14 @@ scripts/control-zb ws-remove <name>        # your own name only, when done
 
 `ws-create` makes `target/verify-ws/<name>/instance/{store,home,workspace,cache}`
 plus `evidence/` and prints the workspace path. `ws-env` prints eval-safe
-exports pinning `HOME`, `ZUBUG_DATA` (the workspace store) and
-`ZUBUG_CACHE` to it, plus `XDG_CONFIG_HOME`, `OPENCODE_CONFIG_DIR`,
-`USER`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`. A workspace path works
+lines pinning `HOME`, `ZUBUG_DATA` (the workspace store), `ZUBUG_CACHE` and
+`XDG_CONFIG_HOME` to it, plus `OPENCODE_CONFIG_DIR`, `USER`,
+`GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`, and unsets the remaining runtime
+overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
+`ZUBUG_CONFIG_DIR`, `ZUBUG_BIN_DIR`, `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
+`ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_PROJECT_CONFIG_DIR`,
+`DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
+`ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
 does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
@@ -127,15 +132,23 @@ Drive the CLI only through the pinned passthrough:
 scripts/control-zb zb "$RUN" -- program show acme
 ```
 
-Every call runs the resolved binary with `--root <run>/instance/store <args>`
-and `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME` pinned to
-`<run>/instance/home/.config`), `ZUBUG_DATA=` and `ZUBUG_CACHE=` emptied, the
+Every call runs the resolved binary with `--root <run>/instance/store <args>`,
+inherited `XDG_*` and `ZUBUG_*` variables plus the test-only env list
+scrubbed, `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME`
+pinned to `<run>/instance/home/.config` and `OPENCODE_CONFIG_DIR` to
+`<run>/instance/home/.config/opencode`), `ZUBUG_DATA=` and `ZUBUG_CACHE=`
+emptied (so config/cache resolve under the pinned HOME), the
 current directory set to `<run>`, and the same extra isolation the test
 fixtures use (`USER=tester`, git config pointed at `/dev/null`,
 `ZUBUG_INSTALL_REEXEC` removed; see `crates/cli/tests/common.rs`). The
 passthrough propagates the real exit code: 0 for help and successful
 commands, 2 for parse errors and gate `BLOCKED`, 1 for command failures,
-3 for gate `RULED_OUT`.
+3 for gate `RULED_OUT`. The scrub also removes `ZB_BUGCROWD_TOKEN_FILE` and
+`ZB_BUGCROWD_API_TOKEN` (plus the other test-only names in
+`crates/cli/tests/common.rs`), so a journey that needs those overrides to
+reach `zb` drives an explicit isolated environment directly instead: feature
+02's stubbed `policy fetch` token-env precedence steps and feature 05's
+`install.sh` step each spell out that command.
 
 Minimal offline seed (fictional `acme` program; the same sequence the
 feature map uses):
@@ -264,8 +277,9 @@ throughout). `--help` prints the same list.
   `evidence/`; print the workspace path.
 - `scripts/control-zb ws-list`: list live agent workspaces
   (`<name>\t<path>` per line, sorted).
-- `scripts/control-zb ws-env <name>`: print eval-safe exports pinning
-  `HOME`, `ZUBUG_DATA` and `ZUBUG_CACHE` to workspace `<name>`.
+- `scripts/control-zb ws-env <name>`: print eval-safe lines pinning
+  `HOME`, `ZUBUG_DATA`, `ZUBUG_CACHE` and `XDG_CONFIG_HOME` to workspace
+  `<name>` and unsetting the other runtime overrides.
 - `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
@@ -279,13 +293,15 @@ guessing at the JSON), and `curl` for `serve-probe`.
   line on stdio and exits 0 on EOF; `zb serve` is the one long-lived
   process, and only `serve-probe` starts it (loopback, ephemeral port,
   run-local token) and stops it with SIGTERM.
-- `--root` pins the store only. Without also pinning `HOME` and emptying
-  `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution falls through the `.zubug`
-  ancestor walk to the real `~/.local/share/zubug` store. Always drive
-  through the helper (or replicate the fixture env in
-  `crates/cli/tests/common.rs` exactly). Resolution order is `--root`, then
-  `$ZUBUG_DATA`, then the nearest `.zubug` ancestor (a workspace marker
-  redirects to its store), then `~/.local/share/zubug`.
+- `--root` pins the store only. Without also scrubbing inherited
+  `XDG_*`/`ZUBUG_*` overrides, pinning `HOME` and emptying
+  `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution can pick a host XDG or ZUBUG path
+  or fall through the `.zubug` ancestor walk to the real
+  `~/.local/share/zubug` store. Always drive through the helper (or
+  replicate the fixture env in `crates/cli/tests/common.rs` exactly).
+  Resolution order is `--root`, then `$ZUBUG_DATA`, then the nearest
+  `.zubug` ancestor (a workspace marker redirects to its store), then
+  `$XDG_DATA_HOME/zubug`, then `~/.local/share/zubug`.
 - Bare `zb init` (no DIR argument) on a store with no workspace pointer
   in `config.json` is store-only: it writes only the `.zubug` store marker,
   `programs/ hunts/ findings/ archive/` and `store.db`, then stops

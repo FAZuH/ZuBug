@@ -7,9 +7,9 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Build once with `scripts/control-zb build` and create a fresh run with `RUN=$(scripts/control-zb new-run)`.
 - Run `scripts/control-zb doctor "$RUN"` and require every check to PASS before driving a journey.
 - Commands assume this skill's directory (`.opencode/skills/verify-zb/`) as the working directory, so the harness is `scripts/control-zb`; from the repo root, prefix it as `.opencode/skills/verify-zb/scripts/control-zb`. Treat every command as literal; keep quoted names, flags and JSON values unchanged.
-- Run CLI actions through `scripts/control-zb zb "$RUN" -- <args...>`. It pins `--root <run>/instance/store`, pins `HOME` to the run home, empties `ZUBUG_DATA` and `ZUBUG_CACHE`, and records stdout, stderr and exit code in `<run>/evidence/`.
+- Run CLI actions through `scripts/control-zb zb "$RUN" -- <args...>`. It pins `--root <run>/instance/store`, scrubs inherited `XDG_*`/`ZUBUG_*` overrides plus test-only env such as `ZB_BUGCROWD_TOKEN_FILE`/`ZB_BUGCROWD_API_TOKEN`, pins `HOME` to the run home, empties `ZUBUG_DATA` and `ZUBUG_CACHE`, and records stdout, stderr and exit code in `<run>/evidence/`.
 - Never drive a store that was not created by this verification run. Never point the harness at a real store.
-- Feature 05 (install and workspace) is the exception to the baseline run shape; its file states its own preconditions.
+- Feature 05 (install and workspace) and feature 02's stubbed `policy fetch` token-env precedence steps are exceptions to the baseline passthrough; each file states its own explicit isolated environment and preconditions.
 
 ## Driving conventions
 
