@@ -11,6 +11,47 @@ use tear_host::{
 
 static TRIAL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+const ENV_SCRUB_EXACT: &[&str] = &[
+    "TMPDIR",
+    "DISCORD_NOTIFY_SECRETS_FILE",
+    "ZB_BUGCROWD_TOKEN_FILE",
+    "ZB_BUGCROWD_API_TOKEN",
+    "ZB_AGENT_ID",
+    "ZB_BINARY_PATH",
+    "ZB_SKIP_MCP_CONNECT",
+    "ZB_SKIP_DISCORD_SECRETS",
+    "ZB_SKIP_WIKI_INIT",
+    "FAZUH_AGENT_HOME",
+];
+
+fn scrub_path_env(cmd: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let name = name.as_ref();
+        if name.starts_with("ZUBUG_")
+            || name.starts_with("XDG_")
+            || ENV_SCRUB_EXACT.iter().any(|v| *v == name)
+        {
+            cmd.env_remove(&key);
+        }
+    }
+    for name in ENV_SCRUB_EXACT {
+        cmd.env_remove(name);
+    }
+}
+
+fn isolate_zb_env(cmd: &mut Command, home: &Path) {
+    scrub_path_env(cmd);
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("OPENCODE_CONFIG_DIR", home.join(".config/opencode"))
+        .env("ZUBUG_DATA", "")
+        .env("ZUBUG_CACHE", "")
+        .env("USER", "tester")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+}
+
 fn zb_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("ZB_BINARY_PATH") {
         if !path.is_empty() {
@@ -220,14 +261,10 @@ pub struct ZbApp {
 
 impl ZbApp {
     fn run(&self, args: &[&str]) -> Result<std::process::Output, Failure> {
-        Command::new(&self.zb)
-            .arg("--root")
-            .arg(&self.root)
-            .args(args)
-            .env("HOME", &self.home)
-            .env("ZUBUG_DATA", "")
-            .env("USER", "tester")
-            .current_dir(&self.trial)
+        let mut cmd = Command::new(&self.zb);
+        cmd.arg("--root").arg(&self.root).args(args);
+        isolate_zb_env(&mut cmd, &self.home);
+        cmd.current_dir(&self.trial)
             .output()
             .map_err(|e| {
                 Failure::assert(
@@ -542,13 +579,10 @@ pub struct ZbConcurrentApp {
 
 impl ZbConcurrentApp {
     fn run_ok(&self, name: &str, args: &[&str]) -> Result<String, Failure> {
-        let out = Command::new(&self.zb)
-            .arg("--root")
-            .arg(&self.root)
-            .args(args)
-            .env("HOME", &self.home)
-            .env("ZUBUG_DATA", "")
-            .env("USER", "tester")
+        let mut cmd = Command::new(&self.zb);
+        cmd.arg("--root").arg(&self.root).args(args);
+        isolate_zb_env(&mut cmd, &self.home);
+        let out = cmd
             .current_dir(&self.trial)
             .output()
             .map_err(|e| {
@@ -882,16 +916,10 @@ fn run_zb(
     trial: &Path,
     args: &[&str],
 ) -> Result<std::process::Output, Failure> {
-    Command::new(zb)
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .env("HOME", home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .current_dir(trial)
+    let mut cmd = Command::new(zb);
+    cmd.arg("--root").arg(root).args(args);
+    isolate_zb_env(&mut cmd, home);
+    cmd.current_dir(trial)
         .output()
         .map_err(|e| Failure::assert("zb-run", format!("failed to run zb {args:?}: {e}")))
 }
@@ -1123,16 +1151,10 @@ fn gc_run(
 ) -> Result<std::process::Output, Failure> {
     let cache = trial.join("cache");
     let _ = std::fs::create_dir_all(&cache);
-    Command::new(zb)
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .env("HOME", home)
-        .env("ZUBUG_DATA", "")
-        .env("ZUBUG_CACHE", &cache)
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    let mut cmd = Command::new(zb);
+    cmd.arg("--root").arg(root).args(args);
+    isolate_zb_env(&mut cmd, home);
+    cmd.env("ZUBUG_CACHE", &cache)
         .current_dir(trial)
         .output()
         .map_err(|e| Failure::assert("zb-run", format!("failed to run zb {args:?}: {e}")))
@@ -4577,8 +4599,8 @@ impl Host for ZbServeHost {
         let log_path = trial.join("serve.log");
         let log = std::fs::File::create(&log_path)
             .map_err(|e| Failure::assert("open", format!("create {}: {e}", log_path.display())))?;
-        let mut child = Command::new(&zb)
-            .arg("--root")
+        let mut cmd = Command::new(&zb);
+        cmd.arg("--root")
             .arg(&root)
             .args([
                 "serve",
@@ -4588,11 +4610,9 @@ impl Host for ZbServeHost {
                 "0",
                 "--token-file",
             ])
-            .arg(&token_path)
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("ZUBUG_DATA", "")
-            .env("USER", "tester")
+            .arg(&token_path);
+        isolate_zb_env(&mut cmd, &home);
+        let mut child = cmd
             .current_dir(&trial)
             .stdout(Stdio::null())
             .stderr(Stdio::from(log))

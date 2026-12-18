@@ -77,14 +77,10 @@ fn claim_lane(t: &T, lane: &str) -> String {
 fn spawn_zb(t: &T, args: &[&str]) -> std::process::Child {
     let mut argv: Vec<String> = vec!["--root".to_string(), t.root.display().to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
-    Command::new(zb_bin())
-        .args(&argv)
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .current_dir(&t.tmp)
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(&argv);
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.current_dir(&t.tmp)
         .spawn()
         .expect("spawn zb")
 }

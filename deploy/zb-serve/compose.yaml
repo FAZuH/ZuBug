@@ -9,12 +9,26 @@ services:
         ZB_BIN_SHA256: ${ZB_BIN_SHA256:-}
     image: zb-serve:0.3.0
     restart: unless-stopped
+    environment:
+      # The image defaults keep /data. Set any of these in the environment or
+      # .env to relocate paths without editing the image or this file.
+      ZUBUG_DATA: ${ZUBUG_DATA:-/data}
+      ZUBUG_CONFIG_DIR: ${ZUBUG_CONFIG_DIR:-}
+      XDG_CONFIG_HOME: ${XDG_CONFIG_HOME:-}
+      ZUBUG_CACHE: ${ZUBUG_CACHE:-}
+      XDG_CACHE_HOME: ${XDG_CACHE_HOME:-}
+      ZUBUG_WEB_DATA_DIR: ${ZUBUG_WEB_DATA_DIR:-}
+      ZUBUG_SNAPSHOT: ${ZUBUG_SNAPSHOT:-}
+      ZUBUG_SERVE_TOKEN_FILE: ${ZUBUG_SERVE_TOKEN_FILE:-}
+      ZUBUG_SERVE_BIND: ${ZUBUG_SERVE_BIND:-0.0.0.0}
+      ZUBUG_SERVE_PORT: ${ZUBUG_SERVE_PORT:-7700}
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
-      - "${ZB_SERVE_BIND:-127.0.0.1}:7700:7700"
+      - "${ZB_SERVE_BIND:-127.0.0.1}:${ZUBUG_SERVE_PORT:-7700}:${ZUBUG_SERVE_PORT:-7700}"
     volumes:
-      - data:/data
+      # The named volume follows ZUBUG_DATA so the data root relocates with it.
+      - data:${ZUBUG_DATA:-/data}
     # Authenticated MCP probe: initialize, then tools/list must report
     # exactly 90 tools (one inputSchema key per tool object).
     healthcheck:
@@ -22,13 +36,15 @@ services:
         - CMD-SHELL
         - |
           set -eu
-          TOKEN=$(cat /data/serve-token)
+          TOKEN_FILE=$${ZUBUG_SERVE_TOKEN_FILE:-$${ZUBUG_DATA:-/data}/serve-token}
+          TOKEN=$(cat "$$TOKEN_FILE")
+          PORT=$${ZUBUG_SERVE_PORT:-7700}
           H=$(mktemp)
           SID=
-          trap 'rm -f "$$H"; if [ -n "$${SID:-}" ]; then curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" http://127.0.0.1:7700/mcp || true; fi' EXIT
-          curl -fsS -D "$$H" -o /dev/null -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}}}}' http://127.0.0.1:7700/mcp
+          trap 'rm -f "$$H"; if [ -n "$${SID:-}" ]; then curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" "http://127.0.0.1:$$PORT/mcp" || true; fi' EXIT
+          curl -fsS -D "$$H" -o /dev/null -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.3.0","min_protocol":1,"max_protocol":1}}}}' "http://127.0.0.1:$$PORT/mcp"
           SID=$(grep -i '^Mcp-Session-Id:' "$$H" | tail -1 | tr -d '\r' | awk '{print $$2}')
-          OUT=$(curl -fsS -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' http://127.0.0.1:7700/mcp)
+          OUT=$(curl -fsS -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "http://127.0.0.1:$$PORT/mcp")
           N=$(printf %s "$$OUT" | grep -o '"inputSchema":' | wc -l)
           [ "$$N" = "90" ]
       interval: 30s

@@ -1,17 +1,20 @@
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { asRecord } from "./json.js"
 
 // Connection configuration, highest precedence first:
+//   config dir: ZUBUG_PROJECT_CONFIG_DIR env > <project>/.opencode/zubug
 //   server URL: ZUBUG_SERVER_URL env > plugin.json url > config.env ZUBUG_SERVER_URL
 //   token:      ZUBUG_TOKEN env > plugin.json token > config.env ZUBUG_TOKEN > token file
 //   token file: ZUBUG_TOKEN_FILE env > plugin.json tokenFile > config.env ZUBUG_TOKEN_FILE
-//               > <project>/.opencode/zubug/token
-// Project files live in <project>/.opencode/zubug/. There is no default server:
-// unconfigured means "not configured", never a baked-in host.
+//               > <plugin project config dir>/token
+// Project files live in the project config dir, default <project>/.opencode/zubug/.
+// There is no default server: unconfigured means "not configured", never a
+// baked-in host.
 export const ENV_URL = "ZUBUG_SERVER_URL"
 export const ENV_TOKEN = "ZUBUG_TOKEN"
 export const ENV_TOKEN_FILE = "ZUBUG_TOKEN_FILE"
+export const ENV_PROJECT_CONFIG_DIR = "ZUBUG_PROJECT_CONFIG_DIR"
 export const CONFIG_DIR = join(".opencode", "zubug")
 export const PLUGIN_JSON = "plugin.json"
 export const CONFIG_ENV = "config.env"
@@ -74,6 +77,24 @@ export function readEnvFile(path: string): Map<string, string> {
   return values
 }
 
+function expandHome(value: string, env: Record<string, string | undefined>): string {
+  const home = clean(env.HOME)
+  if (!home) return value
+  if (value === "~") return home
+  if (value.startsWith("~/")) return join(home, value.slice(2))
+  return value
+}
+
+export function projectConfigDir(
+  projectDir: string,
+  env: Record<string, string | undefined>,
+): string {
+  const override = clean(env[ENV_PROJECT_CONFIG_DIR])
+  if (!override) return join(projectDir, CONFIG_DIR)
+  const expanded = expandHome(override, env)
+  return isAbsolute(expanded) ? expanded : resolve(projectDir, expanded)
+}
+
 function readTokenFile(path: string): string | undefined {
   try {
     return clean(readFileSync(path, "utf8"))
@@ -85,7 +106,7 @@ function readTokenFile(path: string): string | undefined {
 
 export function discoverConnection(input: DiscoveryInput): ConnectionConfig {
   const env = input.env ?? {}
-  const dir = join(input.projectDir, CONFIG_DIR)
+  const dir = projectConfigDir(input.projectDir, env)
   const pluginJson = readJsonFile(join(dir, PLUGIN_JSON))
   const configEnv = readEnvFile(join(dir, CONFIG_ENV))
 

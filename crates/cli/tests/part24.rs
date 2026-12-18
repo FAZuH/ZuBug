@@ -28,22 +28,20 @@ struct Serve {
 impl Serve {
     fn start(t: &T) -> Self {
         let token = write_token(&t.tmp, 0o600);
-        let mut child = Command::new(zb_bin())
-            .args([
-                "--root",
-                &t.root.display().to_string(),
-                "serve",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                "0",
-                "--token-file",
-                &token.display().to_string(),
-            ])
-            .env("HOME", &t.home)
-            .env("ZUBUG_DATA", "")
-            .env("ZUBUG_CACHE", "")
-            .env("USER", "tester")
+        let mut cmd = Command::new(zb_bin());
+        cmd.args([
+            "--root",
+            &t.root.display().to_string(),
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-file",
+            &token.display().to_string(),
+        ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        let mut child = cmd
             .current_dir(&t.tmp)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -342,15 +340,11 @@ fn run_with_stdin(
     env: &[(&str, &str)],
     input: &str,
 ) -> (i32, String, String) {
-    let mut child = Command::new(zb_bin())
-        .args(args)
-        .envs(env.iter().copied())
-        .env("HOME", &t.home)
-        .env("XDG_CONFIG_HOME", t.home.join(".config"))
-        .env("ZUBUG_DATA", "")
-        .env("ZUBUG_CACHE", "")
-        .env("USER", "tester")
-        .env_remove("ZUBUG_INSTALL_REEXEC")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(args);
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.envs(env.iter().copied());
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -398,6 +392,44 @@ fn serve_requires_a_private_token_file() {
     let (code, _out, err) = t.run(&["serve", "--port", "70000"]);
     assert_eq!(code, 1);
     assert!(err.contains("port"), "{}", err);
+}
+
+#[test]
+fn serve_token_file_env_precedes_config_and_cli_precedes_env() {
+    let t = T::new();
+    t.init();
+    let config_token = t.tmp.join("config-server-token");
+    let env_token = t.tmp.join("env-server-token");
+    let cli_token = t.tmp.join("cli-server-token");
+    for path in [&config_token, &env_token, &cli_token] {
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let config_s = config_token.display().to_string();
+    let env_s = env_token.display().to_string();
+    let cli_s = cli_token.display().to_string();
+    t.zb_ok(&["config", "set", &format!("server.token_file={}", config_s)]);
+
+    let (code, _out, err) = t.run(&["serve", "--port", "0"]);
+    assert_eq!(code, 1);
+    assert!(err.contains(&config_s), "{}", err);
+    assert!(!err.contains(&env_s), "{}", err);
+
+    let (code, _out, err) = t.run_env(
+        &["serve", "--port", "0"],
+        &[("ZUBUG_SERVE_TOKEN_FILE", &env_s)],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains(&env_s), "{}", err);
+    assert!(!err.contains(&config_s), "{}", err);
+
+    let (code, _out, err) = t.run_env(
+        &["serve", "--port", "0", "--token-file", &cli_s],
+        &[("ZUBUG_SERVE_TOKEN_FILE", &env_s)],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains(&cli_s), "{}", err);
+    assert!(!err.contains(&env_s), "{}", err);
 }
 
 #[test]
@@ -812,12 +844,10 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     );
     assert_eq!(code, 0, "{}", err);
 
-    let mut child = Command::new(zb_bin())
-        .args(["mcp", "proxy", "--url", &url])
-        .env("HOME", &t.home)
-        .env("XDG_CONFIG_HOME", t.home.join(".config"))
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["mcp", "proxy", "--url", &url]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

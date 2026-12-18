@@ -682,17 +682,9 @@ fn lane_progress_merges_and_clears_with_attempts() {
 
 fn zb_command(t: &T, args: &[&str]) -> Command {
     let mut cmd = Command::new(zb_bin());
-    cmd.arg("--root")
-        .arg(&t.root)
-        .args(args)
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("ZUBUG_CACHE", "")
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("ZUBUG_INSTALL_REEXEC")
-        .current_dir(&t.tmp);
+    cmd.arg("--root").arg(&t.root).args(args);
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.current_dir(&t.tmp);
     cmd
 }
 
@@ -807,11 +799,10 @@ fn req_line(id: Value, method: &str, params: Value) -> String {
 }
 
 fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
-    let mut child = Command::new(zb_bin())
-        .args(["--root", &t.root.display().to_string(), "mcp"])
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", "")
-        .env("USER", "tester")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

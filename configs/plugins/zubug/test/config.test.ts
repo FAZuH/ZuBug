@@ -26,6 +26,57 @@ test("nothing configured yields no server URL and no token", () => {
   expect(discoverConnection({ projectDir: dir, env: {} })).toEqual({})
 })
 
+test("ZUBUG_PROJECT_CONFIG_DIR replaces the default project config dir for files and token", () => {
+  const { dir, configDir } = projectFixture()
+  writePluginJson(configDir, { url: "http://default.example.test:1", token: "default-token" })
+  const overrideDir = join(dir, "custom-zubug")
+  mkdirSync(overrideDir, { recursive: true })
+  writePluginJson(overrideDir, { url: "http://override.example.test:2" })
+  writeFileSync(join(overrideDir, "token"), "override-file-token\n")
+  const config = discoverConnection({
+    projectDir: dir,
+    env: { ZUBUG_PROJECT_CONFIG_DIR: overrideDir },
+  })
+  expect(config.url).toBe("http://override.example.test:2")
+  expect(config.token).toBe("override-file-token")
+  expect(config.tokenFile).toBe(join(overrideDir, "token"))
+})
+
+test("a relative ZUBUG_PROJECT_CONFIG_DIR resolves under the project directory", () => {
+  const { dir } = projectFixture()
+  const overrideDir = join(dir, "relocated", "zubug")
+  mkdirSync(overrideDir, { recursive: true })
+  writeConfigEnv(overrideDir, "ZUBUG_SERVER_URL=http://relative.example.test:3\n")
+  const config = discoverConnection({
+    projectDir: dir,
+    env: { ZUBUG_PROJECT_CONFIG_DIR: join("relocated", "zubug") },
+  })
+  expect(config.url).toBe("http://relative.example.test:3")
+})
+
+test("empty ZUBUG_PROJECT_CONFIG_DIR falls back to the default project config dir", () => {
+  const { dir, configDir } = projectFixture()
+  writeConfigEnv(configDir, "ZUBUG_SERVER_URL=http://default.example.test:4\n")
+  const config = discoverConnection({
+    projectDir: dir,
+    env: { ZUBUG_PROJECT_CONFIG_DIR: "   " },
+  })
+  expect(config.url).toBe("http://default.example.test:4")
+})
+
+test("tilde ZUBUG_PROJECT_CONFIG_DIR expands with HOME", () => {
+  const { dir } = projectFixture()
+  const homeDir = join(dir, "fake-home")
+  const overrideDir = join(homeDir, "zubug-config")
+  mkdirSync(overrideDir, { recursive: true })
+  writeConfigEnv(overrideDir, "ZUBUG_SERVER_URL=http://tilde.example.test:5\n")
+  const config = discoverConnection({
+    projectDir: dir,
+    env: { ZUBUG_PROJECT_CONFIG_DIR: "~/zubug-config", HOME: homeDir },
+  })
+  expect(config.url).toBe("http://tilde.example.test:5")
+})
+
 test("env server URL wins over plugin.json and config.env", () => {
   const { dir, configDir } = projectFixture()
   writePluginJson(configDir, { url: "http://plugin.example.test:1" })

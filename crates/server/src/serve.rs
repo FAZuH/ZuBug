@@ -264,10 +264,25 @@ fn run(
     executor: Arc<dyn crate::mcp::ToolExecutor>,
 ) -> Res<i32> {
     install_signal_handlers();
-    let auth_db = crate::webauth::AuthDb::open(&store.root).map_err(|e| {
+    let web_data_override = std::env::var("ZUBUG_WEB_DATA_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let web_data_dir = zb_core::dirs::web_data_dir_from(web_data_override.as_deref(), &store.root);
+    if web_data_override.is_some() && !web_data_dir.exists() {
+        std::fs::create_dir_all(&web_data_dir)
+            .map_err(|e| format!("create web data dir {}: {}", web_data_dir.display(), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&web_data_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod web data dir {}: {}", web_data_dir.display(), e))?;
+        }
+    }
+    let auth_db_path = web_data_dir.join("auth.db");
+    let auth_db = crate::webauth::AuthDb::open(&web_data_dir).map_err(|e| {
         format!(
             "cannot open web auth database {}: {}",
-            store.root.join("auth.db").display(),
+            auth_db_path.display(),
             e
         )
     })?;

@@ -66,13 +66,28 @@ STAMP=$(date -u +%Y%m%dT%H%M%S)
 RELEASE="$STAMP-$SHORT"
 [ "$DIRTY" -eq 1 ] && RELEASE="$RELEASE-dirty"
 
-# Store root: ZUBUG_DATA, default ~/.local/share/zubug.
-STORE=$(expand_tilde "${ZUBUG_DATA:-${HOME:-}/.local/share/zubug}")
+# Store root: ZUBUG_DATA > XDG_DATA_HOME/zubug > ~/.local/share/zubug.
+if [ -n "${ZUBUG_DATA:-}" ]; then
+  STORE_RAW="$ZUBUG_DATA"
+elif [ -n "${XDG_DATA_HOME:-}" ]; then
+  STORE_RAW="$XDG_DATA_HOME/zubug"
+else
+  STORE_RAW="${HOME:-}/.local/share/zubug"
+fi
+STORE=$(expand_tilde "$STORE_RAW")
 case "$STORE" in
   /*) ;;
   *) STORE="$PWD/$STORE" ;;
 esac
-CACHE=$(expand_tilde "${ZUBUG_CACHE:-${HOME:-}/.cache/zubug}")
+# Cache root: ZUBUG_CACHE > XDG_CACHE_HOME/zubug > ~/.cache/zubug.
+if [ -n "${ZUBUG_CACHE:-}" ]; then
+  CACHE_RAW="$ZUBUG_CACHE"
+elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+  CACHE_RAW="$XDG_CACHE_HOME/zubug"
+else
+  CACHE_RAW="${HOME:-}/.cache/zubug"
+fi
+CACHE=$(expand_tilde "$CACHE_RAW")
 case "$CACHE" in
   /*) ;;
   *) CACHE="$PWD/$CACHE" ;;
@@ -374,6 +389,7 @@ printf 'files:     %s\n' "$FILES"
 
 # 4. Set up (or repair) the workspace with the installed binary.
 export ZUBUG_DATA="$STORE"
+export ZUBUG_CACHE="$CACHE"
 CURRENT_BIN="$STORE/configs/current/bin/zb"
 if [ -n "$DIR_ARG" ]; then
   "$CURRENT_BIN" init "$DIR_ARG"
@@ -408,11 +424,20 @@ fi
 # channel. Never overwrites an existing file, never creates a key. Opt out
 # with ZB_SKIP_DISCORD_SECRETS=1.
 if [ "${ZB_SKIP_DISCORD_SECRETS:-}" != "1" ]; then
-  CONFIG_ROOT="${XDG_CONFIG_HOME:-${HOME:-}/.config}"
-  if [ "$CONFIG_ROOT" = "/.config" ]; then
-    printf 'warning: HOME and XDG_CONFIG_HOME are unset; Discord secrets scaffold skipped\n' >&2
+  # Config dir: ZUBUG_CONFIG_DIR > XDG_CONFIG_HOME/zubug > ~/.config/zubug.
+  if [ -n "${ZUBUG_CONFIG_DIR:-}" ]; then
+    CONFIG_DIR=$(expand_tilde "$ZUBUG_CONFIG_DIR")
+  elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    CONFIG_DIR="$(expand_tilde "$XDG_CONFIG_HOME")/zubug"
+  elif [ -n "${HOME:-}" ]; then
+    CONFIG_DIR="$HOME/.config/zubug"
   else
-    SECRETS_DIR="$CONFIG_ROOT/zubug/secrets/discord"
+    CONFIG_DIR=""
+  fi
+  if [ -z "$CONFIG_DIR" ]; then
+    printf 'warning: HOME, XDG_CONFIG_HOME and ZUBUG_CONFIG_DIR are unset; Discord secrets scaffold skipped\n' >&2
+  else
+    SECRETS_DIR="$CONFIG_DIR/secrets/discord"
     if [ ! -d "$SECRETS_DIR" ]; then
       (umask 077 && mkdir -p "$SECRETS_DIR")
     fi
@@ -432,7 +457,8 @@ Create notify.key here (mode 0600) with two lines:
     $EDITOR notify.key
 
 Never commit the key, print it, or paste it into a transcript.
-DISCORD_NOTIFY_SECRETS_FILE overrides the location. Without the file,
+DISCORD_NOTIFY_SECRETS_FILE overrides the location; ZUBUG_CONFIG_DIR or
+XDG_CONFIG_HOME relocates this config directory. Without the file,
 notifications fail, and the plugin error names this directory.
 DISCORD_README
     fi

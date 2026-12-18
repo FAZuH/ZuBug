@@ -83,18 +83,8 @@ fn parse_data(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!({ "_raw": raw }))
 }
 
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-}
-
 fn snapshot_path(root: &Path) -> PathBuf {
-    if let Some(v) = env_nonempty("ZUBUG_SNAPSHOT") {
-        return PathBuf::from(v);
-    }
-    if let Some(dir) = env_nonempty("ZUBUG_WEB_DATA_DIR") {
-        return PathBuf::from(dir).join("snapshot.db");
-    }
-    root.join("web-snapshot.db")
+    zb_core::dirs::snapshot_path(root)
 }
 
 fn resolve_db(root: &Path) -> (String, String) {

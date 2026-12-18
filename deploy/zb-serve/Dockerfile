@@ -47,9 +47,15 @@ RUN groupadd --system --gid 10001 zb && \
     useradd --system --uid 10001 --gid zb --home-dir /data --no-create-home --shell /usr/sbin/nologin zb && \
     mkdir -p /data && chown zb:zb /data && chmod 0750 /data
 COPY --from=build --link --chown=10001:10001 /zb /usr/local/bin/zb
-ENV HOME=/data
+# Defaults keep the historical layout under /data. Runtime env can relocate
+# ZUBUG_DATA, ZUBUG_CONFIG_DIR/XDG_CONFIG_HOME, ZUBUG_CACHE/XDG_CACHE_HOME,
+# ZUBUG_WEB_DATA_DIR, ZUBUG_SNAPSHOT, and ZUBUG_SERVE_TOKEN_FILE.
+ENV HOME=/data \
+    ZUBUG_DATA=/data \
+    ZUBUG_SERVE_BIND=0.0.0.0 \
+    ZUBUG_SERVE_PORT=7700
 WORKDIR /data
 USER zb
 EXPOSE 7700
 LABEL org.opencontainers.image.source="https://github.com/FAZuH/ZuBug"
-ENTRYPOINT ["zb", "serve", "--root", "/data", "--bind", "0.0.0.0", "--port", "7700", "--token-file", "/data/serve-token"]
+ENTRYPOINT ["/bin/sh","-ec","exec zb serve --root \"${ZUBUG_DATA:-/data}\" --bind \"${ZUBUG_SERVE_BIND:-0.0.0.0}\" --port \"${ZUBUG_SERVE_PORT:-7700}\" --token-file \"${ZUBUG_SERVE_TOKEN_FILE:-${ZUBUG_DATA:-/data}/serve-token}\" \"$@\"","--"]
