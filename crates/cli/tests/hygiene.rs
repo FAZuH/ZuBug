@@ -38,11 +38,11 @@ const LITERAL_ENV_ALLOWLIST: [(&str, &str); 3] = [
     ),
     (
         "skills/zubug-data/SKILL.md",
-        "Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).",
+        "Hunt data lives outside git in the store root (`--root` > `$ZUBUG_DATA` > nearest `.zubug` marker > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`).",
     ),
     (
         "skills/zubug-data/SKILL.md",
-        "personal data. No source clones or build output: those go to `$ZUBUG_CACHE`",
+        "(`$ZUBUG_CACHE` > `$XDG_CACHE_HOME/zubug` > `~/.cache/zubug`). `zb` refuses",
     ),
 ];
 
@@ -1241,7 +1241,7 @@ fn scanner_accepts_clean_fixture_tree_with_pattern_literals() {
     );
     write_file(
         &root.join("skills/zubug-data/SKILL.md"),
-        "Hunt data lives outside git in `$ZUBUG_DATA` (default `~/.local/share/zubug`).\n",
+        "Hunt data lives outside git in the store root (`--root` > `$ZUBUG_DATA` > nearest `.zubug` marker > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`).\n",
     );
 
     assert!(

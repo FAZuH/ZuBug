@@ -10,25 +10,25 @@ services:
     image: zb-serve:0.3.0
     restart: unless-stopped
     environment:
-      # The image defaults keep /data. Set any of these in the environment or
-      # .env to relocate paths without editing the image or this file.
-      ZUBUG_DATA: ${ZUBUG_DATA:-/data}
-      ZUBUG_CONFIG_DIR: ${ZUBUG_CONFIG_DIR:-}
-      XDG_CONFIG_HOME: ${XDG_CONFIG_HOME:-}
-      ZUBUG_CACHE: ${ZUBUG_CACHE:-}
-      XDG_CACHE_HOME: ${XDG_CACHE_HOME:-}
-      ZUBUG_WEB_DATA_DIR: ${ZUBUG_WEB_DATA_DIR:-}
-      ZUBUG_SNAPSHOT: ${ZUBUG_SNAPSHOT:-}
-      ZUBUG_SERVE_TOKEN_FILE: ${ZUBUG_SERVE_TOKEN_FILE:-}
-      ZUBUG_SERVE_BIND: ${ZUBUG_SERVE_BIND:-0.0.0.0}
-      ZUBUG_SERVE_PORT: ${ZUBUG_SERVE_PORT:-7700}
+      # Compose reads only ZB_SERVE_* host variables, so ambient host XDG_*
+      # and ZUBUG_* values are never forwarded. The image defaults keep /data.
+      ZUBUG_DATA: ${ZB_SERVE_DATA:-/data}
+      ZUBUG_CONFIG_DIR: ${ZB_SERVE_CONFIG_DIR:-}
+      XDG_CONFIG_HOME: ${ZB_SERVE_XDG_CONFIG_HOME:-}
+      ZUBUG_CACHE: ${ZB_SERVE_CACHE:-}
+      XDG_CACHE_HOME: ${ZB_SERVE_XDG_CACHE_HOME:-}
+      ZUBUG_WEB_DATA_DIR: ${ZB_SERVE_WEB_DATA_DIR:-}
+      ZUBUG_SNAPSHOT: ${ZB_SERVE_SNAPSHOT:-}
+      ZUBUG_SERVE_TOKEN_FILE: ${ZB_SERVE_TOKEN_FILE:-}
+      ZUBUG_SERVE_BIND: ${ZB_SERVE_CONTAINER_BIND:-0.0.0.0}
+      ZUBUG_SERVE_PORT: ${ZB_SERVE_PORT:-7700}
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
-      - "${ZB_SERVE_BIND:-127.0.0.1}:${ZUBUG_SERVE_PORT:-7700}:${ZUBUG_SERVE_PORT:-7700}"
+      - "${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}:${ZB_SERVE_PORT:-7700}"
     volumes:
-      # The named volume follows ZUBUG_DATA so the data root relocates with it.
-      - data:${ZUBUG_DATA:-/data}
+      # The named volume follows ZB_SERVE_DATA so the data root relocates with it.
+      - data:${ZB_SERVE_DATA:-/data}
     # Authenticated MCP probe: initialize, then tools/list must report
     # exactly 92 tools (one inputSchema key per tool object).
     healthcheck:
