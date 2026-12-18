@@ -154,9 +154,8 @@ fn run_record(case: &Case, dry: bool, encode: &str, probe: &str) -> (i32, String
         case.bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    isolate_zb_env(&mut cmd, &case.t.home);
     cmd.env("PATH", path_env)
-        .env("HOME", &case.t.home)
-        .env("ZUBUG_DATA", "")
         .env("STUB_ENCODE", encode)
         .env("STUB_PROBE", probe)
         .env("ZB_TEST_STATE", case.out.join("state"));

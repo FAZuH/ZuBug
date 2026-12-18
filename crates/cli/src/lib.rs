@@ -31,7 +31,7 @@ use zb_core::store::*;
 
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
-pub use zb_core::{cvss, evidence, git, price, secrets, severity, stages, store, util, video};
+pub use zb_core::{cvss, dirs, evidence, git, price, secrets, severity, stages, store, util, video};
 pub use zb_mcp::CLI_LEAVES;
 use zb_core::cvss::*;
 use zb_core::secrets::redact;
@@ -322,11 +322,11 @@ fn req_opt(parsed: &Parsed, name: &str) -> Result<String, ParseErr> {
 }
 
 fn help_text(usage: &str, name: &str, extra: &str) -> String {
-    format!("usage: zb {}\n\n{}\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n{}", usage, name, extra)
+    format!("usage: zb {}\n\n{}\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n{}", usage, name, extra)
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA or the nearest .zubug marker)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -523,7 +523,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 leaf_help(
                     "serve",
                     "[--bind ADDR] [--port N] [--token-file PATH]",
-                    "  --bind ADDR          address to listen on (default: server.bind or 127.0.0.1)\n  --port N             port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH    file holding the bearer token, mode 0600 (default: server.token_file); required\n",
+                    "  --bind ADDR          address to listen on (default: server.bind or 127.0.0.1)\n  --port N             port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH    file holding the bearer token, mode 0600 (default: $ZUBUG_SERVE_TOKEN_FILE, then server.token_file); required\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -2691,14 +2691,20 @@ fn resolve_serve_config(
     }
     let token_path = match token_file {
         Some(path) => path,
-        None => server
-            .and_then(|s| s.get("token_file"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| {
-                "zb serve requires a token file: pass --token-file or set server.token_file"
-                    .to_string()
-            })?,
+        None => match std::env::var("ZUBUG_SERVE_TOKEN_FILE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
+            Some(path) => path,
+            None => server
+                .and_then(|s| s.get("token_file"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .ok_or_else(|| {
+                    "zb serve requires a token file: pass --token-file or set server.token_file or ZUBUG_SERVE_TOKEN_FILE"
+                        .to_string()
+                })?,
+        },
     };
     Ok(zb_server::serve::ServeConfig {
         bind_addr,

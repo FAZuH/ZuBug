@@ -40,7 +40,7 @@ $ZUBUG_DATA/              store: hunt data
 └── .agents/skills        -> <store>/configs/current/skills
 ```
 
-- Store (`$ZUBUG_DATA`, default `~/.local/share/zubug`). Only `zb` writes it.
+- Store root (`--root` > `$ZUBUG_DATA` > nearest `.zubug` marker > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`). Only `zb` writes it.
 - A repo edit takes effect after the next `./install.sh`.
 
 Never copy hunt data back into this repo.

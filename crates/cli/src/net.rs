@@ -1253,8 +1253,9 @@ fn bugcrowd_resolve_url(base: &str, link: Option<&str>, fallback: &str) -> Strin
     }
 }
 
-pub fn bugcrowd_token_file_path_from(
+pub fn bugcrowd_token_file_path_from_with_config(
     token_file_env: Option<String>,
+    zubug_config_dir: Option<String>,
     xdg_config_home: Option<String>,
     home: Option<String>,
 ) -> std::path::PathBuf {
@@ -1277,25 +1278,28 @@ pub fn bugcrowd_token_file_path_from(
             return std::path::PathBuf::from(trimmed);
         }
     }
-    if let Some(xdg) = xdg_config_home {
-        if !xdg.is_empty() {
-            return std::path::PathBuf::from(xdg)
-                .join("zubug")
-                .join("bugcrowd-token");
-        }
-    }
-    let home = home
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "~".to_string());
-    std::path::PathBuf::from(home)
-        .join(".config")
-        .join("zubug")
+    let home_path = home
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+        .map(std::path::Path::new)
+        .unwrap_or_else(|| std::path::Path::new("~"));
+    crate::dirs::config_dir_from(zubug_config_dir.as_deref(), xdg_config_home.as_deref(), home_path)
         .join("bugcrowd-token")
 }
 
+#[cfg(test)]
+pub fn bugcrowd_token_file_path_from(
+    token_file_env: Option<String>,
+    xdg_config_home: Option<String>,
+    home: Option<String>,
+) -> std::path::PathBuf {
+    bugcrowd_token_file_path_from_with_config(token_file_env, None, xdg_config_home, home)
+}
+
 pub fn bugcrowd_token_file_path() -> std::path::PathBuf {
-    bugcrowd_token_file_path_from(
+    bugcrowd_token_file_path_from_with_config(
         std::env::var("ZB_BUGCROWD_TOKEN_FILE").ok(),
+        std::env::var("ZUBUG_CONFIG_DIR").ok(),
         std::env::var("XDG_CONFIG_HOME").ok(),
         std::env::var("HOME").ok(),
     )
@@ -2458,6 +2462,28 @@ mod tests {
                 Some("  ".to_string()),
                 Some("/xdg".to_string()),
                 Some("/home/u".to_string())
+            ),
+            std::path::PathBuf::from("/xdg/zubug/bugcrowd-token")
+        );
+    }
+
+    #[test]
+    fn bugcrowd_token_config_dir_override_beats_xdg_and_empty_falls_through() {
+        assert_eq!(
+            bugcrowd_token_file_path_from_with_config(
+                None,
+                Some("/custom/config".to_string()),
+                Some("/xdg".to_string()),
+                Some("/home/u".to_string()),
+            ),
+            std::path::PathBuf::from("/custom/config/bugcrowd-token")
+        );
+        assert_eq!(
+            bugcrowd_token_file_path_from_with_config(
+                None,
+                Some("".to_string()),
+                Some("/xdg".to_string()),
+                Some("/home/u".to_string()),
             ),
             std::path::PathBuf::from("/xdg/zubug/bugcrowd-token")
         );

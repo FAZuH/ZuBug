@@ -208,14 +208,11 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
     let t = T::new();
     t.init();
     let cache = fixture_cache(&t);
-    let mut child = Command::new(zb_bin())
-        .args(["mcp"])
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", &t.root)
-        .env("ZUBUG_CACHE", &cache)
-        .env("USER", "tester")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["mcp"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.env("ZUBUG_DATA", &t.root).env("ZUBUG_CACHE", &cache);
+    let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

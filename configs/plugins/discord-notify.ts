@@ -1,26 +1,49 @@
 // Ships via zb from configs/plugins/; loaded from the workspace .opencode/plugins/.
-import { Plugin } from "@opencode-ai/plugin"
+import type { Plugin } from "@opencode-ai/plugin"
+import { join } from "node:path"
 
-async function resolveSecretsFile(): Promise<string> {
-  const override = process.env.DISCORD_NOTIFY_SECRETS_FILE
+type Env = Record<string, string | undefined>
+
+function nonEmptyEnv(name: string, env: Env = process.env): string | undefined {
+  const value = env[name]?.trim()
+  return value ? value : undefined
+}
+
+function expandHome(value: string, env: Env = process.env): string {
+  const home = nonEmptyEnv("HOME", env)
+  if (!home) return value
+  if (value === "~") return home
+  if (value.startsWith("~/")) return join(home, value.slice(2))
+  return value
+}
+
+// Config dir resolution: ZUBUG_CONFIG_DIR > XDG_CONFIG_HOME/zubug > HOME/.config/zubug.
+export function configDir(env: Env = process.env): string {
+  const zubug = nonEmptyEnv("ZUBUG_CONFIG_DIR", env)
+  if (zubug) return expandHome(zubug, env)
+  const xdg = nonEmptyEnv("XDG_CONFIG_HOME", env)
+  if (xdg) return join(expandHome(xdg, env), "zubug")
+  const home = nonEmptyEnv("HOME", env)
+  if (home) return join(home, ".config", "zubug")
+  throw new Error(
+    `Cannot resolve the ZuBug config directory: HOME, XDG_CONFIG_HOME and ZUBUG_CONFIG_DIR are unset. ` +
+      `Set one of them or set DISCORD_NOTIFY_SECRETS_FILE to the secrets file's path.`
+  )
+}
+
+export async function resolveSecretsFile(env: Env = process.env): Promise<string> {
+  const override = nonEmptyEnv("DISCORD_NOTIFY_SECRETS_FILE", env)
   if (override) {
     return override
   }
-  let dir = import.meta.dir
-  for (;;) {
-    const candidate = dir + "/.config/zubug/secrets/discord/notify.key"
-    if (await Bun.file(candidate).exists()) {
-      return candidate
-    }
-    const parent = dir.slice(0, dir.lastIndexOf("/")) || "/"
-    if (parent === dir) {
-      break
-    }
-    dir = parent
+  const candidate = join(configDir(env), "secrets", "discord", "notify.key")
+  if (await Bun.file(candidate).exists()) {
+    return candidate
   }
   throw new Error(
-    `Secrets file not found under any ancestor of ${import.meta.dir} (.config/zubug/secrets/discord/notify.key). ` +
-      `Provision it: create ~/.config/zubug/secrets/discord/notify.key (mode 0600) with two lines, the Discord webhook URL and the numeric user ID, ` +
+    `Secrets file not found at ${candidate}. ` +
+      `Provision it at ${candidate} (mode 0600) with two lines, the Discord webhook URL and the numeric user ID, ` +
+      `or set ZUBUG_CONFIG_DIR/XDG_CONFIG_HOME/HOME to relocate the config directory, ` +
       `or set DISCORD_NOTIFY_SECRETS_FILE to the file's path. See the README.md in that directory.`
   )
 }

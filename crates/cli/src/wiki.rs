@@ -13,12 +13,7 @@ const SEARCH_CAP: usize = 100;
 const SEARCH_LINE_LIMIT: usize = 200;
 
 pub fn resolve_cache_root() -> PathBuf {
-    if let Ok(v) = std::env::var("ZUBUG_CACHE") {
-        if !v.is_empty() {
-            return resolve_path(Path::new(&v));
-        }
-    }
-    resolve_path(&home_dir().join(".cache").join("zubug"))
+    crate::dirs::cache_root()
 }
 
 pub fn wiki_clone_dir() -> PathBuf {

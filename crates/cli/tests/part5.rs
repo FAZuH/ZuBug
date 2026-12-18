@@ -511,12 +511,10 @@ fn test_install_sh_e2e_doctor_and_links_after_install() {
     }
     // The ~/.local/bin/zb symlink installed by init runs doctor cleanly.
     let linked_zb = t.home.join(".local/bin/zb");
-    let out2 = std::process::Command::new(&linked_zb)
-        .args(["--root", t.root.to_str().unwrap(), "doctor"])
-        .env("HOME", &t.home)
-        .env("USER", "tester")
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(&linked_zb);
+    cmd.args(["--root", t.root.to_str().unwrap(), "doctor"]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let out2 = cmd.output().unwrap();
     assert!(
         out2.status.success(),
         "{}",
@@ -531,19 +529,17 @@ fn test_install_sh_succeeds_without_agent_installed() {
     let repo = t.make_repo();
     let workspace = t.tmp.join("ws");
     let missing_agent = t.tmp.join("no-agent");
-    let out = std::process::Command::new("bash")
-        .arg(repo.join("install.sh"))
-        .arg(workspace.to_str().unwrap())
-        .env("HOME", &t.home)
-        .env("ZUBUG_DATA", t.root.display().to_string())
-        .env("ZUBUG_CACHE", "")
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(repo.join("install.sh"))
+        .arg(workspace.to_str().unwrap());
+    isolate_zb_env(&mut cmd, &t.home);
+    cmd.env("ZUBUG_DATA", t.root.display().to_string())
         .env("ZB_BINARY_PATH", zb_bin())
         .env("ZB_SKIP_MCP_CONNECT", "1")
         .env("ZB_SKIP_WIKI_INIT", "1")
         .env("FAZUH_AGENT_HOME", &missing_agent)
-        .current_dir(&t.tmp)
-        .output()
-        .unwrap();
+        .current_dir(&t.tmp);
+    let out = cmd.output().unwrap();
     assert!(
         out.status.success(),
         "install.sh must not require FAZuH/agent: {}",

@@ -15,18 +15,13 @@ use crate::util::*;
 
 const CREDENTIALS_VERSION: i64 = 1;
 
+#[cfg(test)]
 pub fn config_dir_from(xdg: Option<&str>, home: &Path) -> PathBuf {
-    if let Some(dir) = xdg.filter(|s| !s.is_empty()) {
-        return PathBuf::from(dir).join("zubug");
-    }
-    home.join(".config").join("zubug")
+    crate::dirs::config_dir_from(None, xdg, home)
 }
 
 pub fn config_dir() -> PathBuf {
-    config_dir_from(
-        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
-        &home_dir(),
-    )
+    crate::dirs::config_dir()
 }
 
 pub fn credentials_path() -> PathBuf {

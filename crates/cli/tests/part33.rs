@@ -26,8 +26,11 @@ fn assert_quiet_sigpipe_end(status: ExitStatus) {
 #[test]
 fn stdout_write_with_no_reader_exits_quietly_instead_of_panicking() {
     // Arrange + Act: zb schema writes a large JSON document to stdout.
-    let out = Command::new(zb_bin())
-        .arg("schema")
+    let t = T::new();
+    let mut cmd = Command::new(zb_bin());
+    cmd.arg("schema");
+    isolate_zb_env(&mut cmd, &t.home);
+    let out = cmd
         .stdout(closed_pipe())
         .stderr(Stdio::piped())
         .output()
@@ -51,8 +54,11 @@ fn stdout_write_with_no_reader_exits_quietly_instead_of_panicking() {
 #[test]
 fn stderr_write_with_no_reader_exits_quietly_instead_of_panicking() {
     // Arrange + Act: an unknown command reports its usage error on stderr.
-    let out = Command::new(zb_bin())
-        .arg("no-such-command")
+    let t = T::new();
+    let mut cmd = Command::new(zb_bin());
+    cmd.arg("no-such-command");
+    isolate_zb_env(&mut cmd, &t.home);
+    let out = cmd
         .stdout(Stdio::null())
         .stderr(closed_pipe())
         .output()
