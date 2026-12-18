@@ -1,16 +1,12 @@
-# Stub: this file must exist so GitHub can resolve _release.yml's build-job
-# reusable-workflow reference at run startup. Resolution happens even when
-# the caller skips the job with build-binaries: false + run-build: false
-# (the first Release run failed at startup with zero jobs because this file
-# was missing). Reaching the job below is a caller configuration error, so
-# it fails loudly instead of silently succeeding. If binary artifacts are
-# ever wanted, replace this stub with a real build mirroring this interface
-# (see the fleet sibling build workflows this interface was copied from).
 name: Build
 
 on:
   workflow_call:
     inputs:
+      binary-name:
+        description: 'Binary name (e.g. zb)'
+        required: true
+        type: string
       cargo-build-args:
         description: 'Arguments to pass to cargo build'
         required: false
@@ -32,12 +28,74 @@ on:
         type: boolean
         default: false
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    name: Build
+    name: Build (${{ inputs.binary-name }} linux/x86_64)
     runs-on: ubuntu-latest
     steps:
-      - name: Fail - binary builds not configured
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore patched manifests
+        id: download-cargo
+        uses: actions/cache/restore@v4
+        with:
+          key: release-manifests-${{ github.run_id }}
+          path: |
+            Cargo.toml
+            Cargo.lock
+            crates/**/Cargo.toml
+          fail-on-cache-miss: false
+        continue-on-error: true
+
+      - name: Verify Patched Cargo.toml
+        if: inputs.require-patched-cargo && steps.download-cargo.outputs.cache-hit != 'true'
         run: |
-          echo "::error::build.yml is a stub: binary builds are not configured in this repository. _release.yml must be called with build-binaries: false and run-build: false (as release.yml does). Replace this stub with a real build workflow to enable binary artifacts."
+          echo "::error::Patched Cargo.toml artifact is required but was not found. Ensure patch-version ran before this job."
           exit 1
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci"
+          add-job-id-key: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build
+        run: cargo build ${{ inputs.cargo-build-args }}
+
+      - name: Prepare Artifact
+        if: inputs.upload-binary
+        run: |
+          mkdir -p artifacts
+          cp target/${{ inputs.release && 'release' || 'debug' }}/${{ inputs.binary-name }} artifacts/${{ inputs.binary-name }}-linux-x86_64
+          chmod +x artifacts/${{ inputs.binary-name }}-linux-x86_64
+
+      - name: Upload Binary Artifact
+        if: inputs.upload-binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.binary-name }}-linux-x86_64
+          path: artifacts/${{ inputs.binary-name }}-linux-x86_64
+          retention-days: 3
+          if-no-files-found: error
