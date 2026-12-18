@@ -18,6 +18,11 @@ HackerOne form.
   directories. Start from `finding_list()` or `status()`: the finding record already
   has `program`, `id`, `state`, `severity`, `payout`, `report_id`,
   `submitted` and `asset`.
+- Read finding markdown artifacts through `finding_artifact_list(ref: <ref>)`
+  and `finding_artifact_show(ref: <ref>, path: "<path>")`: read-only, scoped
+  to the finding directory, `FORM.md`/`NOTES.md` and `.scratch/**/*.md`
+  (allowlist), 2 MiB cap. Use `path()` plus shell only for non-markdown files
+  such as `POC.mp4` and attachments.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.
 - The state is the orchestrator's record, not proof the artifacts exist. When
@@ -85,10 +90,16 @@ zb finding list --with-price --json \
 
 ### One finding's review packet
 
+Read the markdown artifacts with `finding_artifact_list(ref: <ref>)` and
+`finding_artifact_show(ref: <ref>, path: "<path>")` (for example
+`NOTES.md`, `.scratch/video/review/02/REVIEW.md`,
+`.scratch/critic/01/CRITIQUE.md`); the shell equivalent is:
+
 ```bash
 ref=<ref>
 d=$(zb path --finding "$ref")
 zb finding show "$ref" | jq '{state, severity, payout, report_id, submitted}'
+zb finding artifact list "$ref" --json | jq -r '.[] | [.kind, .round, .path, .bytes] | @tsv'
 ls -l "$d"/FORM.md "$d"/NOTES.md "$d"/POC.mp4 2>/dev/null; readlink "$d/POC.mp4"
 grep -H -i -m1 'verdict' "$d/.scratch/critic"/*/CRITIQUE.md "$d/.scratch/video/review"/*/REVIEW.md "$d/.scratch/video/RECEIPT.md" 2>/dev/null
 ```
@@ -144,6 +155,8 @@ ask `path()`.
 
 ```text
 `finding_show(ref: <ref>)`  record: state, severity, payout, report_id, submitted, closed, fingerprint
+`finding_artifact_list(ref: <ref>)`  markdown artifacts: form, notes, video-review, critic with round, path, bytes
+`finding_artifact_show(ref: <ref>, path: "<path>")`  one of those artifacts verbatim (same allowlist)
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
@@ -197,6 +210,10 @@ Four gates, in order:
    questions for it beyond naming the missing recheck.
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
    decides, pastes and submits. You never skip or claim this gate.
+
+Use `finding_artifact_list(ref: <ref>)` / `finding_artifact_show` to
+quote `NOTES.md`, `REVIEW.md` and `CRITIQUE.md` verbatim (explain them to the
+user in your own words; quote only what the user needs).
 
 `status()` gives the counts and the configured `payout_gate`;
 that value is neither a readiness gate nor the notification threshold.

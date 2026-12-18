@@ -140,6 +140,6 @@ old binary ignores.
   store.db, auth.db (default; relocatable via `ZUBUG_WEB_DATA_DIR`) and
   serve-token (default; relocatable via `ZUBUG_SERVE_TOKEN_FILE`).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 90 tools) using the resolved token file and port from env.
+  expecting 92 tools) using the resolved token file and port from env.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.

@@ -218,6 +218,9 @@ zb hunt list --state open --program example --batch batch-a
 zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
   --hunt lane1 --state provisional
 zb finding show cache-poison
+zb finding artifact list cache-poison   # markdown artifacts: FORM.md, NOTES.md, video-review/critic rounds
+zb finding artifact list cache-poison --kind critic --json
+zb finding artifact show cache-poison NOTES.md   # verbatim; allowlist FORM.md, NOTES.md, .scratch/**/*.md
 zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
 zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
 zb finding sync-setup cache-poison --url http://hunt-host:8765  # native git: clone or add /git remote + fetch
@@ -619,6 +622,32 @@ generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
 carries the full record, so use it (or `finding show <ref>`) when a compact
 row is not enough.
 
+`finding artifact list <ref> [--kind all|form|notes|video-review|critic] [--json]`
+(MCP `finding_artifact_list`) is the read-only inventory scoped to the
+finding directory: `form` is `FORM.md`, `notes` is `NOTES.md`,
+`video-review` is `.scratch/video/review/<numeric-round>/REVIEW.md`, and
+`critic` is `.scratch/critic/<numeric-round>/CRITIQUE.md`. Default `--kind`
+is `all`, missing items are omitted, and only numeric non-symlink round
+directories and regular non-symlink files are listed. Order is deterministic:
+form, notes, video-review, critic, with numeric rounds ascending. `--json`
+prints an array of `{kind, round, path, bytes}` with finding-relative
+forward-slash paths (`round` is null for form and notes); the MCP twin always
+returns JSON, while human CLI output is one tab-separated
+`kind<TAB>round<TAB>path<TAB>bytes` row per entry (`-` when round is null).
+
+`finding artifact show <ref> <path>` (MCP `finding_artifact_show`) prints one
+markdown artifact verbatim with no framing, using the same ref resolution as
+`finding show` (full ref or unique slug; not-found and ambiguous errors).
+`<path>` is finding-relative with forward slashes and must match the allowlist
+exactly: `FORM.md`, `NOTES.md`, or `.scratch/**/*.md`. Absolute paths,
+backslashes, empty/`.`/`..` segments, symlink targets and symlink escapes are
+refused, as are non-regular files; the finding directory and target are
+canonicalized and containment inside the finding directory is required. The
+read cap is 2 MiB (2097152 bytes) with an error naming the limit; non-UTF-8
+content and missing/unreadable files report clear errors. These tools are
+read-only and never read outside the finding directory: `.git`, attachments,
+binaries and arbitrary paths fail the allowlist.
+
 ### Record schemas (`zb schema`)
 
 `zb schema [finding|program|price-resolution]` prints JSON Schema (draft
@@ -938,7 +967,7 @@ transaction that also writes an `agent_control_audit` row, keyed by the
 caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
 presence `paused` and never release the lane claim; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
-agent only through the plugin that injects it. Tool count is 90.
+agent only through the plugin that injects it. Tool count is 92.
 
 Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
@@ -1051,7 +1080,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 90
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 92
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
 `gc_registry_list` cover the registry side); `zb finding remote` only
@@ -2382,7 +2411,9 @@ db=$(zb path --platform hackerone)
 sqlite3 "$db" "SELECT data FROM events WHERE program = 'hackerone/example' ORDER BY seq DESC LIMIT 5" | jq -c '{ts, event, data}'
 ```
 
-Read records via `zb ... show` / `zb ... list --json`, artifacts via
+Read records via `zb ... show` / `zb ... list --json`, finding markdown
+artifacts via `zb finding artifact list` / `zb finding artifact show` (MCP
+`finding_artifact_list` / `finding_artifact_show`), other artifacts via
 `zb path` plus `jq`/`rg`, and the database with `sqlite3`. Write only
 through `zb`.
 

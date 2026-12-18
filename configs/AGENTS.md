@@ -40,8 +40,9 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   write finding artifacts (`FORM.md`, `NOTES.md`,
   `.scratch/*`) directly into the finding directory; commit them only per
   the finding history rule in @zubug-workflow. Read records with the
-  `*_show` / `*_list` MCP tools, artifacts with `path` plus `jq`/`rg`. Never
-  hardcode store paths in a package.
+  `*_show` / `*_list` MCP tools, finding markdown artifacts with
+  `finding_artifact_list` / `finding_artifact_show` (other artifacts with
+  `path` plus `jq`/`rg`). Never hardcode store paths in a package.
 - **MCP first.** An agent reaches zb through its MCP tools, not the shell:
   call the tool by its bare name (`finding_list`, `program_show`,
   `gate_check`, ...). The CLI stays for the leaves with no MCP twin
