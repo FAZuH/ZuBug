@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Render deploy/zb-serve/compose.yaml and assert that host XDG_*/ZUBUG_*
+# variables never leak into the container, and that ZB_SERVE_* overrides
+# still relocate paths and listener settings.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+COMPOSE="$SCRIPT_DIR/compose.yaml"
+COMPOSE_ARGS=(docker compose --env-file /dev/null -f "$COMPOSE")
+CLEAN_ENV=(env -i "PATH=$PATH" "HOME=${HOME:-/dev/null}")
+
+HOSTILE_ENV=(
+  "XDG_CONFIG_HOME=/host/.config"
+  "XDG_CACHE_HOME=/host/.cache"
+  "XDG_DATA_HOME=/host/.local/share"
+  "XDG_BIN_HOME=/host/.local/bin"
+  "ZUBUG_DATA=/host/data"
+  "ZUBUG_CONFIG_DIR=/host/config"
+  "ZUBUG_CACHE=/host/cache"
+  "ZUBUG_BIN_DIR=/host/bin"
+  "ZUBUG_WEB_DATA_DIR=/host/web-data"
+  "ZUBUG_SNAPSHOT=/host/snapshot.db"
+  "ZUBUG_SERVE_TOKEN_FILE=/host/serve-token"
+  "ZUBUG_SERVE_PORT=9999"
+  "ZUBUG_SERVE_BIND=10.9.9.9"
+  "ZUBUG_PROJECT_CONFIG_DIR=/host/project-config"
+  "ZUBUG_WORKSPACE=/host/workspace"
+)
+
+RELOCATED_ENV=(
+  "ZB_SERVE_DATA=/srv/zb-data"
+  "ZB_SERVE_CONFIG_DIR=/srv/config"
+  "ZB_SERVE_XDG_CONFIG_HOME=/srv/xdg-config"
+  "ZB_SERVE_CACHE=/srv/cache"
+  "ZB_SERVE_XDG_CACHE_HOME=/srv/xdg-cache"
+  "ZB_SERVE_WEB_DATA_DIR=/srv/web-data"
+  "ZB_SERVE_SNAPSHOT=/srv/snapshot.db"
+  "ZB_SERVE_TOKEN_FILE=/srv/serve-token"
+  "ZB_SERVE_PORT=7800"
+  "ZB_SERVE_BIND=10.1.2.3"
+  "ZB_SERVE_CONTAINER_BIND=127.0.0.1"
+)
+
+check_config() {
+  local mode=$1 json=$2
+  python3 - "$mode" "$json" <<'PY'
+import json
+import sys
+
+mode = sys.argv[1]
+cfg = json.loads(sys.argv[2])
+svc = cfg["services"]["zb-serve"]
+env = svc["environment"]
+
+if mode == "default":
+    expected_env = {
+        "ZUBUG_DATA": "/data",
+        "ZUBUG_CONFIG_DIR": "",
+        "XDG_CONFIG_HOME": "",
+        "ZUBUG_CACHE": "",
+        "XDG_CACHE_HOME": "",
+        "ZUBUG_WEB_DATA_DIR": "",
+        "ZUBUG_SNAPSHOT": "",
+        "ZUBUG_SERVE_TOKEN_FILE": "",
+        "ZUBUG_SERVE_BIND": "0.0.0.0",
+        "ZUBUG_SERVE_PORT": "7700",
+    }
+    expected_target = "/data"
+    expected_port = ("127.0.0.1", "7700", 7700)
+elif mode == "relocated":
+    expected_env = {
+        "ZUBUG_DATA": "/srv/zb-data",
+        "ZUBUG_CONFIG_DIR": "/srv/config",
+        "XDG_CONFIG_HOME": "/srv/xdg-config",
+        "ZUBUG_CACHE": "/srv/cache",
+        "XDG_CACHE_HOME": "/srv/xdg-cache",
+        "ZUBUG_WEB_DATA_DIR": "/srv/web-data",
+        "ZUBUG_SNAPSHOT": "/srv/snapshot.db",
+        "ZUBUG_SERVE_TOKEN_FILE": "/srv/serve-token",
+        "ZUBUG_SERVE_BIND": "127.0.0.1",
+        "ZUBUG_SERVE_PORT": "7800",
+    }
+    expected_target = "/srv/zb-data"
+    expected_port = ("10.1.2.3", "7800", 7800)
+else:
+    raise SystemExit(f"unknown mode: {mode}")
+
+assert env == expected_env, f"{mode}: unexpected environment {env!r}"
+assert "/host/" not in json.dumps(svc), f"{mode}: host value leaked into {svc!r}"
+volumes = svc.get("volumes") or []
+assert len(volumes) == 1 and volumes[0].get("target") == expected_target, (
+    f"{mode}: unexpected volumes {volumes!r}"
+)
+ports = svc.get("ports") or []
+assert len(ports) == 1, f"{mode}: unexpected ports {ports!r}"
+port = ports[0]
+host_ip, published, target = expected_port
+assert port.get("host_ip") == host_ip, f"{mode}: unexpected host_ip {port!r}"
+assert str(port.get("published")) == published, f"{mode}: unexpected published {port!r}"
+assert port.get("target") == target, f"{mode}: unexpected target {port!r}"
+PY
+}
+
+for label in clean polluted relocated; do
+  case "$label" in
+    clean)
+      json=$("${CLEAN_ENV[@]}" "${COMPOSE_ARGS[@]}" config --format json)
+      "${CLEAN_ENV[@]}" "${COMPOSE_ARGS[@]}" config -q
+      check_config default "$json"
+      ;;
+    polluted)
+      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${COMPOSE_ARGS[@]}" config --format json)
+      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${COMPOSE_ARGS[@]}" config -q
+      check_config default "$json"
+      ;;
+    relocated)
+      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" config --format json)
+      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" config -q
+      check_config relocated "$json"
+      ;;
+  esac
+  printf 'PASS compose render: %s\n' "$label"
+done

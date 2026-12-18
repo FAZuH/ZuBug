@@ -61,3 +61,20 @@ test("resolveSecretsFile error names the resolved candidate and the missing conf
   )
   await expect(resolveSecretsFile({})).rejects.toThrow(/Cannot resolve the ZuBug config directory/)
 })
+
+test("resolveSecretsFile ignores an adjacent .config/zubug path", async () => {
+  const root = scratchDir("discord-adjacent")
+  const home = join(root, "home")
+  mkdirSync(home, { recursive: true })
+  const adjacent = join(root, ".config", "zubug", "secrets", "discord")
+  mkdirSync(adjacent, { recursive: true })
+  writeFileSync(join(adjacent, "notify.key"), "https://discord.com/api/webhooks/1/x\n123\n")
+  const candidate = join(home, ".config", "zubug", "secrets", "discord", "notify.key")
+  await expect(resolveSecretsFile({ HOME: home })).rejects.toThrow(
+    new RegExp(`Secrets file not found at ${candidate}`),
+  )
+  const xdgCandidate = join(root, "zubug", "secrets", "discord", "notify.key")
+  await expect(resolveSecretsFile({ HOME: home, XDG_CONFIG_HOME: root })).rejects.toThrow(
+    new RegExp(`Secrets file not found at ${xdgCandidate}`),
+  )
+})
