@@ -1,3 +1,37 @@
+## [0.3.0](https://github.com/FAZuH/ZuBug/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sync:** finding sync-setup no longer accepts --host, --server-dir or --remote-url, and finding fetch-blobs with its ssh/rsync flow is removed. Configure server.origin or pass --url with an http(s) origin, and save the serve token with zb auth login before syncing finding repos.
+
+### Features
+
+* **finding:** compact text rows and cap finding search output ([f226028](https://github.com/FAZuH/ZuBug/commit/f2260288a6edc769b30e8988fb0c5298e9905f30)), closes [#237](https://github.com/FAZuH/ZuBug/issues/237)
+* **finding:** return the rendered report body from finding show ([d78669f](https://github.com/FAZuH/ZuBug/commit/d78669fd5c135936fdfb3163f4806b0d65d8d45c)), closes [#248](https://github.com/FAZuH/ZuBug/issues/248)
+* **ledger:** add not_escalated verdict ([5996c34](https://github.com/FAZuH/ZuBug/commit/5996c345323bfa1a4a4a364f247be7628a01e607)), closes [#245](https://github.com/FAZuH/ZuBug/issues/245)
+* **ledger:** add partial and escalated verdicts and document the set ([e385df1](https://github.com/FAZuH/ZuBug/commit/e385df17574f5c24e3575f8cea50f746fd273820)), closes [#239](https://github.com/FAZuH/ZuBug/issues/239)
+* **mcp:** return compact text from finding_search and opt-in JSON ([f05f330](https://github.com/FAZuH/ZuBug/commit/f05f3304917098645c015536b1df79b5722d8b96)), closes [#241](https://github.com/FAZuH/ZuBug/issues/241)
+* **plugin:** add the ZuBug OpenCode plugin core ([e0bd2af](https://github.com/FAZuH/ZuBug/commit/e0bd2afc4a58ffd924331f19af650119f366750f)), closes [#226](https://github.com/FAZuH/ZuBug/issues/226) [#226](https://github.com/FAZuH/ZuBug/issues/226)
+* **plugin:** hard-gate tool calls while an agent is paused ([cf24995](https://github.com/FAZuH/ZuBug/commit/cf2499525d43ae904557550b86ee61e1e0f99111)), closes [#230](https://github.com/FAZuH/ZuBug/issues/230)
+* **plugin:** inject claim-expiry and control notices into the agent session ([bf0f45d](https://github.com/FAZuH/ZuBug/commit/bf0f45d4fad0f671bedd0425531e9e9792ee7bed)), closes [#228](https://github.com/FAZuH/ZuBug/issues/228)
+* **plugin:** report hunter presence heartbeat to the ZuBug server ([4d8f749](https://github.com/FAZuH/ZuBug/commit/4d8f749804d5d28d71f0f4334bfe7a83a67289cc)), closes [#227](https://github.com/FAZuH/ZuBug/issues/227)
+* **plugin:** wake idle hunters when a lane is assigned to them ([3271362](https://github.com/FAZuH/ZuBug/commit/3271362005b2a716b9248e2de132dfd6c7300717)), closes [#232](https://github.com/FAZuH/ZuBug/issues/232)
+* **server:** addressed agent events channel with claim-expiry producer ([0b9a185](https://github.com/FAZuH/ZuBug/commit/0b9a1855301056b82c82cc8aa7f000304b86fb7b)), closes [#224](https://github.com/FAZuH/ZuBug/issues/224)
+* **server:** agent presence registry with agent_status and /api/agents ([5b44905](https://github.com/FAZuH/ZuBug/commit/5b4490531f9b1ebd46cc37abf4ccc98970ad4acb)), closes [#223](https://github.com/FAZuH/ZuBug/issues/223)
+* stand alone without the FAZuH/agent install ([72c81f7](https://github.com/FAZuH/ZuBug/commit/72c81f7640a1e6b2b843aac8b76b7dbd9b90d888)), closes [#261](https://github.com/FAZuH/ZuBug/issues/261)
+* **sync:** drop ssh finding sync and use the authenticated git endpoint ([d6becc9](https://github.com/FAZuH/ZuBug/commit/d6becc9d4aa2f54c64ceac305aa164912d14b855))
+* **web:** agent control commands and agent panel ([773a9eb](https://github.com/FAZuH/ZuBug/commit/773a9eb7cdf053b1ec282ea331fea896306aed3b)), closes [#225](https://github.com/FAZuH/ZuBug/issues/225)
+
+
+### Bug Fixes
+
+* **ci:** scope tear-pbt time budgets for heavy webauth property tests ([f718781](https://github.com/FAZuH/ZuBug/commit/f7187813691322edf655fcf562f18b69bb859e47)), closes [#220](https://github.com/FAZuH/ZuBug/issues/220)
+* **cli:** write the stable current zb path from mcp connect ([8e25982](https://github.com/FAZuH/ZuBug/commit/8e25982ac046e8771ec3aafb162cc7a0f4b2d4a2)), closes [#258](https://github.com/FAZuH/ZuBug/issues/258)
+* **hunt:** materialize lane handoff on release and clear it on progress ([c065b6b](https://github.com/FAZuH/ZuBug/commit/c065b6b37a8a05b76dfe57429e427c3960f57f01)), closes [#222](https://github.com/FAZuH/ZuBug/issues/222)
+* **ledger:** return the created entry from ledger_add ([386e080](https://github.com/FAZuH/ZuBug/commit/386e080256dd24cecd173273fe4c255e86c1fd7f)), closes [#234](https://github.com/FAZuH/ZuBug/issues/234)
+* **path:** reachable store paths and no trailing newline ([ec215bd](https://github.com/FAZuH/ZuBug/commit/ec215bd3eff16a88639f75d44d3d4ddca84f9a62)), closes [#236](https://github.com/FAZuH/ZuBug/issues/236)
+
 ## 0.2.0 (2026-12-16)
 
 
