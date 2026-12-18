@@ -22,6 +22,8 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["hunt", "list"],
     &["finding", "new"],
     &["finding", "show"],
+    &["finding", "artifact", "list"],
+    &["finding", "artifact", "show"],
     &["finding", "git-init"],
     &["finding", "commit"],
     &["finding", "sync-setup"],
@@ -386,6 +388,14 @@ static TOOLS: &[Tool] = &[
     ], Ann::Read, true),
     tool("finding_show", "zb finding show: print one finding record as JSON, with derived severity score/band/level for CVSS findings (typed severity, or the legacy severity_type/cvss_vector pair). A finding with a report block also carries report_body, the rendered hunter report (the same renderer as the generated 10_HUNTER_REPORT.md).", &["finding", "show"], &[
         str_pos("ref", true),
+    ], Ann::Read, false),
+    tool("finding_artifact_list", "zb finding artifact list: read-only list of finding markdown artifacts scoped to the finding directory. Kinds: form (FORM.md), notes (NOTES.md), video-review (.scratch/video/review/<round>/REVIEW.md), critic (.scratch/critic/<round>/CRITIQUE.md); kind filters all|form|notes|video-review|critic (default all). Only numeric non-symlink round directories, regular non-symlink files; missing items are omitted; deterministic order (form, notes, video-review, critic; numeric rounds ascending). Returns a JSON array of {kind, round, path, bytes} with finding-relative forward-slash paths; never reads outside the finding directory. finding_artifact_show reads one artifact verbatim.", &["finding", "artifact", "list"], &[
+        str_pos("ref", true),
+        str_opt("kind", "--kind", false),
+    ], Ann::Read, true),
+    tool("finding_artifact_show", "zb finding artifact show: read one finding markdown artifact verbatim (UTF-8, no framing). ref resolves like finding_show (full ref or unique slug, with not-found/ambiguous errors). path is finding-relative with forward slashes and must match the allowlist exactly: FORM.md, NOTES.md, or .scratch/**/*.md. Absolute paths, backslashes, empty/./.. segments, symlinks, symlink escapes and non-regular files are refused; the finding directory and target are canonicalized and containment is required. Files over the 2 MiB (2097152-byte) limit and non-UTF-8 content are errors; missing/unreadable files report clear errors. Read-only; never reads client-side or outside the finding directory.", &["finding", "artifact", "show"], &[
+        str_pos("ref", true),
+        str_pos("path", true),
     ], Ann::Read, false),
     tool("finding_list", "zb finding list: list finding records as a JSON array, optionally filtered by program, state, derived severity level or asset substring (an empty asset is no filter), sorted by ref/severity/state/program, or restricted to ready findings (reportable, verified or poc_verified with no report_id). withPrice adds a minimal scope-row price object; withReportId and withoutReportId are mutually exclusive. Each record carries derived severity_score/severity_band/severity_derived.", &["finding", "list"], &[
         str_opt("program", "--program", false),
@@ -1507,8 +1517,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, auth git-credential, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 103);
-        assert_eq!(mcp_paths.len(), 90);
+        assert_eq!(cli_paths.len(), 105);
+        assert_eq!(mcp_paths.len(), 92);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);

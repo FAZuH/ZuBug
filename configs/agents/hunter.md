@@ -191,6 +191,12 @@ permissions:
   - action: zb_finding_show
     resource: "*"
     effect: allow
+  - action: zb_finding_artifact_list
+    resource: "*"
+    effect: allow
+  - action: zb_finding_artifact_show
+    resource: "*"
+    effect: allow
   - action: zb_finding_list
     resource: "*"
     effect: allow

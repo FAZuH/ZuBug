@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-14 (461 entries, 10 agents including
+// captured from the tree on 2026-12-18 (476 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -505,6 +505,8 @@ zb_path | * | allow
 zb_program_show | * | allow
 zb_hunt_show | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_gate_check | * | allow
 zb_ledger_search | * | allow
 # drafter.md
@@ -540,6 +542,8 @@ zb_* | * | deny
 zb_path | * | allow
 zb_program_show | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_gate_check | * | allow
 zb_ledger_search | * | allow
 zb_check_finding | * | allow
@@ -665,6 +669,8 @@ zb_gate_check | * | allow
 zb_hunt_show | * | allow
 zb_hunt_list | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_finding_list | * | allow
 zb_finding_search | * | allow
 zb_finding_price | * | allow
@@ -744,6 +750,8 @@ zb_* | * | deny
 zb_path | * | allow
 zb_check_finding | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_video_set | * | allow
 zb_watch_lane | * | allow
 zb_lane_claim | * | allow
@@ -803,6 +811,8 @@ zb_program_list | * | allow
 zb_policy_show | * | allow
 zb_status | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_gate_check | * | allow
 zb_ledger_search | * | allow
 zb_check_finding | * | allow
@@ -836,6 +846,8 @@ zb_program_list | * | allow
 zb_policy_show | * | allow
 zb_hunt_show | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_finding_list | * | allow
 zb_ledger_search | * | allow
 shell | zb init * | deny
@@ -878,6 +890,8 @@ zb_program_list | * | allow
 zb_hunt_show | * | allow
 zb_hunt_list | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_finding_list | * | allow
 zb_vendor_list | * | allow
 zb_vendor_show | * | allow
@@ -940,6 +954,8 @@ zb_* | * | deny
 zb_path | * | allow
 zb_check_finding | * | allow
 zb_finding_show | * | allow
+zb_finding_artifact_list | * | allow
+zb_finding_artifact_show | * | allow
 zb_finding_video_check | * | allow
 "##;
 

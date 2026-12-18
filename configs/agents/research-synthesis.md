@@ -74,6 +74,12 @@ permissions:
   - action: zb_finding_show
     resource: "*"
     effect: allow
+  - action: zb_finding_artifact_list
+    resource: "*"
+    effect: allow
+  - action: zb_finding_artifact_show
+    resource: "*"
+    effect: allow
   - action: zb_finding_list
     resource: "*"
     effect: allow
@@ -123,7 +129,10 @@ Skills: @zubug-data, @zubug-scope.
 
 Read the finding artifacts from the finding path: `FORM.md`, `NOTES.md`,
 `attachments/`, `.scratch/` (handoff, PoC notes, video review, critic
-rounds, stages). Use `finding_show` and `program_show` for the records.
+rounds, stages). Use `finding_show` and `program_show` for the records, and
+`finding_artifact_list` / `finding_artifact_show` for the finding markdown
+artifacts (`FORM.md`, `NOTES.md`, `REVIEW.md`, `CRITIQUE.md`, `.scratch/*.md`);
+other files stay direct reads.
 Quote the exact line, version, clause or artifact you rely on; never infer
 missing evidence.
 
