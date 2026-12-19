@@ -46,11 +46,11 @@ class H(BaseHTTPRequestHandler):
             elif mode == "p99":
                 zb_api = {"protocol": 99, "api": "9.9.9", "min_protocol": 99, "max_protocol": 99}
             else:
-                zb_api = {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}
+                zb_api = {"protocol": 1, "api": "__ZB_API_VERSION__", "min_protocol": 1, "max_protocol": 1}
             caps = {"tools": {}}
             if zb_api is not None:
                 caps["zb_api"] = zb_api
-            result = {"protocolVersion": "2025-11-25", "capabilities": caps, "serverInfo": {"name": "zb", "version": "0.4.0"}}
+            result = {"protocolVersion": "2025-11-25", "capabilities": caps, "serverInfo": {"name": "zb", "version": "__ZB_API_VERSION__"}}
             extra = {"Mcp-Session-Id": "test-session-1"} if mode == "match" else None
             self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}), extra=extra)
         elif method == "tools/list":
@@ -82,7 +82,7 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
     let t = T::new();
     t.init();
     let stub_path = t.tmp.join("stub.py");
-    fs::write(&stub_path, STUB_PY).unwrap();
+    fs::write(&stub_path, STUB_PY.replace("__ZB_API_VERSION__", zb_core::API_VERSION)).unwrap();
     let port_file = t.tmp.join("port.txt");
     let count_file = t.tmp.join("count.txt");
     let _stub = Stub {
@@ -198,7 +198,7 @@ fn version_flag_reports_api_and_protocol() {
     let t = T::new();
     let (code, out, _err) = t.run_no_root(&["--version"]);
     assert_eq!(code, 0);
-    assert!(out.contains("0.4.0"), "stdout: {out}");
+    assert!(out.contains(zb_core::API_VERSION), "stdout: {out}");
     assert!(out.contains("protocol 1"), "stdout: {out}");
 }
 

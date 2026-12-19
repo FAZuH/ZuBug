@@ -34,7 +34,7 @@ fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
         Some(req_line(
             json!("init-prepend"),
             "initialize",
-            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
         ))
     };
     {
@@ -88,7 +88,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!("list-2"), "tools/list", json!({})),
@@ -871,7 +871,7 @@ fn mcp_live_session_flushes_before_eof() {
         serde_json::from_str(&line)
             .unwrap_or_else(|e| panic!("live line is not JSON: {} ({})", line, e))
     };
-    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}))).expect("write initialize");
+    writeln!(stdin, "{}", req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}))).expect("write initialize");
     stdin.flush().expect("flush initialize");
     let init = read_response("initialize");
     assert_eq!(init["id"], json!(1));
@@ -1772,7 +1772,7 @@ fn mcp_apps_resources_and_finding_review_tool() {
         req_line(
             json!(1),
             "initialize",
-            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
         ),
         req_line(json!(2), "tools/list", json!({})),
         req_line(json!(3), "resources/list", json!({})),

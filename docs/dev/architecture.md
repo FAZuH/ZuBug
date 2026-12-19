@@ -61,6 +61,12 @@ instead of discovering drift mid-call. Identifiers are single-sourced in
 | `zb_core::PROTOCOL_VERSION` | Wire protocol version spoken by this build (currently `1`). |
 | `zb_core::MIN_SUPPORTED_PROTOCOL` / `zb_core::MAX_SUPPORTED_PROTOCOL` | Inclusive protocol range this build accepts (currently `[1, 1]`). |
 
+`tear-model` is a separate non-workspace crate with its own
+`crates/cli/tear-model/Cargo.lock`. That lock still records the workspace
+`zb-core` package because tear-model depends on it by path; the workspace
+version bump updates that entry via `scripts/version.py bump`, while
+tear-model's own package version stays independent.
+
 Wire fields:
 
 - MCP `initialize` params (client -> server): `capabilities.zb_api`

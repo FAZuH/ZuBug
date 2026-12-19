@@ -74,6 +74,14 @@ resolve_binary() {
   return 1
 }
 
+api_version_from_bin() {
+  local bin=$1 out
+  out=$("$bin" --version 2>/dev/null || true)
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out" | sed -n 's/.*(api \([^,)]*\), protocol.*/\1/p' | head -1
+  fi
+}
+
 abs_path() {
   case "$1" in
     /*) printf '%s\n' "$1" ;;
@@ -246,14 +254,19 @@ run_pinned() {
 }
 
 probe_run() {
-  local run=$1
+  local run=$1 api
   local store="$run/instance/store"
   local input="$run/evidence/.mcp-input.$$"
   local transcript="$run/evidence/mcp-transcript.jsonl"
   local stderr_file="$run/evidence/mcp-stderr.log"
   local assertions="$run/evidence/mcp-assertions.txt"
-  cat >"$input" <<'BATCH'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"verify-zb","version":"0"}}}
+  api=$(api_version_from_bin "$BIN")
+  if [ -z "$api" ]; then
+    printf 'api_version=missing\n' >"$assertions"
+    return 1
+  fi
+  cat >"$input" <<BATCH
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"$api","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"verify-zb","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
@@ -567,7 +580,7 @@ serve_http() {
 cmd_serve_probe() {
   local run store home token auth_header base port pid rc status reason sid
   local noauth badtoken init list call sse shutdown
-  local assertions log sse_log out
+  local assertions log sse_log out api init_body
   noauth=fail
   badtoken=fail
   init=fail
@@ -591,6 +604,12 @@ cmd_serve_probe() {
     printf 'FAIL serve: %s (see evidence/serve-probe.log)\n' "$reason" >&2
     return 1
   fi
+  api=$(api_version_from_bin "$BIN")
+  if [ -z "$api" ]; then
+    printf 'FAIL serve: could not parse api version from zb --version\n' >&2
+    return 1
+  fi
+  init_body=$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"%s","min_protocol":1,"max_protocol":1}}}}' "$api")
   store="$run/instance/store"
   home="$run/instance/home"
   token="$run/instance/server-token"
@@ -635,15 +654,15 @@ cmd_serve_probe() {
   base="http://127.0.0.1:$port"
   out="$run/evidence/serve-http"
 
-  status=$(serve_http "$base" - '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}}}}' "$out-unauth.json")
+  status=$(serve_http "$base" - "$init_body" "$out-unauth.json")
   if [ "$status" = 401 ] && [ ! -s "$out-unauth.json" ]; then
     noauth=ok
   fi
-  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}}}}' "$out-badtoken.json")
+  status=$(serve_http "$base" <(printf 'Authorization: Bearer wrong-token\n') "$init_body" "$out-badtoken.json")
   if [ "$status" = 401 ]; then
     badtoken=ok
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}}}}' "$out-init.json" "" "$out-init.headers")
+  status=$(serve_http "$base" "$auth_header" "$init_body" "$out-init.json" "" "$out-init.headers")
   sid=$(grep -i '^Mcp-Session-Id:' "$out-init.headers" 2>/dev/null | tail -1 | tr -d '\r' | awk '{print $2}')
   if [ "$status" = 200 ] && [ -n "$sid" ] && grep -q '"protocolVersion":"2025-11-25"' "$out-init.json"; then
     init=ok
