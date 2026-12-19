@@ -161,6 +161,6 @@ old binary ignores.
   via `ZUBUG_WEB_DATA_DIR` / `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
   relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
 - Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 92 tools) using the resolved token file and port from env.
+  expecting 93 tools) using the resolved token file and port from env.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.

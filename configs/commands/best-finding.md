@@ -1,16 +1,18 @@
 ---
-description: Pick the single best unsubmitted finding to review from the hunting host
+description: Pick a finding to review from the hunting host with the finding review picker
 ---
 
-Pick the single best finding to review from the hunting host's ZuBug store.
+Pick a finding to review from the hunting host's ZuBug store using the `finding_review` MCP tool and its interactive picker.
 
-Candidates: unsubmitted (no report_id, no submitted date), PoC verified, with a video that passed video review.
+Query: $ARGUMENTS (optional; omit when empty).
 
-Rank by, in order:
-1. highest chance the program accepts it;
-2. lowest chance it is a duplicate or out of scope;
-3. highest estimated bounty.
+Call `finding_review` with `query: "$ARGUMENTS"` when the query is non-empty (otherwise call it with no query). The tool lists unsubmitted ready findings ranked by severity score descending, payout band high descending, then ref ascending, with query tokens matched against id, title, program, state and severity label only. It is read-only and opens the interactive finding review view.
 
-For each candidate read the finding record (`finding_show(ref: <ref>)`), its markdown artifacts (`finding_artifact_list(ref: <ref>)` then `finding_artifact_show` for the latest .scratch/video/review/*/REVIEW.md, .scratch/critic/*/CRITIQUE.md and the payout band in NOTES.md). Pull the winner with `finding_sync_setup(ref: <ref>)` (optional `url`, defaults to `server.origin`) over the authenticated `/git/` endpoint after `zb auth login --url <origin>`; untracked blobs are not synced.
+Never choose a finding for the user yourself and never replace the picker with your own text list. Let the user pick a card with Choose & review or refine with Look for more in the view.
 
-Reply with the winner and why, one line per rejected candidate, and the pull path.
+- If the user says "look for more" (in the view or in chat), call `finding_review` again with the refined query they give (or no query to widen the search).
+- When the user selects a ref (in the view or in chat), verify and read it with `finding_show(ref: <ref>)` and `finding_artifact_list(ref: <ref>)` plus `finding_artifact_show` for the latest `.scratch/video/review/*/REVIEW.md`, `.scratch/critic/*/CRITIQUE.md` and the payout band in `NOTES.md` as needed.
+- Check the finding directory for `.git` (the `path` tool with `finding: <ref>` prints it). If `.git` is missing, call `finding_git_init(ref: <ref>)`.
+- Ensure the saved credential exists for the server origin with `zb auth login --url <origin>` when the user has not logged in; then clone or pull with `finding_sync_setup(ref: <ref>)` (optional `url`, defaults to `server.origin`) over the authenticated `/git/` endpoint. Untracked blobs are not synced.
+
+Report the chosen finding and why, the setup/pull path (clone or fetch result), and any missing tools or blockers. Keep the flow read-only until the user selects a finding.
