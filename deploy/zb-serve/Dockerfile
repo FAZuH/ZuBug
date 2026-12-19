@@ -28,6 +28,7 @@ COPY crates/server/Cargo.toml ./crates/server/
 COPY crates/cli/src ./crates/cli/src
 COPY crates/core/src ./crates/core/src
 COPY crates/mcp/src ./crates/mcp/src
+COPY crates/mcp/ui ./crates/mcp/ui
 COPY crates/server/src ./crates/server/src
 COPY --from=frontend --link /build/crates/cli/web-dist ./crates/cli/web-dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
