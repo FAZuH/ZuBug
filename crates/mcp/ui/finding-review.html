@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ZuBug finding review</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1b1b1f; --muted: #6b7280; --bg: #ffffff; --panel: #f8f9fb; --line: #e5e7eb; --accent: #5b8def; --ok: #15803d; --err: #b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e6e6ea; --muted: #9aa0aa; --bg: #14151a; --panel: #1b1d24; --line: #2a2c34; --accent: #7aa2ff; --ok: #4ade80; --err: #f87171; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px; font: 14px/1.45 ui-sans-serif, system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 16px; margin: 0 0 2px; }
+  h2 { font-size: 14px; margin: 0; line-height: 1.35; }
+  .muted { color: var(--muted); margin: 0; font-size: 12px; }
+  .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .cards { list-style: none; margin: 12px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .card.selected { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .ref { font-size: 11.5px; color: var(--muted); word-break: break-all; }
+  .meta { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 12px; }
+  .meta dt { color: var(--muted); }
+  .meta dd { margin: 0; word-break: break-word; }
+  .actions { margin-top: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  button, input { font: inherit; color: var(--fg); }
+  button { padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+  button.primary:hover:not(:disabled) { opacity: 0.9; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .panel { border: 1px solid var(--line); border-radius: 9px; padding: 10px; margin: 10px 0; background: var(--panel); }
+  .panel p { margin: 4px 0 0; font-size: 13px; }
+  .panel.error { border-color: var(--err); }
+  .panel.error strong { color: var(--err); }
+  .panel.fallback strong { display: block; margin-bottom: 4px; }
+  form { margin: 12px 0; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type="search"] { flex: 1; min-width: 160px; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); }
+  details.log { margin-top: 12px; font-size: 12px; color: var(--muted); }
+  details.log summary { cursor: pointer; }
+  pre { margin: 8px 0 0; padding: 8px; font-size: 11px; line-height: 1.5; border: 1px solid var(--line); border-radius: 7px; overflow: auto; max-height: 180px; white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 560px) { body { padding: 10px; } .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>ZuBug finding review</h1>
+      <p class="muted" id="summary" aria-live="polite">Loading candidates…</p>
+    </div>
+    <button id="fullscreen" type="button">Fullscreen</button>
+  </header>
+
+  <section id="error" class="panel error" hidden role="alert"></section>
+  <section id="fallback" class="panel fallback" hidden aria-live="polite"></section>
+  <section id="empty" class="panel" hidden>
+    <strong>No findings candidates</strong>
+    <p class="muted" id="empty-detail">Try a different query or look for more.</p>
+  </section>
+
+  <ul id="cards" class="cards" aria-label="ZuBug findings candidates"></ul>
+
+  <form id="more-form">
+    <label for="more-query">Look for more</label>
+    <div class="row">
+      <input id="more-query" type="search" placeholder="Refine by program, state, severity, keyword" />
+      <button id="more-btn" type="submit">Look for more</button>
+    </div>
+  </form>
+
+  <details class="log">
+    <summary>Host log</summary>
+    <pre id="log" aria-live="polite"></pre>
+  </details>
+<script>{{BRIDGE}}</script>
+<script>
+(function () {
+  "use strict";
+  var summaryEl = document.getElementById("summary");
+  var fallbackEl = document.getElementById("fallback");
+  var errorEl = document.getElementById("error");
+  var emptyEl = document.getElementById("empty");
+  var emptyDetailEl = document.getElementById("empty-detail");
+  var cardsEl = document.getElementById("cards");
+  var moreForm = document.getElementById("more-form");
+  var moreInput = document.getElementById("more-query");
+  var moreBtn = document.getElementById("more-btn");
+  var fullBtn = document.getElementById("fullscreen");
+  var logEl = document.getElementById("log");
+
+  var state = {
+    query: "",
+    total: null,
+    shown: 0,
+    items: [],
+    selectedRef: null,
+    busy: false,
+    tornDown: false,
+    received: false
+  };
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function log(line) {
+    logEl.textContent = line + "\n" + logEl.textContent;
+  }
+
+  function errorText(error) {
+    var code = error && error.code !== undefined ? error.code + " " : "";
+    var message = error && error.message ? error.message : String(error);
+    return code + message;
+  }
+
+  function showError(message) {
+    errorEl.hidden = false;
+    errorEl.textContent = "";
+    errorEl.appendChild(el("strong", null, "Something went wrong"));
+    errorEl.appendChild(el("p", null, message));
+  }
+
+  function clearError() {
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+  }
+
+  function showFallback(title, bodyLines) {
+    fallbackEl.hidden = false;
+    fallbackEl.textContent = "";
+    fallbackEl.appendChild(el("strong", null, title));
+    bodyLines.forEach(function (line) {
+      fallbackEl.appendChild(el("p", null, line));
+    });
+  }
+
+  function hideFallback() {
+    fallbackEl.hidden = true;
+    fallbackEl.textContent = "";
+  }
+
+  function formatBand(item) {
+    var tier = item.priceTier ? " (" + item.priceTier + ")" : "";
+    var low = item.priceLow;
+    var high = item.priceHigh;
+    if ((low === null || low === undefined) && (high === null || high === undefined)) {
+      return "unknown" + tier;
+    }
+    var lo = low !== null && low !== undefined ? low : high;
+    var hi = high !== null && high !== undefined ? high : low;
+    if (lo === null || lo === undefined || hi === null || hi === undefined) return "unknown" + tier;
+    var currency = item.priceCurrency ? item.priceCurrency + " " : "";
+    return (lo === hi ? currency + lo : currency + lo + "–" + hi) + tier;
+  }
+
+  function addMeta(dl, label, value) {
+    dl.appendChild(el("dt", null, label));
+    var text = value === null || value === undefined || value === "" ? "—" : String(value);
+    dl.appendChild(el("dd", null, text));
+  }
+
+  function updateSummary() {
+    if (state.tornDown) {
+      summaryEl.textContent = "View closed.";
+      return;
+    }
+    if (!state.received || state.total === null) {
+      summaryEl.textContent = "Loading candidates…";
+      return;
+    }
+    summaryEl.textContent =
+      "Showing " + state.shown + " of " + state.total + " candidate" + (state.total === 1 ? "" : "s") +
+      (state.query ? " for “" + state.query + "”" : "") + ".";
+  }
+
+  function render() {
+    cardsEl.textContent = "";
+    if (!state.received) {
+      updateSummary();
+      return;
+    }
+    if (state.items.length === 0) {
+      emptyEl.hidden = false;
+      emptyDetailEl.textContent = state.query
+        ? "No ready findings match “" + state.query + "”. Try a different query or look for more."
+        : "No ready findings candidates are available.";
+    } else {
+      emptyEl.hidden = true;
+    }
+
+    state.items.forEach(function (item) {
+      var li = el("li", "card" + (state.selectedRef === item.ref ? " selected" : ""));
+      var head = el("div", "card-head");
+      head.appendChild(el("h2", null, item.title || item.ref));
+      var severityText = (item.severityLabel || "unknown") +
+        (item.severityScore !== null && item.severityScore !== undefined ? " " + item.severityScore : "");
+      head.appendChild(el("span", "badge", severityText));
+      li.appendChild(head);
+      li.appendChild(el("code", "ref", item.ref));
+
+      var meta = el("dl", "meta");
+      addMeta(meta, "Program", item.program);
+      addMeta(meta, "State", item.state);
+      addMeta(meta, "Payout", formatBand(item));
+      li.appendChild(meta);
+
+      var actions = el("div", "actions");
+      var selected = state.selectedRef === item.ref;
+      var button = el("button", "primary", selected ? "Selected" : "Choose & review");
+      button.type = "button";
+      button.disabled = state.busy || state.tornDown;
+      button.setAttribute("aria-label", (selected ? "Reselect " : "Choose and review ") + item.ref + ": " + item.title);
+      button.addEventListener("click", function () { chooseFinding(item); });
+      actions.appendChild(button);
+      li.appendChild(actions);
+
+      cardsEl.appendChild(li);
+    });
+
+    updateSummary();
+  }
+
+  function sendContext(item) {
+    window.mcpApp
+      .request("ui/update-model-context", {
+        content: [{ type: "text", text: "User selected finding " + item.ref + " (" + item.title + ") from " + item.program + "." }],
+        structuredContent: { selectedFinding: { ref: item.ref, title: item.title, program: item.program } }
+      })
+      .then(function (result) {
+        log("ui/update-model-context -> OK " + JSON.stringify(result || {}));
+      })
+      .catch(function (error) {
+        log("ui/update-model-context -> ERROR " + errorText(error));
+      });
+  }
+
+  function sendMessage(text, fallback) {
+    return window.mcpApp
+      .request("ui/message", { role: "user", content: { type: "text", text: text } })
+      .then(function (result) {
+        log("ui/message -> OK " + JSON.stringify(result || {}));
+        hideFallback();
+      })
+      .catch(function (error) {
+        log("ui/message -> ERROR " + errorText(error));
+        showFallback(fallback.title, fallback.body);
+      });
+  }
+
+  function chooseFinding(item) {
+    if (state.busy || state.tornDown) return;
+    state.selectedRef = item.ref;
+    clearError();
+    hideFallback();
+    state.busy = true;
+    render();
+    log("choose -> " + item.ref);
+    sendContext(item);
+    sendMessage(
+      "I picked finding " + item.ref + " (" + item.title + "). Continue the review: verify and set up this finding.",
+      {
+        title: "Host cannot send a chat message automatically",
+        body: [
+          "Selected " + item.ref + " (" + item.title + ").",
+          "Tell the agent: “continue with " + item.ref + "” to resume the review."
+        ]
+      }
+    ).then(function () {
+      state.busy = false;
+      render();
+    });
+  }
+
+  moreForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (state.busy || state.tornDown) return;
+    var query = moreInput.value.trim();
+    clearError();
+    hideFallback();
+    state.busy = true;
+    render();
+    var text = query ? "Look for more findings matching: " + query : "Look for more findings.";
+    log("look for more -> " + JSON.stringify(query));
+    sendMessage(text, {
+      title: "Host cannot send a chat message automatically",
+      body: [
+        "More findings requested with query: " + (query || "(none)") + ".",
+        "Tell the agent: “" + text + "”"
+      ]
+    }).then(function () {
+      state.busy = false;
+      render();
+    });
+  });
+
+  fullBtn.addEventListener("click", function () {
+    window.mcpApp
+      .request("ui/request-display-mode", { mode: "fullscreen" })
+      .then(function (result) {
+        log("ui/request-display-mode -> OK " + JSON.stringify(result || {}));
+      })
+      .catch(function (error) {
+        log("ui/request-display-mode -> ERROR " + errorText(error));
+      });
+  });
+
+  window.mcpApp.on("ui/notifications/tool-input", function (params) {
+    var args = (params && params.arguments) || {};
+    if (typeof args.query === "string") {
+      state.query = args.query;
+      moreInput.value = args.query;
+    }
+    log("ui/notifications/tool-input -> " + JSON.stringify(args));
+  });
+
+  window.mcpApp.on("ui/notifications/tool-input-partial", function (params) {
+    log("ui/notifications/tool-input-partial -> " + JSON.stringify(params || {}));
+  });
+
+  window.mcpApp.on("ui/notifications/tool-result", function (result) {
+    if (!result || typeof result !== "object") return;
+    if (result.isError) {
+      var text = "";
+      if (Array.isArray(result.content)) {
+        text = result.content.map(function (c) { return c && c.text ? c.text : ""; }).filter(Boolean).join("\n");
+      }
+      if (!text) text = "Tool returned an error.";
+      log("ui/notifications/tool-result -> ERROR " + text);
+      state.received = true;
+      state.total = 0;
+      state.shown = 0;
+      state.items = [];
+      render();
+      showError(text);
+      return;
+    }
+    var sc = result.structuredContent;
+    if (!sc || !Array.isArray(sc.items)) {
+      log("ui/notifications/tool-result -> ignored (no items array)");
+      return;
+    }
+    clearError();
+    state.received = true;
+    state.query = typeof sc.query === "string" ? sc.query : state.query;
+    state.total = typeof sc.total === "number" ? sc.total : sc.items.length;
+    state.shown = typeof sc.shown === "number" ? sc.shown : sc.items.length;
+    state.items = sc.items;
+    if (state.query) moreInput.value = state.query;
+    log("ui/notifications/tool-result -> " + state.shown + "/" + state.total + " item(s)");
+    render();
+  });
+
+  window.mcpApp.on("ui/notifications/host-context-changed", function (context) {
+    log("ui/notifications/host-context-changed -> " + JSON.stringify(context || {}));
+  });
+
+  window.mcpApp.on("ui/resource-teardown", function (params) {
+    state.tornDown = true;
+    log("ui/resource-teardown -> " + JSON.stringify(params || {}));
+    render();
+  });
+
+  window.mcpApp
+    .connect({ name: "zubug-finding-review-view", version: "0.1.0" })
+    .then(function (init) {
+      log("ui/initialize -> hostCapabilities " + JSON.stringify((init && init.hostCapabilities) || {}));
+    })
+    .catch(function (error) {
+      var text = "ui/initialize failed: " + errorText(error);
+      log(text);
+      showError(text);
+    });
+
+  render();
+})();
+</script>
+</body>
+</html>

@@ -118,6 +118,11 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
         "capabilities: {}",
         init
     );
+    assert!(
+        init["capabilities"]["resources"].is_object(),
+        "resources capability: {}",
+        init
+    );
     assert_eq!(init["serverInfo"]["name"], json!("zb"));
     assert_eq!(
         init["serverInfo"]["version"],
@@ -126,7 +131,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 92, "full parity tool count");
+    assert_eq!(tools.len(), 93, "full parity tool count");
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -171,6 +176,15 @@ fn mcp_tools_list_schemas_and_annotations() {
             name
         );
         assert!(tool["annotations"].is_object(), "{} annotations", name);
+        let allowed = ["name", "description", "inputSchema", "annotations", "_meta"];
+        for key in tool.as_object().expect("tool object").keys() {
+            assert!(
+                allowed.contains(&key.as_str()),
+                "{} carries unexpected tool key {}",
+                name,
+                key
+            );
+        }
         assert!(tool.get("title").is_none(), "{} must omit title", name);
         assert!(
             tool.get("outputSchema").is_none(),
@@ -178,6 +192,12 @@ fn mcp_tools_list_schemas_and_annotations() {
             name
         );
     }
+    let review = tool_by_name(&tools, "finding_review");
+    assert_eq!(
+        review["_meta"]["ui"]["resourceUri"],
+        json!("ui://zubug/finding-review.html"),
+        "_meta.ui.resourceUri is allowed on the review tool"
+    );
     let mut names: Vec<String> = tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_string())
@@ -867,7 +887,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 92);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 93);
     writeln!(
         stdin,
         "{}",
@@ -1706,4 +1726,197 @@ fn mcp_agent_status_requires_machine() {
         .query_row("SELECT COUNT(*) FROM agent_presence", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 0, "a rejected report writes nothing");
+}
+
+#[test]
+fn mcp_apps_resources_and_finding_review_tool() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "payout.rows=[{\"name\":\"Core\",\"use_range\":false,\"low\":100,\"medium\":500,\"high\":2000,\"critical\":5000}]",
+        "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true,\"submission\":true,\"payout_row\":\"Core\"}]",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Cache poison",
+        "--state",
+        "reportable",
+        "--asset",
+        "api.acme.com",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "set",
+        "x",
+        "severity.type=cvss",
+        "severity.version=\"3.1\"",
+        "severity.vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H",
+    ]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/y",
+        "--title",
+        "Other bug",
+        "--state",
+        "verified",
+    ]);
+    let lines = vec![
+        req_line(
+            json!(1),
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
+        ),
+        req_line(json!(2), "tools/list", json!({})),
+        req_line(json!(3), "resources/list", json!({})),
+        req_line(json!(4), "resources/templates/list", json!({})),
+        req_line(
+            json!(5),
+            "resources/read",
+            json!({"uri": "ui://zubug/finding-review.html"}),
+        ),
+        req_line(
+            json!(6),
+            "resources/read",
+            json!({"uri": "ui://zubug/missing.html"}),
+        ),
+        req_line(
+            json!(7),
+            "tools/call",
+            json!({"name": "finding_review", "arguments": {"query": "cache", "limit": 1}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(responses.len(), 7, "{}", stderr);
+
+    assert!(
+        responses[0]["result"]["capabilities"]["resources"].is_object(),
+        "{}",
+        responses[0]
+    );
+
+    let tools = responses[1]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let review = tool_by_name(tools, "finding_review");
+    assert_eq!(
+        review["_meta"]["ui"]["resourceUri"],
+        json!("ui://zubug/finding-review.html")
+    );
+    assert_eq!(review["annotations"]["readOnlyHint"], json!(true));
+    assert!(review.get("title").is_none());
+    assert!(review.get("outputSchema").is_none());
+
+    let resources = responses[2]["result"]["resources"]
+        .as_array()
+        .expect("resources array");
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0]["uri"], json!("ui://zubug/finding-review.html"));
+    assert_eq!(
+        resources[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    assert!(!resources[0]["name"].as_str().unwrap_or("").is_empty());
+    assert!(!resources[0]["description"].as_str().unwrap_or("").is_empty());
+    assert_eq!(responses[3]["result"], json!({"resourceTemplates": []}));
+
+    let contents = responses[4]["result"]["contents"]
+        .as_array()
+        .expect("contents array");
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0]["uri"], json!("ui://zubug/finding-review.html"));
+    assert_eq!(
+        contents[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    let view = contents[0]["text"].as_str().expect("view text");
+    assert!(view.contains("ui/initialize"), "bridge inlined");
+    assert!(view.contains("zubug-finding-review-view"));
+    assert!(!view.contains("{{BRIDGE}}"));
+
+    assert_eq!(
+        responses[5]["error"]["code"],
+        json!(-32002),
+        "{}",
+        responses[5]
+    );
+
+    let review_result = &responses[6]["result"];
+    assert_eq!(review_result["isError"], json!(false), "{}", review_result);
+    let structured = &review_result["structuredContent"];
+    assert_eq!(structured["query"], json!("cache"));
+    assert_eq!(structured["total"], json!(1));
+    assert_eq!(structured["shown"], json!(1));
+    let items = structured["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    let mut keys: Vec<&str> = item
+        .as_object()
+        .expect("item object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "priceCurrency",
+            "priceHigh",
+            "priceLow",
+            "priceTier",
+            "program",
+            "ref",
+            "severityLabel",
+            "severityScore",
+            "state",
+            "title",
+        ],
+        "item keys: {}",
+        item
+    );
+    assert_eq!(item["ref"], json!("x"));
+    assert_eq!(item["title"], json!("Cache poison"));
+    assert_eq!(item["program"], json!("hackerone/acme"));
+    assert_eq!(item["state"], json!("reportable"));
+    assert_eq!(item["severityLabel"], json!("high"));
+    assert_eq!(item["severityScore"], json!(8.8));
+    assert_eq!(item["priceCurrency"], json!("USD"));
+    assert_eq!(item["priceLow"], json!(2000));
+    assert_eq!(item["priceHigh"], json!(2000));
+    assert_eq!(item["priceTier"], json!("Core"));
+    assert!(item.get("cwe").is_none());
+    assert!(item.get("asset").is_none());
+    let text = call_text(&responses[6]);
+    assert!(text.contains("[x]"), "{}", text);
+    assert!(text.contains("Cache poison"), "{}", text);
+    assert!(text.contains("showing 1 of 1"), "{}", text);
+}
+
+#[test]
+fn mcp_finding_review_cli_error_is_is_error_without_structured_content() {
+    let t = T::new();
+    // No zb init: the child CLI fails opening the store database.
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "finding_review", "arguments": {}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    let result = &responses[0]["result"];
+    assert_eq!(result["isError"], json!(true), "{}", result);
+    assert!(
+        result.get("structuredContent").is_none(),
+        "errors carry no structuredContent: {}",
+        result
+    );
+    assert!(!call_text(&responses[0]).is_empty());
 }

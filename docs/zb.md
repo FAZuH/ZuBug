@@ -246,6 +246,7 @@ zb finding attach cache-poison .scratch/evidence/run.txt   # relative symlink in
 zb finding list --severity critical --asset acme --sort severity   # derived level, asset substring, sort
 zb finding list --ready                # reportable|verified|poc_verified and no report_id
 zb finding list --with-price           # price resolution object (see Finding queries)
+zb finding review [--query QUERY] [--limit N] [--json]  # read-only review picker candidates
 zb finding price cache-poison --json   # the same resolver for one or more refs
 zb finding stats --group-by program,severity
 zb finding stats --group-by severity --json
@@ -658,6 +659,25 @@ content and missing/unreadable files report clear errors. These tools are
 read-only and never read outside the finding directory: `.git`, attachments,
 binaries and arbitrary paths fail the allowlist.
 
+### Finding review
+
+`finding review [--query QUERY] [--limit N] [--json]` is the read-only
+candidate list behind the MCP `finding_review` tool and the interactive
+review picker. It filters to ready findings (state `reportable`, `verified`
+or `poc_verified` and no `report_id`) and excludes any record with
+`report_id`, truthy `submitted`, `closed` or `duplicate_of`, a `legacy`
+block, duplicate/closed/submitted flags, or a closed/submitted/duplicate
+state. Query tokens are space-separated and case-insensitive, matched
+against `id`, `title`, `program`, `state` and the derived severity label
+only. Ranking is deterministic: derived severity score descending, resolved
+price band high descending, then ref ascending. `--limit` defaults to 6 and
+is clamped to 1..20. `--json` prints
+`{"query": "...", "total": N, "shown": N, "items": [{ref, title, program,
+state, severityLabel, severityScore, priceCurrency, priceLow, priceHigh,
+priceTier}]}`, where `total` is the filtered count before the limit and
+`shown` is `items.len()`; the default text form is a readable summary with
+one line per candidate. The command never writes to the store.
+
 ### Record schemas (`zb schema`)
 
 `zb schema [finding|program|price-resolution]` prints JSON Schema (draft
@@ -775,9 +795,11 @@ Transport is stdio for this command (Streamable HTTP is available from
 zb serve, see HTTP endpoint below): one compact JSON-RPC 2.0 message per
 line on stdout, flushed per response. Nothing non-MCP ever goes to stdout
 (logs go to stderr), and the server exits 0 on stdin EOF. It answers protocol version
-`2025-11-25` to every `initialize`, plus `ping`, `tools/list` and
-`tools/call`; notifications (`notifications/initialized`, unknown ones too)
-get no response, and requests may arrive in any order. Each tool call runs
+`2025-11-25` to every `initialize` (capabilities `tools`, `resources` and
+`zb_api`), plus `ping`, `tools/list`, `tools/call`, `resources/list`,
+`resources/templates/list` and `resources/read`; notifications
+(`notifications/initialized`, unknown ones too) get no response, and requests
+may arrive in any order. Each tool call runs
 the real `zb` CLI as a child process and returns its stdout as the text
 content (any stderr warnings are appended under a `[stderr]` heading), so
 execution cannot drift; the tool table itself is pinned to the CLI leaf
@@ -799,6 +821,46 @@ A typical MCP client stdio server entry:
 Use the absolute path to the `zb` binary as `command` if `zb` is not on the
 client's PATH. Omit `--root ...` to let each child resolve the store from
 the server process's environment and working directory, as the CLI does.
+
+### Finding review view (MCP Apps)
+
+`finding_review` (`zb finding review`) is the read-only review picker tool:
+it takes optional `query` and `limit` (default 6, clamped 1..20), always
+runs the CLI with `--json`, and returns both a readable text summary and
+additive `structuredContent` parsed from that JSON. Its tool entry carries
+`_meta.ui.resourceUri` = `ui://zubug/finding-review.html`; the list schema
+still omits `title` and `outputSchema`. A CLI failure or non-object/invalid
+JSON becomes a tool result with `isError: true` and no `structuredContent`.
+There are no app-only tools: selecting a finding and asking for more happen
+in the view through host messages and the model/user flow.
+
+`resources/list` returns that one resource (`name`, `description`,
+`mimeType` `text/html;profile=mcp-app`), `resources/templates/list` returns
+`{"resourceTemplates": []}`, and `resources/read` returns
+`{"contents": [{"uri", "mimeType", "text"}]}` with the HTML view and its
+bridge inlined. An unknown or malformed read (missing/non-string URI or
+non-object params) maps to JSON-RPC error `-32002` ("Resource not found"),
+and other unknown methods remain `-32601`. The host
+protocol stays `2025-11-25`; `capabilities.resources` is additive and
+always advertised, independent of whether the client declares the MCP Apps
+extension.
+
+The view assets are tracked under `crates/mcp/ui/` (`finding-review.html`
+and `bridge.js`) and embedded at build time. The view is self-contained
+(inline CSS/JS, no external URLs, CDNs or images), uses `textContent`
+rendering, `prefers-color-scheme` and a responsive mobile/desktop layout.
+It connects with `ui/initialize` (`appInfo` `zubug-finding-review-view`
+version `0.1.0`, tools and display modes capabilities, protocol
+`2026-01-26`), renders `structuredContent` from tool-result notifications,
+keeps selection local, and best-effort calls `ui/update-model-context` then
+`ui/message` (`{role: "user", content: {type: "text", ...}}`). If the host
+cannot send a message, the view shows a fallback panel telling the user what
+to say to the agent. Look for more attempts `ui/message` with the refined
+query and the same fallback, fullscreen best-effort calls
+`ui/request-display-mode`, and the view handles tool-input, tool-result,
+errors, host-context-changed and resource-teardown notifications. The
+`/best-finding` slash command drives the same flow and never picks a finding
+for the user.
 
 ### Connecting OpenCode
 
@@ -930,8 +992,9 @@ zb config set server.origin=https://hunt-host.example/zb   # public origin + opt
 Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
 JSON-RPC message and answers `application/json` (or `202` for a
 notification), and a `GET` with `Accept: text/event-stream` is the
-server-initiated event stream. Tool names, schemas and annotations are
-exactly the stdio set; both transports share one dispatch path. The SSE
+server-initiated event stream. Tool names, schemas, annotations and the
+`resources/list`, `resources/templates/list` and `resources/read` handlers
+are exactly the stdio set; both transports share one dispatch path. The SSE
 stream carries `notifications/zb_event` messages for new rows in a
 program's event log (keepalive comments between events), with a
 bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
@@ -980,7 +1043,7 @@ transaction that also writes an `agent_control_audit` row, keyed by the
 caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
 presence `paused` and never release the lane claim; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
-agent only through the plugin that injects it. Tool count is 92.
+agent only through the plugin that injects it. Tool count is 93.
 
 Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
@@ -1093,7 +1156,7 @@ deployment's own store config, never in this repo.
 ### Tools, annotations, errors
 
 Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 92
+an MCP tool (`path`, `platform_add`, `program_set`, ...), 93
 tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
 operator commands with no MCP twin (`gc_plan`, `gc_register` and
 `gc_registry_list` cover the registry side); `zb finding remote` only
