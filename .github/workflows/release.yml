@@ -36,6 +36,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Extract Cargo workspace version
         id: version
         run: |
@@ -66,7 +71,6 @@ jobs:
       platforms: linux
       build-binaries: true
       run-build: false
-      publish-crates: false
     secrets: inherit
 
   docker:
@@ -92,6 +96,11 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.tag }}
           fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Verify version alignment
         id: verify

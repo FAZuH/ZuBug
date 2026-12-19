@@ -8,18 +8,7 @@ on:
         required: false
         type: string
         default: ''
-      publish-crates:
-        description: 'Whether to publish workspace members to crates.io'
-        required: false
-        type: boolean
-        default: false
     outputs:
-      version:
-        description: 'The version that was patched'
-        value: ${{ jobs.patch.outputs.version }}
-      packages:
-        description: 'Space-separated list of package names to publish'
-        value: ${{ jobs.patch.outputs.packages }}
       manifests_b64:
         description: 'Base64 gzip tar of the patched manifests (Cargo.toml, Cargo.lock, crates/**/Cargo.toml, crates/cli/tear-model/Cargo.lock)'
         value: ${{ jobs.patch.outputs.manifests_b64 }}
@@ -29,8 +18,6 @@ jobs:
     name: Patch Cargo.toml Version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.set-version.outputs.version }}
-      packages: ${{ steps.workspace.outputs.packages }}
       manifests_b64: ${{ steps.encode-manifests.outputs.manifests_b64 }}
     steps:
       - name: Checkout
@@ -39,14 +26,21 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Fetch All Tags
         run: git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
 
       - name: Determine version
         id: set-version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
           else
             LATEST_TAG=$(git tag -l 'v*' --sort=-version:refname | head -1)
             VERSION="${LATEST_TAG:-}"
@@ -55,31 +49,19 @@ jobs:
             fi
           fi
           if ! [[ "${VERSION#v}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::unexpected version: '$VERSION'"
+            printf '::error::unexpected version (expected X.Y.Z or vX.Y.Z)\n'
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Patching version: $VERSION"
 
       - name: Patch workspace version and lockfiles
+        env:
+          VERSION: ${{ steps.set-version.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION=${{ steps.set-version.outputs.version }}
-          VERSION=${VERSION#v}
+          VERSION="${VERSION#v}"
           python3 scripts/version.py bump "$VERSION"
-
-      - name: Patch workspace members
-        id: workspace
-        run: |
-          ROOT_NAME=$(grep '^name = ' Cargo.toml | head -1 | sed 's/name = "\(.*\)"/\1/' || true)
-
-          if [[ "${{ inputs.publish-crates }}" == "true" ]]; then
-            echo "::error::publish-crates member version patching is disabled: members inherit [workspace.package].version and release builds run with --locked, so Cargo.lock must stay in sync; publish-crates must be false."
-            exit 1
-          fi
-
-          echo "Crates are not published — patching root package only"
-          echo "packages=$ROOT_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Verify lockfiles only moved workspace packages
         run: |
