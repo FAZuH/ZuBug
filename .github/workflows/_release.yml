@@ -106,7 +106,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       binary-name: ${{ inputs.binary-name }}
-      cargo-build-args: '--release --all-features --all-targets'
+      cargo-build-args: '--release --all-features --all-targets --locked'
       upload-binary: ${{ inputs.build-binaries }}
       release: true
       require-patched-cargo: true
@@ -207,7 +207,7 @@ jobs:
 
       - name: Stage patched files
         run: |
-          git add Cargo.toml Cargo.lock
+          git add Cargo.toml Cargo.lock crates/cli/tear-model/Cargo.lock
           git add crates/*/Cargo.toml 2>/dev/null || true
 
       - name: Install changelog dependencies

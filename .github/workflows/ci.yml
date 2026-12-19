@@ -18,6 +18,25 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  version-guard:
+    name: version guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version guard self-test
+        run: python3 scripts/version.py --self-test
+      - name: Version literal and lock guard
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: python3 scripts/version.py check --base "$BASE"
+
   cargo-test:
     name: cargo test
     runs-on: ubuntu-latest
@@ -36,7 +55,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Workspace tests
-        run: cargo test --workspace --manifest-path Cargo.toml
+        run: cargo test --workspace --locked --manifest-path Cargo.toml
+      - name: Locks unchanged after workspace tests
+        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
 
   tear-model:
     name: tear model
@@ -78,7 +99,9 @@ jobs:
             *"0.3.1"*) ;;
             *) echo "unexpected tear version"; exit 1 ;;
           esac
-          cargo build --bin zb --manifest-path Cargo.toml
+          cargo build --bin zb --locked --manifest-path Cargo.toml
+      - name: Verify tear-model lock
+        run: cargo metadata --locked --manifest-path crates/cli/tear-model/Cargo.toml --format-version 1 >/dev/null
       # The tear-model crate is a tear-host binary (serve_tests), not a cargo
       # test target: running it requires the real tear driver above.
       - name: Tear model tests
@@ -87,6 +110,8 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           tear test crates/cli/tear-model/Cargo.toml
+      - name: Locks unchanged after tear model tests
+        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
 
   web:
     name: web build+test
@@ -134,7 +159,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Build zb client (MCP proxy probe)
-        run: cargo build --bin zb --manifest-path Cargo.toml
+        run: cargo build --bin zb --locked --manifest-path Cargo.toml
       - name: Test compose render
         run: deploy/zb-serve/test-compose-render.sh
       - name: Build zb-serve image
@@ -176,6 +201,8 @@ jobs:
             sleep 0.2
           done
           [ -n "$PORT" ] || { echo "could not resolve published port"; docker logs "$CONTAINER_NAME" || true; exit 1; }
+          API_VERSION="$("$ZB_BIN" --version | sed -n 's/.*(api \([^,)]*\), protocol.*/\1/p')"
+          [ -n "$API_VERSION" ] || { echo "could not parse api version from zb --version"; exit 1; }
           BASE="http://127.0.0.1:$PORT"
           CODE=""
           for _ in $(seq 1 60); do
@@ -194,7 +221,7 @@ jobs:
             "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
           PROBE_OUT="$SMOKE_DIR/probe.jsonl"
           {
-            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}'
+            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"%s","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}\n' "$API_VERSION"
             printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
             printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
             printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
