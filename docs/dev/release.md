@@ -35,7 +35,12 @@ Guards:
   reporting `file:line`. With `--base`, when the base workspace version
   differs, it compares base and head lockfiles and requires all changed
   entries to be `zb-*` at the head version and every non-workspace entry to
-  be unchanged. Empty or all-zero bases skip the diff.
+  be unchanged. Empty or all-zero bases skip the diff. CI passes a base only
+  for pull requests (`github.event.pull_request.base.sha`) and pushes to
+  `main` (`github.event.before`); release pushes and `workflow_call` from
+  `release.yml` pass an empty base, so a manual `main`->`release` update
+  with legitimate external lock movement is not rejected while the literal
+  and lock invariants still run.
 - `python3 scripts/version.py --self-test` runs temp-fixture negative and
   positive checks.
 - CI runs both in the `version-guard` job and runs workspace cargo
@@ -44,14 +49,17 @@ Guards:
   tests.
 
 Release parsing and patching read `[workspace.package].version` with
-`python3` `tomllib` (not the first `^version =` line).
+`python3` `tomllib` (not the first `^version =` line). `ci.yml`'s
+`version-guard`, `release.yml` and `patch-version.yml` set up Python 3.12
+before any `tomllib` step.
 `patch-version.yml` runs `scripts/version.py bump`, asserts non-workspace
 lock entries are unchanged, carries `crates/cli/tear-model/Cargo.lock` in
 the manifest tar and `_release.yml` stages it in the release commit.
 `cargo generate-lockfile` is gone and release builds use `--locked`, so a
-release run cannot move external dependencies. `publish-crates: true` is
-rejected because member version patching would desync the locked workspace
-entries; `release.yml` passes `publish-crates: false`.
+release run cannot move external dependencies. Workspace crates are not
+published: `patch-version.yml` and `_release.yml` have no `publish-crates`
+input, packages output, or publish job, because member version patching
+would desync the locked workspace entries.
 
 ## ZuBot Jr app token
 
@@ -83,8 +91,8 @@ to a protected `main` then fail.
   the SPA.
 - `release.yml` calls `_release.yml` with `binary-name: zb` and
   `build-binaries: true`. The build job builds
-  `--release --all-features --all-targets` and requires the patched manifests
-  from `patch-version`.
+  `--release --all-features --all-targets --locked` and requires the patched
+  manifests from `patch-version`.
 - Asset names match `install.sh`: `zb-<os>-<arch>` (`linux`/`darwin`,
   `x86_64`/`aarch64`). Only Linux x86_64 is built today; macOS and Windows
   assets do not exist. Releases publish `zb-linux-x86_64` (with the embedded

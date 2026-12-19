@@ -736,6 +736,12 @@ def _self_test_cases() -> None:
         result = _run_cli(root, "check")
         _expect(result.returncode == 0, f"invariant check should ignore external version: {result.stderr.strip()}")
         _commit_all(root, "move cc")
+        for skipped_base in ("", "0" * 40):
+            result = _run_cli(root, "check", "--base", skipped_base)
+            _expect(
+                result.returncode == 0,
+                f"base {skipped_base!r} should skip lock diff: {result.stderr.strip()}",
+            )
         result = _run_cli(root, "check", "--base", base_sha)
         _expect(result.returncode != 0, "external lock move must fail base check")
         _expect("cc" in result.stderr and "non-workspace" in result.stderr, f"external move detail missing: {result.stderr.strip()}")
@@ -806,8 +812,8 @@ def self_test() -> int:
         print(f"self-test FAILED: {error}", file=sys.stderr)
         return 1
     print(
-        "self-test passed: zb-only bump, stale literal, external lock move,"
-        " missing tear lock/workspace entry"
+        "self-test passed: zb-only bump, stale literal, empty/all-zero base skip,"
+        " external lock move, missing tear lock/workspace entry"
     )
     return 0
 
