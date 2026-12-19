@@ -40,7 +40,7 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::unexpected Cargo workspace version: '$VERSION'"
             exit 1
@@ -101,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG_VERSION="${TAG#v}"
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          CARGO_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if [ "$TAG_VERSION" != "$EXPECTED_VERSION" ]; then
             echo "::error::tag version $TAG_VERSION != Cargo workspace version at trigger $EXPECTED_VERSION"
             exit 1
