@@ -261,7 +261,7 @@ fn mcp_store_session(port: u16, token: &str, resp: &HttpResponse) {
 fn mcp_raw(port: u16, token: &str, method: &str, session: Option<&str>) -> HttpResponse {
     let auth = format!("Bearer {token}");
     let params = if method == "initialize" {
-        json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}})
+        json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}})
     } else {
         json!({})
     };
@@ -1000,7 +1000,7 @@ fn api_version_is_public_and_matches_core_constants() {
     let resp = get(server.port, "/api/version", None);
     assert_eq!(resp.status, 200, "{}", resp.text());
     let body = resp.json();
-    assert_eq!(body["api_version"], json!("0.4.0"), "{}", body);
+    assert_eq!(body["api_version"], json!(zb_core::API_VERSION), "{}", body);
     assert_eq!(body["protocol_version"], json!(1), "{}", body);
     assert_eq!(body["min_protocol"], json!(1), "{}", body);
     assert_eq!(body["max_protocol"], json!(1), "{}", body);
@@ -1019,7 +1019,7 @@ fn api_health_gains_version_fields_additively() {
     assert_eq!(body["ok"], json!(true), "{}", body);
     assert!(body.get("store_mode").is_some_and(|v| v.is_string()), "{}", body);
     // New additive fields.
-    assert_eq!(body["api_version"], json!("0.4.0"), "{}", body);
+    assert_eq!(body["api_version"], json!(zb_core::API_VERSION), "{}", body);
     assert_eq!(body["protocol_version"], json!(1), "{}", body);
     assert_eq!(body["min_protocol"], json!(1), "{}", body);
     assert_eq!(body["max_protocol"], json!(1), "{}", body);
@@ -1053,7 +1053,7 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
         .unwrap_or_else(|| panic!("expected JSON-RPC error, got {}", value));
     assert!(msg.contains("client protocol 0"), "{}", msg);
     assert!(msg.contains("server protocol 1"), "{}", msg);
-    assert!(msg.contains("api 0.4.0"), "{}", msg);
+    assert!(msg.contains(&format!("api {}", zb_core::API_VERSION)), "{}", msg);
     assert!(msg.contains("[1, 1]"), "{}", msg);
     // A rejected initialize issues no session.
     assert!(resp.header("mcp-session-id").is_none(), "rejected initialize must not issue a session");
@@ -1084,8 +1084,8 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
     let value = ok.json();
     assert!(value.get("error").is_none(), "{}", value);
     assert_eq!(value["result"]["capabilities"]["zb_api"]["protocol"], json!(1), "{}", value);
-    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!("0.4.0"), "{}", value);
-    assert_eq!(value["result"]["serverInfo"]["version"], json!("0.4.0"), "{}", value);
+    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!(zb_core::API_VERSION), "{}", value);
+    assert_eq!(value["result"]["serverInfo"]["version"], json!(zb_core::API_VERSION), "{}", value);
     assert!(ok.header("mcp-session-id").is_some(), "accepted initialize issues a session");
 }
 
