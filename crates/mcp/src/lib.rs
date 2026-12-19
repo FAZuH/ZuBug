@@ -39,6 +39,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["video", "scan"],
     &["video", "fillcheck"],
     &["finding", "list"],
+    &["finding", "review"],
     &["finding", "stats"],
     &["finding", "search"],
     &["finding", "migrate"],
@@ -109,6 +110,14 @@ pub const CLI_LEAVES: &[&[&str]] = &[
 ];
 
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
+const UI_RESOURCE_URI: &str = "ui://zubug/finding-review.html";
+const UI_RESOURCE_MIME: &str = "text/html;profile=mcp-app";
+const UI_TEMPLATE: &str = include_str!("../ui/finding-review.html");
+const UI_BRIDGE: &str = include_str!("../ui/bridge.js");
+
+fn ui_resource_text() -> String {
+    UI_TEMPLATE.replace("{{BRIDGE}}", UI_BRIDGE)
+}
 
 pub fn zb_api_capabilities() -> Value {
     json!({
@@ -316,6 +325,8 @@ struct Tool {
     annotations: Ann,
     force_json: bool,
     is_gate: bool,
+    ui_resource_uri: Option<&'static str>,
+    structured_output: bool,
 }
 
 const fn tool(
@@ -334,6 +345,30 @@ const fn tool(
         annotations,
         force_json,
         is_gate: false,
+        ui_resource_uri: None,
+        structured_output: false,
+    }
+}
+
+const fn ui_structured_tool(
+    name: &'static str,
+    description: &'static str,
+    prefix: &'static [&'static str],
+    fields: &'static [Field],
+    annotations: Ann,
+    force_json: bool,
+    ui_resource_uri: &'static str,
+) -> Tool {
+    Tool {
+        name,
+        description,
+        prefix,
+        fields,
+        annotations,
+        force_json,
+        is_gate: false,
+        ui_resource_uri: Some(ui_resource_uri),
+        structured_output: true,
     }
 }
 
@@ -351,6 +386,8 @@ const fn gate_tool(
         annotations: Ann::Write,
         force_json: true,
         is_gate: true,
+        ui_resource_uri: None,
+        structured_output: false,
     }
 }
 
@@ -408,6 +445,10 @@ static TOOLS: &[Tool] = &[
         bool_flag("withReportId", "--with-report-id"),
         bool_flag("withoutReportId", "--without-report-id"),
     ], Ann::Read, true),
+    ui_structured_tool("finding_review", "zb finding review: read-only candidate list for picking a finding to review. Lists unsubmitted ready findings ranked by derived severity score (desc), payout band high (desc), then ref (asc); query tokens match id, title, program, state and severity label. Default limit 6, clamped 1..20. Opens the interactive finding review view and never picks a finding for the user.", &["finding", "review"], &[
+        str_opt("query", "--query", false),
+        int_opt("limit", "--limit", Def::I(6)),
+    ], Ann::Read, true, UI_RESOURCE_URI),
     tool("finding_stats", "zb finding stats: aggregate findings into count buckets grouped by severity (derived level), state, program, or program,severity. Every record lands in exactly one bucket; an unknown severity is its own bucket. Returns JSON {group_by,total,buckets}.", &["finding", "stats"], &[
         str_opt("groupBy", "--group-by", false),
     ], Ann::Read, true),
@@ -889,12 +930,18 @@ fn tools_json() -> Value {
         TOOLS
             .iter()
             .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": schema_json(tool),
-                    "annotations": annotations_json(tool.annotations),
-                })
+                let mut obj = Map::new();
+                obj.insert("name".to_string(), json!(tool.name));
+                obj.insert("description".to_string(), json!(tool.description));
+                obj.insert("inputSchema".to_string(), schema_json(tool));
+                obj.insert("annotations".to_string(), annotations_json(tool.annotations));
+                if let Some(uri) = tool.ui_resource_uri {
+                    obj.insert(
+                        "_meta".to_string(),
+                        json!({"ui": {"resourceUri": uri}}),
+                    );
+                }
+                Value::Object(obj)
             })
             .collect(),
     )
@@ -1049,12 +1096,124 @@ fn build_argv(tool: &Tool, args: &Map<String, Value>, root: Option<&str>) -> Vec
     argv
 }
 
+fn resources_list_result() -> Value {
+    json!({
+        "resources": [{
+            "uri": UI_RESOURCE_URI,
+            "name": "ZuBug findings review",
+            "description": "Interactive findings candidate list with Choose & review and Look for more actions backed by the finding_review tool.",
+            "mimeType": UI_RESOURCE_MIME,
+        }]
+    })
+}
+
+fn handle_resources_read(params: Option<&Value>) -> Result<Value, (i64, String)> {
+    let raw_uri = params
+        .and_then(|p| p.as_object())
+        .and_then(|p| p.get("uri"));
+    let uri = match raw_uri {
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => value.to_string(),
+        None => "undefined".to_string(),
+    };
+    if uri != UI_RESOURCE_URI {
+        return Err((-32002, format!("Resource not found: {}", uri)));
+    }
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": UI_RESOURCE_MIME,
+            "text": ui_resource_text(),
+        }]
+    }))
+}
+
 fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
 fn result_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn json_text_field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn review_band_text(item: &Value) -> String {
+    let tier = item
+        .get("priceTier")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|t| format!(" ({})", t))
+        .unwrap_or_default();
+    let low = item.get("priceLow").filter(|v| v.is_number());
+    let high = item.get("priceHigh").filter(|v| v.is_number());
+    let (Some(lo), Some(hi)) = (low.or(high), high.or(low)) else {
+        return format!("unknown{}", tier);
+    };
+    let currency = item
+        .get("priceCurrency")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|c| format!("{} ", c))
+        .unwrap_or_default();
+    let band = if lo.as_f64() == hi.as_f64() {
+        format!("{}{}", currency, lo)
+    } else {
+        format!("{}{}–{}", currency, lo, hi)
+    };
+    format!("{}{}", band, tier)
+}
+
+fn review_summary_text(payload: &Value) -> String {
+    let query = payload.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let total = payload.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+    let shown = payload.get("shown").and_then(|v| v.as_u64()).unwrap_or(0);
+    let items = payload
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut lines: Vec<String> = vec![];
+    if items.is_empty() {
+        lines.push(if query.is_empty() {
+            format!("No ZuBug findings candidates ({} ready).", total)
+        } else {
+            format!(
+                "No ZuBug findings candidates match \"{}\" ({} ready).",
+                query, total
+            )
+        });
+        return lines.join("\n");
+    }
+    lines.push(format!(
+        "ZuBug findings candidates{}: showing {} of {}.",
+        if query.is_empty() {
+            String::new()
+        } else {
+            format!(" for \"{}\"", query)
+        },
+        shown,
+        total
+    ));
+    for (index, item) in items.iter().enumerate() {
+        let severity = match item.get("severityScore").filter(|v| v.is_number()) {
+            Some(score) => format!("{} {}", json_text_field(item, "severityLabel"), score),
+            None => json_text_field(item, "severityLabel").to_string(),
+        };
+        lines.push(format!(
+            "{}. [{}] {} — {} · {} · severity {} · payout {}",
+            index + 1,
+            json_text_field(item, "ref"),
+            json_text_field(item, "title"),
+            json_text_field(item, "program"),
+            json_text_field(item, "state"),
+            severity,
+            review_band_text(item)
+        ));
+    }
+    lines.join("\n")
 }
 
 fn call_tool(
@@ -1089,7 +1248,7 @@ fn call_tool(
         };
     let text = if !is_error {
         if stderr_text.is_empty() {
-            stdout_text
+            stdout_text.clone()
         } else if stdout_text.is_empty() {
             format!("[stderr]\n{}", stderr_text)
         } else {
@@ -1098,10 +1257,44 @@ fn call_tool(
     } else if !stderr_text.is_empty() && !stdout_text.is_empty() {
         format!("{}[stdout]\n{}", stderr_text, stdout_text)
     } else if !stderr_text.is_empty() {
-        stderr_text
+        stderr_text.clone()
     } else {
-        stdout_text
+        stdout_text.clone()
     };
+    if tool.structured_output {
+        if is_error {
+            return Ok(json!({"content": [{"type": "text", "text": text}], "isError": true}));
+        }
+        let parsed = match serde_json::from_str::<Value>(&stdout_text) {
+            Ok(value) if value.is_object() => value,
+            Ok(_) => {
+                return Ok(json!({
+                    "content": [{"type": "text", "text": "finding review returned a non-object JSON value"}],
+                    "isError": true
+                }))
+            }
+            Err(e) => {
+                let message = if stderr_text.is_empty() {
+                    format!("finding review returned invalid JSON: {}", e)
+                } else {
+                    format!(
+                        "finding review returned invalid JSON: {}\n[stderr]\n{}",
+                        e, stderr_text
+                    )
+                };
+                return Ok(json!({
+                    "content": [{"type": "text", "text": message}],
+                    "isError": true
+                }));
+            }
+        };
+        let summary = review_summary_text(&parsed);
+        return Ok(json!({
+            "content": [{"type": "text", "text": summary}],
+            "structuredContent": parsed,
+            "isError": false
+        }));
+    }
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
 }
 
@@ -1189,13 +1382,19 @@ pub fn handle_value(value: Value, root: Option<&str>, executor: &dyn ToolExecuto
         "initialize" => match check_client_zb_api(obj.get("params")) {
             Ok(()) => Some(result_response(
                 id,
-                json!({"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}, "zb_api": zb_api_capabilities()}, "serverInfo": {"name": "zb", "version": zb_core::API_VERSION}}),
+                json!({"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}, "resources": {}, "zb_api": zb_api_capabilities()}, "serverInfo": {"name": "zb", "version": zb_core::API_VERSION}}),
             )),
             Err(message) => Some(error_response(id, -32602, &message)),
         },
         "ping" => Some(result_response(id, json!({}))),
         "tools/list" => Some(result_response(id, json!({"tools": tools_json()}))),
         "tools/call" => match handle_tools_call(obj.get("params"), root, executor) {
+            Ok(result) => Some(result_response(id, result)),
+            Err((code, message)) => Some(error_response(id, code, &message)),
+        },
+        "resources/list" => Some(result_response(id, resources_list_result())),
+        "resources/templates/list" => Some(result_response(id, json!({"resourceTemplates": []}))),
+        "resources/read" => match handle_resources_read(obj.get("params")) {
             Ok(result) => Some(result_response(id, result)),
             Err((code, message)) => Some(error_response(id, code, &message)),
         },
@@ -1370,6 +1569,11 @@ mod tests {
             resp["result"]["capabilities"]["zb_api"]["max_protocol"],
             json!(1)
         );
+        assert_eq!(
+            resp["result"]["capabilities"]["resources"],
+            json!({}),
+            "resources capability is additive and always advertised"
+        );
         assert_eq!(resp["result"]["protocolVersion"], json!("2025-11-25"));
     }
 
@@ -1517,8 +1721,8 @@ mod tests {
             mcp_paths, expected_mcp,
             "MCP tool prefixes must match CLI_LEAVES except the CLI-only leaves (gc dedup, gc sweep, finding migrate, finding remote, serve, mcp proxy, auth login, auth logout, auth git-credential, video record/frames/scan/fillcheck)"
         );
-        assert_eq!(cli_paths.len(), 105);
-        assert_eq!(mcp_paths.len(), 92);
+        assert_eq!(cli_paths.len(), 106);
+        assert_eq!(mcp_paths.len(), 93);
         for tool in TOOLS {
             let expected = tool.prefix.join("_").replace('-', "_");
             assert_eq!(tool.name, expected);
@@ -1564,5 +1768,251 @@ mod tests {
         args.insert("count".to_string(), json!(1));
         assert!(bound_blocking_args(events, &args).is_ok());
         assert!(bound_blocking_args(lane, &Map::new()).is_ok());
+    }
+
+    struct JsonExecutor {
+        code: i32,
+        stdout: &'static str,
+        stderr: &'static str,
+    }
+
+    impl ToolExecutor for JsonExecutor {
+        fn run(&self, _tool_name: &str, _argv: &[String]) -> Result<ToolOutcome, String> {
+            Ok(ToolOutcome {
+                code: self.code,
+                stdout: self.stdout.to_string(),
+                stderr: self.stderr.to_string(),
+            })
+        }
+    }
+
+    fn tool_call_with(executor: &dyn ToolExecutor, name: &str, arguments: Value) -> Value {
+        let response = handle_value(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}),
+            None,
+            executor,
+        )
+        .expect("tool response");
+        response["result"].clone()
+    }
+
+    #[test]
+    fn resources_dispatch_lists_and_reads_the_view() {
+        let list = handle_value(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {}}),
+            None,
+            &StubExecutor,
+        )
+        .expect("resources/list response");
+        assert!(list.get("error").is_none(), "{}", list);
+        let resources = list["result"]["resources"].as_array().expect("resources");
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["uri"], json!(UI_RESOURCE_URI));
+        assert_eq!(resources[0]["mimeType"], json!(UI_RESOURCE_MIME));
+        assert!(!resources[0]["name"].as_str().unwrap_or("").is_empty());
+        assert!(!resources[0]["description"].as_str().unwrap_or("").is_empty());
+
+        let templates = handle_value(
+            json!({"jsonrpc": "2.0", "id": 2, "method": "resources/templates/list", "params": {}}),
+            None,
+            &StubExecutor,
+        )
+        .expect("resources/templates/list response");
+        assert_eq!(
+            templates["result"],
+            json!({"resourceTemplates": []}),
+            "{}",
+            templates
+        );
+
+        let read = handle_value(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": UI_RESOURCE_URI}}),
+            None,
+            &StubExecutor,
+        )
+        .expect("resources/read response");
+        assert!(read.get("error").is_none(), "{}", read);
+        let contents = read["result"]["contents"].as_array().expect("contents");
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], json!(UI_RESOURCE_URI));
+        assert_eq!(contents[0]["mimeType"], json!(UI_RESOURCE_MIME));
+        let text = contents[0]["text"].as_str().expect("view text");
+        assert!(text.contains("ui/initialize"), "bridge must be inlined");
+        assert!(!text.contains("{{BRIDGE}}"));
+    }
+
+    #[test]
+    fn resources_dispatch_reports_unknown_malformed_and_unknown_method() {
+        let unknown = handle_value(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "ui://zubug/other.html"}}),
+            None,
+            &StubExecutor,
+        )
+        .expect("unknown resource response");
+        assert_eq!(unknown["error"]["code"], json!(-32002), "{}", unknown);
+
+        for params in [json!({}), json!({"uri": 5}), json!(null), json!([])] {
+            let malformed = handle_value(
+                json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": params}),
+                None,
+                &StubExecutor,
+            )
+            .expect("malformed params response");
+            assert_eq!(
+                malformed["error"]["code"],
+                json!(-32002),
+                "params {}: {}",
+                params,
+                malformed
+            );
+            assert!(
+                malformed["error"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("Resource not found"),
+                "params {}: {}",
+                params,
+                malformed
+            );
+        }
+
+        let method = handle_value(
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/subscribe", "params": {}}),
+            None,
+            &StubExecutor,
+        )
+        .expect("unknown method response");
+        assert_eq!(method["error"]["code"], json!(-32601), "{}", method);
+    }
+
+    #[test]
+    fn finding_review_tool_json_has_ui_meta_and_allowed_schema_keys() {
+        let tools = tools_json();
+        let tools = tools.as_array().expect("tools array");
+        let review = tools
+            .iter()
+            .find(|tool| tool["name"] == json!("finding_review"))
+            .expect("finding_review tool");
+        assert_eq!(
+            review["_meta"]["ui"]["resourceUri"],
+            json!(UI_RESOURCE_URI)
+        );
+        assert_eq!(review["annotations"]["readOnlyHint"], json!(true));
+        assert!(review.get("title").is_none());
+        assert!(review.get("outputSchema").is_none());
+        let properties = review["inputSchema"]["properties"]
+            .as_object()
+            .expect("inputSchema properties");
+        assert!(properties.contains_key("query"));
+        assert_eq!(properties["limit"]["type"], json!("integer"));
+        assert_eq!(properties["limit"]["default"], json!(6));
+
+        let allowed = ["name", "description", "inputSchema", "annotations", "_meta"];
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            for key in tool.as_object().expect("tool object").keys() {
+                assert!(
+                    allowed.contains(&key.as_str()),
+                    "{} carries unexpected tool key {}",
+                    name,
+                    key
+                );
+            }
+            assert!(tool.get("title").is_none(), "{} must omit title", name);
+            assert!(
+                tool.get("outputSchema").is_none(),
+                "{} must omit outputSchema",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn finding_review_returns_structured_content_and_readable_text() {
+        let executor = JsonExecutor {
+            code: 0,
+            stdout: r#"{"query":"x","total":2,"shown":1,"items":[{"ref":"r1","title":"Title","program":"p/q","state":"reportable","severityLabel":"high","severityScore":7.5,"priceCurrency":"USD","priceLow":100,"priceHigh":200,"priceTier":"Core"}]}"#,
+            stderr: "",
+        };
+        let result = tool_call_with(&executor, "finding_review", json!({"query": "x", "limit": 1}));
+        assert_eq!(result["isError"], json!(false), "{}", result);
+        let structured = &result["structuredContent"];
+        assert_eq!(structured["query"], json!("x"));
+        assert_eq!(structured["total"], json!(2));
+        assert_eq!(structured["shown"], json!(1));
+        let items = structured["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["ref"], json!("r1"));
+        let text = result["content"][0]["text"].as_str().expect("text content");
+        assert!(text.contains("[r1]"), "{}", text);
+        assert!(text.contains("Title"), "{}", text);
+        assert!(text.contains("showing 1 of 2"), "{}", text);
+        assert!(text.contains("USD 100–200 (Core)"), "{}", text);
+    }
+
+    #[test]
+    fn finding_review_cli_error_and_invalid_json_omit_structured_content() {
+        let failing = JsonExecutor {
+            code: 1,
+            stdout: "",
+            stderr: "boom",
+        };
+        let result = tool_call_with(&failing, "finding_review", json!({}));
+        assert_eq!(result["isError"], json!(true), "{}", result);
+        assert!(
+            result.get("structuredContent").is_none(),
+            "{}",
+            result
+        );
+        assert!(result["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("boom"));
+
+        for stdout in ["not json", "[]", "null"] {
+            let invalid = JsonExecutor {
+                code: 0,
+                stdout,
+                stderr: "",
+            };
+            let result = tool_call_with(&invalid, "finding_review", json!({}));
+            assert_eq!(
+                result["isError"],
+                json!(true),
+                "stdout {}: {}",
+                stdout,
+                result
+            );
+            assert!(
+                result.get("structuredContent").is_none(),
+                "stdout {}: {}",
+                stdout,
+                result
+            );
+        }
+    }
+
+    #[test]
+    fn finding_review_assets_are_self_contained_and_app_tool_free() {
+        let html = ui_resource_text();
+        let combined = format!("{}\n{}", UI_BRIDGE, html).to_lowercase();
+        assert!(html.contains("ui/initialize"));
+        assert!(html.contains("2026-01-26"));
+        assert!(html.contains("zubug-finding-review-view"));
+        assert!(html.contains("prefers-color-scheme"));
+        for banned in ["http://", "https://", "://", "<img", "src=", "@import", "url("] {
+            assert!(!combined.contains(banned), "asset contains {}", banned);
+        }
+        for banned in [
+            "select_finding",
+            "request_more",
+            "tools/call",
+            "innerhtml",
+            "cwe",
+            "asset",
+        ] {
+            assert!(!combined.contains(banned), "asset contains {}", banned);
+        }
+        assert!(combined.contains("textcontent"));
     }
 }

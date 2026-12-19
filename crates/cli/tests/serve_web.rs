@@ -529,7 +529,7 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     assert_eq!(list.status, 200);
     let list_body = list.json();
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 92, "tool count unchanged");
+    assert_eq!(tools.len(), 93, "tool count unchanged");
 }
 
 #[test]

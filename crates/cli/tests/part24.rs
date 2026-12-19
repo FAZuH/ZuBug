@@ -474,7 +474,11 @@ fn serve_http_mcp_initialize_list_and_call() {
         init.json()["result"]["protocolVersion"],
         json!("2025-11-25")
     );
-
+    assert!(
+        init.json()["result"]["capabilities"]["resources"].is_object(),
+        "{}",
+        init.json()
+    );
     let list = mcp_request(
         port,
         Some(TOKEN),
@@ -484,7 +488,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 92, "full parity over HTTP");
+    assert_eq!(tools.len(), 93, "full parity over HTTP");
     assert!(tools
         .iter()
         .any(|tool| tool["name"] == json!("auth_status")));
@@ -542,6 +546,115 @@ fn serve_http_mcp_initialize_list_and_call() {
         readback_text
     );
 
+    let res_list = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(20), "resources/list", json!({})),
+    );
+    let resources = res_list.json()["result"]["resources"]
+        .as_array()
+        .expect("resources array")
+        .clone();
+    assert_eq!(resources.len(), 1, "{:?}", resources);
+    assert_eq!(
+        resources[0]["uri"],
+        json!("ui://zubug/finding-review.html")
+    );
+    assert_eq!(
+        resources[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    let templates = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(21), "resources/templates/list", json!({})),
+    );
+    assert_eq!(
+        templates.json()["result"],
+        json!({"resourceTemplates": []})
+    );
+    let read = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(
+            json!(22),
+            "resources/read",
+            json!({"uri": "ui://zubug/finding-review.html"}),
+        ),
+    );
+    let contents = read.json()["result"]["contents"]
+        .as_array()
+        .expect("contents array")
+        .clone();
+    assert_eq!(contents[0]["uri"], json!("ui://zubug/finding-review.html"));
+    assert_eq!(
+        contents[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    let view = contents[0]["text"].as_str().expect("view text");
+    assert!(view.contains("ui/initialize"), "bridge inlined");
+    assert!(view.contains("zubug-finding-review-view"));
+    let missing = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(
+            json!(23),
+            "resources/read",
+            json!({"uri": "ui://zubug/missing.html"}),
+        ),
+    );
+    assert_eq!(missing.json()["error"]["code"], json!(-32002));
+    let malformed = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(24), "resources/read", json!({})),
+    );
+    assert_eq!(
+        malformed.json()["error"]["code"],
+        json!(-32002),
+        "malformed resources/read maps to Resource not found"
+    );
+    assert!(malformed.json()["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("Resource not found"));
+
+    // Seed a candidate and call finding_review over HTTP.
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Cache poison",
+        "--state",
+        "reportable",
+    ]);
+    let review = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(
+            json!(25),
+            "tools/call",
+            json!({"name": "finding_review", "arguments": {"query": "cache"}}),
+        ),
+    );
+    let review = review.json();
+    assert_eq!(
+        review["result"]["isError"],
+        json!(false),
+        "{}",
+        review
+    );
+    let structured = &review["result"]["structuredContent"];
+    assert_eq!(structured["query"], json!("cache"));
+    assert_eq!(structured["total"], json!(1));
+    assert_eq!(structured["shown"], json!(1));
+    assert_eq!(structured["items"][0]["ref"], json!("x"));
+    let review_text = review["result"]["content"][0]["text"]
+        .as_str()
+        .expect("review text");
+    assert!(review_text.contains("[x]"), "{}", review_text);
     let bad = mcp_request(
         port,
         Some(TOKEN),
@@ -909,7 +1022,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        92
+        93
     );
     assert_eq!(server.shutdown(), 0);
 }
