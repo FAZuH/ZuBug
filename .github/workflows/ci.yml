@@ -34,7 +34,12 @@ jobs:
         run: python3 scripts/version.py --self-test
       - name: Version literal and lock guard
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          # Only PRs and pushes to main use a base for the lock diff. Release
+          # pushes and workflow calls from release.yml pass an empty base: a
+          # manual main->release update legitimately carries external lock
+          # changes plus a version bump, which the base guard would reject.
+          # Literal and lock invariants still run on every ref.
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
         run: python3 scripts/version.py check --base "$BASE"
 
   cargo-test:
@@ -212,6 +217,35 @@ jobs:
           done
           [ "$CODE" = "200" ] || { echo "GET / returned $CODE"; docker logs "$CONTAINER_NAME" || true; exit 1; }
           echo "GET / -> 200 on ephemeral loopback port $PORT"
+          # Execute the healthcheck rendered from deploy/zb-serve/compose.yaml
+          # against the running smoke container so a broken compose probe
+          # cannot pass CI on a substring check alone.
+          COMPOSE_JSON="$SMOKE_DIR/compose.json"
+          env -i PATH="$PATH" HOME="${HOME:-/dev/null}" ZB_SERVE_IMAGE_TAG=ci \
+            docker compose --env-file /dev/null -f deploy/zb-serve/compose.yaml config --format json > "$COMPOSE_JSON"
+          HEALTHCHECK_SCRIPT="$(python3 - "$COMPOSE_JSON" <<'PYEOF'
+          import json
+          import sys
+
+          cfg = json.load(open(sys.argv[1]))
+          test = cfg["services"]["zb-serve"].get("healthcheck", {}).get("test") or []
+          if not isinstance(test, list) or not test:
+              raise SystemExit("missing rendered compose healthcheck test")
+          if test[0] in ("CMD-SHELL", "CMD"):
+              script = "\n".join(test[1:])
+          else:
+              script = "\n".join(test)
+          if not script.strip():
+              raise SystemExit("empty rendered compose healthcheck test")
+          sys.stdout.write(script.replace("$$", "$"))
+          PYEOF
+          )"
+          if ! docker exec "$CONTAINER_NAME" sh -c "$HEALTHCHECK_SCRIPT"; then
+            echo "::error::rendered compose healthcheck failed"
+            docker logs "$CONTAINER_NAME" || true
+            exit 1
+          fi
+          echo "rendered compose healthcheck passed"
           # Save the smoke credential under an isolated HOME; the proxy
           # reads it from there. The probe goes through the zb proxy, never
           # a raw initialize: the proxy supplies its own zb_api client
