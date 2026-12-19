@@ -7,7 +7,8 @@ services:
         # When set, the image build fails unless the built zb binary hashes
         # to exactly this value (binds a deployment to its checked build).
         ZB_BIN_SHA256: ${ZB_BIN_SHA256:-}
-    image: zb-serve:0.4.0
+    # Image tag defaults to dev; set ZB_SERVE_IMAGE_TAG to deploy another tag.
+    image: zb-serve:${ZB_SERVE_IMAGE_TAG:-dev}
     restart: unless-stopped
     environment:
       # Compose reads only ZB_SERVE_* host variables, so ambient host XDG_*
@@ -29,8 +30,8 @@ services:
     volumes:
       # The named volume follows ZB_SERVE_DATA so the data root relocates with it.
       - data:${ZB_SERVE_DATA:-/data}
-    # Authenticated MCP probe: initialize, then tools/list must report
-    # exactly 93 tools (one inputSchema key per tool object).
+    # Protocol-only authenticated MCP probe: initialize with
+    # zb_api.protocol=1 must return HTTP 200 and an Mcp-Session-Id.
     healthcheck:
       test:
         - CMD-SHELL
@@ -40,13 +41,14 @@ services:
           TOKEN=$(cat "$$TOKEN_FILE")
           PORT=$${ZUBUG_SERVE_PORT:-7700}
           H=$(mktemp)
+          BODY=$(mktemp)
           SID=
-          trap 'rm -f "$$H"; if [ -n "$${SID:-}" ]; then curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" "http://127.0.0.1:$$PORT/mcp" || true; fi' EXIT
-          curl -fsS -D "$$H" -o /dev/null -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}}}}' "http://127.0.0.1:$$PORT/mcp"
+          trap 'rm -f "$$H" "$$BODY"; if [ -n "$${SID:-}" ]; then curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" "http://127.0.0.1:$$PORT/mcp" || true; fi' EXIT
+          CODE=$(curl -sS -D "$$H" -o "$$BODY" -w '%{http_code}' -H "Authorization: Bearer $$TOKEN" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"zb_api":{"protocol":1}}}}' "http://127.0.0.1:$$PORT/mcp")
+          [ "$$CODE" = "200" ]
           SID=$(grep -i '^Mcp-Session-Id:' "$$H" | tail -1 | tr -d '\r' | awk '{print $$2}')
-          OUT=$(curl -fsS -H "Authorization: Bearer $$TOKEN" -H "Mcp-Session-Id: $$SID" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "http://127.0.0.1:$$PORT/mcp")
-          N=$(printf %s "$$OUT" | grep -o '"inputSchema":' | wc -l)
-          [ "$$N" = "93" ]
+          [ -n "$$SID" ]
+          grep -Eq '"zb_api"[[:space:]]*:[[:space:]]*\{[^{}]*"protocol"[[:space:]]*:[[:space:]]*1([^0-9]|$$)' "$$BODY"
       interval: 30s
       timeout: 5s
       retries: 3
