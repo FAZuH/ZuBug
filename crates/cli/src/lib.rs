@@ -1325,6 +1325,30 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 },
             ))
         }
+        ("finding", "review") => {
+            let spec = Spec {
+                values: &["query", "limit"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--query QUERY] [--limit N] [--json]",
+                    "  --query QUERY        space-separated tokens matched against id, title, program, state and severity label\n  --limit N            maximum candidates to show (1-20, default 6)\n  --json               print the candidate set as JSON\n\nread-only candidate list for picking a finding to review\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let limit = parse_i64_opt(&parsed, "limit")?;
+            zb(cmd_finding_review(
+                store,
+                parsed.get("query"),
+                limit,
+                parsed.flag("json"),
+            ))
+        }
         ("finding", "stats") => {
             let spec = Spec {
                 values: &["group-by"],
