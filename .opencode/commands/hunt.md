@@ -36,4 +36,4 @@ i'll stop the goal myself when needed, so do not stop
 
 btw, our bounty bot is new, so i want you to file frictions at papercuts so i can review them later and improve our workflow
 
-do NOT create new hunting sessions; reuse the existing hunt session on each machine. cross-session and chief comms go through prod mail (agent-mail MCP) as primary; use meetup tools only when a meetup is explicitly hosted for the run; board updates go via zb lanes; file frictions at papercuts.
+do NOT create new hunting sessions; reuse the existing hunt session on each machine. cross-session and chief comms go through Agent Board (board_* tools, skill agent-board; board_register once per session) as primary; use meetup tools only when a meetup is explicitly hosted for the run; board updates go via zb lanes; file frictions at papercuts.
