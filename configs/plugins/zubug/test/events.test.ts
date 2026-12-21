@@ -21,7 +21,7 @@ async function setup() {
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     env: SERVER_ENV,
     events: true,
@@ -240,7 +240,7 @@ test("a failing poll backs off exponentially and returns to the poll interval", 
   const mcp = fakeMcp()
   let polls = 0
   let failing = true
-  mcp.onTool("agent_events", () => {
+  mcp.onTool("poll_events", () => {
     polls += 1
     if (failing) throw new Error("offline")
     return { events: [], next_cursor: 0, latest_cursor: 0 }
@@ -273,11 +273,11 @@ test("a pause control updates the heartbeat state and resume clears it", async (
   const { harness, mcp, channel } = await setup()
   channel.append("control", { action: "pause" })
   await sweep()
-  expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "paused" })
+  expect(mcp.toolArgs("report_presence").at(-1)).toMatchObject({ state: "paused" })
 
   channel.append("control", { action: "resume" })
   await sweep()
-  expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "busy" })
+  expect(mcp.toolArgs("report_presence").at(-1)).toMatchObject({ state: "busy" })
 })
 
 test("a rejected injection is not acked and is retried after the backoff", async () => {
@@ -318,7 +318,7 @@ test("a pruned cursor resumes from latest_cursor instead of erroring forever", a
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const polls: Array<Record<string, unknown>> = []
-  mcp.onTool("agent_events", (args) => {
+  mcp.onTool("poll_events", (args) => {
     polls.push(args)
     const cursor = typeof args.cursor === "number" ? args.cursor : 0
     if (cursor >= Number.MAX_SAFE_INTEGER) {
