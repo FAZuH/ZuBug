@@ -2550,56 +2550,39 @@ fn project_lanes(value: Value) -> Result<Value, LanesError> {
 // ---- lanes (in-process lane_list) ----
 
 fn lane_list_value(st: &WebState) -> Result<Value, LanesError> {
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": "lane_list", "arguments": {} }
-    });
+    // The operation itself, not the MCP tool: the web page wants every lane,
+    // and the tool pages and caps its output for a model.
     let root = st.root.to_str().map(|s| s.to_string());
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::handle_value(payload, root.as_deref(), &*st.executor)
+        crate::mcp::run_op(
+            "lane_list",
+            &Default::default(),
+            root.as_deref(),
+            &*st.executor,
+        )
     }));
-    let rpc = match dispatched {
-        Ok(Some(v)) => v,
-        Ok(None) => {
-            return Err(LanesError::Upstream(
-                "lane_list produced no response".to_string(),
-            ));
+    let outcome = match dispatched {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(message)) => {
+            return Err(LanesError::Upstream(format!(
+                "lane_list failed: {}",
+                short(&message, 200)
+            )));
         }
         Err(_) => return Err(LanesError::Upstream("lane_list panicked".to_string())),
     };
-    if let Some(eobj) = rpc.get("error").filter(|e| !e.is_null()) {
-        let msg = eobj
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown error");
-        return Err(LanesError::Upstream(format!(
-            "zb serve error: {}",
-            short(msg, 200)
-        )));
-    }
-    let result = rpc
-        .get("result")
-        .ok_or_else(|| LanesError::Upstream("zb serve response had no result".to_string()))?;
-    let text = result
-        .get("content")
-        .and_then(|c| c.as_array())
-        .and_then(|a| a.first())
-        .and_then(|c| c.get("text"))
-        .and_then(|t| t.as_str())
-        .ok_or_else(|| LanesError::Upstream("zb serve result had no text content".to_string()))?;
-    if result
-        .get("isError")
-        .and_then(|b| b.as_bool())
-        .unwrap_or(false)
-    {
+    if outcome.code != 0 {
+        let text = if outcome.stderr.is_empty() {
+            &outcome.stdout
+        } else {
+            &outcome.stderr
+        };
         return Err(LanesError::Upstream(format!(
             "lane_list failed: {}",
             short(text, 200)
         )));
     }
-    let lanes: Value = serde_json::from_str(text)
+    let lanes: Value = serde_json::from_str(&outcome.stdout)
         .map_err(|e| LanesError::Upstream(format!("lane_list output was not JSON: {e}")))?;
     project_lanes(lanes)
 }

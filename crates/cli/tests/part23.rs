@@ -859,27 +859,27 @@ fn mcp_lane_twins_cover_every_leaf() {
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!(2), "tools/list", json!({})),
-        call(3, "lane_open", json!({"hunt": "lane1", "kind": "video"})),
-        call(4, "lane_list", json!({})),
-        call(5, "lane_show", json!({"lane": lane, "json": true})),
+        call(3, "open_lane", json!({"hunt": "lane1", "kind": "video"})),
+        call(4, "list_lanes", json!({})),
+        call(5, "get_record", json!({"kind": "lane", "ref": lane})),
         call(
             6,
-            "lane_claim",
-            json!({"lane": lane, "agent": "m/video", "ttl": "1h", "json": true}),
+            "claim_lane",
+            json!({"lane": lane, "agent": "m/video", "ttl": "1h"}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "{}", stderr);
     assert_eq!(responses.len(), 6, "notification stays silent");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 93);
+    assert_eq!(tools.len(), 24, "lane work needs no opt-in set");
     for name in [
-        "lane_open",
-        "lane_list",
-        "lane_show",
-        "lane_claim",
-        "lane_heartbeat",
-        "lane_release",
+        "open_lane",
+        "list_lanes",
+        "get_record",
+        "claim_lane",
+        "heartbeat_lane",
+        "release_lane",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == json!(name)),
@@ -901,12 +901,12 @@ fn mcp_lane_twins_cover_every_leaf() {
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         call(
             2,
-            "lane_heartbeat",
+            "heartbeat_lane",
             json!({"lane": lane, "nonce": nonce, "percent": 50}),
         ),
         call(
             3,
-            "lane_release",
+            "release_lane",
             json!({"lane": lane, "nonce": nonce, "outcome": "done"}),
         ),
     ];
