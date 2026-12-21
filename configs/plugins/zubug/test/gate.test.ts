@@ -20,7 +20,7 @@ async function setup(storage = memoryStorage()) {
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     storage,
     env: SERVER_ENV,
@@ -39,10 +39,11 @@ async function sweep(ms = POLL_MS): Promise<void> {
 }
 
 // What a paused agent may still call. The host names an MCP tool
-// `zb-<server id>.<tool>` (observed in the session DB), a permission rule
-// spells it `zb_<tool>`, and the client docs say `zb.<tool>`: all normalize
-// to the same bare tool name. Read-only built-ins, whoami, the claim's
-// heartbeat and path, and the read side of the CLI.
+// `zb-<server id>_<tool>` in a tool call and `zb-<server id>.<tool>` in Code
+// Mode, a permission rule may spell it `zb_<tool>`: all normalize to the same
+// bare tool name. Read-only built-ins, whoami, the claim's heartbeat, the store
+// path and the server's read-only tools; then the same for the tool names of a
+// server from before the toolsets.
 const ALLOWED_WHILE_PAUSED = [
   "read",
   "grep",
@@ -50,6 +51,16 @@ const ALLOWED_WHILE_PAUSED = [
   "list",
   "webfetch",
   "zubug_whoami",
+  "zb-86d53d1e_heartbeat_lane",
+  "zb-86d53d1e_get_record",
+  "zb-86d53d1e_search_records",
+  "zb-86d53d1e_check_finding",
+  "zb-86d53d1e_get_path",
+  "zb-86d53d1e.heartbeat_lane",
+  "zb-86d53d1e.list_findings",
+  "zb-86d53d1e.read_artifact",
+  "zb_heartbeat_lane",
+  "zb_get_record",
   "zb-86d53d1e.lane_heartbeat",
   "zb-86d53d1e.finding_list",
   "zb-86d53d1e.lane_show",
@@ -63,9 +74,9 @@ const ALLOWED_WHILE_PAUSED = [
   "zb.finding_list",
 ]
 
-// Mutating tools, and the two the plugin calls itself: agent_status is a
-// presence write and agent_events could ack the resume control. gate_check
-// records a verdict on the program despite its name. todowrite is not
+// Mutating tools, and the two the plugin calls itself: report_presence is a
+// presence write and poll_events could ack the resume control. run_gate records
+// a verdict on the program despite reading like a check. todowrite is not
 // read-only.
 const REFUSED_WHILE_PAUSED = [
   "write",
@@ -74,10 +85,24 @@ const REFUSED_WHILE_PAUSED = [
   "shell",
   "patch",
   "todowrite",
-  "zb-86d53d1e.lane_claim",
+  "zb-86d53d1e_claim_lane",
+  "zb-86d53d1e_release_lane",
+  "zb-86d53d1e_copy_lane_files",
+  "zb-86d53d1e_add_ledger_entry",
+  "zb-86d53d1e_create_finding",
+  "zb-86d53d1e_update_finding",
+  "zb-86d53d1e_add_hunt",
+  "zb-86d53d1e_run_gate",
+  "zb-86d53d1e_report_presence",
+  "zb-86d53d1e_poll_events",
+  "zb-86d53d1e.report_presence",
+  "zb_claim_lane",
   // Another MCP server's read-shaped tool is not a zb read.
+  "github-ro_get_record",
+  "zbx_get_record",
   "github-ro.finding_list",
   "other-server.set_status",
+  "zb-86d53d1e.lane_claim",
   "zb-86d53d1e.lane_release",
   "zb-86d53d1e.lane_submit",
   "zb-86d53d1e.ledger_add",
@@ -175,7 +200,7 @@ test("a restart starts unpaused: the paused set is not persisted", async () => {
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const first = await setupPlugin({
     storage,
     env: SERVER_ENV,
@@ -212,7 +237,7 @@ test("a pause for one agent leaves another agent's session alone", async () => {
   )
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     storage,
     env: SERVER_ENV,
@@ -248,7 +273,7 @@ test("a stale pause is pruned with its agent and does not gate a rebind", async 
   )
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     storage,
     env: SERVER_ENV,
@@ -269,7 +294,7 @@ test("setup without the execute.before hook keeps presence and polling, gate off
   const logs: string[] = []
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     env: SERVER_ENV,
     events: true,
@@ -285,6 +310,6 @@ test("setup without the execute.before hook keeps presence and polling, gate off
   await sweep()
 
   expect(harness.syntheticCalls.length).toBe(1)
-  expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "paused" })
+  expect(mcp.toolArgs("report_presence").at(-1)).toMatchObject({ state: "paused" })
   expect(logs.filter((line) => line.includes("execute.before")).length).toBe(1)
 })

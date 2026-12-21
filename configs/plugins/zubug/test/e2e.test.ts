@@ -24,13 +24,13 @@ async function sweep(ms = POLL_MS): Promise<void> {
 }
 
 // One hunter session end to end, both channels at once: the heartbeat pushes
-// presence through agent_status while the poller pulls addressed events and
+// presence through report_presence while the poller pulls addressed events and
 // injects them as notices - through the same fake MCP transport.
 test("one scenario drives status push and notice injection together", async () => {
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const channel = fakeAgentEvents()
-  mcp.onTool("agent_events", channel.handler)
+  mcp.onTool("poll_events", channel.handler)
   const harness = await setupPlugin({
     env: SERVER_ENV,
     events: true,
@@ -40,7 +40,7 @@ test("one scenario drives status push and notice injection together", async () =
   // A user prompt binds the session and reports busy before any event exists.
   await harness.prompt("ses_test_a")
   await flush()
-  expect(mcp.toolArgs("agent_status")).toEqual([
+  expect(mcp.toolArgs("report_presence")).toEqual([
     { agent: "hunter/one", machine: "test-machine", session: "ses_test_a", state: "busy" },
   ])
 
@@ -64,13 +64,13 @@ test("one scenario drives status push and notice injection together", async () =
   channel.append("control", { action: "pause" })
   await sweep()
   expect(String(harness.syntheticCalls[1].text)).toContain("ZuBug control: pause.")
-  expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "paused" })
+  expect(mcp.toolArgs("report_presence").at(-1)).toMatchObject({ state: "paused" })
 
   // Resume clears the pause: the aggregate returns to busy (the turn runs on).
   channel.append("control", { action: "resume" })
   await sweep()
   expect(String(harness.syntheticCalls[2].text)).toContain("ZuBug control: resume.")
-  expect(mcp.toolArgs("agent_status").at(-1)).toMatchObject({ state: "busy" })
+  expect(mcp.toolArgs("report_presence").at(-1)).toMatchObject({ state: "busy" })
 
   // The wake budget (10 per prompt) stands at 3: seven of the next ten
   // messages are injected and acked, three stay deferred. Messages are not
@@ -116,4 +116,37 @@ test("one scenario drives status push and notice injection together", async () =
   // Acked, so the assignment is not redelivered.
   await sweep()
   expect(harness.syntheticCalls.length).toBe(14)
+})
+
+test("the presence toolset is asked for in the URL", async () => {
+  jest.useFakeTimers()
+  const mcp = fakeMcp()
+  const harness = await setupPlugin({ env: SERVER_ENV, options: { _mcpFetch: mcp.fetch, _log: () => {} } })
+  await harness.prompt("ses_url")
+  await flush()
+
+  expect(mcp.toolCalls("report_presence").length).toBeGreaterThan(0)
+  expect(new Set(mcp.urls())).toEqual(new Set(["http://zubug.example.test:8787/?toolsets=presence"]))
+})
+
+test("a server from before the toolsets is called by the old tool names", async () => {
+  jest.useFakeTimers()
+  const mcp = fakeMcp()
+  const channel = fakeAgentEvents()
+  mcp.lacks("report_presence", "poll_events")
+  mcp.onTool("agent_events", channel.handler)
+  const harness = await setupPlugin({
+    env: SERVER_ENV,
+    events: true,
+    options: { _mcpFetch: mcp.fetch, _log: () => {} },
+  })
+  await harness.prompt("ses_old")
+  await flush()
+  channel.append("control", { action: "pause" })
+  jest.advanceTimersByTime(5_000)
+  await flush()
+
+  expect(mcp.toolCalls("agent_status").length).toBeGreaterThan(0)
+  await expect(harness.executeBefore({ sessionID: "ses_old", tool: "edit" })).rejects.toThrow(/paused/)
+  expect(channel.acks().length).toBeGreaterThan(0)
 })
