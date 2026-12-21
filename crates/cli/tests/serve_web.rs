@@ -529,7 +529,7 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     assert_eq!(list.status, 200);
     let list_body = list.json();
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 93, "tool count unchanged");
+    assert_eq!(tools.len(), 24, "tool count unchanged");
 }
 
 #[test]
@@ -1704,14 +1704,14 @@ fn mcp_tool_child_inherits_config_dir_env_override() {
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
-        "params": {"name": "auth_status", "arguments": {}}
+        "params": {"name": "get_auth_status", "arguments": {}}
     })
     .to_string()
     .into_bytes();
     let resp = http_request(
         server.port,
         "POST",
-        "/mcp",
+        "/mcp?toolsets=admin",
         &[
             ("Content-Type", "application/json"),
             ("Authorization", auth.as_str()),

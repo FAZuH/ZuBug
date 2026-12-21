@@ -339,7 +339,7 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
         ])
     );
     assert!(
@@ -357,7 +357,7 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
         ])
     );
 }
@@ -422,7 +422,7 @@ fn test_mcp_connect_remote_writes_project_entry_without_delegating_to_opencode()
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
         ])
     );
     let report: Value = serde_json::from_str(&out).expect("json report");

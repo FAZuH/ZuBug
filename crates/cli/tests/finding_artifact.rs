@@ -530,22 +530,22 @@ fn mcp_finding_artifact_tools_roundtrip_and_annotations() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "finding_artifact_list", "arguments": {"ref": "x", "kind": "video-review"}}),
+            json!({"name": "read_artifact", "arguments": {"ref": "x", "kind": "video-review"}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "finding_artifact_list", "arguments": {"ref": "x"}}),
+            json!({"name": "read_artifact", "arguments": {"ref": "x"}}),
         ),
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "finding_artifact_show", "arguments": {"ref": "x", "path": "NOTES.md"}}),
+            json!({"name": "read_artifact", "arguments": {"ref": "x", "path": "NOTES.md"}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "finding_artifact_show", "arguments": {"ref": "x", "path": "../NOTES.md"}}),
+            json!({"name": "read_artifact", "arguments": {"ref": "x", "path": "../NOTES.md"}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -555,43 +555,17 @@ fn mcp_finding_artifact_tools_roundtrip_and_annotations() {
     let tools = responses[0]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    for name in ["finding_artifact_list", "finding_artifact_show"] {
-        let tool = tools
-            .iter()
-            .find(|tool| tool["name"] == json!(name))
-            .unwrap_or_else(|| panic!("{} missing from tools/list", name));
-        assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{}", name);
-        assert_eq!(
-            tool["annotations"]["destructiveHint"],
-            json!(false),
-            "{}",
-            name
-        );
-        assert_eq!(
-            tool["annotations"]["openWorldHint"],
-            json!(false),
-            "{}",
-            name
-        );
-        let desc = tool["description"].as_str().expect("description");
-        assert!(
-            desc.contains("allowlist")
-                || desc.contains("allow")
-                || desc.contains("read-only")
-                || desc.contains("scoped"),
-            "{} description: {}",
-            name,
-            desc
-        );
-    }
-    let show = tools
+    let tool = tools
         .iter()
-        .find(|tool| tool["name"] == json!("finding_artifact_show"))
-        .unwrap();
+        .find(|tool| tool["name"] == json!("read_artifact"))
+        .expect("read_artifact in tools/list");
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(tool["annotations"]["destructiveHint"], json!(false));
+    assert_eq!(tool["annotations"]["openWorldHint"], json!(false));
     assert!(
-        show["description"].as_str().unwrap().contains("2 MiB"),
+        tool["description"].as_str().unwrap().contains("offset"),
         "{}",
-        show
+        tool
     );
 
     let listed = &responses[1]["result"];
