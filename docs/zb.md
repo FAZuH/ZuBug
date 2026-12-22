@@ -2415,11 +2415,10 @@ renders everything it needs from `configs/`.
 The first install creates the workspace, so its target must be absent or
 empty. `install.sh` uses a local binary when `ZB_BINARY_PATH` is set;
 otherwise it attempts to download the release asset for the detected OS/arch
-(`zb-<os>-<arch>`). Releases publish only `zb-linux-x86_64` for Linux x86_64,
-and the repository is private so the download needs GitHub auth; fetch it
-with an authenticated client first and pass it via `ZB_BINARY_PATH` (see
-below). It refuses a repo with changes under `configs/` or `install.sh` unless
-`--allow-dirty` is given. It
+(`zb-<os>-<arch>`). Releases publish only `zb-linux-x86_64` for Linux x86_64;
+that asset downloads without auth, and other OS/arch (or a missing asset) need
+a local binary via `ZB_BINARY_PATH` (see below). It refuses a repo with
+changes under `configs/` or `install.sh` unless `--allow-dirty` is given. It
 copies `configs/` into a staging directory, renders `{{ZUBUG_DATA}}` (store
 root: `$ZUBUG_DATA` > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`),
 `{{ZUBUG_CACHE}}` (`$ZUBUG_CACHE` > `$XDG_CACHE_HOME/zubug` >
@@ -2442,13 +2441,8 @@ skills from `configs/` are linked. `zb init` reconciles the managed links with
 the installed release (stale managed links removed, unmanaged files left
 untouched), and `zb workspace check` / `zb doctor` validate that full link set.
 
-Releases publish `zb-linux-x86_64` for Linux x86_64; other OS/arch
-combinations have no release asset yet. The repository is private, so
-unauthenticated `curl` to the release URL returns 404: download the asset
-with GitHub auth, for example `gh release download <tag> -R FAZuH/ZuBug -p
-zb-linux-x86_64` (or an authenticated API/download request), then run
-`ZB_BINARY_PATH=./zb-linux-x86_64 ./install.sh <workspace>`. On other
-OS/arch, or without auth, build locally
+`zb-linux-x86_64` is published for Linux x86_64 and downloads without auth; on
+other OS/arch (or if the asset is missing), build locally
 (`cargo build --release --manifest-path Cargo.toml`) and run
 `ZB_BINARY_PATH=<path-to-zb> ./install.sh <workspace>`.
 

@@ -266,7 +266,7 @@ else
     exit 1
   fi
   if ! curl -fsSL --max-time 300 -o "$BIN_TMP" "$URL"; then
-    err "failed to download zb binary from $URL (missing release asset $ASSET?); FAZuH/ZuBug is private, so unauthenticated curl cannot download it: fetch the asset with an authenticated client (e.g. gh release download <tag> -R FAZuH/ZuBug -p $ASSET; never pass a token in argv) and set ZB_BINARY_PATH to it, or build zb locally and set ZB_BINARY_PATH"
+    err "failed to download zb binary from $URL (missing release asset $ASSET?); set ZB_BINARY_PATH to a local zb binary (build it locally if needed)"
     exit 1
   fi
   chmod 755 "$BIN_TMP"
