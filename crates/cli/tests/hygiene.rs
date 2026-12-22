@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-18 (476 entries, 10 agents including
+// captured from the tree on 2026-12-22 (444 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -500,15 +500,15 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_program_show | * | allow
-zb_hunt_show | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_gate_check | * | allow
-zb_ledger_search | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_score_cvss | * | allow
+zb*_run_gate | * | allow
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -538,20 +538,18 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_program_show | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_gate_check | * | allow
-zb_ledger_search | * | allow
-zb_check_finding | * | allow
-zb_receipt_set | * | allow
-zb_stages_generate | * | allow
-zb_cvss_score | * | allow
-zb_evidence_package | * | allow
-zb_evidence_check | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_score_cvss | * | allow
+zb*_run_gate | * | allow
+zb*_set_receipt | * | allow
+zb*_render_stages | * | allow
+zb*_package_evidence | * | allow
 # environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -595,16 +593,15 @@ shell | zb vendor set * | deny
 shell | zb program add * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_program_show | * | allow
-zb_hunt_show | * | allow
-zb_gc_registry_list | * | allow
-zb_gc_register | * | allow
-zb_watch_lane | * | allow
-zb_lane_claim | * | allow
-zb_lane_materialize | * | allow
-zb_lane_submit | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_claim_lane | * | allow
+zb*_heartbeat_lane | * | allow
+zb*_release_lane | * | allow
+zb*_copy_lane_files | * | allow
+zb*_register_gc | * | allow
 # hunter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -659,44 +656,32 @@ write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
 write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_program_show | * | allow
-zb_program_list | * | allow
-zb_policy_show | * | allow
-zb_status | * | allow
-zb_gate_check | * | allow
-zb_hunt_show | * | allow
-zb_hunt_list | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_finding_list | * | allow
-zb_finding_search | * | allow
-zb_finding_price | * | allow
-zb_finding_new | * | allow
-zb_finding_set | * | allow
-zb_finding_attach | * | allow
-zb_finding_commit | * | allow
-zb_finding_git_init | * | allow
-zb_finding_sync_setup | * | allow
-zb_ledger_search | * | allow
-zb_ledger_add | * | allow
-zb_report_set | * | allow
-zb_compliance_set | * | allow
-zb_stages_generate | * | allow
-zb_check_finding | * | allow
-zb_cvss_score | * | allow
-zb_evidence_package | * | allow
-zb_evidence_check | * | allow
-zb_schema | * | allow
-zb_wiki_status | * | allow
-zb_wiki_list | * | allow
-zb_wiki_show | * | allow
-zb_wiki_search | * | allow
-zb_wiki_note_add | * | allow
-zb_wiki_note_list | * | allow
-zb_wiki_note_show | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_get_status | * | allow
+zb*_score_cvss | * | allow
+zb*_check_repo | * | allow
+zb*_list_lanes | * | allow
+zb*_run_gate | * | allow
+zb*_add_ledger_entry | * | allow
+zb*_create_finding | * | allow
+zb*_update_finding | * | allow
+zb*_commit_finding | * | allow
+zb*_heartbeat_lane | * | allow
+zb*_release_lane | * | allow
+zb*_set_report | * | allow
+zb*_set_compliance | * | allow
+zb*_render_stages | * | allow
+zb*_package_evidence | * | allow
+zb*_read_wiki | * | allow
+zb*_add_wiki_note | * | allow
+zb*_plan_gc | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -746,17 +731,18 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_check_finding | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_video_set | * | allow
-zb_watch_lane | * | allow
-zb_lane_claim | * | allow
-zb_lane_materialize | * | allow
-zb_lane_submit | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_list_lanes | * | allow
+zb*_commit_finding | * | allow
+zb*_claim_lane | * | allow
+zb*_heartbeat_lane | * | allow
+zb*_release_lane | * | allow
+zb*_copy_lane_files | * | allow
+zb*_set_video | * | allow
 # poc.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -804,23 +790,20 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_program_show | * | allow
-zb_program_list | * | allow
-zb_policy_show | * | allow
-zb_status | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_gate_check | * | allow
-zb_ledger_search | * | allow
-zb_check_finding | * | allow
-zb_poc_set | * | allow
-zb_poc_section | * | allow
-zb_poc_checklist | * | allow
-zb_poc_verdict | * | allow
-zb_stages_generate | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_get_status | * | allow
+zb*_score_cvss | * | allow
+zb*_check_repo | * | allow
+zb*_run_gate | * | allow
+zb*_set_poc | * | allow
+zb*_render_stages | * | allow
 # research-synthesis.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -838,18 +821,14 @@ shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | sort * | allow
-zb_* | * | deny
-zb_path | * | allow
-zb_status | * | allow
-zb_program_show | * | allow
-zb_program_list | * | allow
-zb_policy_show | * | allow
-zb_hunt_show | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_finding_list | * | allow
-zb_ledger_search | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_get_status | * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb policy fetch * | deny
@@ -880,24 +859,15 @@ shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | sort * | allow
-zb_* | * | deny
-zb_path | * | allow
-zb_status | * | allow
-zb_platform_list | * | allow
-zb_platform_show | * | allow
-zb_program_show | * | allow
-zb_program_list | * | allow
-zb_hunt_show | * | allow
-zb_hunt_list | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_finding_list | * | allow
-zb_vendor_list | * | allow
-zb_vendor_show | * | allow
-zb_policy_show | * | allow
-zb_policy_fetch | * | allow
-zb_ledger_search | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_get_status | * | allow
+zb*_fetch_policy | * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -950,13 +920,11 @@ shell | zb hunt set * | deny
 shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
-zb_* | * | deny
-zb_path | * | allow
-zb_check_finding | * | allow
-zb_finding_show | * | allow
-zb_finding_artifact_list | * | allow
-zb_finding_artifact_show | * | allow
-zb_finding_video_check | * | allow
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
 "##;
 
 struct FixtureDir {

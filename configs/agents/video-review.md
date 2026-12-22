@@ -107,25 +107,19 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_check_finding
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_finding_show
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_list
-    resource: "*"
-    effect: allow
-  - action: zb_finding_artifact_show
-    resource: "*"
-    effect: allow
-  - action: zb_finding_video_check
+  - action: zb*_check_finding
     resource: "*"
     effect: allow
 ---

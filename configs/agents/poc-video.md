@@ -1,5 +1,5 @@
 ---
-description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and the `video_set`-generated video receipt, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
+description: "PoC video subagent: records a verified PoC as a real screen capture after the poc verifier returns PASS. Owns the capture setup, final video, capture notes and the `set_video`-generated video receipt, and the top-level POC.mp4 symlink. Never verifies the finding, never submits, never contacts a vendor."
 mode: subagent
 permissions:
   - action: "*"
@@ -146,37 +146,40 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_check_finding
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_finding_show
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_list
+  - action: zb*_check_finding
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_show
+  - action: zb*_list_lanes
     resource: "*"
     effect: allow
-  - action: zb_video_set
+  - action: zb*_commit_finding
     resource: "*"
     effect: allow
-  - action: zb_watch_lane
+  - action: zb*_claim_lane
     resource: "*"
     effect: allow
-  - action: zb_lane_claim
+  - action: zb*_heartbeat_lane
     resource: "*"
     effect: allow
-  - action: zb_lane_materialize
+  - action: zb*_release_lane
     resource: "*"
     effect: allow
-  - action: zb_lane_submit
+  - action: zb*_copy_lane_files
+    resource: "*"
+    effect: allow
+  - action: zb*_set_video
     resource: "*"
     effect: allow
 ---
@@ -194,7 +197,7 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
   is not a video task:
   stop and return `blocked` with the receipt's actual state.
 - Read `FORM.md` so the recorded commands and payloads match it exactly;
-  `video_set` captures its FORM pin into the record (script header).
+  `set_video` captures its FORM pin into the record (script header).
 - Read the generated poc view (`.scratch/stages/30_POC.md`) for the exact
   steps and the version or digest.
 - On a rework, read the latest `.scratch/video/review/<round>/REVIEW.md`,
@@ -242,7 +245,7 @@ take line; fix the plan and record again.
 At the finding top level: `POC.mp4 -> .scratch/video/final.mp4`, a relative
 symlink.
 
-Record the take with `video_set(ref: <ref>, durationS: <n>, frameCount: <n>)`
+Record the take with `set_video(ref: <ref>, durationS: <n>, frameCount: <n>)`
 after recording; it renders the receipt (`40_VIDEO_RECEIPT.md`). Capture-time
 facts (take count, cleanup) stay in `CAPTURE-NOTES.md`, written by hand. The rework count is the number of `REWORK`
 verdicts under `.scratch/video/review/`, and the take count is the number of
