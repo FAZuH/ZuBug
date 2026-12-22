@@ -546,9 +546,9 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
                 return Err(ParseErr::Help(help_text(
-                    "mcp [-h] [--root PATH] [connect] [proxy]",
+                    "mcp [-h] [--root PATH] [--toolsets LIST] [--read-only] [connect] [proxy]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP endpoint using the saved client credential.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP endpoint using the saved client credential.\n",
                 )));
             }
             if rest.first().map(|s| s == "proxy").unwrap_or(false) {
@@ -594,16 +594,45 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     parsed.get("workspace").as_deref(),
                 ));
             }
-            if !rest.is_empty() {
+            let spec = Spec {
+                values: &["toolsets"],
+                bools: &["read-only"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&rest, spec, group_help("mcp"))?;
+            if let Some(extra) = parsed.pos.first() {
                 return Err(ParseErr::Error(format!(
                     "unrecognized arguments: {}",
-                    echo_mask(&rest[0])
+                    echo_mask(extra)
                 )));
             }
-            Ok(zb_mcp::run_server(root_arg.as_deref(), &CurrentExeExecutor))
+            let scope = stdio_scope(parsed.get("toolsets"), parsed.flag("read-only"))?;
+            Ok(zb_mcp::run_server(
+                root_arg.as_deref(),
+                &CurrentExeExecutor,
+                &scope,
+            ))
         }
         _ => run_group_inner(&store, &command, &rest),
     }
+}
+
+/// The tools a stdio `zb mcp` offers. The flag wins over `ZB_MCP_TOOLSETS`;
+/// either of `--read-only` and `ZB_MCP_READ_ONLY` turns read-only on. A value
+/// it cannot read stops the server instead of granting more than was asked.
+fn stdio_scope(toolsets: Option<String>, read_only: bool) -> Result<zb_mcp::Scope, ParseErr> {
+    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let env_read_only = match env("ZB_MCP_READ_ONLY").as_deref() {
+        None | Some("false" | "0") => false,
+        Some("true" | "1") => true,
+        Some(_) => {
+            return Err(ParseErr::Error(
+                "ZB_MCP_READ_ONLY must be true or false".to_string(),
+            ))
+        }
+    };
+    let toolsets = toolsets.or_else(|| env("ZB_MCP_TOOLSETS"));
+    zb_mcp::Scope::new(toolsets.as_deref(), read_only || env_read_only).map_err(ParseErr::Error)
 }
 
 fn zb<T>(r: Res<T>) -> Result<T, ParseErr> {

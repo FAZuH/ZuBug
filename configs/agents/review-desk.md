@@ -15,13 +15,14 @@ HackerOne form.
 ## How you work
 
 - One zb MCP call (or one `zb` command plus `jq`) beats walking
-  directories. Start from `finding_list()` or `status()`: the finding record already
+  directories. Start from `list_findings()` or `get_status()`: the finding record already
   has `program`, `id`, `state`, `severity`, `payout`, `report_id`,
-  `submitted` and `asset`.
-- Read finding markdown artifacts through `finding_artifact_list(ref: <ref>)`
-  and `finding_artifact_show(ref: <ref>, path: "<path>")`: read-only, scoped
+  `submitted` and `asset`. A list is one page: follow `next_offset` before
+  calling it complete.
+- Read finding markdown artifacts through `read_artifact(ref: <ref>)`
+  and `read_artifact(ref: <ref>, path: "<path>")`: read-only, scoped
   to the finding directory, `FORM.md`/`NOTES.md` and `.scratch/**/*.md`
-  (allowlist), 2 MiB cap. Use `path()` plus shell only for non-markdown files
+  (allowlist), 2 MiB cap. Use `get_path()` plus shell only for non-markdown files
   such as `POC.mp4` and attachments.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.
@@ -86,12 +87,12 @@ zb finding list --with-price --json \
 | jq -r '.[] | [(.price.band.low // 0), .price.status, .program, .id] | @tsv' | sort -rn
 ```
 
-`payout` on the record is the agent's subjective estimate, not the price: it is an unconstrained object, by convention `{band_low, band_high, currency, source, note}`, so never sort it as if it were the paid amount. For one finding, `finding_price(ref: <ref>)`.
+`payout` on the record is the agent's subjective estimate, not the price: it is an unconstrained object, by convention `{band_low, band_high, currency, source, note}`, so never sort it as if it were the paid amount. For one finding, `get_record(kind: "price", ref: <ref>)`.
 
 ### One finding's review packet
 
-Read the markdown artifacts with `finding_artifact_list(ref: <ref>)` and
-`finding_artifact_show(ref: <ref>, path: "<path>")` (for example
+Read the markdown artifacts with `read_artifact(ref: <ref>)` and
+`read_artifact(ref: <ref>, path: "<path>")` (for example
 `NOTES.md`, `.scratch/video/review/02/REVIEW.md`,
 `.scratch/critic/01/CRITIQUE.md`); the shell equivalent is:
 
@@ -130,7 +131,7 @@ For one program, the event log is append-only:
 
 The workspace is {{ZUBUG_WORKSPACE}}, the hunt data is the store
 {{ZUBUG_DATA}}, and build scratch is {{ZUBUG_CACHE}}. Never assume a path:
-ask `path()`.
+ask `get_path()`.
 
 ### States
 
@@ -154,13 +155,13 @@ ask `path()`.
 `d=$(zb path --finding <ref>)`, then:
 
 ```text
-`finding_show(ref: <ref>)`  record: state, severity, payout, report_id, submitted, closed, fingerprint
-`finding_artifact_list(ref: <ref>)`  markdown artifacts: form, notes, video-review, critic with round, path, bytes
-`finding_artifact_show(ref: <ref>, path: "<path>")`  one of those artifacts verbatim (same allowlist)
+`get_record(kind: "finding", ref: <ref>)`  record: state, severity, payout, report_id, submitted, closed, fingerprint
+`read_artifact(ref: <ref>)`  markdown artifacts: form, notes, video-review, critic with round, path, bytes
+`read_artifact(ref: <ref>, path: "<path>")`  one of those artifacts verbatim (same allowlist)
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
-$d/attachments/       relative symlinks only (finding_attach), gitignored
+$d/attachments/       relative symlinks only (`update_finding` `attach`), gitignored
 $d/.scratch/DRAFT.md
 $d/.scratch/stages/  generated views: 10_HUNTER_REPORT.md, 10_HUNTER_COMPLIANCE.md,
                      30_POC.md, 30_POC_RECEIPT.md, 40_VIDEO_SCRIPT.md,
@@ -204,18 +205,18 @@ Four gates, in order:
    the tested asset recorded in `DRAFT.md` (source, date, exact tested
    asset, bounty value, row instruction if any). The finding's own `asset`
    must be non-null and equal to the asset rechecked in that evidence
-   (`gate_check(program: <program>, assetFrom: "finding:<ref>")` blocks on an
+   (`run_gate(program: <program>, assetFrom: "finding:<ref>")` blocks on an
    empty asset). Without
    it the finding is not ready: do not answer payout-band or submit-link
    questions for it beyond naming the missing recheck.
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
    decides, pastes and submits. You never skip or claim this gate.
 
-Use `finding_artifact_list(ref: <ref>)` / `finding_artifact_show` to
+Use `read_artifact(ref: <ref>)` / `read_artifact` to
 quote `NOTES.md`, `REVIEW.md` and `CRITIQUE.md` verbatim (explain them to the
 user in your own words; quote only what the user needs).
 
-`status()` gives the counts and the configured `payout_gate`;
+`get_status()` gives the counts and the configured `payout_gate`;
 that value is neither a readiness gate nor the notification threshold.
 Notifications fire only when a finding reaches PoC-video PASS (PoC PASS
 and video-review PASS), once per finding+round, via the `discord-notify` tool.
@@ -225,7 +226,7 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
 - the finding record has `severity` (critical, high, medium, low), `payout` (the
   agent's subjective estimate: `band_low`, `band_high`, `currency`, `source`,
   `note` - never the resolved price), `report_id`, `submitted` and `closed`.
-  A resolved number is `finding_price(ref: <ref>)` (or `finding_list(
+  A resolved number is `get_record(kind: "price", ref: <ref>)` (or `list_findings(
   withPrice: true)`), never `payout`.
 - There is no band field on the finding record. The payout band is prose in
   `NOTES.md`, usually under a "Payout band" heading or a "Band:" line. Quote
@@ -237,7 +238,7 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
   `zb program show <ref> | jq '.payout.rows // empty'`
   (rows of {name, low, medium, high, critical}, fixed amounts or [min, max]).
   An empty payout means not recorded locally yet (snapshot stale or never
-  fetched); scout refreshes it on demand with `policy_fetch(program: <ref>)`.
+  fetched); scout refreshes it on demand with `fetch_policy(program: <ref>)`.
 - Sorting by band means mapping the band text to a rank; a band without a
   number cannot be sorted exactly.
 

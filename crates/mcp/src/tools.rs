@@ -1,0 +1,1303 @@
+//! The tools a client sees. Each belongs to a toolset, takes one flat argument
+//! object and routes it onto one or more CLI operations in [`crate::ops`].
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Map, Value};
+
+use crate::ops::{self, Op};
+use crate::{shape, ToolExecutor, ToolOutcome, UI_RESOURCE_URI};
+
+type Args = Map<String, Value>;
+
+const LIST_LIMIT: i64 = 50;
+const SEARCH_LIMIT: i64 = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Toolset {
+    Default,
+    Stages,
+    Wiki,
+    Ops,
+    Admin,
+    Presence,
+}
+
+impl Toolset {
+    pub const ALL: [Toolset; 6] = [
+        Toolset::Default,
+        Toolset::Stages,
+        Toolset::Wiki,
+        Toolset::Ops,
+        Toolset::Admin,
+        Toolset::Presence,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Toolset::Default => "default",
+            Toolset::Stages => "stages",
+            Toolset::Wiki => "wiki",
+            Toolset::Ops => "ops",
+            Toolset::Admin => "admin",
+            Toolset::Presence => "presence",
+        }
+    }
+}
+
+/// Which tools one connection may see and call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scope {
+    sets: Vec<Toolset>,
+    read_only: bool,
+    /// ffmpeg and ffprobe are installed, so a video can be checked here.
+    video: bool,
+}
+
+fn video_binaries_present() -> bool {
+    static PRESENT: OnceLock<bool> = OnceLock::new();
+    *PRESENT.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        ["ffmpeg", "ffprobe"]
+            .iter()
+            .all(|bin| std::env::split_paths(&path).any(|dir| dir.join(bin).is_file()))
+    })
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Scope {
+            sets: vec![Toolset::Default],
+            read_only: false,
+            video: video_binaries_present(),
+        }
+    }
+}
+
+impl Scope {
+    /// `toolsets` is a comma-separated list of names or `all`; `None` means the
+    /// default set. The list is exact: naming sets drops the default one.
+    pub fn new(toolsets: Option<&str>, read_only: bool) -> Result<Scope, String> {
+        let mut scope = Scope {
+            read_only,
+            ..Scope::default()
+        };
+        let Some(list) = toolsets else {
+            return Ok(scope);
+        };
+        let mut sets = vec![];
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if name == "all" {
+                sets.extend(Toolset::ALL);
+                continue;
+            }
+            let set = Toolset::ALL.into_iter().find(|t| t.name() == name);
+            sets.push(set.ok_or_else(|| {
+                let known: Vec<&str> = Toolset::ALL.iter().map(|t| t.name()).collect();
+                format!(
+                    "unknown toolset '{}': use {} or all",
+                    name,
+                    known.join(", ")
+                )
+            })?);
+        }
+        if sets.is_empty() {
+            return Err("toolsets is empty".to_string());
+        }
+        scope.sets = sets;
+        Ok(scope)
+    }
+
+    /// Read `toolsets` and `read_only` from a URL query. Anything else is
+    /// refused: a misspelt `read_only` must not quietly grant writes. OpenCode's
+    /// own `codemode` parameter is let through.
+    pub fn from_query(query: &str) -> Result<Scope, String> {
+        let mut toolsets = None;
+        let mut read_only = false;
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match key {
+                "toolsets" => toolsets = Some(value.replace("%2C", ",").replace("%2c", ",")),
+                "codemode" => {}
+                "read_only" => {
+                    read_only = match value {
+                        "true" | "1" => true,
+                        "false" | "0" => false,
+                        _ => return Err("read_only must be true or false".to_string()),
+                    }
+                }
+                _ => return Err(format!("unknown query parameter '{}'", key)),
+            }
+        }
+        Scope::new(toolsets.as_deref(), read_only)
+    }
+
+    fn allows(&self, tool: &Tool) -> bool {
+        self.sets.contains(&tool.set) && (!self.read_only || tool.hints.read_only)
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        TOOLS.iter().any(|t| t.name == name && self.allows(t))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hints {
+    read_only: bool,
+    destructive: bool,
+    open_world: bool,
+    idempotent: bool,
+}
+
+const fn hints(read_only: bool, destructive: bool, open_world: bool, idempotent: bool) -> Hints {
+    Hints {
+        read_only,
+        destructive,
+        open_world,
+        idempotent,
+    }
+}
+
+const READ: Hints = hints(true, false, false, false);
+const READ_OPEN: Hints = hints(true, false, true, false);
+const WRITE: Hints = hints(false, false, false, false);
+const WRITE_SAME: Hints = hints(false, false, false, true);
+const WRITE_OPEN: Hints = hints(false, false, true, false);
+const DESTROY: Hints = hints(false, true, false, false);
+const DESTROY_OPEN: Hints = hints(false, true, true, false);
+
+#[derive(Clone, Copy)]
+enum Ty {
+    Str,
+    Bool,
+    Int,
+    List,
+    Enum(&'static [&'static str]),
+}
+
+#[derive(Clone, Copy)]
+enum Dflt {
+    S(&'static str),
+    I(i64),
+}
+
+#[derive(Clone, Copy)]
+struct Param {
+    name: &'static str,
+    ty: Ty,
+    required: bool,
+    default: Option<Dflt>,
+    about: &'static str,
+}
+
+const fn param(name: &'static str, ty: Ty) -> Param {
+    Param {
+        name,
+        ty,
+        required: false,
+        default: None,
+        about: "",
+    }
+}
+
+impl Param {
+    const fn req(mut self) -> Param {
+        self.required = true;
+        self
+    }
+    const fn or(mut self, default: Dflt) -> Param {
+        self.default = Some(default);
+        self
+    }
+    const fn about(mut self, about: &'static str) -> Param {
+        self.about = about;
+        self
+    }
+}
+
+const fn s(name: &'static str) -> Param {
+    param(name, Ty::Str)
+}
+const fn b(name: &'static str) -> Param {
+    param(name, Ty::Bool)
+}
+const fn i(name: &'static str) -> Param {
+    param(name, Ty::Int)
+}
+const fn l(name: &'static str) -> Param {
+    param(name, Ty::List)
+}
+const fn e(name: &'static str, values: &'static [&'static str]) -> Param {
+    param(name, Ty::Enum(values))
+}
+
+const LIMIT: Param = i("limit").or(Dflt::I(LIST_LIMIT));
+const OFFSET: Param = i("offset");
+
+/// One CLI operation to run. A quiet call's output is left out of the result.
+struct Call {
+    op: &'static str,
+    args: Args,
+    quiet: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Out {
+    /// JSON is stripped and compacted, other text capped.
+    Auto,
+    /// A JSON array, returned one page at a time.
+    List,
+    /// A page of search hits with finding and hunt records trimmed.
+    Hits,
+    /// A long text read from a character offset.
+    Window,
+    /// A claimed lane record, with the claim's fields at the top level.
+    Claim,
+    /// The findings review view.
+    Review,
+    /// Untouched: read by the plugin, not by a model.
+    Raw,
+    /// One object holding each call's output under these keys.
+    Merge(&'static [&'static str]),
+}
+
+struct Plan {
+    calls: Vec<Call>,
+    out: Out,
+    offset: usize,
+    limit: usize,
+    /// The tool takes `offset`, so a long text is windowed instead of cut.
+    continues: bool,
+    /// A field a merged search keeps hits for.
+    field: Option<String>,
+}
+
+impl Plan {
+    fn new(calls: Vec<Call>, out: Out) -> Plan {
+        Plan {
+            calls,
+            out,
+            offset: 0,
+            limit: LIST_LIMIT as usize,
+            continues: false,
+            field: None,
+        }
+    }
+
+    fn paged(mut self, args: &Args, default_limit: i64) -> Result<Plan, String> {
+        let limit = int(args, "limit").unwrap_or(default_limit);
+        let offset = int(args, "offset").unwrap_or(0);
+        if limit < 1 || offset < 0 {
+            return Err("limit must be at least 1 and offset at least 0".to_string());
+        }
+        self.limit = limit as usize;
+        self.offset = offset as usize;
+        Ok(self)
+    }
+}
+
+fn int(args: &Args, name: &str) -> Option<i64> {
+    args.get(name).and_then(ops::int_value)
+}
+
+fn text<'a>(args: &'a Args, name: &str) -> &'a str {
+    args.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Copy arguments onto an operation. `public=cli` renames one.
+fn take(args: &Args, names: &[&str]) -> Args {
+    let mut out = Args::new();
+    for spec in names {
+        let (public, cli) = spec.split_once('=').unwrap_or((spec, spec));
+        if let Some(value) = args.get(public) {
+            out.insert(cli.to_string(), value.clone());
+        }
+    }
+    out
+}
+
+fn call(op: &'static str, args: Args) -> Call {
+    Call {
+        op,
+        args,
+        quiet: false,
+    }
+}
+
+fn run(op: &'static str, args: Args) -> Plan {
+    Plan::new(vec![call(op, args)], Out::Auto)
+}
+
+/// Refuse arguments that do not apply to the chosen mode.
+fn reject(args: &Args, names: &[&str], mode: &str) -> Result<(), String> {
+    match names.iter().find(|n| args.contains_key(**n)) {
+        Some(name) => Err(format!("`{}` does not apply to {}", name, mode)),
+        None => Ok(()),
+    }
+}
+
+fn need(args: &Args, names: &[&str], mode: &str) -> Result<(), String> {
+    match names.iter().find(|n| !args.contains_key(**n)) {
+        Some(name) => Err(format!("{} needs `{}`", mode, name)),
+        None => Ok(()),
+    }
+}
+
+fn with(mut args: Args, key: &str, value: Value) -> Args {
+    args.insert(key.to_string(), value);
+    args
+}
+
+struct Tool {
+    name: &'static str,
+    set: Toolset,
+    hints: Hints,
+    description: &'static str,
+    params: &'static [Param],
+    route: fn(&Args) -> Result<Plan, String>,
+}
+
+const fn tool(
+    name: &'static str,
+    set: Toolset,
+    hints: Hints,
+    description: &'static str,
+    params: &'static [Param],
+    route: fn(&Args) -> Result<Plan, String>,
+) -> Tool {
+    Tool {
+        name,
+        set,
+        hints,
+        description,
+        params,
+        route,
+    }
+}
+
+const RECORD_KINDS: &[&str] = &[
+    "program", "policy", "hunt", "finding", "price", "lane", "vendor", "platform", "schema",
+];
+
+fn get_record(a: &Args) -> Result<Plan, String> {
+    let kind = text(a, "kind");
+    if kind == "schema" {
+        return Ok(run("schema", take(a, &["ref=recordType"])));
+    }
+    need(a, &["ref"], kind)?;
+    let (op, args) = match kind {
+        "program" => ("program_show", take(a, &["ref"])),
+        "policy" => ("policy_show", take(a, &["ref=program"])),
+        "hunt" => ("hunt_show", take(a, &["ref"])),
+        "finding" => ("finding_show", take(a, &["ref"])),
+        "price" => ("finding_price", take(a, &["ref"])),
+        "lane" => (
+            "lane_show",
+            with(take(a, &["ref=lane"]), "json", json!(true)),
+        ),
+        "vendor" => ("vendor_show", take(a, &["ref=id"])),
+        _ => ("platform_show", take(a, &["ref=id"])),
+    };
+    Ok(run(op, args))
+}
+
+fn list_records(a: &Args) -> Result<Plan, String> {
+    let kind = text(a, "kind");
+    let (op, filters): (_, &[&str]) = match kind {
+        "program" => ("program_list", &["platform", "state"]),
+        "hunt" => ("hunt_list", &["program", "state", "batch"]),
+        "platform" => ("platform_list", &[]),
+        "vendor" => ("vendor_list", &[]),
+        _ => ("gc_registry_list", &[]),
+    };
+    let foreign: Vec<&str> = ["program", "platform", "state", "batch"]
+        .into_iter()
+        .filter(|f| !filters.contains(f))
+        .collect();
+    reject(a, &foreign, &format!("kind={}", kind))?;
+    Plan::new(vec![call(op, take(a, filters))], Out::List).paged(a, LIST_LIMIT)
+}
+
+fn list_findings(a: &Args) -> Result<Plan, String> {
+    let filters = take(
+        a,
+        &[
+            "program",
+            "state",
+            "severity",
+            "asset",
+            "sort",
+            "ready",
+            "withPrice",
+            "withReportId",
+            "withoutReportId",
+        ],
+    );
+    Plan::new(vec![call("finding_list", filters)], Out::List).paged(a, LIST_LIMIT)
+}
+
+fn search_records(a: &Args) -> Result<Plan, String> {
+    let scope = match text(a, "scope") {
+        "" => "prior",
+        scope => scope,
+    };
+    let ledger = |findings: bool| {
+        let args = take(a, &["query=text", "field"]);
+        call("ledger_search", with(args, "findings", json!(findings)))
+    };
+    let findings = |within: &str| {
+        let mut args = take(a, &["query=text"]);
+        args.insert("in".to_string(), json!(within));
+        args.insert("json".to_string(), json!(true));
+        // The CLI would stop at 100 hits; paging happens here instead.
+        args.insert("maxHits".to_string(), json!(1_000_000));
+        call("finding_search", args)
+    };
+    let calls = match scope {
+        // The ledger search matches findings on title and fingerprint only.
+        "prior" => vec![ledger(true), findings("meta")],
+        "ledger" => vec![ledger(false)],
+        _ => {
+            reject(a, &["field"], &format!("scope={}", scope))?;
+            vec![findings(if scope == "reports" {
+                "reports"
+            } else {
+                "meta"
+            })]
+        }
+    };
+    let mut plan = Plan::new(calls, Out::Hits).paged(a, SEARCH_LIMIT)?;
+    plan.field = a.get("field").and_then(Value::as_str).map(str::to_string);
+    Ok(plan)
+}
+
+fn read_artifact(a: &Args) -> Result<Plan, String> {
+    if a.contains_key("path") {
+        reject(a, &["kind"], "reading one file")?;
+        let plan = Plan::new(
+            vec![call("finding_artifact_show", take(a, &["ref", "path"]))],
+            Out::Window,
+        );
+        return Ok(plan);
+    }
+    Ok(run("finding_artifact_list", take(a, &["ref", "kind"])))
+}
+
+fn check_finding(a: &Args) -> Result<Plan, String> {
+    let check = match text(a, "check") {
+        "" => "form",
+        check => check,
+    };
+    if check != "notify" {
+        reject(a, &["round"], &format!("check={}", check))?;
+    }
+    let op = match check {
+        "form" => "check_finding",
+        "evidence" => "evidence_check",
+        "video" => "finding_video_check",
+        _ => "finding_notify_check",
+    };
+    Ok(run(op, take(a, &["ref", "round"])))
+}
+
+fn update_hunt(a: &Args) -> Result<Plan, String> {
+    let mut calls = vec![];
+    if a.contains_key("set") {
+        calls.push(call("hunt_set", take(a, &["ref", "set=kv"])));
+    }
+    if a.contains_key("finding") {
+        calls.push(call("hunt_link", take(a, &["ref=hunt", "finding"])));
+    }
+    if calls.is_empty() {
+        return Err("pass `set`, `finding` or both".to_string());
+    }
+    Ok(Plan::new(calls, Out::Auto))
+}
+
+fn update_finding(a: &Args) -> Result<Plan, String> {
+    let mut calls = vec![];
+    if a.contains_key("set") {
+        calls.push(call("finding_set", take(a, &["ref", "set=kv"])));
+    }
+    if a.contains_key("attach") {
+        calls.push(call("finding_attach", take(a, &["ref", "attach=files"])));
+    }
+    if calls.is_empty() {
+        return Err("pass `set`, `attach` or both".to_string());
+    }
+    Ok(Plan::new(calls, Out::Auto))
+}
+
+fn commit_finding(a: &Args) -> Result<Plan, String> {
+    let mut init = call("finding_git_init", take(a, &["ref"]));
+    init.quiet = true;
+    let commit = call(
+        "finding_commit",
+        take(a, &["ref", "kind", "round", "title", "note"]),
+    );
+    Ok(Plan::new(vec![init, commit], Out::Auto))
+}
+
+fn claim_lane(a: &Args) -> Result<Plan, String> {
+    if a.contains_key("lane") {
+        reject(a, &["kind", "hunt", "timeout"], "claiming a named lane")?;
+        let args = take(a, &["lane", "agent", "focus", "ttl", "session"]);
+        return Ok(run("lane_claim", with(args, "json", json!(true))));
+    }
+    reject(a, &["focus", "session"], "waiting for a lane; pass `lane`")?;
+    let args = take(a, &["kind", "hunt", "agent", "ttl", "timeout"]);
+    Ok(Plan::new(
+        vec![call("watch_lane", with(args, "claim", json!(true)))],
+        Out::Claim,
+    ))
+}
+
+fn copy_lane_files(a: &Args) -> Result<Plan, String> {
+    Ok(if text(a, "direction") == "materialize" {
+        run("lane_materialize", take(a, &["lane", "nonce", "dir=to"]))
+    } else {
+        run("lane_submit", take(a, &["lane", "nonce", "dir=from"]))
+    })
+}
+
+const POC_PARTS: &[&str] = &["record", "section", "checklist", "verdict"];
+
+fn set_poc(a: &Args) -> Result<Plan, String> {
+    let part = text(a, "part");
+    let (op, names): (_, &[&str]) = match part {
+        "record" => (
+            "poc_set",
+            &[
+                "tier",
+                "verdict",
+                "versionDigest",
+                "sectionsFile",
+                "checklistFile",
+                "evidence",
+                "deviations",
+            ],
+        ),
+        "section" => ("poc_section", &["section", "text", "file"]),
+        "checklist" => (
+            "poc_checklist",
+            &["item=n", "status", "itemEvidence=evidence"],
+        ),
+        _ => ("poc_verdict", &["verdict", "tier", "versionDigest"]),
+    };
+    let own: Vec<&str> = names
+        .iter()
+        .map(|n| n.split_once('=').map(|(public, _)| public).unwrap_or(n))
+        .collect();
+    let foreign: Vec<&str> = [
+        "tier",
+        "verdict",
+        "versionDigest",
+        "sectionsFile",
+        "checklistFile",
+        "evidence",
+        "deviations",
+        "section",
+        "text",
+        "file",
+        "item",
+        "status",
+        "itemEvidence",
+    ]
+    .into_iter()
+    .filter(|n| !own.contains(n))
+    .collect();
+    let mode = format!("part={}", part);
+    reject(a, &foreign, &mode)?;
+    match part {
+        "section" => need(a, &["section"], &mode)?,
+        "checklist" => need(a, &["item", "status"], &mode)?,
+        "verdict" => need(a, &["verdict"], &mode)?,
+        _ => {}
+    }
+    let mut args = take(a, &["ref"]);
+    args.extend(take(a, names));
+    Ok(run(op, args))
+}
+
+fn set_video(a: &Args) -> Result<Plan, String> {
+    // The server runs the command without stdin, so '-' would read nothing.
+    if text(a, "fromFile") == "-" {
+        return Err("fromFile must name a file on the server; stdin is not available".to_string());
+    }
+    Ok(run(
+        "video_set",
+        take(a, &["ref", "fromFile", "durationS", "frameCount"]),
+    ))
+}
+
+fn read_wiki(a: &Args) -> Result<Plan, String> {
+    let chosen: Vec<&str> = ["page", "query", "note"]
+        .into_iter()
+        .filter(|n| a.contains_key(*n))
+        .collect();
+    if chosen.len() > 1 {
+        return Err("pass at most one of `page`, `query` and `note`".to_string());
+    }
+    let plan = match chosen.first().copied() {
+        Some("page") => Plan::new(
+            vec![call("wiki_show", take(a, &["page=target"]))],
+            Out::Window,
+        ),
+        Some("note") => Plan::new(
+            vec![call("wiki_note_show", take(a, &["note=slug"]))],
+            Out::Window,
+        ),
+        Some(_) => run("wiki_search", take(a, &["query"])),
+        None => Plan::new(
+            vec![
+                call("wiki_status", Args::new()),
+                call("wiki_list", Args::new()),
+                call("wiki_note_list", Args::new()),
+            ],
+            Out::Merge(&["clone", "pages", "notes"]),
+        ),
+    };
+    Ok(plan)
+}
+
+fn review_findings(a: &Args) -> Result<Plan, String> {
+    Ok(Plan::new(
+        vec![call("finding_review", take(a, &["query", "limit"]))],
+        Out::Review,
+    ))
+}
+
+fn get_lane_stats(a: &Args) -> Result<Plan, String> {
+    if text(a, "view") == "load" {
+        reject(a, &["since", "groupBy"], "view=load")?;
+        return Ok(run("lane_load", with(Args::new(), "json", json!(true))));
+    }
+    Ok(run("lane_stats", take(a, &["since", "groupBy"])))
+}
+
+fn get_workspace(a: &Args) -> Result<Plan, String> {
+    if text(a, "view") == "check" {
+        return Ok(run("workspace_check", take(a, &["repo"])));
+    }
+    reject(a, &["repo"], "view=show")?;
+    Ok(run("workspace_show", Args::new()))
+}
+
+fn pull_wiki(_: &Args) -> Result<Plan, String> {
+    let mut init = call("wiki_init", Args::new());
+    init.quiet = true;
+    Ok(Plan::new(
+        vec![init, call("wiki_pull", Args::new())],
+        Out::Auto,
+    ))
+}
+
+fn raw(op: &'static str, args: Args) -> Result<Plan, String> {
+    Ok(Plan::new(vec![call(op, args)], Out::Raw))
+}
+
+use Toolset::{Admin, Default as Core, Ops, Presence, Stages, Wiki};
+
+#[rustfmt::skip]
+static TOOLS: &[Tool] = &[
+    // Default: reads.
+    tool("get_record", Core, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
+        &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
+    tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings, lanes have list_lanes.",
+        &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
+    tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
+        &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
+    tool("search_records", Core, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
+        &[s("query").req(), e("scope", &["prior", "ledger", "findings", "reports"]).or(Dflt::S("prior")), s("field"), i("limit").or(Dflt::I(SEARCH_LIMIT)), OFFSET], search_records),
+    tool("read_artifact", Core, READ, "List a finding's markdown artifacts (FORM, NOTES, video reviews, critiques), or read one by passing its path. Long files page with offset, in characters.",
+        &[s("ref").req(), s("path"), e("kind", &["all", "form", "notes", "video-review", "critic"]), OFFSET], read_artifact),
+    tool("check_finding", Core, READ, "Check one finding. form: lint FORM.md. evidence: verify the evidence zip. video: assert the recorded take. notify: may it be announced. Writes nothing.",
+        &[s("ref").req(), e("check", &["form", "evidence", "video", "notify"]).or(Dflt::S("form")), i("round")], check_finding),
+    tool("get_path", Core, READ, "Directory of one record on the server, or the store root with no selector. platform, vendor and ledger resolve to the database file.",
+        &[s("program"), s("vendor"), s("platform"), s("hunt"), s("finding"), b("ledger")],
+        |a| Ok(run("path", a.clone()))),
+    tool("get_status", Core, READ, "Overview: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate. Long output continues from offset.",
+        &[s("since"), OFFSET], |a| Ok(run("status", take(a, &["since"])))),
+    tool("score_cvss", Core, READ, "Score a CVSS 2.0, 3.x or 4.0 vector without saving it. update_finding validates and stores one on a finding.",
+        &[s("vector").req(), s("version")], |a| Ok(run("cvss_score", a.clone()))),
+    tool("check_repo", Core, READ_OPEN, "Is a GitHub repo eligible for a program: scope rows plus live archived/private flags. offline=true skips GitHub. run_gate gives the program-level verdict.",
+        &[s("repo").req(), s("program").req(), b("offline")],
+        |a| Ok(run("program_repo_check", with(a.clone(), "json", json!(true))))),
+    tool("list_lanes", Core, READ, "The lane board with state and claim. available=true for claimable lanes, mine=true for yours. One lane: get_record kind=lane.",
+        &[s("kind"), s("hunt"), s("state"), s("agent"), s("program"), s("focus"), b("available"), b("mine"), LIMIT, OFFSET],
+        |a| Plan::new(vec![call("lane_list", take(a, &["kind", "hunt", "state", "agent", "program", "focus", "available", "mine"]))], Out::List).paged(a, LIST_LIMIT)),
+
+    // Default: writes.
+    tool("add_ledger_entry", Core, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
+        &[s("target").req(), e("verdict", &["finding", "rejected", "duplicate", "provisional", "partial", "escalated", "not_escalated"]).req(), s("component"), s("entry"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prereqs"), s("reason"), s("program"), s("finding"), s("hunt"), s("source")],
+        |a| Ok(run("ledger_add", a.clone()))),
+    tool("run_gate", Core, WRITE, "Check a program (optionally one asset) is still workable and record the verdict on it; this writes. PASS, BLOCKED and RULED_OUT are all results.",
+        &[s("program").req(), s("asset"), s("assetFrom").about("finding:<ref> or hunt:<ref>"), i("maxAgeDays").or(Dflt::I(30))],
+        |a| Ok(run("gate_check", a.clone()))),
+    tool("fetch_policy", Core, DESTROY_OPEN, "Download a program's policy and overwrite its stored snapshot. Read the stored one with get_record kind=policy.",
+        &[s("program").req(), s("url")], |a| Ok(run("policy_fetch", a.clone()))),
+    tool("add_hunt", Core, WRITE, "Create a hunt for a program. The date prefix is added to slug for you.",
+        &[s("slug").req(), s("program").req(), s("date"), s("batch"), s("asset"), s("pin"), s("state")],
+        |a| Ok(run("hunt_add", a.clone()))),
+    tool("update_hunt", Core, WRITE, "Change a hunt's fields (set) or link a finding to it (finding).",
+        &[s("ref").req(), l("set").about("key=value"), s("finding")], update_hunt),
+    tool("create_finding", Core, WRITE, "Create a finding at platform/handle/slug. Change it later with update_finding.",
+        &[s("path").req(), s("title").req(), s("hunt"), s("state"), s("asset")],
+        |a| Ok(run("finding_new", a.clone()))),
+    tool("update_finding", Core, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
+        &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths")], update_finding),
+    tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
+        &[s("ref").req(), e("kind", &["form", "notes", "video", "finding"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
+    tool("open_lane", Core, WRITE, "Create a claimable lane under a hunt. parts splits it; input and output name store files that copy_lane_files moves.",
+        &[s("hunt").req(), s("kind").req(), s("focus"), s("title"), i("parts"), s("sourceEvent"), e("priority", &["normal", "high", "low"]), l("requires"), l("input"), l("output")],
+        |a| Ok(run("lane_open", a.clone()))),
+    tool("claim_lane", Core, WRITE, "Take a leased claim and get its nonce. Without lane, waits up to timeout for a claimable one matching kind and hunt.",
+        &[s("agent").req(), s("lane"), s("kind"), s("hunt"), s("focus"), s("ttl"), s("session"), s("timeout").or(Dflt::S("60s"))], claim_lane),
+    tool("heartbeat_lane", Core, WRITE, "Keep your lane claim alive and optionally record progress.",
+        &[s("lane").req(), s("nonce").req(), s("focus"), s("ttl"), s("phase"), i("percent"), s("note")],
+        |a| Ok(run("lane_heartbeat", a.clone()))),
+    tool("release_lane", Core, WRITE, "End your lane claim. Omit outcome to reopen the lane, with note as the handoff.",
+        &[s("lane").req(), s("nonce").req(), e("outcome", &["done", "parked", "blocked"]), s("note")],
+        |a| Ok(run("lane_release", a.clone()))),
+    tool("copy_lane_files", Core, DESTROY, "For a claimed lane: materialize copies its inputs from the store into dir; submit verifies its outputs in dir and overwrites them in the store.",
+        &[s("lane").req(), s("nonce").req(), e("direction", &["materialize", "submit"]).req(), s("dir").req()], copy_lane_files),
+
+    // Stage records.
+    tool("set_report", Stages, WRITE, "Write hunter report fields. The first write needs target, component, entryPoint, sink, rootCause, cwe, impact and prerequisites.",
+        &[s("ref").req(), s("target"), s("component"), s("entryPoint"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prerequisites"), s("affectedVersion"), s("classification"), s("duplicateSearch"), s("remediation"), s("negativeControls"), s("limitations")],
+        |a| Ok(run("report_set", a.clone()))),
+    tool("set_compliance", Stages, WRITE, "Write one compliance row (n, status, evidence) and/or the overall verdict.",
+        &[s("ref").req(), i("n"), e("status", &["PASS", "PASS_NOTE", "FLAG", "NA"]), s("evidence"), s("checkedAt"), s("verdict"), i("version")],
+        |a| Ok(run("compliance_set", a.clone()))),
+    tool("set_poc", Stages, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sectionsFile, checklistFile), section (text or file), checklist (item, status) or verdict.",
+        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile"), s("checklistFile"), l("evidence"), l("deviations"), s("section"), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
+    tool("set_receipt", Stages, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
+        &[s("ref").req(), s("guidelineScore").about("like 18/18"), l("deviations"), l("flags")],
+        |a| Ok(run("receipt_set", a.clone()))),
+    tool("set_video", Stages, WRITE, "Set the video script from a JSON file on the server, or the recorded duration and frame count.",
+        &[s("ref").req(), s("fromFile"), i("durationS"), i("frameCount")], set_video),
+    tool("render_stages", Stages, WRITE_SAME, "Re-render stage views after editing FORM.md or rebuilding evidence. The set_ tools already render.",
+        &[s("ref").req()], |a| Ok(run("stages_generate", a.clone()))),
+    tool("package_evidence", Stages, WRITE, "Build the evidence zip and checksum from the finding's .scratch/evidence. Verify it with check_finding check=evidence.",
+        &[s("ref").req()], |a| Ok(run("evidence_package", a.clone()))),
+
+    // Wiki.
+    tool("read_wiki", Wiki, READ, "Vulnerability-class wiki and own notes. No argument lists both; query searches the wiki; page reads a wiki page; note reads a note.",
+        &[s("page"), s("query"), s("note"), OFFSET], read_wiki),
+    tool("add_wiki_note", Wiki, WRITE, "Append an own-words note under a wiki slug.",
+        &[s("slug").req(), s("text").req()], |a| Ok(run("wiki_note_add", a.clone()))),
+
+    // Orchestration.
+    tool("review_findings", Ops, READ, "Ranked candidates among unsubmitted ready findings, shown in an interactive view for the user to choose from. Never picks one.",
+        &[s("query"), i("limit").or(Dflt::I(6))], review_findings),
+    tool("get_finding_stats", Ops, READ, "Count findings in buckets.",
+        &[e("groupBy", &["severity", "state", "program", "program,severity"])], |a| Ok(run("finding_stats", a.clone()))),
+    tool("get_lane_stats", Ops, READ, "Lane activity. view=stats: claims and outcomes, optionally since and grouped. view=load: live claims per machine.",
+        &[e("view", &["stats", "load"]).or(Dflt::S("stats")), s("since").about("like 7d"), e("groupBy", &["agent", "machine", "kind", "day"])], get_lane_stats),
+    tool("record_notify", Ops, WRITE, "Record that a finding round was announced, refusing duplicates. sent=true records one already sent and skips eligibility.",
+        &[s("ref").req(), i("round"), b("sent")], |a| Ok(run("finding_notify_record", a.clone()))),
+    tool("plan_gc", Ops, READ, "Dry plan of duplicate and stale data that could be reclaimed. Writes nothing.",
+        &[i("minBytes"), i("retentionDays"), s("finding"), s("hunt"), OFFSET],
+        |a| Ok(run("gc_plan", take(a, &["minBytes", "retentionDays", "finding", "hunt"])))),
+    tool("register_gc", Ops, WRITE_SAME, "Register or update a cache clone so cleanup knows its owner and can keep it (pin).",
+        &[s("path").req(), s("kind").req(), s("remote").req(), s("head"), s("ownerHunt"), s("ownerProgram"), b("pin"), b("unpin"), s("pinReason")],
+        |a| Ok(run("gc_register", a.clone()))),
+
+    // Operator administration.
+    tool("add_platform", Admin, WRITE, "Create a platform record.",
+        &[s("id").req(), s("name").req(), s("url")], |a| Ok(run("platform_add", a.clone()))),
+    tool("add_vendor", Admin, WRITE, "Create a vendor record.",
+        &[s("id").req(), s("name").req(), l("domain")], |a| Ok(run("vendor_add", a.clone()))),
+    tool("add_program", Admin, WRITE, "Create a program record; ref is platform/handle.",
+        &[s("ref").req(), s("name"), s("vendor"), s("url"), s("policyUrl"), s("state")],
+        |a| Ok(run("program_add", a.clone()))),
+    tool("update_vendor", Admin, WRITE_SAME, "Set vendor fields.",
+        &[s("ref").req(), l("set").req().about("key=value")], |a| Ok(run("vendor_set", take(a, &["ref=id", "set=kv"])))),
+    tool("update_program", Admin, WRITE, "Set program fields. state=ineligible requires reason.",
+        &[s("ref").req(), l("set").req().about("key=value"), s("reason")], |a| Ok(run("program_set", take(a, &["ref", "set=kv", "reason"])))),
+    tool("set_config", Admin, WRITE_SAME, "Set editable store config keys.",
+        &[l("set").req().about("key=value")], |a| Ok(run("config_set", take(a, &["set=kv"])))),
+    tool("run_doctor", Admin, READ, "Validate the store and report errors, warnings and info. Long output continues from offset.",
+        &[OFFSET], |_| Ok(run("doctor", Args::new()))),
+    tool("get_config", Admin, READ, "Show the stored config.",
+        &[], |_| Ok(run("config_show", Args::new()))),
+    tool("get_workspace", Admin, READ, "view=show: store, workspace and installed release. view=check: validate links and release.",
+        &[e("view", &["show", "check"]).or(Dflt::S("show")), s("repo")], get_workspace),
+    tool("get_auth_status", Admin, READ, "Which server origins have a saved credential. Never returns a token.",
+        &[s("url")], |a| Ok(run("auth_status", a.clone()))),
+    tool("pull_wiki", Admin, WRITE_OPEN, "Clone the wiki if missing, then fast-forward it.",
+        &[], pull_wiki),
+    tool("delete_wiki_note", Admin, DESTROY, "Delete one own wiki note file.",
+        &[s("slug").req()], |a| Ok(run("wiki_note_remove", a.clone()))),
+
+    // Called by the ZuBug plugin, not by a model.
+    tool("report_presence", Presence, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
+        &[s("agent").req(), s("machine").req(), s("session"), s("project"), l("lane"), s("state")],
+        |a| raw("agent_status", a.clone())),
+    tool("poll_events", Presence, WRITE, "Plugin use: read one agent's events and acknowledge up to ack.",
+        &[s("agent").req(), i("cursor"), i("ack"), i("limit")],
+        |a| raw("agent_events", a.clone())),
+];
+
+fn allowed_values(
+    tool: &Tool,
+    param: &Param,
+    values: &[&'static str],
+    scope: &Scope,
+) -> Vec<&'static str> {
+    values
+        .iter()
+        .copied()
+        .filter(|v| {
+            scope.video || !(tool.name == "check_finding" && param.name == "check" && *v == "video")
+        })
+        .collect()
+}
+
+fn property_json(tool: &Tool, param: &Param, scope: &Scope) -> Value {
+    let mut out = Map::new();
+    let ty = match param.ty {
+        Ty::Str | Ty::Enum(_) => "string",
+        Ty::Bool => "boolean",
+        Ty::Int => "integer",
+        Ty::List => "array",
+    };
+    out.insert("type".to_string(), json!(ty));
+    match param.ty {
+        Ty::List => {
+            out.insert("items".to_string(), json!({"type": "string"}));
+        }
+        Ty::Enum(values) => {
+            out.insert(
+                "enum".to_string(),
+                json!(allowed_values(tool, param, values, scope)),
+            );
+        }
+        _ => {}
+    }
+    match param.default {
+        Some(Dflt::S(value)) => {
+            out.insert("default".to_string(), json!(value));
+        }
+        Some(Dflt::I(value)) => {
+            out.insert("default".to_string(), json!(value));
+        }
+        None => {}
+    }
+    if !param.about.is_empty() {
+        out.insert("description".to_string(), json!(param.about));
+    }
+    Value::Object(out)
+}
+
+fn schema_json(tool: &Tool, scope: &Scope) -> Value {
+    let mut schema = Map::new();
+    schema.insert("type".to_string(), json!("object"));
+    if !tool.params.is_empty() {
+        let properties: Map<String, Value> = tool
+            .params
+            .iter()
+            .map(|p| (p.name.to_string(), property_json(tool, p, scope)))
+            .collect();
+        schema.insert("properties".to_string(), Value::Object(properties));
+        let required: Vec<&str> = tool
+            .params
+            .iter()
+            .filter(|p| p.required)
+            .map(|p| p.name)
+            .collect();
+        if !required.is_empty() {
+            schema.insert("required".to_string(), json!(required));
+        }
+    }
+    schema.insert("additionalProperties".to_string(), json!(false));
+    Value::Object(schema)
+}
+
+fn annotations_json(hints: Hints) -> Value {
+    let mut out = json!({
+        "readOnlyHint": hints.read_only,
+        "destructiveHint": hints.destructive,
+        "openWorldHint": hints.open_world,
+    });
+    if hints.idempotent {
+        out["idempotentHint"] = json!(true);
+    }
+    out
+}
+
+pub(crate) fn tools_json(scope: &Scope) -> Value {
+    Value::Array(
+        TOOLS
+            .iter()
+            .filter(|t| scope.allows(t))
+            .map(|tool| {
+                let mut out = json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": schema_json(tool, scope),
+                    "annotations": annotations_json(tool.hints),
+                });
+                if tool.name == "review_findings" {
+                    out["_meta"] = json!({"ui": {"resourceUri": UI_RESOURCE_URI}});
+                }
+                out
+            })
+            .collect(),
+    )
+}
+
+/// Guidance sent at `initialize`. A line appears only when every tool it names
+/// is enabled.
+pub(crate) fn instructions(scope: &Scope) -> String {
+    const LINES: &[(&[&str], &str)] = &[
+        (
+            &["search_records", "get_record"],
+            "Before new work, search_records for prior work; read one record with get_record.",
+        ),
+        (
+            &["run_gate"],
+            "run_gate confirms a program is still workable before you spend time on it.",
+        ),
+        (
+            &["add_ledger_entry"],
+            "Record dead ends and results with add_ledger_entry.",
+        ),
+        (
+            &["claim_lane", "heartbeat_lane", "release_lane"],
+            "Lane work: claim_lane, heartbeat_lane while working, release_lane when done.",
+        ),
+        (
+            &["create_finding", "update_finding", "commit_finding"],
+            "Findings: create_finding, update_finding, commit_finding.",
+        ),
+    ];
+    let mut out = vec!["zb is the ZuBug bug bounty store. Record references are `ref`, free text is `query`, lists and searches return one page: follow `next_offset` before treating one as complete.".to_string()];
+    for (names, line) in LINES {
+        if names.iter().all(|n| scope.has(n)) {
+            out.push((*line).to_string());
+        }
+    }
+    if scope.read_only {
+        out.push("This connection is read-only.".to_string());
+    }
+    out.join("\n")
+}
+
+/// Check the argument object against the tool before anything runs, and drop
+/// explicit nulls.
+fn validate(tool: &Tool, args: &Args, scope: &Scope) -> Result<Args, String> {
+    let mut out = Args::new();
+    for (key, value) in args {
+        let Some(param) = tool.params.iter().find(|p| p.name == key.as_str()) else {
+            let accepted: Vec<&str> = tool.params.iter().map(|p| p.name).collect();
+            return Err(format!(
+                "unknown argument `{}` for {}; accepted: {}",
+                key,
+                tool.name,
+                if accepted.is_empty() {
+                    "none".to_string()
+                } else {
+                    accepted.join(", ")
+                }
+            ));
+        };
+        if value.is_null() {
+            continue;
+        }
+        let expected = match param.ty {
+            Ty::Str => (!value.is_string()).then(|| "a string".to_string()),
+            Ty::Bool => (!value.is_boolean()).then(|| "a boolean".to_string()),
+            Ty::Int => ops::int_value(value)
+                .is_none()
+                .then(|| "an integer".to_string()),
+            Ty::List => (!value
+                .as_array()
+                .map(|items| items.iter().all(Value::is_string))
+                .unwrap_or(false))
+            .then(|| "an array of strings".to_string()),
+            Ty::Enum(values) => {
+                let allowed = allowed_values(tool, param, values, scope);
+                (!value.as_str().is_some_and(|v| allowed.contains(&v)))
+                    .then(|| format!("one of {}", allowed.join(", ")))
+            }
+        };
+        if let Some(expected) = expected {
+            return Err(format!("`{}` must be {}", key, expected));
+        }
+        out.insert(key.clone(), value.clone());
+    }
+    Ok(out)
+}
+
+fn text_block(text: String) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn error_result(text: String) -> Value {
+    json!({"content": [text_block(text)], "isError": true})
+}
+
+fn find_op(name: &str) -> &'static Op {
+    ops::OPS
+        .iter()
+        .find(|op| op.name == name)
+        .unwrap_or_else(|| panic!("no operation named {}", name))
+}
+
+fn run_argv(
+    op: &Op,
+    args: &Args,
+    root: Option<&str>,
+    executor: &dyn ToolExecutor,
+) -> Result<ToolOutcome, String> {
+    let mut argv = ops::build_argv(op, args, root);
+    ops::bound_blocking_argv(op, &mut argv);
+    executor.run(op.name, &argv)
+}
+
+/// Run one CLI operation and hand back its streams unshaped, for callers that
+/// are not a model (the web API).
+pub fn run_op(
+    name: &str,
+    args: &Args,
+    root: Option<&str>,
+    executor: &dyn ToolExecutor,
+) -> Result<ToolOutcome, String> {
+    run_argv(find_op(name), args, root, executor)
+}
+
+/// Some commands report a verdict through their exit code and print it.
+fn succeeded(op: &Op, outcome: &ToolOutcome) -> bool {
+    outcome.code == 0
+        || (ops::verdict_codes(op.name).contains(&outcome.code) && !outcome.stdout.is_empty())
+}
+
+fn failure_text(outcome: &ToolOutcome) -> String {
+    shape::cap_text(
+        &match (outcome.stderr.is_empty(), outcome.stdout.is_empty()) {
+            (false, false) => format!("{}[stdout]\n{}", outcome.stderr, outcome.stdout),
+            (false, true) => outcome.stderr.clone(),
+            _ => outcome.stdout.clone(),
+        },
+    )
+}
+
+fn parsed(stdout: &str) -> Value {
+    let mut value =
+        serde_json::from_str(stdout).unwrap_or_else(|_| Value::String(stdout.to_string()));
+    shape::strip(&mut value);
+    value
+}
+
+/// Add a result's text: the window from `offset` when the tool can continue,
+/// else the text, already capped.
+fn push_text(plan: &Plan, text: String, blocks: &mut Vec<String>) {
+    if plan.continues {
+        let (chunk, note) = shape::window(&text, plan.offset);
+        blocks.push(chunk);
+        blocks.extend(note);
+    } else {
+        blocks.push(text);
+    }
+}
+
+fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
+    let shown: Vec<&str> = outcomes
+        .iter()
+        .filter(|(quiet, _)| !quiet)
+        .map(|(_, o)| o.stdout.as_str())
+        .collect();
+    let first = shown.first().copied().unwrap_or_default();
+    let mut blocks: Vec<String> = vec![];
+    match plan.out {
+        Out::Raw => blocks.push(first.to_string()),
+        Out::Auto => {
+            let text = shown
+                .iter()
+                .map(|s| {
+                    if plan.continues {
+                        shape::whole(s)
+                    } else {
+                        shape::auto(s)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            push_text(plan, text, &mut blocks);
+        }
+        // The claimer needs the nonce wherever it falls, so nothing is cut.
+        Out::Claim => blocks.push(shape::whole(&shape::lift_claim(first))),
+        Out::Window => {
+            let (chunk, note) = shape::window(first, plan.offset);
+            blocks.push(chunk);
+            blocks.extend(note);
+        }
+        Out::Hits if shown.len() > 1 => {
+            let lists = shown
+                .iter()
+                .map(|s| serde_json::from_str::<Vec<Value>>(s))
+                .collect::<Result<Vec<_>, _>>();
+            match lists {
+                Ok(lists) => {
+                    let mut items = shape::merge_hits(lists, plan.field.as_deref());
+                    items.iter_mut().for_each(shape::slim_hit);
+                    blocks.push(shape::page(items, plan.offset, plan.limit).to_string());
+                }
+                Err(_) => blocks.extend(shown.iter().map(|s| shape::auto(s))),
+            }
+        }
+        Out::List | Out::Hits => match serde_json::from_str::<Value>(first) {
+            Ok(Value::Array(mut items)) => {
+                if matches!(plan.out, Out::Hits) {
+                    items.iter_mut().for_each(shape::slim_hit);
+                }
+                blocks.push(shape::page(items, plan.offset, plan.limit).to_string());
+            }
+            // `gc registry list` wraps its array in an object.
+            Ok(Value::Object(mut map)) => match map.remove("entries") {
+                Some(Value::Array(items)) => {
+                    blocks.push(shape::page(items, plan.offset, plan.limit).to_string())
+                }
+                _ => blocks.push(shape::auto(first)),
+            },
+            _ => blocks.push(shape::auto(first)),
+        },
+        Out::Merge(keys) => {
+            let merged: Map<String, Value> = keys
+                .iter()
+                .zip(&shown)
+                .map(|(key, s)| (key.to_string(), parsed(s)))
+                .collect();
+            let text = Value::Object(merged).to_string();
+            let text = if plan.continues {
+                text
+            } else {
+                shape::auto(&text)
+            };
+            push_text(plan, text, &mut blocks);
+        }
+        Out::Review => {}
+    }
+    let warnings: String = outcomes
+        .iter()
+        .filter(|(quiet, _)| !quiet)
+        .map(|(_, o)| o.stderr.as_str())
+        .collect();
+    if !warnings.is_empty() {
+        // Warnings stay in their own block so the first one still parses.
+        if blocks.len() == 1 && blocks[0].is_empty() {
+            blocks.clear();
+        }
+        blocks.push(shape::cap_text(&format!("[stderr]\n{}", warnings)));
+    }
+    blocks.into_iter().map(text_block).collect()
+}
+
+fn review_result(outcome: &ToolOutcome) -> Value {
+    let parsed = match serde_json::from_str::<Value>(&outcome.stdout) {
+        Ok(value) if value.is_object() => value,
+        Ok(_) => {
+            return error_result("finding review returned a non-object JSON value".to_string())
+        }
+        Err(e) => {
+            let mut message = format!("finding review returned invalid JSON: {}", e);
+            if !outcome.stderr.is_empty() {
+                message.push_str(&format!("\n[stderr]\n{}", outcome.stderr));
+            }
+            return error_result(message);
+        }
+    };
+    json!({
+        "content": [text_block(crate::review_summary_text(&parsed))],
+        "structuredContent": parsed,
+        "isError": false
+    })
+}
+
+fn invalid(message: impl std::fmt::Display) -> (i64, String) {
+    (-32602, format!("Invalid params: {}", message))
+}
+
+pub(crate) fn handle_call(
+    params: Option<&Value>,
+    root: Option<&str>,
+    executor: &dyn ToolExecutor,
+    scope: &Scope,
+) -> Result<Value, (i64, String)> {
+    let params = params
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("expected an object"))?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("`name` must be a string"))?;
+    let empty = Args::new();
+    let args = match params.get("arguments") {
+        None => &empty,
+        Some(Value::Object(args)) => args,
+        Some(_) => return Err(invalid("`arguments` must be an object")),
+    };
+    let tool = TOOLS
+        .iter()
+        .find(|t| t.name == name && scope.allows(t))
+        .ok_or_else(|| (-32602, format!("Unknown tool: {}", name)))?;
+    let args = validate(tool, args, scope).map_err(invalid)?;
+    let missing: Vec<&str> = tool
+        .params
+        .iter()
+        .filter(|p| p.required && !args.contains_key(p.name))
+        .map(|p| p.name)
+        .collect();
+    if !missing.is_empty() {
+        return Ok(error_result(format!(
+            "the following arguments are required: {}",
+            missing.join(", ")
+        )));
+    }
+    let mut plan = (tool.route)(&args).map_err(invalid)?;
+    let takes_offset = tool.params.iter().any(|p| p.name == "offset");
+    if takes_offset && !matches!(plan.out, Out::List | Out::Hits) {
+        plan.offset = int(&args, "offset").unwrap_or(0).max(0) as usize;
+        plan.continues = true;
+    }
+    // Every call is checked before the first one runs.
+    for call in &plan.calls {
+        ops::validate_args(find_op(call.op), &call.args).map_err(|()| {
+            invalid("a value may not be --root, nor start with '-' where a name is expected")
+        })?;
+        let missing = ops::missing_required(find_op(call.op), &call.args);
+        if !missing.is_empty() {
+            return Ok(error_result(format!(
+                "the following arguments are required: {}",
+                missing.join(", ")
+            )));
+        }
+    }
+    let mut outcomes: Vec<(bool, ToolOutcome)> = vec![];
+    for call in &plan.calls {
+        let op = find_op(call.op);
+        let outcome = run_argv(op, &call.args, root, executor).map_err(|message| {
+            if !message.is_empty() {
+                eprintln!("{}", message);
+            }
+            (-32603_i64, "Internal error".to_string())
+        })?;
+        if !succeeded(op, &outcome) {
+            let mut text = failure_text(&outcome);
+            if outcomes.iter().any(|(quiet, _)| !quiet) {
+                text.push_str("\n[earlier changes in this call were applied]");
+            }
+            return Ok(error_result(text));
+        }
+        outcomes.push((call.quiet, outcome));
+    }
+    if matches!(plan.out, Out::Review) {
+        return Ok(review_result(&outcomes[0].1));
+    }
+    Ok(json!({"content": shape_result(&plan, &outcomes), "isError": false}))
+}
+
+#[cfg(test)]
+#[path = "tools_tests.rs"]
+mod tests;

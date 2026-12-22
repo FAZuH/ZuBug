@@ -140,55 +140,46 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_program_list
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_policy_show
+  - action: zb*_list_findings
     resource: "*"
     effect: allow
-  - action: zb_status
+  - action: zb*_search_records
     resource: "*"
     effect: allow
-  - action: zb_finding_show
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_list
+  - action: zb*_check_finding
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_show
+  - action: zb*_get_status
     resource: "*"
     effect: allow
-  - action: zb_gate_check
+  - action: zb*_score_cvss
     resource: "*"
     effect: allow
-  - action: zb_ledger_search
+  - action: zb*_check_repo
     resource: "*"
     effect: allow
-  - action: zb_check_finding
+  - action: zb*_run_gate
     resource: "*"
     effect: allow
-  - action: zb_poc_set
+  - action: zb*_set_poc
     resource: "*"
     effect: allow
-  - action: zb_poc_section
-    resource: "*"
-    effect: allow
-  - action: zb_poc_checklist
-    resource: "*"
-    effect: allow
-  - action: zb_poc_verdict
-    resource: "*"
-    effect: allow
-  - action: zb_stages_generate
+  - action: zb*_render_stages
     resource: "*"
     effect: allow
 ---
@@ -204,12 +195,12 @@ Skills: @zubug-data, @zubug-workflow (templates), @zubug-scope, @hackerone-repor
 
 - Finding package path (generated report view, repro notes, evidence).
 - Program ref, for example `hackerone/example`.
-- Rules sources: `path(program: <ref>)` (`policy.md`, `notes.md`), the
-  scope from `program_show(ref: <ref>)`, the platform format skill where relevant
+- Rules sources: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `get_record(kind: "program", ref: <ref>)`, the platform format skill where relevant
   (`hackerone-report-format`), and the bound gate check below. Read
   @zubug-workflow and `AGENTS.md` too.
 
-Bind the gate to this finding: `gate_check(program: <program>,
+Bind the gate to this finding: `run_gate(program: <program>,
 assetFrom: "finding:<ref>")` (the finding's platform/handle/slug, from its package
 path); zb blocks there on an empty/null asset — return `BLOCKED` before
 any PoC action (never pass `null` yourself).
@@ -245,7 +236,7 @@ item, or missing source is a hard stop (see below).
 7. Allowed execution environment and egress (local source, container, or
    dedicated test tenant only).
 
-After `poc_set`, record each checklist item with `poc_checklist`
+After `set_poc`, record each checklist item with `set_poc(part: "checklist")`
 and carry the same values into the receipt (generated views
 `30_POC.md` / `30_POC_RECEIPT.md`).
 
@@ -289,7 +280,7 @@ allowed set, stop before running it.
 ## Writes
 
 `POC.md` and `POC-RECEIPT.md` are generated views of the structured poc
-block: write it with `poc_set`, `poc_section`, `poc_checklist` or `poc_verdict` (the 10-section
+block: write it with `set_poc` (`part`: `record`, `section`, `checklist` or `verdict`; the 10-section
 order and receipt shape live in the Rust renderers). On a gate, write
 `approval-packet.md` by hand into the finding's `.scratch/`. Never edit
 `FORM.md`, `DRAFT.md`, or evidence directly.

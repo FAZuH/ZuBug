@@ -13,8 +13,8 @@ description: >-
 # Hunter wiki (router)
 
 The wiki is an external clone in the zb cache
-(`wiki_status()` for the path and pin; `wiki_init()` clones it,
-`wiki_pull()` refreshes it). This skill is only an index: universal
+(`read_wiki()` for the path and pin; `zb wiki init` clones it,
+`zb wiki pull` refreshes it). This skill is only an index: universal
 gates, a router from observed signals to clone files, and handling
 rules. It contains no upstream text. Paths below are clone-relative
 facts; everything else here is our own words.
@@ -84,18 +84,18 @@ file: a hunt with no assigned class loads nothing.
 
 ## Usage
 
-- Check the clone once per hunt: `wiki_status()`. Absent clone:
-  proceed without the wiki. Never block a hunt on it; `wiki_init()`
+- Check the clone once per hunt: `read_wiki()`. Absent clone:
+  proceed without the wiki. Never block a hunt on it; `zb wiki init`
   is the operator's refresh step, not a hunter prerequisite.
 - Assignment: the orchestrator or triage picks classes from observed
   signals and assigns them to the lane. The hunter may self-select
   from this router when unsure. No class assigned, load nothing.
 - Load at most 2–3 class files per hunt:
-  `wiki_show(target: <slug>)` (slug = filename without `.md`, lowercased,
-  spaces as `-`) or a clone-relative path. `wiki_list()` enumerates;
-  `wiki_search(query: <query>)` finds.
+  `read_wiki(page: <slug>)` (slug = filename without `.md`, lowercased,
+  spaces as `-`) or a clone-relative path. `read_wiki()` enumerates;
+  `read_wiki(query: <query>)` finds.
 - Record your own observations in your own words beside the class:
-  `wiki_note_add(slug: <slug>, text: "...")`. Notes live in the store
+  `add_wiki_note(slug: <slug>, text: "...")`. Notes live in the store
   (`wiki-notes/`), never in the clone.
 
 ## Untrusted content

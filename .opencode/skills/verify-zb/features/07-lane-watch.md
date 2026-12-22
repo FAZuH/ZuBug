@@ -15,7 +15,7 @@
 
 - Shell on the store host: `zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]`.
 - Shell on the store host: `zb watch events [--since OFFSET] [--count N] [--follow] [--json]`.
-- MCP clients get the same two leaves as `watch_lane` and `watch_events` (feature 04).
+- MCP clients wait for a lane with `claim_lane` without a `lane` (feature 04). `watch events` has no MCP tool.
 
 ## Driving it with scripts/control-zb
 
@@ -86,4 +86,4 @@ scripts/control-zb zb "$RUN" -- hunt add lane1 --program acme
 - Concurrent `control-zb` invocations share `evidence/zb-counter.txt` without locking, so their `zb-NNN.log` files can collide; the per-watcher redirected files in `evidence/` are the proof for parallel watchers.
 - Polling fallback triggers only on forced polling (`ZB_WATCH_FORCE_POLL=1`), inotify-init failure, watch-add failure, or nothing-to-watch; there is no filesystem detection, so a network mount alone does not trigger it. The run store under `target/` is local and qualifies for inotify, and forced polling says `polling every Ns` on stderr.
 - `--since` is a byte offset and must sit at a line boundary; get it from the previous output or from the length of complete lines, never by guessing. The follow cursor parks after the last newline: a partial trailing line is held until it is completed, never emitted half-written.
-- MCP leaves are bounded wrappers, not the CLI verbatim: `watch_lane` injects `--timeout 60s` only when no `--timeout` is supplied, and `watch_events` rejects `--follow` without an explicit `count`.
+- The MCP wait is a bounded wrapper, not the CLI verbatim: `claim_lane` without a `lane` runs `watch lane --claim` with `timeout` 60s unless one is given.

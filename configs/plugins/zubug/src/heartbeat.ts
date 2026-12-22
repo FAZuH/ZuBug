@@ -1,4 +1,4 @@
-// Presence heartbeat: keeps one agent_status report per agent on a timer and
+// Presence heartbeat: keeps one report_presence report per agent on a timer and
 // flips the agent's state from session hooks and execution events. It never
 // throws into the caller: a failed beat is counted for backoff and handed to
 // the log.
