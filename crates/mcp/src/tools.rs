@@ -109,7 +109,8 @@ impl Scope {
     }
 
     /// Read `toolsets` and `read_only` from a URL query. Anything else is
-    /// refused: a misspelt `read_only` must not quietly grant writes.
+    /// refused: a misspelt `read_only` must not quietly grant writes. OpenCode's
+    /// own `codemode` parameter is let through.
     pub fn from_query(query: &str) -> Result<Scope, String> {
         let mut toolsets = None;
         let mut read_only = false;
@@ -117,6 +118,7 @@ impl Scope {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             match key {
                 "toolsets" => toolsets = Some(value.replace("%2C", ",").replace("%2c", ",")),
+                "codemode" => {}
                 "read_only" => {
                     read_only = match value {
                         "true" | "1" => true,
@@ -1116,6 +1118,13 @@ fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
                 }
                 blocks.push(shape::page(items, plan.offset, plan.limit).to_string());
             }
+            // `gc registry list` wraps its array in an object.
+            Ok(Value::Object(mut map)) => match map.remove("entries") {
+                Some(Value::Array(items)) => {
+                    blocks.push(shape::page(items, plan.offset, plan.limit).to_string())
+                }
+                _ => blocks.push(shape::auto(first)),
+            },
             _ => blocks.push(shape::auto(first)),
         },
         Out::Merge(keys) => {
