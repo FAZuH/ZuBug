@@ -2042,7 +2042,7 @@ impl Store {
 
     /// Open the store database read-write. Missing databases are an error:
     /// only `zb init` creates one, so a command never silently starts an
-    /// empty store beside legacy JSON records.
+    /// empty store.
     fn open_db(&self) -> Res<Connection> {
         let path = self.db_path();
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -2220,14 +2220,6 @@ impl Store {
             std::fs::create_dir_all(self.root.join(name)).map_err(|e| os_error_text(&e))?;
         }
         self.bootstrap_schema()?;
-        let legacy = self.legacy_record_files();
-        if !legacy.is_empty() {
-            eprintln!(
-                "zb: warning: {} legacy JSON record file(s) under {} are not read (records live in store.db); migrate them manually, then remove them",
-                legacy.len(),
-                self.root.display()
-            );
-        }
         Ok(self.root.clone())
     }
 
@@ -2292,13 +2284,11 @@ impl Store {
             [a, name, f] if a == "hunts" && f == "hunt.json" => {
                 Some(RecordTarget::Hunt(name.clone()))
             }
-            [a, p, h, s, f] if a == "findings" && f == "finding.json" => {
-                Some(RecordTarget::Finding {
-                    platform: p.clone(),
-                    handle: h.clone(),
-                    slug: s.clone(),
-                })
-            }
+            [a, p, h, s] if a == "findings" => Some(RecordTarget::Finding {
+                platform: p.clone(),
+                handle: h.clone(),
+                slug: s.clone(),
+            }),
             [a] if a == "ledger.jsonl" => Some(RecordTarget::Ledger),
             _ => None,
         }
@@ -2319,9 +2309,7 @@ impl Store {
                 platform,
                 handle,
                 slug,
-            } => self
-                .finding_dir(platform, handle, slug)?
-                .join("finding.json"),
+            } => self.finding_dir(platform, handle, slug)?,
             RecordTarget::ProgramEvents { program } => {
                 let (p, h) = split_program_ref(program)?;
                 self.program_dir(&p, &h)?.join("events.jsonl")
@@ -2605,12 +2593,7 @@ impl Store {
                     .map_err(|e| sql_err(&context, e))?;
                 for row in rows {
                     let (platform, handle, slug, text) = row.map_err(|e| sql_err(&context, e))?;
-                    push(
-                        &mut out,
-                        self.finding_dir(&platform, &handle, &slug)?
-                            .join("finding.json"),
-                        text,
-                    );
+                    push(&mut out, self.finding_dir(&platform, &handle, &slug)?, text);
                 }
             }
             other => return zb_err(format!("unknown record kind: {}", other)),
@@ -2654,31 +2637,6 @@ impl Store {
             }
         }
         Ok(out)
-    }
-
-    /// Record files left by the pre-SQLite file store. They are never read:
-    /// callers use this to say so instead of showing an empty store.
-    pub fn legacy_record_files(&self) -> Vec<PathBuf> {
-        let mut out = vec![];
-        for pattern in [
-            "platforms/*.json",
-            "vendors/*.json",
-            "programs/*/*/program.json",
-            "programs/*/*/events.jsonl",
-            "hunts/*/hunt.json",
-            "findings/*/*/*/finding.json",
-        ] {
-            out.extend(
-                glob_rel(&self.root, pattern)
-                    .into_iter()
-                    .filter(|p| p.is_file()),
-            );
-        }
-        if self.ledger_file().is_file() {
-            out.push(self.ledger_file());
-        }
-        out.sort();
-        out
     }
 
     pub fn program_exists(&self, platform: &str, handle: &str) -> bool {
@@ -3399,7 +3357,7 @@ impl Store {
     pub fn finding_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         if reference.contains('/') {
             let (p, h, s) = split_finding_path(reference)?;
-            let path = self.finding_dir(&p, &h, &s)?.join("finding.json");
+            let path = self.finding_dir(&p, &h, &s)?;
             return Ok(if self.record_exists(&path) {
                 vec![path]
             } else {
@@ -3421,10 +3379,7 @@ impl Store {
         let mut out = vec![];
         for row in rows {
             let (platform, handle) = row.map_err(|e| sql_err("findings", e))?;
-            out.push(
-                self.finding_dir(&platform, &handle, &slug)?
-                    .join("finding.json"),
-            );
+            out.push(self.finding_dir(&platform, &handle, &slug)?);
         }
         Ok(out)
     }
@@ -3438,8 +3393,8 @@ impl Store {
             let names: Vec<String> = candidates
                 .iter()
                 .map(|p| {
-                    // parent.parts[-3:] = platform/handle/slug
-                    let dir = p.parent().map(|x| x.to_path_buf()).unwrap_or_default();
+                    // parts[-3:] = platform/handle/slug
+                    let dir = p.clone();
                     let parts: Vec<String> = dir
                         .components()
                         .map(|c| c.as_os_str().to_string_lossy().to_string())

@@ -2927,10 +2927,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
             let path = store
                 .resolve_finding(&reference)
                 .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?;
-            let dir = path
-                .parent()
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+            let dir = path.clone();
             let canon = dir
                 .canonicalize()
                 .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;

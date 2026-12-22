@@ -919,13 +919,7 @@ fn handle_git(
     };
     let store = crate::store::Store::new(PathBuf::from(root));
     let repo = match store.resolve_finding(&route.reference) {
-        Ok(path) => match path.parent() {
-            Some(dir) => dir.to_path_buf(),
-            None => {
-                git_error(stream, 404);
-                return;
-            }
-        },
+        Ok(path) => path,
         Err(_) => {
             git_error(stream, 404);
             return;
