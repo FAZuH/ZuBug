@@ -1,9 +1,9 @@
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::util::*;
 
@@ -284,6 +284,144 @@ struct HttpReply {
     body: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    started: Instant,
+    total: Duration,
+}
+
+impl Deadline {
+    fn new(total: Duration) -> Self {
+        Deadline {
+            started: Instant::now(),
+            total,
+        }
+    }
+
+    fn remaining(&self) -> Res<Duration> {
+        self.total
+            .checked_sub(self.started.elapsed())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| timeout_error(self.total))
+    }
+}
+
+fn timeout_error(total: Duration) -> String {
+    format!("request timed out after {}s", total.as_secs_f64())
+}
+
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Option<Deadline>,
+}
+
+impl DeadlineStream {
+    fn new(stream: TcpStream, deadline: Deadline) -> Self {
+        DeadlineStream {
+            stream,
+            deadline: Some(deadline),
+        }
+    }
+
+    fn set_streaming_read_timeout(&mut self, timeout: Duration) -> Res<()> {
+        self.deadline = None;
+        self.stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| os_error_text(&e))
+    }
+
+    fn arm_timeout(&self, write: bool) -> io::Result<()> {
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
+        let remaining = deadline
+            .remaining()
+            .map_err(|message| io::Error::new(io::ErrorKind::TimedOut, message))?;
+        if write {
+            self.stream.set_write_timeout(Some(remaining))
+        } else {
+            self.stream.set_read_timeout(Some(remaining))
+        }
+    }
+
+    fn map_timeout(&self, e: io::Error) -> io::Error {
+        if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock {
+            if let Some(deadline) = self.deadline {
+                return io::Error::new(io::ErrorKind::TimedOut, timeout_error(deadline.total));
+            }
+        }
+        e
+    }
+
+    fn check_deadline(&self) -> io::Result<()> {
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
+        deadline
+            .remaining()
+            .map(|_| ())
+            .map_err(|message| io::Error::new(io::ErrorKind::TimedOut, message))
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.arm_timeout(false)?;
+        let read = match self.stream.read(buf) {
+            Ok(read) => read,
+            Err(e) => return Err(self.map_timeout(e)),
+        };
+        self.check_deadline()?;
+        Ok(read)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.arm_timeout(true)?;
+        let written = match self.stream.write(buf) {
+            Ok(written) => written,
+            Err(e) => return Err(self.map_timeout(e)),
+        };
+        self.check_deadline()?;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn resolve_addrs(
+    host: &str,
+    port: u16,
+    authority: &str,
+    deadline: Deadline,
+) -> Res<Vec<SocketAddr>> {
+    deadline.remaining()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let target = host.to_string();
+    let _resolve = std::thread::Builder::new()
+        .name("zb-resolve".to_string())
+        .spawn(move || {
+            let result = (target.as_str(), port)
+                .to_socket_addrs()
+                .map(|addrs| addrs.collect::<Vec<SocketAddr>>());
+            let _ = sender.send(result);
+        })
+        .map_err(|e| format!("cannot resolve {}: {}", authority, os_error_text(&e)))?;
+    let remaining = deadline.remaining()?;
+    match receiver.recv_timeout(remaining) {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs),
+        Ok(Ok(_)) => zb_err(format!("cannot resolve {}", authority)),
+        Ok(Err(e)) => zb_err(format!("cannot resolve {}: {}", authority, os_error_text(&e))),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => zb_err(timeout_error(deadline.total)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            zb_err(format!("cannot resolve {}", authority))
+        }
+    }
+}
+
 impl HttpReply {
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -336,32 +474,23 @@ impl HttpClient {
         }
     }
 
-    fn connect(&self) -> Res<TcpStream> {
-        let addrs: Vec<std::net::SocketAddr> = (self.url.host.as_str(), self.url.port)
-            .to_socket_addrs()
-            .map_err(|e| format!("cannot resolve {}: {}", self.url.authority(), e))?
-            .collect();
-        if addrs.is_empty() {
-            return zb_err(format!("cannot resolve {}", self.url.authority()));
-        }
-        let mut last: Option<std::io::Error> = None;
+    fn connect(&self, deadline: Deadline) -> Res<DeadlineStream> {
+        let authority = self.url.authority();
+        let addrs = resolve_addrs(&self.url.host, self.url.port, &authority, deadline)?;
+        let mut last: Option<io::Error> = None;
         for addr in addrs {
-            match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-                Ok(stream) => {
-                    stream
-                        .set_read_timeout(Some(CALL_TIMEOUT))
-                        .map_err(|e| os_error_text(&e))?;
-                    stream
-                        .set_write_timeout(Some(CALL_TIMEOUT))
-                        .map_err(|e| os_error_text(&e))?;
-                    return Ok(stream);
-                }
+            let timeout = deadline.remaining()?.min(CONNECT_TIMEOUT);
+            match TcpStream::connect_timeout(&addr, timeout) {
+                Ok(stream) => return Ok(DeadlineStream::new(stream, deadline)),
                 Err(e) => last = Some(e),
             }
         }
+        if deadline.remaining().is_err() {
+            return zb_err(timeout_error(deadline.total));
+        }
         zb_err(format!(
             "cannot connect to {}: {}",
-            self.url.authority(),
+            authority,
             last.map(|e| os_error_text(&e))
                 .unwrap_or_else(|| "no address".to_string())
         ))
@@ -369,7 +498,7 @@ impl HttpClient {
 
     fn write_request(
         &self,
-        stream: &mut TcpStream,
+        stream: &mut impl Write,
         method: &str,
         accept: &str,
         body: Option<&[u8]>,
@@ -407,7 +536,7 @@ impl HttpClient {
         stream.flush().map_err(|e| os_error_text(&e))
     }
 
-    fn read_head(reader: &mut BufReader<TcpStream>) -> Res<(u16, Vec<(String, String)>)> {
+    fn read_head(reader: &mut impl BufRead) -> Res<(u16, Vec<(String, String)>)> {
         let mut total = 0usize;
         let status_line = read_line_limited(reader, MAX_RESPONSE_HEAD)?;
         total += status_line.len();
@@ -444,8 +573,14 @@ impl HttpClient {
         Ok((status, headers))
     }
 
-    fn request(&self, method: &str, accept: &str, body: Option<&[u8]>) -> Res<HttpReply> {
-        let mut stream = self.connect()?;
+    fn request_with_deadline(
+        &self,
+        method: &str,
+        accept: &str,
+        body: Option<&[u8]>,
+        deadline: Deadline,
+    ) -> Res<HttpReply> {
+        let mut stream = self.connect(deadline)?;
         self.write_request(&mut stream, method, accept, body, None)?;
         let mut reader = BufReader::new(stream);
         let (status, headers) = Self::read_head(&mut reader)?;
@@ -485,7 +620,20 @@ impl HttpClient {
 
     /// POST one JSON-RPC message to /mcp. Ok(None) is a 202 (notification only).
     pub fn post_jsonrpc(&self, payload: &[u8]) -> Res<Option<Vec<u8>>> {
-        let reply = self.request("POST", "application/json, text/event-stream", Some(payload))?;
+        self.post_jsonrpc_with_deadline(payload, Deadline::new(CALL_TIMEOUT))
+    }
+
+    fn post_jsonrpc_with_deadline(
+        &self,
+        payload: &[u8],
+        deadline: Deadline,
+    ) -> Res<Option<Vec<u8>>> {
+        let reply = self.request_with_deadline(
+            "POST",
+            "application/json, text/event-stream",
+            Some(payload),
+            deadline,
+        )?;
         self.capture_session(&reply);
         match reply.status {
             200 => {
@@ -520,11 +668,12 @@ impl HttpClient {
         }
     }
 
-    pub fn open_event_stream(&self, last_event_id: Option<&str>) -> Res<BufReader<TcpStream>> {
-        let mut stream = self.connect()?;
-        stream
-            .set_read_timeout(Some(STREAM_READ_TIMEOUT))
-            .map_err(|e| os_error_text(&e))?;
+    fn open_event_stream(
+        &self,
+        last_event_id: Option<&str>,
+    ) -> Res<BufReader<DeadlineStream>> {
+        let deadline = Deadline::new(CALL_TIMEOUT);
+        let mut stream = self.connect(deadline)?;
         self.write_request(&mut stream, "GET", "text/event-stream", None, last_event_id)?;
         let mut reader = BufReader::new(stream);
         let (status, headers) = Self::read_head(&mut reader)?;
@@ -542,6 +691,9 @@ impl HttpClient {
         if !is_sse {
             return zb_err("event stream response is not text/event-stream");
         }
+        reader
+            .get_mut()
+            .set_streaming_read_timeout(STREAM_READ_TIMEOUT)?;
         Ok(reader)
     }
 }
@@ -690,6 +842,24 @@ fn server_init_verdict(body: &str) -> Option<InitVerdict> {
     )))
 }
 
+/// An error response echoing the request's JSON-RPC id (string or number);
+/// notifications and lines without a usable id get no response.
+fn proxy_error_line(request: &str, message: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(request).ok()?;
+    let id = value.get("id")?;
+    if !matches!(id, Value::String(_) | Value::Number(_)) {
+        return None;
+    }
+    Some(
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32000, "message": message},
+        })
+        .to_string(),
+    )
+}
+
 pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
     let url_text = url.ok_or("mcp proxy requires --url <http://host:port>")?;
     let parsed = parse_url(url_text)?;
@@ -777,18 +947,16 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
             }
             Err(e) => {
                 init_pending = false;
+                if let Some(response) = proxy_error_line(trimmed, &e) {
+                    if let Ok(mut lock) = out.lock() {
+                        let _ = writeln!(lock, "{}", response);
+                        let _ = lock.flush();
+                    }
+                }
                 if e.starts_with("unauthorized:") {
                     eprintln!("zb mcp proxy: {}", e);
                     code = 1;
                     break;
-                }
-                if let Ok(mut lock) = out.lock() {
-                    let _ = writeln!(
-                        lock,
-                        "{}",
-                        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": e}})
-                    );
-                    let _ = lock.flush();
                 }
             }
         }
@@ -990,5 +1158,102 @@ mod tests {
     fn parse_url_never_keeps_credentials() {
         let err = parse_url("http://secret-token@127.0.0.1:8765").unwrap_err();
         assert!(!err.contains("secret-token"), "{}", err);
+    }
+
+    #[test]
+    fn proxy_error_line_echoes_string_or_numeric_id_and_skips_notifications() {
+        let number = proxy_error_line(
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#,
+            "boom",
+        )
+        .expect("numeric id is echoed");
+        let parsed: Value = serde_json::from_str(&number).unwrap();
+        assert_eq!(parsed["jsonrpc"], json!("2.0"));
+        assert_eq!(parsed["id"], json!(42));
+        assert_eq!(parsed["error"]["code"], json!(-32000));
+        assert_eq!(parsed["error"]["message"], json!("boom"));
+
+        let string = proxy_error_line(
+            r#"{"jsonrpc":"2.0","id":"req-abc","method":"tools/list"}"#,
+            "boom",
+        )
+        .expect("string id is echoed");
+        let parsed: Value = serde_json::from_str(&string).unwrap();
+        assert_eq!(parsed["id"], json!("req-abc"));
+
+        assert!(
+            proxy_error_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "boom")
+                .is_none(),
+            "notifications get no response"
+        );
+        assert!(
+            proxy_error_line(r#"{"jsonrpc":"2.0","id":null,"method":"tools/list"}"#, "boom")
+                .is_none(),
+            "a null id is never emitted"
+        );
+        assert!(proxy_error_line("not json", "boom").is_none());
+    }
+
+    fn local_client(port: u16) -> HttpClient {
+        HttpClient::new(
+            parse_url(&format!("http://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        )
+    }
+
+    #[test]
+    fn proxied_request_times_out_when_server_stalls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+        });
+        let client = local_client(port);
+        let deadline = Deadline::new(Duration::from_millis(200));
+        let started = Instant::now();
+        let err = client
+            .post_jsonrpc_with_deadline(
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                deadline,
+            )
+            .expect_err("stalled server must time out");
+        let elapsed = started.elapsed();
+        assert!(err.contains("timed out"), "{}", err);
+        assert!(elapsed < Duration::from_millis(700), "took {:?}", elapsed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn proxied_request_times_out_on_slow_drip_response() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n",
+            );
+            let _ = stream.flush();
+            for _ in 0..20 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let client = local_client(port);
+        let deadline = Deadline::new(Duration::from_millis(250));
+        let started = Instant::now();
+        let err = client
+            .post_jsonrpc_with_deadline(
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                deadline,
+            )
+            .expect_err("slow-drip server must time out");
+        let elapsed = started.elapsed();
+        assert!(err.contains("timed out"), "{}", err);
+        assert!(elapsed < Duration::from_millis(800), "took {:?}", elapsed);
+        handle.join().unwrap();
     }
 }

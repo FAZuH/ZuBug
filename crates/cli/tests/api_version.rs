@@ -5,6 +5,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use serde_json::json;
 
 const STUB_PY: &str = r##"
 import json, sys
@@ -38,7 +39,11 @@ class H(BaseHTTPRequestHandler):
         with open(count_file, "a") as f:
             f.write(method + "\n")
         rid = req.get("id", 1)
-        if method == "initialize" and mode == "garbage":
+        if mode == "http500":
+            self._send(500, "server error", "text/plain")
+        elif mode == "unauthorized":
+            self._send(401, "unauthorized", "text/plain")
+        elif method == "initialize" and mode == "garbage":
             self._send(200, "not json", "text/plain")
         elif method == "initialize":
             if mode == "absent":
@@ -208,4 +213,129 @@ fn proxy_accepts_matching_server_and_forwards_tools_list() {
     assert!(success, "matching server must exit 0; stderr: {stderr}");
     assert!(stdout.contains("\"tools\""), "stdout: {stdout}");
     assert_eq!(counts, vec!["initialize".to_string(), "tools/list".to_string()]);
+}
+
+fn proxy_stdout_lines(stdout: &str) -> Vec<serde_json::Value> {
+    stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("proxy line JSON"))
+        .collect()
+}
+
+#[test]
+fn proxy_unauthorized_replies_with_request_id_and_exits_nonzero() {
+    let (success, stdout, stderr, _counts) = run_proxy_mode("unauthorized");
+    assert!(!success, "unauthorized must exit nonzero; stderr: {stderr}");
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(
+        lines.len(),
+        1,
+        "the first request is answered before exit: {stdout}"
+    );
+    assert_eq!(lines[0]["id"], json!(1));
+    assert_eq!(lines[0]["error"]["code"], json!(-32000));
+    assert!(
+        lines[0]["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unauthorized"),
+        "{}",
+        lines[0]
+    );
+    assert!(stderr.contains("unauthorized"), "stderr: {stderr}");
+}
+
+#[test]
+fn proxy_http_error_echoes_numeric_request_ids() {
+    let (success, stdout, stderr, _counts) = run_proxy_mode("http500");
+    assert!(success, "proxy exits 0 after stdin EOF; stderr: {stderr}");
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(lines.len(), 2, "stdout: {stdout}");
+    assert_eq!(lines[0]["jsonrpc"], json!("2.0"));
+    assert_eq!(lines[0]["id"], json!(1));
+    assert_eq!(lines[1]["id"], json!(2));
+    for line in &lines {
+        assert!(line["id"].is_number(), "id must stay a number: {}", line);
+        assert_eq!(line["error"]["code"], json!(-32000), "{}", line);
+        assert!(
+            line["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("HTTP 500"),
+            "{}",
+            line
+        );
+    }
+}
+
+#[test]
+fn proxy_connect_failure_echoes_request_ids_and_skips_notifications() {
+    let t = T::new();
+    t.init();
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        listener.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    let tok = t.tmp.join("tok");
+    fs::write(&tok, "proxy-stub-token\n").unwrap();
+    fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
+    t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok.to_str().unwrap()]);
+
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["mcp", "proxy", "--url", &url]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut proxy = cmd
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb mcp proxy");
+    {
+        let stdin = proxy.stdin.as_mut().expect("proxy stdin");
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"api-version-test\",\"version\":\"0\"}}}}}}"
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}"
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":\"req-abc\",\"method\":\"tools/list\",\"params\":{{}}}}"
+        )
+        .unwrap();
+    }
+    drop(proxy.stdin.take());
+    let out = proxy.wait_with_output().expect("proxy output");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(
+        lines.len(),
+        2,
+        "one error per request and none for the notification: {stdout}"
+    );
+    assert_eq!(lines[0]["jsonrpc"], json!("2.0"));
+    assert_eq!(lines[0]["id"], json!(7), "numeric id preserved: {}", lines[0]);
+    assert_eq!(lines[1]["id"], json!("req-abc"), "string id preserved: {}", lines[1]);
+    for line in &lines {
+        assert_ne!(line["id"], serde_json::Value::Null, "{}", line);
+        assert_eq!(line["error"]["code"], json!(-32000), "{}", line);
+        assert!(
+            line["error"]["message"].as_str().unwrap_or("").contains("cannot connect"),
+            "{}",
+            line
+        );
+    }
 }
