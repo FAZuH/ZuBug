@@ -444,3 +444,40 @@ propTest(
     },
   ),
 );
+propTest(
+  "findingsParams: multiple token values repeat as params, one stays single",
+  property(
+    gen.tuple(
+      gen.constantFrom("open", "draft"),
+      gen.constantFrom("high", "low"),
+    ),
+    ([a, b]) => {
+      const one = findingsParams({ state: [a], severity: [], program: "" });
+      expect(one.getAll("state"), "one-value-single").toEqual([a]);
+      const two = findingsParams({ state: [a, b], severity: [], program: "" });
+      expect(two.getAll("state"), "two-values-repeated").toEqual([a, b]);
+      const comma = findingsParams({ state: [a + "," + b], severity: [], program: "" });
+      expect(comma.getAll("state"), "comma-string-splits").toEqual([a, b]);
+    },
+  ),
+);
+
+propTest(
+  "findingsParams: sort/dir only when both are set; sentinels never leak",
+  property(
+    gen.record({
+      state: gen.array(gen.constantFrom("", " ", "all", "open", "a,b"), { maxLength: 4 }),
+      sort: gen.constantFrom("", "severity", "submitted"),
+      dir: gen.constantFrom("", "asc", "desc"),
+    }),
+    (filters) => {
+      const qs = findingsParams({ ...filters, severity: [], program: "" });
+      expect(qs.has("sort"), "sort-needs-both").toBe(filters.sort !== "" && filters.dir !== "");
+      for (const value of qs.getAll("state")) {
+        expect(value, "no-blank-or-sentinel").not.toBe("");
+        expect(value.trim(), "no-blank").not.toBe("");
+        expect(value, "no-sentinel").not.toBe("all");
+      }
+    },
+  ),
+);

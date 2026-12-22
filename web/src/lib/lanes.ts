@@ -135,12 +135,27 @@ export function unmappedKindLanes(lanes: AnyObj[]): AnyObj[] {
 }
 
 export interface FindingsFilters {
-  state: string;
-  severity: string;
+  state: string | string[];
+  severity: string | string[];
   program: string;
+  sort?: string;
+  dir?: string;
 }
 
 export const PAGE_SIZE = 50;
+
+/** Trimmed, sentinel-free, de-duplicated values for a token filter. */
+function filterValues(value: string | string[] | undefined): string[] {
+  const list = Array.isArray(value) ? value : value === undefined ? [] : [value];
+  const out: string[] = [];
+  for (const raw of list) {
+    for (const part of String(raw).split(",")) {
+      const v = part.trim();
+      if (v && v !== ALL_FILTER && !out.includes(v)) out.push(v);
+    }
+  }
+  return out;
+}
 
 export function findingsParams(filters: FindingsFilters, page = 1): URLSearchParams {
   const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
@@ -150,8 +165,19 @@ export function findingsParams(filters: FindingsFilters, page = 1): URLSearchPar
   const put = (key: string, value: string) => {
     if (value !== "" && value !== ALL_FILTER && value.trim() !== "") qs.set(key, value);
   };
-  put("state", filters.state);
-  put("severity", filters.severity);
+  // Token filters repeat: one value stays a single param (legacy links).
+  for (const key of ["state", "severity"] as const) {
+    const values = filterValues(filters[key]);
+    const single = values.length === 1;
+    for (const v of values) {
+      if (single) qs.set(key, v);
+      else qs.append(key, v);
+    }
+  }
   put("program", filters.program);
+  if (filters.sort && filters.dir) {
+    qs.set("sort", filters.sort);
+    qs.set("dir", filters.dir);
+  }
   return qs;
 }
