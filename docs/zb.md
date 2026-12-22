@@ -1713,7 +1713,7 @@ and before the program record is touched. When `--asset` is given
 alongside `--asset-from`, the two must agree; a disagreement fails before
 any event is written, naming both values. Without `--asset-from`,
 `--asset` alone (or no asset at all) keeps the previous behavior. The MCP
-`gate_check` tool mirrors this with its `assetFrom` argument
+`run_gate` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
 
 Scope-row exclusions apply to asset-bound `gate check` only (price
