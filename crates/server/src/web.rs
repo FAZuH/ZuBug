@@ -2431,7 +2431,7 @@ fn list_events(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     ))
 }
 
-// ---- lanes proxy (zb serve MCP lane_list) ----
+// ---- lanes proxy (zb lane list) ----
 
 const LANES_TTL: Duration = Duration::from_secs(3);
 // Lane fields the web UI actually reads (App.tsx LaneCard/agentOf/

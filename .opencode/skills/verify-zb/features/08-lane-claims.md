@@ -15,7 +15,7 @@ A hunt lane is claimed exclusively by one agent, split into independently claima
 ## How to get to it (user POV)
 
 - Shell on the store host: `zb lane open|claim|release|materialize|submit|stats`, `zb lane show|list`.
-- MCP clients get the same leaves as `lane_*` (feature 04).
+- MCP clients use `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files`, `list_lanes` and `get_record kind=lane` (feature 04).
 
 ## Driving it with scripts/control-zb
 
