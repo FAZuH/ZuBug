@@ -806,6 +806,32 @@ fn every_tool_is_named_described_and_annotated() {
     assert_eq!(names.len(), count, "duplicate tool name");
 }
 
+/// Agent files allow tools with `zb*_<tool>`, because a registered server is
+/// named `zb-<id>`. That pattern must not also match a longer tool name.
+#[test]
+fn no_tool_name_ends_another() {
+    for short in TOOLS {
+        let suffix = format!("_{}", short.name);
+        for long in TOOLS {
+            assert!(
+                !long.name.ends_with(&suffix),
+                "a rule for {} also allows {}",
+                short.name,
+                long.name
+            );
+        }
+    }
+}
+
+/// OpenCode appends `codemode=false` to a non-loopback MCP URL.
+#[test]
+fn the_client_codemode_parameter_is_ignored() {
+    assert_eq!(
+        Scope::from_query("toolsets=wiki&codemode=false"),
+        Scope::from_query("toolsets=wiki")
+    );
+}
+
 #[test]
 fn instructions_name_only_enabled_tools() {
     let scopes = [
