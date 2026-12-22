@@ -106,7 +106,11 @@ Behaviour:
   never forwards a `tools/list` or tool call after rejection. It tracks
   the `Mcp-Session-Id` issued at initialize and presents it on later
   requests (a re-initialize replaces it). A malformed initialize
-  response with no verdict also fails closed the same way.
+  response with no verdict also fails closed the same way. Each
+  request has one 120 s total deadline across DNS resolve, connect,
+  write and read; every transport or HTTP failure answers with a
+  JSON-RPC error echoing the request id (string or number, never null),
+  and notifications get no reply.
 
 Compatibility matrix:
 
