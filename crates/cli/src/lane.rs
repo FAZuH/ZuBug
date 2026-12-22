@@ -1405,14 +1405,14 @@ fn live_claim<'a>(record: &'a Value, now: chrono::DateTime<chrono::Utc>) -> Opti
 /// a stale card or an old claim obvious without guessing.
 fn fenced_no_claim(id: &LaneId) -> String {
     format!(
-        "claim lost (fenced): {} (no live claim; re-read lane_show --json before retrying)",
+        "claim lost (fenced): {} (no live claim; re-read the lane, zb lane show --json, before retrying)",
         id.as_string()
     )
 }
 
 fn fenced_nonce_mismatch(id: &LaneId, attempt: i64) -> String {
     format!(
-        "claim lost (fenced): {} (nonce mismatch on attempt {}; re-read lane_show --json for the current nonce)",
+        "claim lost (fenced): {} (nonce mismatch on attempt {}; re-read the lane, zb lane show --json, for the current nonce)",
         id.as_string(),
         attempt
     )
@@ -2927,10 +2927,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
             let path = store
                 .resolve_finding(&reference)
                 .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?;
-            let dir = path
-                .parent()
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+            let dir = path.clone();
             let canon = dir
                 .canonicalize()
                 .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;

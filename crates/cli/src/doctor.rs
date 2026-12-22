@@ -173,7 +173,7 @@ fn program_policy_path(root: &Path, path: &Path) -> bool {
 
 fn load_scan_exemptions(store: &Store) -> Res<HashMap<PathBuf, String>> {
     let mut exemptions: HashMap<PathBuf, String> = HashMap::new();
-    for (finding_json, data) in store.records_of("finding")? {
+    for (finding_dir, data) in store.records_of("finding")? {
         let Some(entries) = data.get("scan_exempt") else {
             continue;
         };
@@ -188,7 +188,7 @@ fn load_scan_exemptions(store: &Store) -> Res<HashMap<PathBuf, String>> {
                 let Some(sha) = entry.get("sha256").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                let base = finding_json.parent().unwrap().to_path_buf();
+                let base = finding_dir.clone();
                 exemptions.insert(base.join(p), sha.to_string());
             }
         }
@@ -350,7 +350,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             for problem in crate::severity::raw_problems(&data) {
                 errors.push(format!("{}: {}", label, problem));
             }
-            let finding_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let finding_dir = path.clone();
             if let Some(problem) = crate::stages::report_doctor_problem(&finding_dir, &data) {
                 errors.push(format!("{}: {}", label, problem));
             }
@@ -727,8 +727,8 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             vec![]
         }
     };
-    for finding_json in finding_paths {
-        let directory = finding_json.parent().unwrap().to_path_buf();
+    for finding_dir in finding_paths {
+        let directory = finding_dir;
         let poc = directory.join("POC.mp4");
         let poc_is_link = std::fs::symlink_metadata(&poc)
             .map(|m| m.file_type().is_symlink())
@@ -777,8 +777,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             }
             Err(_) => {}
         }
-        let allowed: [&str; 8] = [
-            "finding.json",
+        let allowed: [&str; 7] = [
             "FORM.md",
             "NOTES.md",
             "POC.mp4",
@@ -993,13 +992,6 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     let (lane_errors, lane_warnings) = crate::lane::lane_doctor_problems(&root);
     errors.extend(lane_errors);
     warnings.extend(lane_warnings);
-    let legacy = store.legacy_record_files();
-    if !legacy.is_empty() {
-        warnings.push(format!(
-            "legacy JSON record files are not read (records live in store.db): {} file(s); migrate them manually, then remove them",
-            legacy.len()
-        ));
-    }
     // One missing database surfaces from several checks; report it once.
     let mut seen = std::collections::HashSet::new();
     errors.retain(|e| seen.insert(e.clone()));

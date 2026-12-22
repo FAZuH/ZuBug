@@ -758,8 +758,22 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
         let _ = httpd::write_response(stream, &response);
         return;
     }
+    // `?toolsets=` and `?read_only=` pick the tools of this request. A query
+    // that cannot be read is refused rather than answered with more tools.
+    let query = request.target.split_once('?').map(|(_, query)| query);
+    let scope = match crate::mcp::Scope::from_query(query.unwrap_or("")) {
+        Ok(scope) => scope,
+        Err(message) => {
+            let response = httpd::Response::json(
+                400,
+                &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32602, "message": message}}),
+            );
+            let _ = httpd::write_response(stream, &response);
+            return;
+        }
+    };
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::handle_value(value, state.root.as_deref(), &*state.executor)
+        crate::mcp::handle_value(value, state.root.as_deref(), &*state.executor, &scope)
     }));
     match dispatched {
         Ok(Some(response_value)) => {
@@ -905,13 +919,7 @@ fn handle_git(
     };
     let store = crate::store::Store::new(PathBuf::from(root));
     let repo = match store.resolve_finding(&route.reference) {
-        Ok(path) => match path.parent() {
-            Some(dir) => dir.to_path_buf(),
-            None => {
-                git_error(stream, 404);
-                return;
-            }
-        },
+        Ok(path) => path,
         Err(_) => {
             git_error(stream, 404);
             return;

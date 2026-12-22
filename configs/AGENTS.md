@@ -11,7 +11,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   only.
 - **Authorization and scope.** Test only a public, open, paid program whose
   asset matches a scope row (exact first, then wildcard, then org). Read the
-  rules first (`path` with `program: <ref>`).
+  rules first (`get_path` with `program: <ref>`).
   Prefer local source, released packages, official containers or test
   tenants. Never customer or third-party data, unrelated systems, or
   third-party accounts. No destructive, persistent or DoS payloads. Never
@@ -36,20 +36,23 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   `{{ZUBUG_CACHE}}`.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
   store `{{ZUBUG_DATA}}` (records in `store.db`). Write store records only
-  through the `zb` MCP tools (or the `zb` CLI when the leaf has no MCP twin);
+  through the `zb` MCP tools (or the `zb` CLI for what has no MCP tool);
   write finding artifacts (`FORM.md`, `NOTES.md`,
   `.scratch/*`) directly into the finding directory; commit them only per
-  the finding history rule in @zubug-workflow. Read records with the
-  `*_show` / `*_list` MCP tools, finding markdown artifacts with
-  `finding_artifact_list` / `finding_artifact_show` (other artifacts with
-  `path` plus `jq`/`rg`). Never hardcode store paths in a package.
+  the finding history rule in @zubug-workflow. Read records with
+  `get_record`, `list_records`, `list_findings` and `search_records`, finding
+  markdown artifacts with `read_artifact` (other artifacts with `get_path` plus
+  `jq`/`rg`). Never hardcode store paths in a package.
 - **MCP first.** An agent reaches zb through its MCP tools, not the shell:
-  call the tool by its bare name (`finding_list`, `program_show`,
-  `gate_check`, ...). The CLI stays for the leaves with no MCP twin
-  (`gc dedup`/`sweep`, `finding migrate`/`remote`, `serve`, `mcp proxy`,
-  `auth login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`)
-  and for a shell pipeline whose point is the pipe (`jq`, `rg`, redirects,
-  command substitution). Never wrap an MCP twin in `zb ...` shell.
+  call the tool by its name (`list_findings`, `get_record`, `run_gate`, ...).
+  The CLI stays for what has no MCP tool (`gc dedup`/`sweep`, `finding
+  migrate`/`remote`/`git-init`/`sync-setup`, `init`, `import`, `workspace
+  move`, `serve`, `mcp connect`/`proxy`, `watch events`, `auth
+  login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
+  for admin operations the connection does not list (`program set`, `config
+  show`, `doctor`, `wiki init`/`pull`), and for a shell pipeline whose point is
+  the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in
+  a shell for what a listed tool does.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`
   or `session_reset`; close only your own tab. Assert URL and title before
   typing or clicking; never type into an authenticated account, profile,
@@ -62,8 +65,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   e.g. findings/<platform>/<handle>/<finding>, not the evidence file inside it, never relative to
   the finding directory itself or absolute. Write the title and summary in plain language: general
   impact only, no internal details (endpoints, parameters, names, IDs) the reader will not know.
-  Before the call run `finding_notify_check` (it names any blocker: state, PoC/video-review
-  verdicts, duplicate round) and after a successful send run `finding_notify_record`
+  Before the call run `check_finding(check: "notify")` (it names any blocker: state, PoC/video-review
+  verdicts, duplicate round) and after a successful send run `record_notify`
   (exactly one dedup event per finding+round; a second record refuses).
 
 ## Agent map
@@ -95,4 +98,4 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
-| finding sync (native git) | `finding_sync_setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |
+| finding sync (native git) | `zb finding sync-setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |

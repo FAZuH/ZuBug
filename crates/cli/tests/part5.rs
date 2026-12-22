@@ -76,7 +76,7 @@ fn test_import_records_cross_program_hunt_drops_stamped_asset() {
         "{:?}",
         payload
     );
-    let finding = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let finding = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert!(finding["asset"].is_null());
 }
 
@@ -109,7 +109,7 @@ fn test_import_records_happy_path_every_kind_with_files() {
     let hunt = t.read_json(&t.root.join("hunts/2025-01-02-lane1/hunt.json"));
     assert_eq!(hunt["findings"], json!(["hackerone/acme/cache-poison"]));
     let finding_dir = t.root.join("findings/hackerone/acme/cache-poison");
-    let finding = t.read_json(&finding_dir.join("finding.json"));
+    let finding = t.read_json(&finding_dir);
     assert_eq!(finding["hunt"], "2025-01-02-lane1");
     assert_eq!(
         fs::read_to_string(finding_dir.join("FORM.md")).unwrap(),

@@ -28,7 +28,14 @@ mod tests {
 
     #[test]
     fn version_constants_are_pinned() {
-        assert_eq!(API_VERSION, "0.4.0");
+        let parts: Vec<&str> = API_VERSION.split('.').collect();
+        assert_eq!(parts.len(), 3, "api version: {API_VERSION}");
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+            "api version: {API_VERSION}"
+        );
         assert_eq!(PROTOCOL_VERSION, 1);
         assert_eq!(MIN_SUPPORTED_PROTOCOL, 1);
         assert_eq!(MAX_SUPPORTED_PROTOCOL, 1);

@@ -13,7 +13,7 @@ video-review checks the artifacts it left instead.
 
 ## Pre-record
 
-- [ ] Generated video script exists (`video_set`:
+- [ ] Generated video script exists (`set_video`:
       `40_VIDEO_SCRIPT.md`); every case names its on-screen event and ends
       in a readback.
 - [ ] FORM pin captured in the video record (script header; `check_finding(ref: <ref>)`
@@ -32,7 +32,7 @@ video-review checks the artifacts it left instead.
 
 ## Post-record
 
-- [ ] `finding_video_check(ref: <ref>)` passes (ffprobe specs, full decode,
+- [ ] `check_finding(ref: <ref>, check: "video")` passes (ffprobe specs, full decode,
       receipt/trim compares, POC.mp4 symlink target — B20 lives there).
 - [ ] `zb video frames <v>/final.mp4 <out> --sheet 6 <t>...`: the contact
       sheet and an exact frame at each case readback, each one read.

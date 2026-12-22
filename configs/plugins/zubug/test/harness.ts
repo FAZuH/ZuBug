@@ -123,7 +123,7 @@ export interface HarnessOptions {
   env?: Record<string, string | undefined>
   // Plugin options, for the private test seams (_mcpFetch, _log).
   options?: Record<string, unknown>
-  // Run the agent_events poller. Off by default so the other suites' MCP call
+  // Run the poll_events poller. Off by default so the other suites' MCP call
   // counts only see the code they exercise; the events suite opts in.
   events?: boolean
   // A host without the execute.before tool hook: setup must still succeed and
@@ -323,19 +323,25 @@ export interface FakeMcp {
   // Answer one tool by name; the handler returns the tool's JSON value and may
   // throw to fail that call (a tool error, not a dead transport).
   onTool: (name: string, handler: (args: Record<string, unknown>) => unknown) => void
+  // Refuse these tool names the way a server that does not list them does.
+  lacks: (...names: string[]) => void
+  urls: () => string[]
   toolCalls: (name?: string) => RecordedMcpCall[]
   toolArgs: (name?: string) => Array<Record<string, unknown>>
 }
 
 // A stand-in for the ZuBug MCP endpoint: answers the initialize handshake with
 // a session id and records every JSON-RPC call, so tests can count beats and
-// inspect the agent_status arguments. `down` makes the transport reject.
+// inspect the report_presence arguments. `down` makes the transport reject.
 export function fakeMcp(): FakeMcp {
   const calls: RecordedMcpCall[] = []
   const toolHandlers = new Map<string, (args: Record<string, unknown>) => unknown>()
   let down = false
   let session = 0
-  const fetchImpl: FetchLike = async (_url, init) => {
+  const missing = new Set<string>()
+  const urls: string[] = []
+  const fetchImpl: FetchLike = async (url, init) => {
+    urls.push(url)
     const body = JSON.parse(init.body) as {
       id?: number
       method: string
@@ -352,7 +358,7 @@ export function fakeMcp(): FakeMcp {
           result: {
             protocolVersion: "2025-11-25",
             capabilities: {},
-            serverInfo: { name: "zb", version: "0.4.0" },
+            serverInfo: { name: "zb", version: "test" },
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json", "mcp-session-id": `mcp-session-${session}` } },
@@ -362,6 +368,12 @@ export function fakeMcp(): FakeMcp {
     if (body.method === "tools/call") {
       const name = body.params?.name
       const args = (body.params?.arguments ?? {}) as Record<string, unknown>
+      if (typeof name === "string" && missing.has(name)) {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32602, message: `Unknown tool: ${name}` } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      }
       const handler = typeof name === "string" ? toolHandlers.get(name) : undefined
       let value: unknown
       try {
@@ -402,6 +414,10 @@ export function fakeMcp(): FakeMcp {
     onTool: (name, handler) => {
       toolHandlers.set(name, handler)
     },
+    lacks: (...names) => {
+      for (const name of names) missing.add(name)
+    },
+    urls: () => urls,
     toolCalls,
     toolArgs: (name?: string) =>
       toolCalls(name).map((call) => (call.params?.arguments ?? {}) as Record<string, unknown>),
@@ -424,7 +440,7 @@ export interface FakeAgentEvents {
   handler: (args: Record<string, unknown>) => unknown
 }
 
-// The server's agent_events semantics, in memory: the cursor is a floor over
+// The server's poll_events semantics, in memory: the cursor is a floor over
 // unacked events, and an ack through a seq is authoritative. Tests append
 // events and read back what the plugin polled and acked.
 export function fakeAgentEvents(agent = "hunter/one"): FakeAgentEvents {

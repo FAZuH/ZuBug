@@ -10,6 +10,10 @@ use crate::util::*;
 pub const SERVER_NAME: &str = "zb";
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What `zb mcp connect` offers: the default tools plus report stages, the
+/// wiki and lane and finding operations. Admin and presence stay opt-in.
+pub const REGISTERED_TOOLSETS: &str = "default,stages,wiki,ops";
+
 /// Map an executable under `<root>/configs/releases/<release>/bin/<name>`
 /// to `<root>/configs/current/bin/<name>` so a registered MCP command
 /// follows release swaps. Any other path is returned unchanged.
@@ -164,9 +168,10 @@ impl ConnectTarget {
     fn describe(&self) -> String {
         match self {
             ConnectTarget::Local { exe, store } => format!(
-                "type local, command [{}, mcp], environment ZUBUG_DATA={}",
+                "type local, command [{}, mcp], environment ZUBUG_DATA={} ZB_MCP_TOOLSETS={}",
                 exe,
-                store.display()
+                store.display(),
+                REGISTERED_TOOLSETS
             ),
             ConnectTarget::Remote { dest, remote_store } => format!(
                 "type local, command [ssh, {}, {}]",
@@ -181,7 +186,7 @@ impl ConnectTarget {
 }
 
 pub fn remote_command_string(remote_store: &str) -> String {
-    format!("ZUBUG_DATA={} zb mcp", remote_store)
+    format!("ZUBUG_DATA={remote_store} ZB_MCP_TOOLSETS={REGISTERED_TOOLSETS} zb mcp")
 }
 
 pub fn remote_command(dest: &str, remote_store: &str) -> Vec<String> {
@@ -263,7 +268,7 @@ pub fn connect_target_for(
         let parsed = crate::client::parse_url(http)?;
         return Ok(ConnectTarget::Http {
             exe: exe.to_string(),
-            url: format!("http://{}{}", parsed.authority(), parsed.path),
+            url: with_toolsets(format!("http://{}{}", parsed.authority(), parsed.path))?,
         });
     }
     match (remote, remote_store) {
@@ -279,12 +284,35 @@ pub fn connect_target_for(
     }
 }
 
+/// The endpoint URL with the registered toolsets, unless it already names its
+/// own. The query is checked here so that a typo fails now, not on every call.
+fn with_toolsets(mut url: String) -> Res<String> {
+    let query = url.split_once('?').map(|(_, query)| query).unwrap_or("");
+    if !query.split('&').any(|pair| pair.starts_with("toolsets=")) {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str("toolsets=");
+        url.push_str(REGISTERED_TOOLSETS);
+    }
+    let query = url.split_once('?').map(|(_, query)| query).unwrap_or("");
+    zb_mcp::Scope::from_query(query).map_err(|e| format!("--http: {e}"))?;
+    Ok(url)
+}
+
+/// The environment of the local registration. An older `zb` ignores the
+/// toolsets variable, so rolling the binary back keeps the entry working.
+fn local_environment(store: &Path) -> Value {
+    json!({
+        "ZUBUG_DATA": store.display().to_string(),
+        "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS,
+    })
+}
+
 pub fn expected_entry_for(target: &ConnectTarget) -> Value {
     match target {
         ConnectTarget::Local { exe, store } => json!({
             "type": "local",
             "command": [exe, "mcp"],
-            "environment": {"ZUBUG_DATA": store.display().to_string()},
+            "environment": local_environment(store),
         }),
         ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => json!({
             "type": "local",
@@ -304,8 +332,7 @@ fn entry_shape_ok_for(entry: &Value, target: &ConnectTarget) -> bool {
     match target {
         ConnectTarget::Local { exe, store } => {
             entry.get("command") == Some(&json!([exe, "mcp"]))
-                && entry.get("environment")
-                    == Some(&json!({"ZUBUG_DATA": store.display().to_string()}))
+                && entry.get("environment") == Some(&local_environment(store))
         }
         ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => {
             entry.get("command") == Some(&json!(target.command_argv()))
@@ -746,6 +773,7 @@ pub fn cmd_mcp_connect(
             ConnectTarget::Local { exe, store } => {
                 println!("  server {}: {} mcp", server_name, exe);
                 println!("  ZUBUG_DATA: {}", store.display());
+                println!("  ZB_MCP_TOOLSETS: {}", REGISTERED_TOOLSETS);
             }
             ConnectTarget::Remote { dest, remote_store } => {
                 println!(
@@ -759,7 +787,8 @@ pub fn cmd_mcp_connect(
             ConnectTarget::Http { exe, url } => {
                 println!("  server {}: {} mcp proxy --url {}", server_name, exe, url);
                 println!("  url: {}", url);
-                println!("  credential: zb auth login --url {}", url);
+                let origin = url.split('?').next().unwrap_or(url);
+                println!("  credential: zb auth login --url {}", origin);
             }
         }
         println!("  registration: {}", registration);
@@ -853,7 +882,7 @@ mod tests {
         json!({
             "type": "local",
             "command": [exe, "mcp"],
-            "environment": {"ZUBUG_DATA": store},
+            "environment": {"ZUBUG_DATA": store, "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS},
         })
     }
 
@@ -1352,7 +1381,7 @@ mod tests {
             vec![
                 "ssh",
                 "reviewer@hunt-host",
-                "ZUBUG_DATA=/srv/zubug-store zb mcp",
+                "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp",
             ]
         );
     }
@@ -1374,14 +1403,14 @@ mod tests {
                 "mcp",
                 "proxy",
                 "--url",
-                "http://127.0.0.1:8765/mcp"
+                "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
             ]
         );
         assert_eq!(
             expected_entry_for(&target),
             json!({
                 "type": "local",
-                "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp"],
+                "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"],
             })
         );
         let entry = expected_entry_for(&target);
@@ -1407,12 +1436,32 @@ mod tests {
     }
 
     #[test]
+    fn http_url_keeps_its_own_toolsets_and_rejects_an_unreadable_query() {
+        let url = |http: &str| {
+            connect_target_for("/opt/zb/bin/zb", Path::new("/data"), None, None, Some(http))
+                .map(|target| target.store_label())
+        };
+        assert_eq!(
+            url("http://127.0.0.1:8765/mcp?toolsets=all").unwrap(),
+            "http://127.0.0.1:8765/mcp?toolsets=all"
+        );
+        assert_eq!(
+            url("http://127.0.0.1:8765/mcp?read_only=true").unwrap(),
+            "http://127.0.0.1:8765/mcp?read_only=true&toolsets=default,stages,wiki,ops"
+        );
+        for bad in ["?toolsets=nope", "?readonly=true"] {
+            let err = url(&format!("http://127.0.0.1:8765/mcp{bad}")).unwrap_err();
+            assert!(err.starts_with("--http: "), "{}", err);
+        }
+    }
+
+    #[test]
     fn remote_expected_entry_is_local_ssh_without_environment() {
         assert_eq!(
             expected_entry_for(&remote_target_here()),
             json!({
                 "type": "local",
-                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"],
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
             })
         );
     }
@@ -1423,9 +1472,9 @@ mod tests {
         assert!(entry_shape_ok_for(&expected_entry_for(&target), &target));
         for bad in [
             json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store zb mcp"]}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"], "disabled": true}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "disabled": true}),
             json!({"type": "remote", "url": "https://example.invalid/mcp"}),
         ] {
             assert!(!entry_shape_ok_for(&bad, &target), "must reject: {}", bad);
@@ -1512,7 +1561,7 @@ mod tests {
             config["mcp"]["servers"][TEST_SERVER],
             json!({
                 "type": "local",
-                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"],
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
             })
         );
     }
@@ -1759,7 +1808,7 @@ mod tear_tests {
         json!({
             "type": "local",
             "command": [EXE, "mcp"],
-            "environment": {"ZUBUG_DATA": STORE},
+            "environment": {"ZUBUG_DATA": STORE, "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS},
         })
     }
 

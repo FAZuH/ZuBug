@@ -1,0 +1,981 @@
+use std::sync::Mutex;
+
+use super::*;
+
+/// Records every argv and answers with a fixed outcome.
+struct Recorder {
+    calls: Mutex<Vec<Vec<String>>>,
+    code: i32,
+    stdout: &'static str,
+    stderr: &'static str,
+}
+
+impl Recorder {
+    fn new() -> Recorder {
+        Recorder::answering(0, "", "")
+    }
+
+    fn answering(code: i32, stdout: &'static str, stderr: &'static str) -> Recorder {
+        Recorder {
+            calls: Mutex::new(vec![]),
+            code,
+            stdout,
+            stderr,
+        }
+    }
+
+    fn argv(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|argv| argv.join(" "))
+            .collect()
+    }
+}
+
+impl ToolExecutor for Recorder {
+    fn run(&self, _name: &str, argv: &[String]) -> Result<ToolOutcome, String> {
+        self.calls.lock().unwrap().push(argv.to_vec());
+        Ok(ToolOutcome {
+            code: self.code,
+            stdout: self.stdout.to_string(),
+            stderr: self.stderr.to_string(),
+        })
+    }
+}
+
+fn all() -> Scope {
+    let mut scope = Scope::new(Some("all"), false).unwrap();
+    scope.video = true;
+    scope
+}
+
+fn invoke(
+    executor: &Recorder,
+    scope: &Scope,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, (i64, String)> {
+    let params = json!({"name": name, "arguments": arguments});
+    handle_call(Some(&params), None, executor, scope)
+}
+
+fn listed(scope: &Scope) -> Vec<String> {
+    tools_json(scope)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// One call per tool and per mode, with the argv it must produce.
+fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
+    vec![
+        (
+            "get_record",
+            json!({"kind": "program", "ref": "a/b"}),
+            vec!["program show a/b"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "policy", "ref": "a/b"}),
+            vec!["policy show a/b"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "hunt", "ref": "h"}),
+            vec!["hunt show h"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "finding", "ref": "f"}),
+            vec!["finding show f"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "price", "ref": "f"}),
+            vec!["finding price f --json"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "lane", "ref": "h/recon"}),
+            vec!["lane show h/recon --json"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "vendor", "ref": "v"}),
+            vec!["vendor show v"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "platform", "ref": "p"}),
+            vec!["platform show p"],
+        ),
+        (
+            "get_record",
+            json!({"kind": "schema", "ref": "finding"}),
+            vec!["schema finding"],
+        ),
+        ("get_record", json!({"kind": "schema"}), vec!["schema"]),
+        (
+            "list_records",
+            json!({"kind": "program", "platform": "p", "state": "s"}),
+            vec!["program list --platform p --state s --json"],
+        ),
+        (
+            "list_records",
+            json!({"kind": "hunt", "program": "a/b", "batch": "1"}),
+            vec!["hunt list --program a/b --batch 1 --json"],
+        ),
+        (
+            "list_records",
+            json!({"kind": "platform"}),
+            vec!["platform list --json"],
+        ),
+        (
+            "list_records",
+            json!({"kind": "vendor"}),
+            vec!["vendor list --json"],
+        ),
+        (
+            "list_records",
+            json!({"kind": "gc"}),
+            vec!["gc registry list --json"],
+        ),
+        (
+            "list_findings",
+            json!({"ready": true, "withPrice": true, "limit": 2}),
+            vec!["finding list --ready --with-price --json"],
+        ),
+        (
+            "search_records",
+            json!({"query": "x"}),
+            vec![
+                "ledger search x --findings --json",
+                "finding search x --in meta --max-hits 1000000 --json",
+            ],
+        ),
+        (
+            "search_records",
+            json!({"query": "x", "scope": "ledger", "field": "sink"}),
+            vec!["ledger search x --field sink --json"],
+        ),
+        (
+            "search_records",
+            json!({"query": "x", "scope": "findings"}),
+            vec!["finding search x --in meta --max-hits 1000000 --json"],
+        ),
+        (
+            "search_records",
+            json!({"query": "x", "scope": "reports"}),
+            vec!["finding search x --in reports --max-hits 1000000 --json"],
+        ),
+        (
+            "read_artifact",
+            json!({"ref": "f", "kind": "form"}),
+            vec!["finding artifact list f --kind form --json"],
+        ),
+        (
+            "read_artifact",
+            json!({"ref": "f", "path": "NOTES.md", "offset": 3}),
+            vec!["finding artifact show f NOTES.md"],
+        ),
+        (
+            "check_finding",
+            json!({"ref": "f"}),
+            vec!["check finding f"],
+        ),
+        (
+            "check_finding",
+            json!({"ref": "f", "check": "evidence"}),
+            vec!["evidence check f"],
+        ),
+        (
+            "check_finding",
+            json!({"ref": "f", "check": "video"}),
+            vec!["finding video-check f"],
+        ),
+        (
+            "check_finding",
+            json!({"ref": "f", "check": "notify", "round": 2}),
+            vec!["finding notify-check f --round 2"],
+        ),
+        (
+            "get_path",
+            json!({"finding": "f"}),
+            vec!["path --finding f"],
+        ),
+        (
+            "get_status",
+            json!({"since": "7d"}),
+            vec!["status --since 7d --json"],
+        ),
+        (
+            "score_cvss",
+            json!({"vector": "CVSS:3.1/AV:N"}),
+            vec!["cvss score --vector CVSS:3.1/AV:N"],
+        ),
+        (
+            "check_repo",
+            json!({"repo": "o/r", "program": "a/b", "offline": true}),
+            vec!["program repo-check o/r --program a/b --offline --json"],
+        ),
+        (
+            "list_lanes",
+            json!({"available": true}),
+            vec!["lane list --available --json"],
+        ),
+        (
+            "add_ledger_entry",
+            json!({"target": "t", "verdict": "rejected"}),
+            vec!["ledger add --target t --verdict rejected"],
+        ),
+        (
+            "run_gate",
+            json!({"program": "a/b", "maxAgeDays": 7}),
+            vec!["gate check a/b --max-age-days 7 --json"],
+        ),
+        (
+            "fetch_policy",
+            json!({"program": "a/b"}),
+            vec!["policy fetch a/b"],
+        ),
+        (
+            "add_hunt",
+            json!({"slug": "h", "program": "a/b"}),
+            vec!["hunt add h --program a/b"],
+        ),
+        (
+            "update_hunt",
+            json!({"ref": "h", "set": ["state=closed"], "finding": "f"}),
+            vec!["hunt set h state=closed", "hunt link h f"],
+        ),
+        (
+            "create_finding",
+            json!({"path": "a/b/c", "title": "t"}),
+            vec!["finding new a/b/c --title t"],
+        ),
+        (
+            "update_finding",
+            json!({"ref": "f", "set": ["state=draft"], "attach": ["n=/p"]}),
+            vec!["finding set f state=draft", "finding attach f n=/p"],
+        ),
+        (
+            "commit_finding",
+            json!({"ref": "f", "kind": "form"}),
+            vec!["finding git-init f", "finding commit f --kind form"],
+        ),
+        (
+            "open_lane",
+            json!({"hunt": "h", "kind": "recon"}),
+            vec!["lane open h --kind recon"],
+        ),
+        (
+            "claim_lane",
+            json!({"agent": "a", "lane": "h/recon"}),
+            vec!["lane claim h/recon --agent a --json"],
+        ),
+        (
+            "claim_lane",
+            json!({"agent": "a", "kind": "recon"}),
+            vec!["watch lane --kind recon --claim --agent a --json --timeout 60s"],
+        ),
+        (
+            "claim_lane",
+            json!({"agent": "a", "timeout": "5m"}),
+            vec!["watch lane --claim --agent a --timeout 5m --json"],
+        ),
+        (
+            "heartbeat_lane",
+            json!({"lane": "l", "nonce": "n"}),
+            vec!["lane heartbeat l --nonce n"],
+        ),
+        (
+            "release_lane",
+            json!({"lane": "l", "nonce": "n", "outcome": "done"}),
+            vec!["lane release l --nonce n --outcome done"],
+        ),
+        (
+            "copy_lane_files",
+            json!({"lane": "l", "nonce": "n", "direction": "materialize", "dir": "/d"}),
+            vec!["lane materialize l --nonce n --to /d"],
+        ),
+        (
+            "copy_lane_files",
+            json!({"lane": "l", "nonce": "n", "direction": "submit", "dir": "/d"}),
+            vec!["lane submit l --nonce n --from /d"],
+        ),
+        (
+            "set_report",
+            json!({"ref": "f", "rootCause": "r"}),
+            vec!["report set f --root-cause r"],
+        ),
+        (
+            "set_compliance",
+            json!({"ref": "f", "n": 1, "status": "PASS"}),
+            vec!["compliance set f --n 1 --status PASS"],
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "tier": "A"}),
+            vec!["poc set f --tier A"],
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "section", "section": "s", "text": "t"}),
+            vec!["poc section f --section s --text t"],
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "checklist", "item": 2, "status": "pass", "itemEvidence": "e"}),
+            vec!["poc checklist f --n 2 --status pass --evidence e"],
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "verdict", "verdict": "PASS"}),
+            vec!["poc verdict f --verdict PASS"],
+        ),
+        (
+            "set_receipt",
+            json!({"ref": "f", "guidelineScore": "18/18"}),
+            vec!["receipt set f --guideline-score 18/18"],
+        ),
+        (
+            "set_video",
+            json!({"ref": "f", "durationS": 30}),
+            vec!["video set f --duration-s 30"],
+        ),
+        (
+            "render_stages",
+            json!({"ref": "f"}),
+            vec!["stages generate f"],
+        ),
+        (
+            "package_evidence",
+            json!({"ref": "f"}),
+            vec!["evidence package f"],
+        ),
+        (
+            "read_wiki",
+            json!({}),
+            vec![
+                "wiki status --json",
+                "wiki list --json",
+                "wiki note list --json",
+            ],
+        ),
+        ("read_wiki", json!({"page": "p"}), vec!["wiki show p"]),
+        ("read_wiki", json!({"note": "n"}), vec!["wiki note show n"]),
+        ("read_wiki", json!({"query": "q"}), vec!["wiki search q"]),
+        (
+            "add_wiki_note",
+            json!({"slug": "s", "text": "t"}),
+            vec!["wiki note add s --text t --json"],
+        ),
+        (
+            "review_findings",
+            json!({"query": "q"}),
+            vec!["finding review --query q --json"],
+        ),
+        (
+            "get_finding_stats",
+            json!({"groupBy": "state"}),
+            vec!["finding stats --group-by state --json"],
+        ),
+        (
+            "get_lane_stats",
+            json!({"since": "7d"}),
+            vec!["lane stats --since 7d --json"],
+        ),
+        (
+            "get_lane_stats",
+            json!({"view": "load"}),
+            vec!["lane load --json"],
+        ),
+        (
+            "record_notify",
+            json!({"ref": "f", "sent": true}),
+            vec!["finding notify-record f --sent"],
+        ),
+        (
+            "plan_gc",
+            json!({"retentionDays": 3}),
+            vec!["gc plan --retention-days 3 --json"],
+        ),
+        (
+            "register_gc",
+            json!({"path": "/p", "kind": "mirror", "remote": "r"}),
+            vec!["gc register --path /p --kind mirror --remote r --json"],
+        ),
+        (
+            "add_platform",
+            json!({"id": "p", "name": "P"}),
+            vec!["platform add p --name P"],
+        ),
+        (
+            "add_vendor",
+            json!({"id": "v", "name": "V", "domain": ["a.example"]}),
+            vec!["vendor add v --name V --domain a.example"],
+        ),
+        (
+            "add_program",
+            json!({"ref": "a/b"}),
+            vec!["program add a/b"],
+        ),
+        (
+            "update_vendor",
+            json!({"ref": "v", "set": ["name=V"]}),
+            vec!["vendor set v name=V"],
+        ),
+        (
+            "update_program",
+            json!({"ref": "a/b", "set": ["state=x"], "reason": "r"}),
+            vec!["program set a/b state=x --reason r"],
+        ),
+        (
+            "set_config",
+            json!({"set": ["k=v"]}),
+            vec!["config set k=v"],
+        ),
+        ("run_doctor", json!({}), vec!["doctor --json"]),
+        ("get_config", json!({}), vec!["config show"]),
+        ("get_workspace", json!({}), vec!["workspace show"]),
+        (
+            "get_workspace",
+            json!({"view": "check", "repo": "r"}),
+            vec!["workspace check --repo r"],
+        ),
+        ("get_auth_status", json!({}), vec!["auth status --json"]),
+        (
+            "pull_wiki",
+            json!({}),
+            vec!["wiki init --json", "wiki pull --json"],
+        ),
+        (
+            "delete_wiki_note",
+            json!({"slug": "s"}),
+            vec!["wiki note remove s --json"],
+        ),
+        (
+            "report_presence",
+            json!({"agent": "a", "machine": "m"}),
+            vec!["agent status --agent a --machine m --json"],
+        ),
+        (
+            "poll_events",
+            json!({"agent": "a", "ack": 3}),
+            vec!["agent events --agent a --ack 3 --json"],
+        ),
+    ]
+}
+
+#[test]
+fn every_tool_and_mode_runs_the_expected_commands() {
+    let samples = samples();
+    let mut covered: Vec<&str> = samples.iter().map(|(name, _, _)| *name).collect();
+    covered.dedup();
+    covered.sort_unstable();
+    covered.dedup();
+    let mut advertised = listed(&all());
+    advertised.sort();
+    assert_eq!(
+        covered, advertised,
+        "every advertised tool needs a sample call"
+    );
+
+    for (name, arguments, expected) in samples {
+        let executor = Recorder::new();
+        invoke(&executor, &all(), name, arguments.clone())
+            .unwrap_or_else(|e| panic!("{} {}: {:?}", name, arguments, e));
+        assert_eq!(executor.argv(), expected, "{} {}", name, arguments);
+    }
+}
+
+#[test]
+fn every_mode_value_has_a_sample() {
+    let samples = samples();
+    for tool in TOOLS {
+        for param in tool.params {
+            // These enums pick a code path; the rest are passed through.
+            if !matches!(
+                param.name,
+                "kind" | "check" | "scope" | "part" | "direction" | "view"
+            ) {
+                continue;
+            }
+            let Ty::Enum(values) = param.ty else { continue };
+            if tool.name == "commit_finding" || tool.name == "read_artifact" {
+                continue;
+            }
+            for value in values {
+                let is_default = matches!(param.default, Some(Dflt::S(d)) if d == *value);
+                assert!(
+                    samples.iter().any(|(name, args, _)| *name == tool.name
+                        && (args[param.name] == json!(value)
+                            || (is_default && args.get(param.name).is_none()))),
+                    "no sample for {} {}={}",
+                    tool.name,
+                    param.name,
+                    value
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unknown_arguments_never_reach_the_backend() {
+    for tool in TOOLS {
+        for bogus in [json!(1), Value::Null] {
+            let executor = Recorder::new();
+            let (code, message) = invoke(
+                &executor,
+                &all(),
+                tool.name,
+                json!({"bogusArgument": bogus}),
+            )
+            .unwrap_err();
+            assert_eq!(code, -32602, "{}", tool.name);
+            assert!(
+                message.contains("unknown argument `bogusArgument`"),
+                "{}",
+                message
+            );
+            assert!(
+                executor.argv().is_empty(),
+                "{} ran {:?}",
+                tool.name,
+                executor.argv()
+            );
+        }
+    }
+}
+
+#[test]
+fn arguments_of_another_mode_never_reach_the_backend() {
+    let cases = [
+        ("get_record", json!({"kind": "program"})),
+        ("list_records", json!({"kind": "vendor", "state": "x"})),
+        ("list_records", json!({"kind": "program", "batch": "1"})),
+        (
+            "search_records",
+            json!({"query": "x", "scope": "findings", "field": "f"}),
+        ),
+        ("search_records", json!({"query": "x", "limit": 0})),
+        (
+            "read_artifact",
+            json!({"ref": "f", "path": "NOTES.md", "kind": "form"}),
+        ),
+        (
+            "check_finding",
+            json!({"ref": "f", "check": "form", "round": 1}),
+        ),
+        ("update_hunt", json!({"ref": "h"})),
+        ("update_finding", json!({"ref": "f"})),
+        (
+            "claim_lane",
+            json!({"agent": "a", "lane": "l", "kind": "recon"}),
+        ),
+        ("claim_lane", json!({"agent": "a", "session": "s"})),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "verdict", "text": "t"}),
+        ),
+        ("set_poc", json!({"ref": "f", "part": "verdict"})),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "checklist", "item": 1}),
+        ),
+        ("set_video", json!({"ref": "f", "fromFile": "-"})),
+        ("read_wiki", json!({"page": "p", "query": "q"})),
+        ("get_lane_stats", json!({"view": "load", "since": "1d"})),
+        ("get_workspace", json!({"repo": "r"})),
+        ("score_cvss", json!({"vector": 1})),
+        ("run_gate", json!({"program": "--root=/x"})),
+        (
+            "add_ledger_entry",
+            json!({"target": "t", "verdict": "maybe"}),
+        ),
+        (
+            "update_finding",
+            json!({"ref": "f", "set": ["state=draft"], "attach": ["--root"]}),
+        ),
+    ];
+    for (name, arguments) in cases {
+        let executor = Recorder::new();
+        let outcome = invoke(&executor, &all(), name, arguments.clone());
+        assert_eq!(
+            outcome.map_err(|e| e.0),
+            Err(-32602),
+            "{} {}",
+            name,
+            arguments
+        );
+        assert!(
+            executor.argv().is_empty(),
+            "{} ran {:?}",
+            name,
+            executor.argv()
+        );
+    }
+}
+
+#[test]
+fn missing_required_arguments_are_a_tool_error() {
+    let executor = Recorder::new();
+    let out = invoke(&executor, &all(), "heartbeat_lane", json!({"lane": null})).unwrap();
+    assert_eq!(out["isError"], json!(true));
+    assert_eq!(
+        out["content"][0]["text"],
+        json!("the following arguments are required: lane, nonce")
+    );
+    assert!(executor.argv().is_empty());
+}
+
+#[test]
+fn the_default_set_is_small_and_toolsets_are_exact() {
+    let default = listed(&Scope::default());
+    assert_eq!(default.len(), 24, "{:?}", default);
+    assert!(!default.contains(&"report_presence".to_string()));
+    let presence = listed(&Scope::from_query("toolsets=presence").unwrap());
+    assert_eq!(presence, ["report_presence", "poll_events"]);
+    let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
+    assert_eq!(two.len(), 26);
+    assert_eq!(listed(&all()).len(), 53);
+}
+
+#[test]
+fn read_only_lists_and_calls_only_reads() {
+    let scope = Scope::from_query("toolsets=all&read_only=true").unwrap();
+    let tools = tools_json(&scope);
+    let tools = tools.as_array().unwrap();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"],
+            json!(true),
+            "{}",
+            tool["name"]
+        );
+    }
+    let executor = Recorder::new();
+    let outcome = invoke(
+        &executor,
+        &scope,
+        "add_hunt",
+        json!({"slug": "h", "program": "a/b"}),
+    );
+    assert_eq!(outcome, Err((-32602, "Unknown tool: add_hunt".to_string())));
+    assert!(executor.argv().is_empty());
+}
+
+#[test]
+fn hidden_tools_cannot_be_called() {
+    let executor = Recorder::new();
+    let outcome = invoke(
+        &executor,
+        &Scope::default(),
+        "set_report",
+        json!({"ref": "f"}),
+    );
+    assert_eq!(
+        outcome,
+        Err((-32602, "Unknown tool: set_report".to_string()))
+    );
+    assert!(executor.argv().is_empty());
+}
+
+#[test]
+fn bad_scope_requests_are_refused() {
+    for query in [
+        "toolsets=nope",
+        "toolsets=",
+        "readonly=true",
+        "read_only=yes",
+    ] {
+        assert!(Scope::from_query(query).is_err(), "{}", query);
+    }
+}
+
+#[test]
+fn a_host_without_ffmpeg_does_not_offer_the_video_check() {
+    let mut scope = all();
+    scope.video = false;
+    let tools = tools_json(&scope);
+    let check = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!("check_finding"))
+        .unwrap();
+    assert_eq!(
+        check["inputSchema"]["properties"]["check"]["enum"],
+        json!(["form", "evidence", "notify"])
+    );
+    let executor = Recorder::new();
+    let outcome = invoke(
+        &executor,
+        &scope,
+        "check_finding",
+        json!({"ref": "f", "check": "video"}),
+    );
+    assert_eq!(outcome.map_err(|e| e.0), Err(-32602));
+    assert!(executor.argv().is_empty());
+}
+
+#[test]
+fn every_tool_is_named_described_and_annotated() {
+    let tools = tools_json(&all());
+    let mut names: Vec<&str> = vec![];
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        names.push(name);
+        let verb = name.split('_').next().unwrap();
+        assert!(
+            [
+                "add",
+                "check",
+                "claim",
+                "commit",
+                "copy",
+                "create",
+                "delete",
+                "fetch",
+                "get",
+                "heartbeat",
+                "list",
+                "open",
+                "package",
+                "plan",
+                "poll",
+                "pull",
+                "read",
+                "record",
+                "register",
+                "release",
+                "render",
+                "report",
+                "review",
+                "run",
+                "score",
+                "search",
+                "set",
+                "update",
+            ]
+            .contains(&verb),
+            "{} is not verb_noun",
+            name
+        );
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            description.len() < 250,
+            "{}: {} chars",
+            name,
+            description.len()
+        );
+        for hint in ["readOnlyHint", "destructiveHint", "openWorldHint"] {
+            assert!(
+                tool["annotations"][hint].is_boolean(),
+                "{} lacks {}",
+                name,
+                hint
+            );
+        }
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], json!("object"), "{}", name);
+        assert_eq!(schema["additionalProperties"], json!(false), "{}", name);
+        for key in ["anyOf", "oneOf", "allOf"] {
+            assert!(schema.get(key).is_none(), "{} has {}", name, key);
+        }
+        if let Some(properties) = schema["properties"].as_object() {
+            for (key, property) in properties {
+                assert_ne!(
+                    property["type"],
+                    json!("object"),
+                    "{}.{} is nested",
+                    name,
+                    key
+                );
+            }
+        }
+    }
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count, "duplicate tool name");
+}
+
+/// Agent files allow tools with `zb*_<tool>`, because a registered server is
+/// named `zb-<id>`. That pattern must not also match a longer tool name.
+#[test]
+fn no_tool_name_ends_another() {
+    for short in TOOLS {
+        let suffix = format!("_{}", short.name);
+        for long in TOOLS {
+            assert!(
+                !long.name.ends_with(&suffix),
+                "a rule for {} also allows {}",
+                short.name,
+                long.name
+            );
+        }
+    }
+}
+
+/// OpenCode appends `codemode=false` to a non-loopback MCP URL.
+#[test]
+fn the_client_codemode_parameter_is_ignored() {
+    assert_eq!(
+        Scope::from_query("toolsets=wiki&codemode=false"),
+        Scope::from_query("toolsets=wiki")
+    );
+}
+
+#[test]
+fn instructions_name_only_enabled_tools() {
+    let scopes = [
+        "",
+        "toolsets=all",
+        "toolsets=wiki",
+        "toolsets=presence",
+        "toolsets=all&read_only=true",
+    ];
+    for query in scopes {
+        let scope = Scope::from_query(query).unwrap();
+        let text = instructions(&scope);
+        for tool in TOOLS {
+            let mentioned = text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| word == tool.name);
+            assert!(
+                !mentioned || scope.has(tool.name),
+                "{:?} mentions hidden tool {}",
+                query,
+                tool.name
+            );
+        }
+    }
+}
+
+#[test]
+fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
+    let used: Vec<&str> = samples()
+        .iter()
+        .flat_map(|(name, arguments, _)| {
+            let tool = TOOLS.iter().find(|t| t.name == *name).unwrap();
+            let args = validate(tool, arguments.as_object().unwrap(), &all()).unwrap();
+            let plan = (tool.route)(&args).unwrap();
+            plan.calls.into_iter().map(|c| c.op)
+        })
+        .collect();
+    for op in ops::OPS {
+        assert!(used.contains(&op.name), "no tool runs {}", op.name);
+    }
+
+    // CLI-only leaves: operator upkeep (gc dedup/sweep, finding migrate),
+    // one-time setup (init, workspace move, mcp connect, import, finding
+    // sync-setup), credentials (auth login/logout/git-credential), long-running
+    // or host-bound work (serve, mcp proxy, watch events, video
+    // record/frames/scan/fillcheck) and a URL only git uses (finding remote).
+    let cli_only = [
+        "gc dedup",
+        "gc sweep",
+        "finding migrate",
+        "init",
+        "workspace move",
+        "mcp connect",
+        "import policies",
+        "import records",
+        "finding sync-setup",
+        "auth login",
+        "auth logout",
+        "auth git-credential",
+        "serve",
+        "mcp proxy",
+        "watch events",
+        "video record",
+        "video frames",
+        "video scan",
+        "video fillcheck",
+        "finding remote",
+    ];
+    let mut twinned: Vec<String> = ops::OPS.iter().map(|op| op.prefix.join(" ")).collect();
+    twinned.extend(cli_only.iter().map(|s| s.to_string()));
+    twinned.sort();
+    let mut leaves: Vec<String> = crate::CLI_LEAVES.iter().map(|l| l.join(" ")).collect();
+    leaves.sort();
+    assert_eq!(twinned, leaves);
+}
+
+#[test]
+fn verdict_exit_codes_are_results_and_real_failures_are_not() {
+    let lint = Recorder::answering(1, "B1 unjustified: x\n", "");
+    let out = invoke(&lint, &all(), "check_finding", json!({"ref": "f"})).unwrap();
+    assert_eq!(out["isError"], json!(false), "{}", out);
+
+    let missing = Recorder::answering(1, "", "finding not found\n");
+    let out = invoke(&missing, &all(), "check_finding", json!({"ref": "f"})).unwrap();
+    assert_eq!(out["isError"], json!(true), "{}", out);
+
+    let ineligible = Recorder::answering(1, r#"{"verdict":"ineligible"}"#, "");
+    let out = invoke(
+        &ineligible,
+        &all(),
+        "check_repo",
+        json!({"repo": "o/r", "program": "a/b"}),
+    )
+    .unwrap();
+    assert_eq!(out["isError"], json!(false), "{}", out);
+}
+
+#[test]
+fn warnings_stay_out_of_the_json_block() {
+    let executor = Recorder::answering(0, r#"[{"id":"a","x":null}]"#, "skipped 1 record\n");
+    let out = invoke(&executor, &all(), "list_findings", json!({})).unwrap();
+    let body: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body, json!({"total": 1, "items": [{"id": "a"}]}));
+    assert_eq!(
+        out["content"][1]["text"],
+        json!("[stderr]\nskipped 1 record\n")
+    );
+}
+
+#[test]
+fn presence_output_is_passed_through_untouched() {
+    let executor = Recorder::answering(0, r#"{"events":[],"acked_at":null}"#, "");
+    let out = invoke(&executor, &all(), "poll_events", json!({"agent": "a"})).unwrap();
+    assert_eq!(
+        out["content"][0]["text"],
+        json!(r#"{"events":[],"acked_at":null}"#)
+    );
+}
+
+#[test]
+fn a_failure_after_a_write_says_the_write_stayed() {
+    struct SecondFails(Mutex<u32>);
+    impl ToolExecutor for SecondFails {
+        fn run(&self, _name: &str, _argv: &[String]) -> Result<ToolOutcome, String> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            Ok(ToolOutcome {
+                code: if *n == 1 { 0 } else { 1 },
+                stdout: String::new(),
+                stderr: if *n == 1 {
+                    String::new()
+                } else {
+                    "no such finding".to_string()
+                },
+            })
+        }
+    }
+    let params =
+        json!({"name": "update_hunt", "arguments": {"ref": "h", "set": ["a=b"], "finding": "f"}});
+    let out = handle_call(Some(&params), None, &SecondFails(Mutex::new(0)), &all()).unwrap();
+    assert_eq!(out["isError"], json!(true));
+    assert_eq!(
+        out["content"][0]["text"],
+        json!("no such finding\n[earlier changes in this call were applied]")
+    );
+}

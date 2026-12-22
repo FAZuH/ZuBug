@@ -334,7 +334,7 @@ fn test_scan_exempt_changed_file_is_flagged_again_as_stale() {
 fn test_scan_exempt_malformed_exemptions_are_refused() {
     let f = exempt_setup();
     let good = exemption("run.json", EXEMPT_BODY);
-    let path = f.directory.join("finding.json");
+    let path = f.directory;
     let before = f.t.read_record(&path);
     let mut no_reason = good.as_object().unwrap().clone();
     no_reason.remove("reason");
@@ -767,7 +767,7 @@ fn test_echoed_import_conflicts_never_show_the_pasted_body() {
 fn test_echoed_doctor_never_shows_a_pasted_body_from_a_file() {
     let f = masking_setup();
     let pem = echo_pem();
-    let finding_path = f.t.root.join("findings/hackerone/acme/x/finding.json");
+    let finding_path = f.t.root.join("findings/hackerone/acme/x");
     let mut record = f.t.read_json(&finding_path);
     record["state"] = json!(pem.as_str());
     record["hunt"] = json!(pem.as_str());

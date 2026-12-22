@@ -115,7 +115,7 @@ of one, never a pre-existing account.
 - Target label matches the scope string exactly.
 - VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
   the mismatch. Never pick a node to raise or lower the badge.
-- Score with `cvss_score(vector: <vector>)` (prints the canonical
+- Score with `score_cvss(vector: <vector>)` (prints the canonical
   vector, score and band); CVSS 3.x uses the FIRST round-up (8.708 is
   8.8, not 8.7). Never hand-compute: a CVSS finding stores
   `severity_type` + `cvss_vector`, and `check_finding` compares the
@@ -125,7 +125,7 @@ of one, never a pre-existing account.
   score in the front matter.
 - A user screenshot of the platform calculator or form is the source of
   truth for version, vector and score; accompanying garbled dictation is
-  ignored. `cvss_score` output must match the screenshot; a mismatch is
+  ignored. `score_cvss` output must match the screenshot; a mismatch is
   flagged, not smoothed over.
 - Never lower the severity to match a program maximum or payout band. The
   computed severity goes in the front matter; the cap and the expected band

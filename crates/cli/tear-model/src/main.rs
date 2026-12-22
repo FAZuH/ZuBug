@@ -1033,7 +1033,7 @@ fn store_record(path: &Path) -> Option<Option<Value>> {
             })
             .ok()
         }),
-        [a, p, h, s, f] if a == "findings" && f == "finding.json" => conn.and_then(|conn| {
+        [a, p, h, s] if a == "findings" => conn.and_then(|conn| {
             conn.query_row(
                 "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
                 rusqlite::params![p, h, s],
@@ -1768,7 +1768,7 @@ fn apply_action(
             run_ok_zb(zb, root, home, trial, "hunt-create", &args)?;
         }
         ZbAction::GateBoundFinding => {
-            let record = root.join("findings/hackerone/acme/x/finding.json");
+            let record = root.join("findings/hackerone/acme/x");
             return apply_gate(
                 zb,
                 root,
@@ -1805,7 +1805,7 @@ fn apply_action(
             );
         }
         ZbAction::GateBoundCrossProgram => {
-            let record = root.join("findings/hackerone/bravo/y/finding.json");
+            let record = root.join("findings/hackerone/bravo/y");
             return apply_gate(
                 zb,
                 root,
@@ -1921,7 +1921,7 @@ impl ZbGateApp {
             .unwrap_or(usize::MAX);
         self.gate_events = gate_check_lines(&self.root, "hackerone/acme");
         self.bravo_gate_events = gate_check_lines(&self.root, "hackerone/bravo");
-        let finding_path = self.root.join("findings/hackerone/acme/x/finding.json");
+        let finding_path = self.root.join("findings/hackerone/acme/x");
         let finding = read_record(&finding_path);
         self.finding_exists = finding.is_some();
         self.finding_asset =
@@ -4039,7 +4039,7 @@ fn serve_request(action: &ServeAction, token: &str) -> (Option<String>, String) 
         ),
         ServeAction::CallPath { auth: a } => (
             auth(*a),
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_path","arguments":{}}}"#.to_string(),
         ),
         ServeAction::Notification { auth: a } => (
             auth(*a),
@@ -4141,7 +4141,7 @@ pub struct ZbRiskApp {
 
 impl ZbRiskApp {
     fn finding_path(&self) -> PathBuf {
-        self.root.join("findings/hackerone/acme/x/finding.json")
+        self.root.join("findings/hackerone/acme/x")
     }
 
     fn refresh(&mut self) -> Result<(), Failure> {
@@ -4372,7 +4372,7 @@ impl Host for ZbRiskHost {
 }
 
 /// Risk round-trip and validation: every accepted set is visible in
-/// finding.json and doctor; a rejected level or empty reason note leaves the
+/// the stored finding record and doctor; a rejected level or empty reason note leaves the
 /// record untouched. Codes alternate between one documented default and one
 /// agent-named code, so the info-only invariant is exercised both ways.
 pub struct ZbRiskTest;
@@ -4899,7 +4899,7 @@ impl Test for ZbServeTest {
             ServeAction::ToolsList { auth } => {
                 if auth == ServeAuth::Good {
                     expect_eq!("tools-200", parsed.status, Some(200));
-                    expect_eq!("tools-count", parsed.tool_count, Some(92usize));
+                    expect_eq!("tools-count", parsed.tool_count, Some(24usize));
                 } else {
                     expect_eq!("tools-unauthorized", parsed.status, Some(401));
                 }
@@ -4954,7 +4954,7 @@ impl Test for ZbServeTest {
             w.state.accepted as usize
         );
         if w.state.tools_listed {
-            expect_eq!("tools-count-seen", app.tools_seen, 92);
+            expect_eq!("tools-count-seen", app.tools_seen, 24);
         }
         if w.state.path_called {
             expect_eq!("path-seen", app.path_seen, true);

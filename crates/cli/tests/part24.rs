@@ -237,7 +237,7 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
         let init_body = rpc_body(
             json!(1),
             "initialize",
-            json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
         );
         let init = mcp_request(port, token, &init_body);
         if let Some(sid) = init.header("mcp-session-id") {
@@ -268,6 +268,28 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
             .insert((port, token_key), sid.to_string());
     }
     resp
+}
+
+/// One request on `/mcp?<query>`, reusing the session `mcp_request` opened.
+fn scoped_request(port: u16, query: &str, body: &[u8]) -> HttpResponse {
+    let session = mcp_session_cache()
+        .lock()
+        .unwrap()
+        .get(&(port, TOKEN.to_string()))
+        .cloned()
+        .expect("an initialized session");
+    let auth = format!("Bearer {}", TOKEN);
+    http_request(
+        port,
+        "POST",
+        &format!("/mcp?{}", query),
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", auth.as_str()),
+            ("Mcp-Session-Id", session.as_str()),
+        ],
+        Some(body),
+    )
 }
 
 fn open_event_stream(port: u16, token: &str, last_event_id: Option<u64>) -> BufReader<TcpStream> {
@@ -467,14 +489,18 @@ fn serve_http_mcp_initialize_list_and_call() {
     let init = mcp_request(
         port,
         Some(TOKEN),
-        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}})),
+        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}})),
     );
     assert_eq!(init.status, 200);
     assert_eq!(
         init.json()["result"]["protocolVersion"],
         json!("2025-11-25")
     );
-
+    assert!(
+        init.json()["result"]["capabilities"]["resources"].is_object(),
+        "{}",
+        init.json()
+    );
     let list = mcp_request(
         port,
         Some(TOKEN),
@@ -484,10 +510,42 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 92, "full parity over HTTP");
-    assert!(tools
+    assert_eq!(tools.len(), 24, "default tool set over HTTP");
+    assert!(!tools
         .iter()
-        .any(|tool| tool["name"] == json!("auth_status")));
+        .any(|tool| tool["name"] == json!("get_auth_status")));
+
+    // The query picks the tools of one request.
+    let listing = |query: &str| {
+        scoped_request(port, query, &rpc_body(json!(30), "tools/list", json!({}))).json()["result"]
+            ["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("tools for {}", query))
+            .clone()
+    };
+    assert_eq!(listing("toolsets=all").len(), 53);
+    let read_only = listing("toolsets=all&read_only=true");
+    assert!(!read_only.is_empty());
+    assert!(read_only
+        .iter()
+        .all(|tool| tool["annotations"]["readOnlyHint"] == json!(true)));
+    for bad in ["toolsets=nope", "readonly=true"] {
+        let refused = scoped_request(port, bad, &rpc_body(json!(31), "tools/list", json!({})));
+        assert_eq!(refused.status, 400, "{}", bad);
+        assert_eq!(refused.json()["error"]["code"], json!(-32602), "{}", bad);
+    }
+    // A tool the query leaves out cannot be called either.
+    let hidden = scoped_request(
+        port,
+        "toolsets=all&read_only=true",
+        &rpc_body(
+            json!(32),
+            "tools/call",
+            json!({"name": "add_platform", "arguments": {"id": "nope", "name": "Nope"}}),
+        ),
+    );
+    assert_eq!(hidden.json()["error"]["code"], json!(-32602));
+    assert!(!t.record_exists(&t.root.join("platforms/nope.json")));
 
     let call = mcp_request(
         port,
@@ -495,7 +553,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(3),
             "tools/call",
-            json!({"name": "path", "arguments": {}}),
+            json!({"name": "get_path", "arguments": {}}),
         ),
     );
     let call = call.json();
@@ -511,13 +569,13 @@ fn serve_http_mcp_initialize_list_and_call() {
     );
 
     // Write over HTTP, then read the written record back over HTTP.
-    let write = mcp_request(
+    let write = scoped_request(
         port,
-        Some(TOKEN),
+        "toolsets=admin",
         &rpc_body(
             json!(5),
             "tools/call",
-            json!({"name": "platform_add", "arguments": {"id": "hackerone", "name": "HackerOne"}}),
+            json!({"name": "add_platform", "arguments": {"id": "hackerone", "name": "HackerOne"}}),
         ),
     );
     let write = write.json();
@@ -529,7 +587,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         &rpc_body(
             json!(6),
             "tools/call",
-            json!({"name": "path", "arguments": {"platform": "hackerone"}}),
+            json!({"name": "get_path", "arguments": {"platform": "hackerone"}}),
         ),
     );
     let readback = readback.json();
@@ -542,6 +600,122 @@ fn serve_http_mcp_initialize_list_and_call() {
         readback_text
     );
 
+    // The review view belongs to the `ops` set.
+    let default_list = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(19), "resources/list", json!({})),
+    );
+    assert_eq!(default_list.json()["result"]["resources"], json!([]));
+    let res_list = scoped_request(
+        port,
+        "toolsets=default,ops",
+        &rpc_body(json!(20), "resources/list", json!({})),
+    );
+    let resources = res_list.json()["result"]["resources"]
+        .as_array()
+        .expect("resources array")
+        .clone();
+    assert_eq!(resources.len(), 1, "{:?}", resources);
+    assert_eq!(
+        resources[0]["uri"],
+        json!("ui://zubug/finding-review.html")
+    );
+    assert_eq!(
+        resources[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    let templates = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(21), "resources/templates/list", json!({})),
+    );
+    assert_eq!(
+        templates.json()["result"],
+        json!({"resourceTemplates": []})
+    );
+    let read = scoped_request(
+        port,
+        "toolsets=default,ops",
+        &rpc_body(
+            json!(22),
+            "resources/read",
+            json!({"uri": "ui://zubug/finding-review.html"}),
+        ),
+    );
+    let contents = read.json()["result"]["contents"]
+        .as_array()
+        .expect("contents array")
+        .clone();
+    assert_eq!(contents[0]["uri"], json!("ui://zubug/finding-review.html"));
+    assert_eq!(
+        contents[0]["mimeType"],
+        json!("text/html;profile=mcp-app")
+    );
+    let view = contents[0]["text"].as_str().expect("view text");
+    assert!(view.contains("ui/initialize"), "bridge inlined");
+    assert!(view.contains("zubug-finding-review-view"));
+    let missing = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(
+            json!(23),
+            "resources/read",
+            json!({"uri": "ui://zubug/missing.html"}),
+        ),
+    );
+    assert_eq!(missing.json()["error"]["code"], json!(-32002));
+    let malformed = mcp_request(
+        port,
+        Some(TOKEN),
+        &rpc_body(json!(24), "resources/read", json!({})),
+    );
+    assert_eq!(
+        malformed.json()["error"]["code"],
+        json!(-32002),
+        "malformed resources/read maps to Resource not found"
+    );
+    assert!(malformed.json()["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("Resource not found"));
+
+    // Seed a candidate and call finding_review over HTTP.
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "Cache poison",
+        "--state",
+        "reportable",
+    ]);
+    let review = scoped_request(
+        port,
+        "toolsets=default,ops",
+        &rpc_body(
+            json!(25),
+            "tools/call",
+            json!({"name": "review_findings", "arguments": {"query": "cache"}}),
+        ),
+    );
+    let review = review.json();
+    assert_eq!(
+        review["result"]["isError"],
+        json!(false),
+        "{}",
+        review
+    );
+    let structured = &review["result"]["structuredContent"];
+    assert_eq!(structured["query"], json!("cache"));
+    assert_eq!(structured["total"], json!(1));
+    assert_eq!(structured["shown"], json!(1));
+    assert_eq!(structured["items"][0]["ref"], json!("x"));
+    let review_text = review["result"]["content"][0]["text"]
+        .as_str()
+        .expect("review text");
+    assert!(review_text.contains("[x]"), "{}", review_text);
     let bad = mcp_request(
         port,
         Some(TOKEN),
@@ -576,7 +750,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
     t.init();
     let server = Serve::start(&t);
     let port = server.port;
-    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}));
+    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}));
 
     for token in [None, Some("wrong-token")] {
         let response = mcp_request(port, token, &body);
@@ -884,7 +1058,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
         writeln!(
             stdin,
             "{}",
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}})
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}})
         )
         .unwrap();
         writeln!(
@@ -909,7 +1083,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        92
+        24
     );
     assert_eq!(server.shutdown(), 0);
 }
@@ -960,14 +1134,17 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
             "mcp",
             "proxy",
             "--url",
-            "http://127.0.0.1:8765/mcp"
+            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
         ])
     );
     assert!(entry.get("environment").is_none());
     let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
     let report: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(report["url"], json!("http://127.0.0.1:8765/mcp"));
+    assert_eq!(
+        report["url"],
+        json!("http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+    );
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
 

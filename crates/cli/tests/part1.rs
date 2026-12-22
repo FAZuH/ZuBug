@@ -107,7 +107,8 @@ fn path_value_reachable(t: &T, out: &str) -> bool {
     }
     let dir = t.root.join(p);
     dir.exists()
-        || ["finding.json", "hunt.json", "program.json"]
+        || t.record_exists(&dir)
+        || ["hunt.json", "program.json"]
             .iter()
             .any(|name| t.record_exists(&dir.join(name)))
 }
@@ -1070,7 +1071,7 @@ fn test_gate_asset_from_null_asset_fails_before_event() {
 fn test_gate_asset_from_omitted_asset_fails_before_event() {
     let t = T::new();
     let directory = gate_ready_with_finding_asset(&t);
-    let finding_path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let finding_path = t.root.join("findings/hackerone/org-alpha/x");
     let mut record = t.read_json(&finding_path);
     record.as_object_mut().unwrap().remove("asset");
     t.write_json(&finding_path, &record);
@@ -1093,7 +1094,7 @@ fn test_gate_asset_from_omitted_asset_fails_before_event() {
 fn test_gate_asset_from_empty_asset_fails_before_event() {
     let t = T::new();
     let directory = gate_ready_with_finding_asset(&t);
-    let finding_path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let finding_path = t.root.join("findings/hackerone/org-alpha/x");
     let mut record = t.read_json(&finding_path);
     record["asset"] = json!("");
     t.write_json(&finding_path, &record);

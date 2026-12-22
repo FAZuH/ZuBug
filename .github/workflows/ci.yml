@@ -18,6 +18,30 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  version-guard:
+    name: version guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version guard self-test
+        run: python3 scripts/version.py --self-test
+      - name: Version literal and lock guard
+        env:
+          # Only PRs and pushes to main use a base for the lock diff. Release
+          # pushes and workflow calls from release.yml pass an empty base: a
+          # manual main->release update legitimately carries external lock
+          # changes plus a version bump, which the base guard would reject.
+          # Literal and lock invariants still run on every ref.
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: python3 scripts/version.py check --base "$BASE"
+
   cargo-test:
     name: cargo test
     runs-on: ubuntu-latest
@@ -36,7 +60,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Workspace tests
-        run: cargo test --workspace --manifest-path Cargo.toml
+        run: cargo test --workspace --locked --manifest-path Cargo.toml
+      - name: Locks unchanged after workspace tests
+        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
 
   tear-model:
     name: tear model
@@ -78,7 +104,9 @@ jobs:
             *"0.3.1"*) ;;
             *) echo "unexpected tear version"; exit 1 ;;
           esac
-          cargo build --bin zb --manifest-path Cargo.toml
+          cargo build --bin zb --locked --manifest-path Cargo.toml
+      - name: Verify tear-model lock
+        run: cargo metadata --locked --manifest-path crates/cli/tear-model/Cargo.toml --format-version 1 >/dev/null
       # The tear-model crate is a tear-host binary (serve_tests), not a cargo
       # test target: running it requires the real tear driver above.
       - name: Tear model tests
@@ -87,6 +115,8 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           tear test crates/cli/tear-model/Cargo.toml
+      - name: Locks unchanged after tear model tests
+        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
 
   web:
     name: web build+test
@@ -134,7 +164,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
       - name: Build zb client (MCP proxy probe)
-        run: cargo build --bin zb --manifest-path Cargo.toml
+        run: cargo build --bin zb --locked --manifest-path Cargo.toml
       - name: Test compose render
         run: deploy/zb-serve/test-compose-render.sh
       - name: Build zb-serve image
@@ -176,6 +206,8 @@ jobs:
             sleep 0.2
           done
           [ -n "$PORT" ] || { echo "could not resolve published port"; docker logs "$CONTAINER_NAME" || true; exit 1; }
+          API_VERSION="$("$ZB_BIN" --version | sed -n 's/.*(api \([^,)]*\), protocol.*/\1/p')"
+          [ -n "$API_VERSION" ] || { echo "could not parse api version from zb --version"; exit 1; }
           BASE="http://127.0.0.1:$PORT"
           CODE=""
           for _ in $(seq 1 60); do
@@ -185,6 +217,35 @@ jobs:
           done
           [ "$CODE" = "200" ] || { echo "GET / returned $CODE"; docker logs "$CONTAINER_NAME" || true; exit 1; }
           echo "GET / -> 200 on ephemeral loopback port $PORT"
+          # Execute the healthcheck rendered from deploy/zb-serve/compose.yaml
+          # against the running smoke container so a broken compose probe
+          # cannot pass CI on a substring check alone.
+          COMPOSE_JSON="$SMOKE_DIR/compose.json"
+          env -i PATH="$PATH" HOME="${HOME:-/dev/null}" ZB_SERVE_IMAGE_TAG=ci \
+            docker compose --env-file /dev/null -f deploy/zb-serve/compose.yaml config --format json > "$COMPOSE_JSON"
+          HEALTHCHECK_SCRIPT="$(python3 - "$COMPOSE_JSON" <<'PYEOF'
+          import json
+          import sys
+
+          cfg = json.load(open(sys.argv[1]))
+          test = cfg["services"]["zb-serve"].get("healthcheck", {}).get("test") or []
+          if not isinstance(test, list) or not test:
+              raise SystemExit("missing rendered compose healthcheck test")
+          if test[0] in ("CMD-SHELL", "CMD"):
+              script = "\n".join(test[1:])
+          else:
+              script = "\n".join(test)
+          if not script.strip():
+              raise SystemExit("empty rendered compose healthcheck test")
+          sys.stdout.write(script.replace("$$", "$"))
+          PYEOF
+          )"
+          if ! docker exec "$CONTAINER_NAME" sh -c "$HEALTHCHECK_SCRIPT"; then
+            echo "::error::rendered compose healthcheck failed"
+            docker logs "$CONTAINER_NAME" || true
+            exit 1
+          fi
+          echo "rendered compose healthcheck passed"
           # Save the smoke credential under an isolated HOME; the proxy
           # reads it from there. The probe goes through the zb proxy, never
           # a raw initialize: the proxy supplies its own zb_api client
@@ -194,7 +255,7 @@ jobs:
             "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
           PROBE_OUT="$SMOKE_DIR/probe.jsonl"
           {
-            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"0.4.0","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}'
+            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"%s","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}\n' "$API_VERSION"
             printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
             printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
             printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
@@ -223,7 +284,7 @@ jobs:
           assert init is not None, "no initialize result through proxy"
           assert have_ping and ping == {}, f"ping result {ping!r}"
           count = len(tools) if isinstance(tools, list) else None
-          assert count == 92, f"tools/list count {count!r}"
-          print("proxy probe: initialize ok, ping ok, tools/list = 92")
+          assert count == 24, f"tools/list count {count!r}"
+          print("proxy probe: initialize ok, ping ok, tools/list = 24")
           PYEOF
           echo "smoke passed"

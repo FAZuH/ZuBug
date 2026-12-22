@@ -14,7 +14,7 @@ import {
 import { createHeartbeat, type PresenceActivity, type PresenceReport } from "./heartbeat.js"
 import { canonicalProject, machineName, resolveAgentName } from "./identity.js"
 import { asRecord } from "./json.js"
-import { McpClient, type FetchLike } from "./mcp.js"
+import { McpClient, McpError, type FetchLike } from "./mcp.js"
 import {
   parseState,
   STATE_KEY,
@@ -148,33 +148,62 @@ type _ToolResultIsValid = Assert<ToolResultLike extends RealToolResult ? true : 
 export const TOOL_ID = "zubug_whoami"
 
 // Hard gate allowlist (#230). The host names an MCP tool
-// `zb-<server id>.<tool>` (e.g. `zb-86d53d1e.lane_heartbeat`), while a
-// permission rule spells it `zb_<tool>`: every spelling normalizes to the
-// bare CLI tool name before it is classified. While an agent is paused only
-// these run: read-only built-ins, whoami, the claim's heartbeat and the store
-// path, plus the read side of the zb CLI (_list/_show/_search/_status), so the
-// claim stays renewable and the resume notice stays deliverable. Every
-// mutating tool (write, edit, bash/shell, patch, lane claim/release/submit,
-// ledger add, finding and hunt writes, gate_check) is refused.
+// `zb-<server id>_<tool>` in a tool call and `zb-<server id>.<tool>` in Code
+// Mode, while a permission rule may spell it `zb_<tool>`: every spelling
+// normalizes to the bare tool name before it is classified. While an agent is
+// paused only these run: read-only built-ins, whoami, the claim's heartbeat,
+// the store path and the server's read-only tools, so the claim stays
+// renewable and the resume notice stays deliverable. Every mutating tool
+// (write, edit, bash/shell, patch, lane claim/release/copy, ledger, finding and
+// hunt writes, run_gate) is refused.
 const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "list", "webfetch"])
-const COORDINATION_TOOLS: ReadonlySet<string> = new Set([TOOL_ID, "lane_heartbeat", "path"])
+// The tools the ZuBug server marks readOnlyHint in tools/list.
+export const ZB_READ_TOOLS: ReadonlySet<string> = new Set([
+  "get_record",
+  "list_records",
+  "list_findings",
+  "search_records",
+  "read_artifact",
+  "check_finding",
+  "get_path",
+  "get_status",
+  "score_cvss",
+  "check_repo",
+  "list_lanes",
+  "read_wiki",
+  "review_findings",
+  "get_finding_stats",
+  "get_lane_stats",
+  "plan_gc",
+  "run_doctor",
+  "get_config",
+  "get_workspace",
+  "get_auth_status",
+])
+// `lane_heartbeat`, `path` and the suffix rule are for a server from before
+// the toolsets.
+const COORDINATION_TOOLS: ReadonlySet<string> = new Set([TOOL_ID, "heartbeat_lane", "lane_heartbeat", "path"])
 // The plugin calls these itself over MCP. A session tool call with the same
 // name could ack a control event (the resume) or overwrite presence, so it
 // never runs while paused - agent_status ends like a read tool but is a write.
-const SESSION_DENIED_TOOLS: ReadonlySet<string> = new Set(["agent_status", "agent_events"])
+const SESSION_DENIED_TOOLS: ReadonlySet<string> = new Set([
+  "report_presence",
+  "poll_events",
+  "agent_status",
+  "agent_events",
+])
 const READ_ONLY_ZB_SUFFIX = /_(list|show|search|status)$/
 
-// The zb tool behind a session tool name, or undefined when it is not zb:
-// `zb-<id>.<tool>` and `zb.<tool>` are the host spellings, `zb_<tool>` the
-// permission-rule one. Another MCP server's `x.list` is never a zb read.
+// The zb tool behind a session tool name, or undefined when it is not zb.
+// Another MCP server's `x.list` or `x_get_record` is never a zb read.
 function zbToolName(tool: string): string | undefined {
-  const last = tool.lastIndexOf(".")
-  if (last !== -1) {
-    const server = tool.slice(0, last)
+  const dot = tool.lastIndexOf(".")
+  if (dot !== -1) {
+    const server = tool.slice(0, dot)
     if (server !== "zb" && !server.startsWith("zb-")) return undefined
-    return tool.slice(last + 1)
+    return tool.slice(dot + 1)
   }
-  return tool.startsWith("zb_") ? tool.slice("zb_".length) : undefined
+  return /^zb(?:-[0-9A-Za-z]+)?_(.+)$/.exec(tool)?.[1]
 }
 
 function allowedWhilePaused(tool: string): boolean {
@@ -183,8 +212,36 @@ function allowedWhilePaused(tool: string): boolean {
   const name = zbToolName(tool)
   if (name === undefined) return false
   if (SESSION_DENIED_TOOLS.has(name)) return false
-  if (COORDINATION_TOOLS.has(name)) return true
+  if (COORDINATION_TOOLS.has(name) || ZB_READ_TOOLS.has(name)) return true
   return name === "status" || READ_ONLY_ZB_SUFFIX.test(name)
+}
+
+// Presence and events are an opt-in toolset of the server, picked in the URL.
+// A server from before the toolsets ignores the query.
+function presenceURL(url: string): string {
+  try {
+    const parsed = new URL(url)
+    parsed.searchParams.set("toolsets", "presence")
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
+// Call a tool by its name, or by the name a server from before the toolsets
+// used for it.
+async function callRenamed(
+  client: McpClient,
+  name: string,
+  previousName: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  try {
+    return await client.callTool(name, args)
+  } catch (error) {
+    if (!(error instanceof McpError) || error.message !== `Unknown tool: ${name}`) throw error
+    return client.callTool(previousName, args)
+  }
 }
 
 const server = {
@@ -265,7 +322,7 @@ const server = {
     let mcp: { url: string; token?: string; client: McpClient } | undefined
     const clientFor = (url: string, token: string | undefined): McpClient => {
       if (mcp && mcp.url === url && mcp.token === token) return mcp.client
-      mcp = { url, token, client: new McpClient(url, token, fetchImpl) }
+      mcp = { url, token, client: new McpClient(presenceURL(url), token, fetchImpl) }
       return mcp.client
     }
 
@@ -278,7 +335,7 @@ const server = {
       if (!entry) return
       const discovered = discoverConnection({ projectDir: entry.project, env: process.env })
       if (!discovered.url) return
-      await clientFor(discovered.url, discovered.token).callTool("agent_status", {
+      await callRenamed(clientFor(discovered.url, discovered.token), "report_presence", "agent_status", {
         agent: report.agent,
         machine: machineName(),
         session: report.session,
@@ -440,7 +497,7 @@ const server = {
       if (!discovered.url) return false
       const client = clientFor(discovered.url, discovered.token)
       const poll = (cursor?: number): Promise<unknown> =>
-        client.callTool("agent_events", {
+        callRenamed(client, "poll_events", "agent_events", {
           agent,
           ...(cursor === undefined ? {} : { cursor }),
           limit: EVENT_PAGE_LIMIT,
@@ -481,7 +538,7 @@ const server = {
       // would skip an event whose ack failed. The ack call polls too, hence the
       // cursor: without it a pruned history would fail the ack call itself.
       if (result.handled > (eventsState.cursor ?? 0)) {
-        await client.callTool("agent_events", {
+        await callRenamed(client, "poll_events", "agent_events", {
           agent,
           ack: result.handled,
           cursor: result.handled,

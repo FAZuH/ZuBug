@@ -713,7 +713,7 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
             req(
                 0,
                 "initialize",
-                json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}}),
+                json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
             ),
             req(1, "tools/list", json!({})),
             req(
@@ -746,7 +746,11 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
         "clean check is silent: {}",
         clean_text
     );
-    assert_eq!(responses[3]["result"]["isError"], json!(true));
+    assert_eq!(
+        responses[3]["result"]["isError"],
+        json!(false),
+        "lint warnings are a result, not a failed call"
+    );
     let dirty_text = responses[3]["result"]["content"][0]["text"]
         .as_str()
         .expect("dirty text");

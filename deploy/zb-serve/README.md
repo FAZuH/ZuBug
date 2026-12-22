@@ -46,6 +46,7 @@ regardless of the host shell:
 
 | Host variable (shell / `.env`) | Container env | Default |
 |---|---|---|
+| `ZB_SERVE_IMAGE_TAG` | n/a (selects image tag) | `dev` (`zb-serve:dev`) |
 | `ZB_SERVE_DATA` | `ZUBUG_DATA` | `/data` |
 | `ZB_SERVE_CONFIG_DIR` | `ZUBUG_CONFIG_DIR` | empty (falls back to `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug`) |
 | `ZB_SERVE_XDG_CONFIG_HOME` | `XDG_CONFIG_HOME` | empty (`HOME=/data` gives `/data/.config/zubug`) |
@@ -57,6 +58,8 @@ regardless of the host shell:
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published and container port) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
 
+`ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tag
+`zb-serve:${ZB_SERVE_IMAGE_TAG:-dev}` and is not passed into the container.
 `ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
 the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
@@ -75,7 +78,7 @@ host-env-polluted, and relocated renders.
 Build context is the repo root (the Dockerfile builds the frontend, then
 the Rust binary with the frontend embedded):
 
-    docker build -f deploy/zb-serve/Dockerfile -t zb-serve:0.4.0 .
+    docker build -f deploy/zb-serve/Dockerfile -t zb-serve:${ZB_SERVE_IMAGE_TAG:-dev} .
 
 Or through Compose (from this directory):
 
@@ -116,7 +119,7 @@ a token file into the volume before first start:
 
        docker volume create zb-serve_data
        docker run --rm -v zb-serve_data:/data -v "$PWD/seed":/seed:ro \
-         --user root --entrypoint sh zb-serve:0.4.0 -c \
+         --user root --entrypoint sh zb-serve:${ZB_SERVE_IMAGE_TAG:-dev} -c \
          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
 
    For a relocated `ZUBUG_DATA`, mount the volume at that target (Compose
@@ -160,7 +163,9 @@ old binary ignores.
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; relocatable
   via `ZUBUG_WEB_DATA_DIR` / `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
   relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
-- Healthcheck: authenticated MCP probe (`initialize`, then `tools/list`
-  expecting 92 tools) using the resolved token file and port from env.
+- Healthcheck: authenticated MCP protocol probe (`initialize` with
+  `zb_api.protocol=1`, requiring HTTP 200 and `Mcp-Session-Id`, then DELETE
+  cleanup) using the resolved token file and port from env; protocol-only,
+  with no version literal or tool-count assertion.
 - Plain HTTP: keep the published port on loopback/bridge/tailnet or behind
   a TLS terminator; the bearer token is not encrypted in transit.

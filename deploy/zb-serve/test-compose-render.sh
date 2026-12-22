@@ -28,6 +28,7 @@ HOSTILE_ENV=(
 )
 
 RELOCATED_ENV=(
+  "ZB_SERVE_IMAGE_TAG=relocated"
   "ZB_SERVE_DATA=/srv/zb-data"
   "ZB_SERVE_CONFIG_DIR=/srv/config"
   "ZB_SERVE_XDG_CONFIG_HOME=/srv/xdg-config"
@@ -65,6 +66,7 @@ if mode == "default":
         "ZUBUG_SERVE_BIND": "0.0.0.0",
         "ZUBUG_SERVE_PORT": "7700",
     }
+    expected_image = "zb-serve:dev"
     expected_target = "/data"
     expected_port = ("127.0.0.1", "7700", 7700)
 elif mode == "relocated":
@@ -80,13 +82,25 @@ elif mode == "relocated":
         "ZUBUG_SERVE_BIND": "127.0.0.1",
         "ZUBUG_SERVE_PORT": "7800",
     }
+    expected_image = "zb-serve:relocated"
     expected_target = "/srv/zb-data"
     expected_port = ("10.1.2.3", "7800", 7800)
 else:
     raise SystemExit(f"unknown mode: {mode}")
 
 assert env == expected_env, f"{mode}: unexpected environment {env!r}"
+assert svc.get("image") == expected_image, f"{mode}: unexpected image {svc.get('image')!r}"
 assert "/host/" not in json.dumps(svc), f"{mode}: host value leaked into {svc!r}"
+healthcheck = svc.get("healthcheck") or {}
+test = healthcheck.get("test") or []
+script = "\n".join(test) if isinstance(test, list) else str(test)
+script = script.replace("$$", "$")
+assert '"method":"initialize"' in script, f"{mode}: healthcheck is not an initialize probe"
+assert '"zb_api":{"protocol":1}' in script, (
+    f"{mode}: healthcheck does not send zb_api.protocol 1"
+)
+assert "Mcp-Session-Id" in script, f"{mode}: healthcheck does not check session id"
+assert '[ "$CODE" = "200" ]' in script, f"{mode}: healthcheck does not require HTTP 200"
 volumes = svc.get("volumes") or []
 assert len(volumes) == 1 and volumes[0].get("target") == expected_target, (
     f"{mode}: unexpected volumes {volumes!r}"

@@ -45,7 +45,7 @@ pointers. `cmd_serve` takes a resolved `ServeConfig` plus the mcp
 `ToolExecutor` from cli.
 
 No cycles; `cargo tree -p zb-cli` is the proof. Integration tests stay
-in `crates/cli/tests` (they spawn the binary); the MCP/CLI parity test
+in `crates/cli/tests` (they spawn the binary); the MCP/CLI coverage test
 lives in `zb-mcp` beside the `CLI_LEAVES` registry it checks.
 
 ## API versioning
@@ -60,6 +60,12 @@ instead of discovering drift mid-call. Identifiers are single-sourced in
 | `zb_core::API_VERSION` | Unified package version (`env!("CARGO_PKG_VERSION")` from zb-core; workspace version is declared once in the root `Cargo.toml` `[workspace.package]` and inherited by every workspace crate — tear-model is a separate non-workspace crate, keeps its own package version, and reads these constants instead). |
 | `zb_core::PROTOCOL_VERSION` | Wire protocol version spoken by this build (currently `1`). |
 | `zb_core::MIN_SUPPORTED_PROTOCOL` / `zb_core::MAX_SUPPORTED_PROTOCOL` | Inclusive protocol range this build accepts (currently `[1, 1]`). |
+
+`tear-model` is a separate non-workspace crate with its own
+`crates/cli/tear-model/Cargo.lock`. That lock still records the workspace
+`zb-core` package because tear-model depends on it by path; the workspace
+version bump updates that entry via `scripts/version.py bump`, while
+tear-model's own package version stays independent.
 
 Wire fields:
 
@@ -127,7 +133,7 @@ Rollout order (server first, so no live client is stranded):
 ## Tests
 
 - Unit tests inside modules in `crates/cli/src/`, `crates/core/src/`,
-  `crates/mcp/src/` (including the `CLI_LEAVES` parity test), and
+  `crates/mcp/src/` (including the `CLI_LEAVES` coverage test), and
   `crates/server/src/`.
 - Black-box integration tests in `crates/cli/tests/` (they spawn the `zb`
   binary): `part*.rs` suites, `mcp.rs`, `hygiene.rs`, `serve_web.rs`.

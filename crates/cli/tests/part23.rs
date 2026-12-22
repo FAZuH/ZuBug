@@ -440,7 +440,7 @@ fn fence_errors_name_missing_claim_and_nonce_mismatch() {
     let (code, _, err) = t.run(&["lane", "heartbeat", &poc, "--nonce", "abc123"]);
     assert_ne!(code, 0, "{}", err);
     assert!(err.contains("no live claim"), "{}", err);
-    assert!(err.contains("lane_show --json"), "{}", err);
+    assert!(err.contains("zb lane show --json"), "{}", err);
     // A wrong nonce on the claimed lane names the attempt and the recovery.
     let (code, _, err) = t.run(&[
         "lane",
@@ -453,7 +453,7 @@ fn fence_errors_name_missing_claim_and_nonce_mismatch() {
     ]);
     assert_ne!(code, 0, "{}", err);
     assert!(err.contains("nonce mismatch on attempt 1"), "{}", err);
-    assert!(err.contains("lane_show --json"), "{}", err);
+    assert!(err.contains("zb lane show --json"), "{}", err);
     // Both refusals left the record and event log untouched.
     let record = record(&t, &hunt, "video");
     assert_eq!(record["claim"]["nonce"], json!(nonce));
@@ -855,31 +855,31 @@ fn mcp_lane_twins_cover_every_leaf() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         req_line(json!(2), "tools/list", json!({})),
-        call(3, "lane_open", json!({"hunt": "lane1", "kind": "video"})),
-        call(4, "lane_list", json!({})),
-        call(5, "lane_show", json!({"lane": lane, "json": true})),
+        call(3, "open_lane", json!({"hunt": "lane1", "kind": "video"})),
+        call(4, "list_lanes", json!({})),
+        call(5, "get_record", json!({"kind": "lane", "ref": lane})),
         call(
             6,
-            "lane_claim",
-            json!({"lane": lane, "agent": "m/video", "ttl": "1h", "json": true}),
+            "claim_lane",
+            json!({"lane": lane, "agent": "m/video", "ttl": "1h"}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "{}", stderr);
     assert_eq!(responses.len(), 6, "notification stays silent");
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 92);
+    assert_eq!(tools.len(), 24, "lane work needs no opt-in set");
     for name in [
-        "lane_open",
-        "lane_list",
-        "lane_show",
-        "lane_claim",
-        "lane_heartbeat",
-        "lane_release",
+        "open_lane",
+        "list_lanes",
+        "get_record",
+        "claim_lane",
+        "heartbeat_lane",
+        "release_lane",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == json!(name)),
@@ -896,17 +896,17 @@ fn mcp_lane_twins_cover_every_leaf() {
         req_line(
             json!(1),
             "initialize",
-            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}, "clientInfo": {"name": "lane-test", "version": "0"}}),
         ),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         call(
             2,
-            "lane_heartbeat",
+            "heartbeat_lane",
             json!({"lane": lane, "nonce": nonce, "percent": 50}),
         ),
         call(
             3,
-            "lane_release",
+            "release_lane",
             json!({"lane": lane, "nonce": nonce, "outcome": "done"}),
         ),
     ];

@@ -105,7 +105,6 @@ jobs:
     if: ${{ needs.changelog.outputs.skipped != 'true' && (inputs.build-binaries || inputs.run-build) }}
     uses: ./.github/workflows/build.yml
     with:
-      binary-name: ${{ inputs.binary-name }}
       cargo-build-args: '--release --all-features --all-targets'
       upload-binary: ${{ inputs.build-binaries }}
       release: true
@@ -208,7 +207,7 @@ jobs:
       - name: Stage patched files
         run: |
           git add Cargo.toml Cargo.lock
-          git add crates/*/Cargo.toml 2>/dev/null || true
+          find crates \( -name Cargo.toml -o -name Cargo.lock \) -print0 2>/dev/null | xargs -0 -r git add --
 
       - name: Install changelog dependencies
         run: npm ci --prefix .github --no-audit --no-fund
@@ -230,6 +229,9 @@ jobs:
             echo "::error::Recomputed tag ${{ steps.changelog.outputs.tag }} does not match the previewed tag ${{ needs.changelog.outputs.tag }}: a commit or tag moved between jobs."
             exit 1
           fi
+
+      - name: Update version files
+        run: node .github/scripts/version-files.cjs --write --version "${{ needs.changelog.outputs.tag }}" --paths-output "$RUNNER_TEMP/version-files.txt"
 
       - name: Clean stale artifacts and push release
         id: clean
@@ -272,6 +274,7 @@ jobs:
             git reset --hard HEAD
           else
             git add CHANGELOG.md
+            if [ -s "$RUNNER_TEMP/version-files.txt" ]; then while IFS= read -r f; do git add -- "$f"; done < "$RUNNER_TEMP/version-files.txt"; fi
             if ! git diff --cached --quiet; then
               git commit -m "chore(release): $TAG [skip ci]"
             fi

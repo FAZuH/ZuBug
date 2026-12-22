@@ -16,8 +16,7 @@ fn opt_str(v: &Option<String>) -> Value {
     }
 }
 
-pub const FINDING_GITIGNORE: &str =
-    "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n";
+pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
 
 pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
     let mut notes: Vec<String> = vec![];
@@ -223,14 +222,13 @@ fn explicit_stage_hash_blocks(amap: &Map<String, Value>) -> Vec<&'static str> {
     out
 }
 
-const COMMIT_KINDS: &[&str] = &["form", "notes", "video", "finding"];
+const COMMIT_KINDS: &[&str] = &["form", "notes", "video"];
 
 fn resolve_commit_title(kind: &str, round: Option<i64>, title: Option<String>) -> Res<String> {
     let default_subject = match kind {
         "form" => "form: update FORM.md".to_string(),
         "notes" => "notes: update NOTES.md".to_string(),
         "video" => format!("video: v{}", round.unwrap_or(1)),
-        "finding" => "finding: update finding.json".to_string(),
         _ => {
             return zb_err(format!(
                 "finding commit: --kind must be {}, got '{}'",
@@ -328,11 +326,7 @@ pub fn cmd_finding_commit(
             return zb_err("finding commit: --note must be a single line");
         }
     }
-    let (path, record) = store.load_finding(reference)?;
-    let dir = path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+    let (dir, record) = store.load_finding(reference)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
             "finding {} is not a git repository ({}); run: zb finding git-init {}",
@@ -411,10 +405,7 @@ pub fn cmd_finding_commit(
 fn resolve_local_finding_dir(store: &Store, reference: &str) -> Res<(PathBuf, String)> {
     match store.load_finding(reference) {
         Ok((path, record)) => {
-            let dir = path
-                .parent()
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+            let dir = path.clone();
             let program = get_str_or_empty(&record, "program");
             let id = get_str_or_empty(&record, "id");
             let canonical = if !program.is_empty() && !id.is_empty() {
@@ -502,10 +493,7 @@ fn default_git_origin(store: &Store) -> Res<String> {
 }
 
 pub fn cmd_finding_remote(store: &Store, reference: &str, url: Option<String>) -> Res<i32> {
-    let path = store.resolve_finding(reference)?;
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("finding has no directory: {}", path.display()))?;
+    let dir = store.resolve_finding(reference)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
             "finding {} is not a git repository ({}); run: zb finding git-init {}",
@@ -514,7 +502,7 @@ pub fn cmd_finding_remote(store: &Store, reference: &str, url: Option<String>) -
             reference
         ));
     }
-    let canonical = canonical_finding_ref(dir)?;
+    let canonical = canonical_finding_ref(&dir)?;
     let origin = match url {
         Some(url) => normalize_git_origin(&url)?,
         None => default_git_origin(store)?,
@@ -816,6 +804,267 @@ fn sort_findings(records: &mut [Value], order: &str) {
     });
 }
 
+const REVIEW_DEFAULT_LIMIT: i64 = 6;
+const REVIEW_MAX_LIMIT: i64 = 20;
+const REVIEW_FLAG_PATTERNS: &[&str] = &["duplicate", "closed", "submitted"];
+
+struct ReviewCandidate {
+    reference: String,
+    haystack: String,
+    severity_score: f64,
+    price_high: f64,
+    item: Value,
+}
+
+fn review_number(value: Option<&Value>) -> Value {
+    match value {
+        Some(v) if v.is_number() => v.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn review_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn review_legacy(record: &Value) -> bool {
+    match record.get("legacy") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        _ => true,
+    }
+}
+
+fn review_is_candidate(record: &Value) -> bool {
+    let state = get_str_or_empty(record, "state");
+    if !READY_STATES.contains(&state.as_str()) || has_report_id(record) {
+        return false;
+    }
+    if matches!(state.as_str(), "closed" | "submitted" | "duplicate") {
+        return false;
+    }
+    for key in ["submitted", "closed", "duplicate_of"] {
+        if value_is_truthy(record.get(key)) {
+            return false;
+        }
+    }
+    if review_legacy(record) {
+        return false;
+    }
+    if let Some(Value::Array(flags)) = record.get("flags") {
+        for flag in flags {
+            let text = flag
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| compact_json(flag))
+                .to_lowercase();
+            if REVIEW_FLAG_PATTERNS.iter().any(|pattern| text.contains(pattern)) {
+                return false;
+            }
+        }
+    }
+    !get_str_or_empty(record, "id").is_empty()
+}
+
+fn review_candidate(record: &Value, price: &Value) -> Option<ReviewCandidate> {
+    let reference = get_str(record, "id")?;
+    if reference.is_empty() {
+        return None;
+    }
+    let title = review_string(record.get("title")).unwrap_or_else(|| reference.clone());
+    let program = get_str_or_empty(record, "program");
+    let state = get_str_or_empty(record, "state");
+    let view = crate::severity::view(record).ok();
+    let band = view.as_ref().map(|v| v.band.clone()).unwrap_or(Value::Null);
+    let view_score = view.as_ref().map(|v| v.score.clone()).unwrap_or(Value::Null);
+    let severity_score = if view_score.is_number() {
+        view_score
+    } else {
+        review_number(price.pointer("/severity/score"))
+    };
+    let severity_label = review_string(Some(&band))
+        .or_else(|| review_string(price.get("effective_severity")))
+        .or_else(|| review_string(price.pointer("/severity/level")))
+        .or_else(|| review_string(record.get("severity")))
+        .unwrap_or_else(|| "unknown".to_string());
+    let price_band = price.get("band");
+    let price_currency = review_string(price_band.and_then(|b| b.get("currency")));
+    let price_low = review_number(price_band.and_then(|b| b.get("low")));
+    let price_high = review_number(price_band.and_then(|b| b.get("high")));
+    let price_tier = review_string(price.get("tier"));
+    let haystack = vec![
+        reference.clone(),
+        title.clone(),
+        program.clone(),
+        state.clone(),
+        severity_label.clone(),
+    ]
+    .join(" ")
+    .to_lowercase();
+    let item = make_obj(vec![
+        ("ref", Value::String(reference.clone())),
+        ("title", Value::String(title)),
+        ("program", Value::String(program)),
+        ("state", Value::String(state)),
+        ("severityLabel", Value::String(severity_label)),
+        ("severityScore", severity_score.clone()),
+        (
+            "priceCurrency",
+            price_currency
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        ),
+        ("priceLow", price_low.clone()),
+        ("priceHigh", price_high.clone()),
+        (
+            "priceTier",
+            price_tier.map(Value::String).unwrap_or(Value::Null),
+        ),
+    ]);
+    Some(ReviewCandidate {
+        reference,
+        haystack,
+        severity_score: severity_score.as_f64().unwrap_or(-1.0),
+        price_high: price_high.as_f64().unwrap_or(-1.0),
+        item,
+    })
+}
+
+fn review_band_text(item: &Value) -> String {
+    let tier = item
+        .get("priceTier")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|t| format!(" ({})", t))
+        .unwrap_or_default();
+    let low = item.get("priceLow").filter(|v| v.is_number());
+    let high = item.get("priceHigh").filter(|v| v.is_number());
+    let (Some(lo), Some(hi)) = (low.or(high), high.or(low)) else {
+        return format!("unknown{}", tier);
+    };
+    let currency = item
+        .get("priceCurrency")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|c| format!("{} ", c))
+        .unwrap_or_default();
+    let lo_text = lo.to_string();
+    let hi_text = hi.to_string();
+    let band = if lo.as_f64() == hi.as_f64() {
+        format!("{}{}", currency, lo_text)
+    } else {
+        format!("{}{}–{}", currency, lo_text, hi_text)
+    };
+    format!("{}{}", band, tier)
+}
+
+/// `finding review`: read-only candidate list for picking a finding to review.
+pub fn cmd_finding_review(
+    store: &Store,
+    query: Option<String>,
+    limit: Option<i64>,
+    as_json: bool,
+) -> Res<i32> {
+    let query = query.map(|q| q.trim().to_string()).unwrap_or_default();
+    let limit = limit
+        .unwrap_or(REVIEW_DEFAULT_LIMIT)
+        .clamp(1, REVIEW_MAX_LIMIT);
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .collect();
+    let records = load_finding_records(store)?;
+    let mut candidates: Vec<ReviewCandidate> = Vec::new();
+    for record in &records {
+        if !review_is_candidate(record) {
+            continue;
+        }
+        let price = crate::price::resolve_price(store, record);
+        let Some(candidate) = review_candidate(record, &price) else {
+            continue;
+        };
+        if !tokens.iter().all(|token| candidate.haystack.contains(token)) {
+            continue;
+        }
+        candidates.push(candidate);
+    }
+    candidates.sort_by(|a, b| {
+        b.severity_score
+            .partial_cmp(&a.severity_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.price_high
+                    .partial_cmp(&a.price_high)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.reference.cmp(&b.reference))
+    });
+    let total = candidates.len();
+    let shown = candidates.len().min(limit as usize);
+    candidates.truncate(limit as usize);
+    let items: Vec<Value> = candidates.into_iter().map(|c| c.item).collect();
+    let payload = make_obj(vec![
+        ("query", Value::String(query.clone())),
+        ("total", Value::from(total)),
+        ("shown", Value::from(shown)),
+        ("items", Value::Array(items.clone())),
+    ]);
+    if as_json {
+        print_json(&payload);
+        return Ok(0);
+    }
+    if items.is_empty() {
+        if query.is_empty() {
+            println!("No ZuBug findings candidates ({} ready).", total);
+        } else {
+            println!(
+                "No ZuBug findings candidates match \"{}\" ({} ready).",
+                query, total
+            );
+        }
+        return Ok(0);
+    }
+    println!(
+        "ZuBug findings candidates{}: showing {} of {}.",
+        if query.is_empty() {
+            String::new()
+        } else {
+            format!(" for \"{}\"", query)
+        },
+        shown,
+        total
+    );
+    for (index, item) in items.iter().enumerate() {
+        let severity = match item.get("severityScore").filter(|v| v.is_number()) {
+            Some(score) => format!(
+                "{} {}",
+                item.get("severityLabel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown"),
+                score
+            ),
+            None => item
+                .get("severityLabel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+        };
+        println!(
+            "{}. [{}] {} — {} · {} · severity {} · payout {}",
+            index + 1,
+            item.get("ref").and_then(|v| v.as_str()).unwrap_or(""),
+            item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+            item.get("program").and_then(|v| v.as_str()).unwrap_or(""),
+            item.get("state").and_then(|v| v.as_str()).unwrap_or(""),
+            severity,
+            review_band_text(item)
+        );
+    }
+    Ok(0)
+}
+
 /// `finding price`: resolve one or more findings with the same resolver as
 /// `list --with-price`. JSON is the bare resolution for one ref and an array
 /// with `ref` added for several; text is `ref<TAB>price`.
@@ -961,7 +1210,7 @@ fn cmd_finding_search(
         }
         let mut fields = matched_search_fields(&record, FINDING_SEARCH_FIELDS, &None, &needle);
         if scope == "reports" {
-            let dir = path.parent().unwrap_or(path);
+            let dir = path;
             for (name, rel) in [
                 ("NOTES.md", "NOTES.md"),
                 ("10_HUNTER_REPORT.md", ".scratch/stages/10_HUNTER_REPORT.md"),
@@ -1540,8 +1789,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             let (platform, handle, slug) = split_finding_path(&path_arg.unwrap())?;
             store.resolve_program(&format!("{}/{}", platform, handle))?;
             let directory = store.finding_dir(&platform, &handle, &slug)?;
-            let path = directory.join("finding.json");
-            if store.record_exists(&path) {
+            if store.record_exists(&directory) {
                 return zb_err(format!(
                     "finding already exists: {}/{}/{}",
                     platform, handle, slug
@@ -1612,7 +1860,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             ]);
             validate_record("finding", &record)?;
             std::fs::create_dir_all(&directory).map_err(|e| os_error_text(&e))?;
-            store.write_record(&path, &record)?;
+            store.write_record(&directory, &record)?;
             atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
             std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
             if let Err(exc) = finding_git_init(&directory) {
@@ -1656,7 +1904,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 obj.insert("severity_derived".to_string(), view.derived_json());
             }
             if crate::stages::block_of(&record, "report").is_some() {
-                let dir = path.parent().unwrap_or(&path);
+                let dir = &path;
                 obj.insert(
                     "report_body".to_string(),
                     Value::String(crate::stages::render_report(dir, &record)),
@@ -1665,8 +1913,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             print_json(&shown);
         }
         "git-init" => {
-            let (path, _) = store.load_finding(&reference.unwrap())?;
-            let dir = path.parent().unwrap().to_path_buf();
+            let (dir, _) = store.load_finding(&reference.unwrap())?;
             let notes = finding_git_init(&dir)?;
             if notes.is_empty() {
                 println!("already initialized");
@@ -1815,7 +2062,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 }
                 obj_mut(&mut record)?.insert("price_resolution".to_string(), snapshot);
             }
-            let stage_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let stage_dir = path.clone();
             let skip_hash_blocks = explicit_stage_hash_blocks(&amap);
             let stage_views = crate::stages::refresh_stage_views_except(
                 &stage_dir,
@@ -1882,8 +2129,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             )?;
         }
         "attach" => {
-            let (path, _) = store.load_finding(&reference.unwrap())?;
-            let directory = path.parent().unwrap().to_path_buf();
+            let (directory, _) = store.load_finding(&reference.unwrap())?;
             let attachments = directory.join("attachments");
             match std::fs::symlink_metadata(&attachments) {
                 Ok(md) if md.file_type().is_symlink() => {
@@ -2133,7 +2379,7 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "zb:finding",
         "title": "zb finding record",
-        "description": "One finding record (the findings row addressed by findings/<platform>/<handle>/<slug>/finding.json). Unknown fields are tolerated by the reader.",
+        "description": "One finding record (the findings row in store.db addressed by <platform>/<handle>/<slug>). Unknown fields are tolerated by the reader.",
         "type": "object",
         "required": ["id", "program", "title", "state"],
         "properties": {
@@ -2427,7 +2673,7 @@ fn search_prior_work(
         if fields.is_empty() {
             continue;
         }
-        let dir = path.parent().unwrap_or(path);
+        let dir = path;
         let parts: Vec<String> = dir
             .components()
             .map(|c| c.as_os_str().to_string_lossy().to_string())
@@ -2767,7 +3013,7 @@ fn notify_duplicate_blockers(
 
 pub fn cmd_finding_notify_check(store: &Store, reference: String, round: Option<i64>) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = path.clone();
     let (blockers, latest) = notify_eligibility(store, &dir, &record, round);
     if blockers.is_empty() {
         match latest {
@@ -2796,7 +3042,7 @@ pub fn cmd_finding_notify_record(
     sent: bool,
 ) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = path.clone();
     let (blockers, latest) = if sent {
         // The ping already left: record it for dedupe without re-running the
         // eligibility gate, but never twice for one round.

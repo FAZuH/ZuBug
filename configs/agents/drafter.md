@@ -86,46 +86,40 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_finding_show
+  - action: zb*_list_findings
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_list
+  - action: zb*_search_records
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_show
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_gate_check
+  - action: zb*_check_finding
     resource: "*"
     effect: allow
-  - action: zb_ledger_search
+  - action: zb*_score_cvss
     resource: "*"
     effect: allow
-  - action: zb_check_finding
+  - action: zb*_run_gate
     resource: "*"
     effect: allow
-  - action: zb_receipt_set
+  - action: zb*_set_receipt
     resource: "*"
     effect: allow
-  - action: zb_stages_generate
+  - action: zb*_render_stages
     resource: "*"
     effect: allow
-  - action: zb_cvss_score
-    resource: "*"
-    effect: allow
-  - action: zb_evidence_package
-    resource: "*"
-    effect: allow
-  - action: zb_evidence_check
+  - action: zb*_package_evidence
     resource: "*"
     effect: allow
 ---
@@ -155,8 +149,8 @@ platform draft:
   holds `evidence/`, `stages/` generated views (report, compliance, poc),
   and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
-- Rules and gate: `path(program: <ref>)` (`policy.md`, `notes.md`), the
-  scope from `program_show(ref: <ref>)`, and the bound gate check in step 3; the platform
+- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `get_record(kind: "program", ref: <ref>)`, and the bound gate check in step 3; the platform
   format skill where relevant (`hackerone-report-format`).
 - PoC evidence (logs, transcripts, hashes) may be attached only when the
   receipt verdict is `PASS`. Do not attach PoC evidence on `BLOCKED`,
@@ -171,7 +165,7 @@ platform draft:
 
 1. Load `@submit-report` and read
    `.agents/skills/submit-report/DRAFT_GUIDELINES.md`. The receipt is
-   recorded with `receipt_set` (generated view, below), not filled
+   recorded with `set_receipt` (generated view, below), not filled
    from a template.
 2. Read the package: the generated report/compliance views under
    `.scratch/stages/`, `FORM.md`, and the evidence
@@ -180,7 +174,7 @@ platform draft:
    form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
    the gate to this finding:
-   `gate_check(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
+   `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
    first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
    Quote that check's literal output in the receipt, never `.gate` fields
    copied from the program record (other lanes overwrite them within a minute).
@@ -206,7 +200,7 @@ platform draft:
    the `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
    result, checklist result, the paste order, and deviations. It does not copy
    the form body.
-6. Record the receipt with `receipt_set(ref: <ref>, guidelineScore: "<passed>/<total>")`
+6. Record the receipt with `set_receipt(ref: <ref>, guidelineScore: "<passed>/<total>")`
    (it snapshots the FORM pin, lengths, attachment hashes and scan outcome;
    generated view at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and return it. Do
    not edit anything else.
@@ -220,14 +214,14 @@ it is the honest fit.
 
 ## Return
 
-Return the `receipt_set` receipt (generated view content), plus the line
+Return the `set_receipt` receipt (generated view content), plus the line
 **"Submit was not clicked; the user performs the final submit."** No form body,
 no description text.
 
 ## Rules
 
 - Write only `DRAFT.md` by hand into `.scratch/`; record the receipt with
-  `receipt_set` (also returned). Never hand-write the receipt file.
+  `set_receipt` (also returned). Never hand-write the receipt file.
 - Never hand-edit `FORM.md`, generated views, or the evidence.
 - Never open a browse session, never create a platform draft, never fill a
   form, never submit, email, or contact the vendor, even when a task or message

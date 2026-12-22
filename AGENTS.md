@@ -38,6 +38,9 @@ the `zb` CLI. It is not the data store and it is not installed.
 ## Checks
 
 ```bash
-CARGO_TARGET_DIR=$PWD/target cargo test --workspace --manifest-path Cargo.toml
+python3 scripts/version.py --self-test
+python3 scripts/version.py check
+CARGO_TARGET_DIR=$PWD/target cargo test --workspace --locked --manifest-path Cargo.toml
+cargo metadata --locked --manifest-path crates/cli/tear-model/Cargo.toml --format-version 1 >/dev/null
 CARGO_TARGET_DIR=$PWD/target tear test crates/cli/tear-model/Cargo.toml
 ```

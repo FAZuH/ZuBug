@@ -86,31 +86,31 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_hunt_show
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_finding_show
+  - action: zb*_search_records
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_list
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_finding_artifact_show
+  - action: zb*_check_finding
     resource: "*"
     effect: allow
-  - action: zb_gate_check
+  - action: zb*_score_cvss
     resource: "*"
     effect: allow
-  - action: zb_ledger_search
+  - action: zb*_run_gate
     resource: "*"
     effect: allow
 ---
@@ -132,13 +132,13 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
 - The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
-- Rules and gate: `path(program: <ref>)` (`policy.md`, `notes.md`), the
-  scope from `program_show(ref: <ref>)`, and the bound gate check:
-  `gate_check(program: <program>, assetFrom: "finding:<finding>")`
+- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
+  scope from `get_record(kind: "program", ref: <ref>)`, and the bound gate check:
+  `run_gate(program: <program>, assetFrom: "finding:<finding>")`
   (an empty/null asset blocks there and is a blocking defect; never pass
   `null` yourself). The platform format skill where relevant
   (`hackerone-report-format`).
-- Prior findings: `ledger_search(text: '<vendor/component>')` and `rg` over the
+- Prior findings: `search_records(query: '<vendor/component>')` and `rg` over the
   store's `findings/` and `hunts/`.
 - The program's report form: template sections, asset string, severity calculator version, weakness dropdown.
 

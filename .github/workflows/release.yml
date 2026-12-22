@@ -36,11 +36,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Extract Cargo workspace version
         id: version
         run: |
           set -euo pipefail
-          VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::unexpected Cargo workspace version: '$VERSION'"
             exit 1
@@ -66,7 +71,6 @@ jobs:
       platforms: linux
       build-binaries: true
       run-build: false
-      publish-crates: false
     secrets: inherit
 
   docker:
@@ -93,6 +97,11 @@ jobs:
           ref: ${{ needs.release.outputs.tag }}
           fetch-depth: 1
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Verify version alignment
         id: verify
         env:
@@ -101,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG_VERSION="${TAG#v}"
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed 's/version = "\(.*\)"/\1/')
+          CARGO_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if [ "$TAG_VERSION" != "$EXPECTED_VERSION" ]; then
             echo "::error::tag version $TAG_VERSION != Cargo workspace version at trigger $EXPECTED_VERSION"
             exit 1
@@ -269,8 +278,8 @@ jobs:
           assert init is not None, "no initialize result through proxy"
           assert have_ping and ping == {}, f"ping result {ping!r}"
           count = len(tools) if isinstance(tools, list) else None
-          assert count == 92, f"tools/list count {count!r}"
-          print("proxy probe: initialize ok, ping ok, tools/list = 92")
+          assert count == 24, f"tools/list count {count!r}"
+          print("proxy probe: initialize ok, ping ok, tools/list = 24")
           PYEOF
           echo "smoke passed"
 

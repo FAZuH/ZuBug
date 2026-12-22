@@ -1,6 +1,6 @@
 # Record contract template (generated)
 
-The contract is no longer hand-filled. `video_set` records panes,
+The contract is no longer hand-filled. `set_video` records panes,
 cases, off-camera setup, boundary step, props, disclosures and scripted
 exceptions in the finding record (FORM pin captured at write time);
 it renders the human script

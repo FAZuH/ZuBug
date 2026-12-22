@@ -701,7 +701,7 @@ fn stage_warn_drift(
 }
 pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = path.clone();
     let form_path = dir.join("FORM.md");
     let text = match std::fs::read_to_string(&form_path) {
         Ok(t) => t,

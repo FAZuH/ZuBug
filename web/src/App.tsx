@@ -33,6 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { Combobox, MultiSelect, SortableHead } from "@/components/filter-controls";
 import {
   ALL_FILTER,
   PAGE_SIZE,
@@ -45,6 +46,13 @@ import {
   type FeedState,
   type LaneGroupKey,
 } from "@/lib/lanes";
+import {
+  appendMulti,
+  appendSort,
+  multiValues,
+  sortOf,
+  writeMulti,
+} from "@/lib/filters";
 import {
   agentLanesText,
   commandAttempt,
@@ -163,6 +171,14 @@ function setParam(key: string, value: string) {
   updateSearch((p) => {
     if (value) p.set(key, value);
     else p.delete(key);
+    p.delete("page");
+  });
+}
+
+/** Token filter write: repeated URL params, page reset (single value stays one param). */
+function setMultiParam(key: string, values: string[]) {
+  updateSearch((p) => {
+    writeMulti(p, key, values);
     p.delete("page");
   });
 }
@@ -876,14 +892,13 @@ function gateText(gate: unknown): string {
 
 function ProgramsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
-  const stateP = params.get("state") ?? "";
+  const stateP = multiValues(params, "state");
   const platformP = params.get("platform") ?? "";
   const bountiesP = params.get("bounties") ?? "";
   const tagP = params.get("tag") ?? "";
   const qP = params.get("q") ?? "";
+  const sort = sortOf(params, "platform", "asc");
   const page = pageOf(search);
-  const [platformInput, setPlatformInput] = useParamText("platform", search);
-  const [tagInput, setTagInput] = useParamText("tag", search);
   const [qInput, setQInput] = useParamText("q", search);
   const [items, setItems] = useState<AnyObj[] | null>(null);
   const [total, setTotal] = useState<number | null>(null);
@@ -898,11 +913,12 @@ function ProgramsView({ search }: { search: string }) {
       limit: String(PAGE_SIZE),
       offset: String((page - 1) * PAGE_SIZE),
     });
-    if (stateP) qs.set("state", stateP);
+    appendMulti(qs, "state", stateP);
     if (platformP) qs.set("platform", platformP);
     if (bountiesP === "true" || bountiesP === "false") qs.set("bounties", bountiesP);
     if (tagP) qs.set("tag", tagP);
     if (qP) qs.set("q", qP);
+    appendSort(qs, sort);
     getJSON("/api/programs?" + qs.toString(), ctrl.signal)
       .then((d) => {
         setItems((d.programs as AnyObj[]) ?? []);
@@ -912,10 +928,10 @@ function ProgramsView({ search }: { search: string }) {
         if (!isAbortError(e)) setErr(String(e));
       });
     return () => ctrl.abort();
-  }, [stateP, platformP, bountiesP, tagP, qP, page, reloadTick]);
+  }, [search, reloadTick]);
 
   const retry = () => setReloadTick((t) => t + 1);
-  const filtersActive = Boolean(stateP || platformP || bountiesP || tagP || qP);
+  const filtersActive = Boolean(stateP.length || platformP || bountiesP || tagP || qP);
 
   return (
     <div className="flex flex-col gap-5">
@@ -932,27 +948,11 @@ function ProgramsView({ search }: { search: string }) {
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="prog-state" className={EYEBROW_CLASS}>State</label>
-          <Select value={stateP || ALL_FILTER} onValueChange={(v) => setParam("state", v === ALL_FILTER ? "" : v)}>
-            <SelectTrigger id="prog-state" className="w-36" aria-label="Filter programs by state">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL_FILTER}>All states</SelectItem>
-              {PROGRAM_STATES.map((x) => (
-                <SelectItem key={x} value={x}>{x}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <MultiSelect id="prog-state" label="states" paramKey="state" search={search} options={PROGRAM_STATES} />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="prog-platform" className={EYEBROW_CLASS}>Platform</label>
-          <Input
-            id="prog-platform"
-            value={platformInput}
-            onChange={(e) => setPlatformInput(e.target.value)}
-            placeholder="bugcrowd"
-            className="w-40"
-          />
+          <Combobox id="prog-platform" label="platform" paramKey="platform" search={search} field="platforms" placeholder="bugcrowd" />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="prog-bounties" className={EYEBROW_CLASS}>Bounties</label>
@@ -969,13 +969,7 @@ function ProgramsView({ search }: { search: string }) {
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="prog-tag" className={EYEBROW_CLASS}>Tag</label>
-          <Input
-            id="prog-tag"
-            value={tagInput}
-            onChange={(e) => setTagInput(e.target.value)}
-            placeholder="tag"
-            className="w-36"
-          />
+          <Combobox id="prog-tag" label="tag" paramKey="tag" search={search} field="tags" placeholder="tag" />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="prog-q" className={EYEBROW_CLASS}>Search</label>
@@ -1000,9 +994,9 @@ function ProgramsView({ search }: { search: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">Scope</TableHead>
+                  <SortableHead column="name" sort={sort}>Name</SortableHead>
+                  <SortableHead column="state" sort={sort}>State</SortableHead>
+                  <SortableHead column="scope_count" sort={sort} className="hidden text-right sm:table-cell">Scope</SortableHead>
                   <TableHead>Bounties</TableHead>
                 </TableRow>
               </TableHeader>
@@ -1302,11 +1296,11 @@ function findingHref(f: AnyObj): { to: string; state?: Record<string, unknown> }
 
 function FindingsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
-  const stateP = params.get("state") ?? "";
-  const sevP = params.get("severity") ?? "";
+  const stateP = multiValues(params, "state");
+  const sevP = multiValues(params, "severity");
   const progP = params.get("program") ?? "";
+  const sort = sortOf(params, "program", "asc");
   const page = pageOf(search);
-  const [progInput, setProgInput] = useParamText("program", search);
   const [items, setItems] = useState<AnyObj[] | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [err, setErr] = useState("");
@@ -1316,7 +1310,16 @@ function FindingsView({ search }: { search: string }) {
   useEffect(() => {
     const ctrl = new AbortController();
     setErr("");
-    const qs = findingsParams({ state: stateP, severity: sevP, program: progP }, page);
+    const qs = findingsParams(
+      {
+        state: stateP,
+        severity: sevP,
+        program: progP,
+        sort: sort.explicit ? sort.column : undefined,
+        dir: sort.explicit ? sort.dir : undefined,
+      },
+      page,
+    );
     getJSON("/api/findings?" + qs.toString(), ctrl.signal)
       .then((d) => {
         setItems((d.findings as AnyObj[]) ?? []);
@@ -1326,10 +1329,10 @@ function FindingsView({ search }: { search: string }) {
         if (!isAbortError(e)) setErr(String(e));
       });
     return () => ctrl.abort();
-  }, [stateP, sevP, progP, page, reloadTick]);
+  }, [search, reloadTick]);
 
   const retry = () => setReloadTick((t) => t + 1);
-  const filtersActive = Boolean(stateP || sevP || progP);
+  const filtersActive = Boolean(stateP.length || sevP.length || progP);
 
   return (
     <div className="flex flex-col gap-5">
@@ -1346,41 +1349,15 @@ function FindingsView({ search }: { search: string }) {
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="find-state" className={EYEBROW_CLASS}>State</label>
-          <Select value={stateP || ALL} onValueChange={(v) => setParam("state", v === ALL ? "" : v)}>
-            <SelectTrigger id="find-state" className="w-44" aria-label="Filter findings by state">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All states</SelectItem>
-              {FINDING_STATES.map((x) => (
-                <SelectItem key={x} value={x}>{x}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <MultiSelect id="find-state" label="states" paramKey="state" search={search} options={FINDING_STATES} />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="find-severity" className={EYEBROW_CLASS}>Severity</label>
-          <Select value={sevP || ALL} onValueChange={(v) => setParam("severity", v === ALL ? "" : v)}>
-            <SelectTrigger id="find-severity" className="w-40" aria-label="Filter findings by severity">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All severities</SelectItem>
-              {SEVERITY_BUCKETS.map((x) => (
-                <SelectItem key={x} value={x}>{x}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <MultiSelect id="find-severity" label="severities" paramKey="severity" search={search} options={SEVERITY_BUCKETS} />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="find-program" className={EYEBROW_CLASS}>Program</label>
-          <Input
-            id="find-program"
-            value={progInput}
-            onChange={(e) => setProgInput(e.target.value)}
-            placeholder="platform/handle"
-            className="w-52"
-          />
+          <Combobox id="find-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
         </div>
       </div>
       {err ? (
@@ -1395,11 +1372,12 @@ function FindingsView({ search }: { search: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Severity</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead>Title</TableHead>
-                  <TableHead className="hidden sm:table-cell">Program</TableHead>
+                  <SortableHead column="severity" defaultDir="desc" sort={sort}>Severity</SortableHead>
+                  <SortableHead column="state" sort={sort}>State</SortableHead>
+                  <SortableHead column="title" sort={sort}>Title</SortableHead>
+                  <SortableHead column="program" sort={sort} className="hidden sm:table-cell">Program</SortableHead>
                   <TableHead className="hidden sm:table-cell">CWE</TableHead>
+                  <SortableHead column="submitted" defaultDir="desc" sort={sort} className="hidden md:table-cell">Submitted</SortableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1426,13 +1404,16 @@ function FindingsView({ search }: { search: string }) {
                         </Link>
                       </TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
-                      <TableCell className="hidden max-w-[180px] font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
+                      <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
+                      <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
+                        {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
+                      </TableCell>
                     </TableRow>
                   );
                 })}
                 {items.length === 0 && (
                   <EmptyFiltersRow
-                    colSpan={5}
+                    colSpan={6}
                     filtered={filtersActive}
                     filteredText="No findings match those filters."
                     emptyText="No findings yet."
@@ -1820,8 +1801,10 @@ function huntDate(h: AnyObj): string {
 
 function HuntsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
-  const stateP = params.get("state") ?? "";
+  const stateP = multiValues(params, "state");
+  const progP = params.get("program") ?? "";
   const qP = params.get("q") ?? "";
+  const sort = sortOf(params, "date", "desc");
   const page = pageOf(search);
   const [qInput, setQInput] = useParamText("q", search);
   const [items, setItems] = useState<AnyObj[] | null>(null);
@@ -1838,8 +1821,10 @@ function HuntsView({ search }: { search: string }) {
       limit: String(PAGE_SIZE),
       offset: String((page - 1) * PAGE_SIZE),
     });
-    if (stateP) qs.set("state", stateP);
+    appendMulti(qs, "state", stateP);
+    if (progP) qs.set("program", progP);
     if (qP) qs.set("q", qP);
+    appendSort(qs, sort);
     getJSON("/api/hunts?" + qs.toString(), ctrl.signal)
       .then((d) => {
         setItems((d.hunts as AnyObj[]) ?? []);
@@ -1850,12 +1835,14 @@ function HuntsView({ search }: { search: string }) {
         if (!isAbortError(e)) setErr(String(e));
       });
     return () => ctrl.abort();
-  }, [stateP, qP, page, reloadTick]);
+  }, [search, reloadTick]);
 
   const retry = () => setReloadTick((t) => t + 1);
   const states = Object.keys(byState).sort();
   const allCount = Object.values(byState).reduce((a, b) => a + b, 0);
-  const filtersActive = Boolean(stateP || qP);
+  const filtersActive = Boolean(stateP.length || progP || qP);
+  const toggleState = (x: string) =>
+    setMultiParam("state", stateP.includes(x) ? stateP.filter((v) => v !== x) : [...stateP, x]);
 
   const stateCard = (label: string, count: number, active: boolean, onClick: () => void, dot?: string) => (
     <button
@@ -1891,6 +1878,10 @@ function HuntsView({ search }: { search: string }) {
         </div>
         <div className="flex items-end gap-3">
           <div className="flex flex-col gap-1.5">
+            <label htmlFor="hunts-program" className={EYEBROW_CLASS}>Program</label>
+            <Combobox id="hunts-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
+          </div>
+          <div className="flex flex-col gap-1.5">
             <label htmlFor="hunts-q" className={EYEBROW_CLASS}>Search</label>
             <Input
               id="hunts-q"
@@ -1904,8 +1895,8 @@ function HuntsView({ search }: { search: string }) {
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {stateCard("All hunts", allCount, stateP === "", () => setParam("state", ""))}
-        {states.map((x) => stateCard(x, byState[x], stateP === x, () => setParam("state", x), huntStateDot(x)))}
+        {stateCard("All hunts", allCount, stateP.length === 0, () => setMultiParam("state", []))}
+        {states.map((x) => stateCard(x, byState[x], stateP.includes(x), () => toggleState(x), huntStateDot(x)))}
       </div>
       {err ? (
         <ErrorAlert title="Couldn't load hunts." onRetry={retry}>
@@ -1919,10 +1910,10 @@ function HuntsView({ search }: { search: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Hunt</TableHead>
+                  <SortableHead column="date" defaultDir="desc" sort={sort}>Hunt</SortableHead>
                   <TableHead>Program</TableHead>
                   <TableHead className="hidden sm:table-cell">Asset</TableHead>
-                  <TableHead>State</TableHead>
+                  <SortableHead column="state" sort={sort}>State</SortableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1961,7 +1952,7 @@ function HuntsView({ search }: { search: string }) {
                     filtered={filtersActive}
                     filteredText="No hunts match those filters."
                     emptyText="No hunts yet."
-                    onClear={() => clearParams(["state", "q"])}
+                    onClear={() => clearParams(["state", "program", "q"])}
                   />
                 )}
               </TableBody>
@@ -3359,7 +3350,7 @@ const CONTROL_BUTTONS: { action: AgentControlAction; label: string }[] = [
   { action: "stop", label: "Stop" },
 ];
 
-function AgentsView() {
+function AgentsView({ search }: { search: string }) {
   const [agents, setAgents] = useState<AnyObj[] | null>(null);
   const [err, setErr] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
@@ -3399,6 +3390,28 @@ function AgentsView() {
   }, []);
 
   const retry = () => setReloadTick((t) => t + 1);
+
+  // Presence is one small list loaded in full (no pagination), so search and
+  // sort run client-side; the URL still carries them for deep links.
+  const params = new URLSearchParams(search);
+  const qP = params.get("q") ?? "";
+  const sort = sortOf(params, "name", "asc");
+  const [qInput, setQInput] = useParamText("q", search);
+  const needle = qP.trim().toLowerCase();
+  const visibleAgents = (agents ?? [])
+    .filter((a) => {
+      if (!needle) return true;
+      return [a.agent, a.id, a.machine].some((v) => s(v).toLowerCase().includes(needle));
+    })
+    .sort((a, b) => {
+      const key = (row: AnyObj): string => {
+        if (sort.column === "state") return s(row.state);
+        if (sort.column === "last_seen") return s(row.last_seen);
+        return s(row.agent);
+      };
+      const cmp = key(a).localeCompare(key(b)) || s(a.agent).localeCompare(s(b.agent));
+      return sort.dir === "asc" ? cmp : -cmp;
+    });
 
   const run = async (agent: string, action: AgentControlAction, args: AgentControlArgs = {}) => {
     setPending(true);
@@ -3452,12 +3465,26 @@ function AgentsView() {
           <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
             {agents === null
               ? "Loading…"
-              : agents.length === 1
-                ? "1 agent"
-                : agents.length + " agents"}
+              : visibleAgents.length === agents.length
+                ? agents.length === 1
+                  ? "1 agent"
+                  : agents.length + " agents"
+                : visibleAgents.length + " of " + agents.length + " agents"}
           </p>
         </div>
-        <RefreshButton onClick={retry} />
+        <div className="flex items-end gap-3">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="agents-q" className={EYEBROW_CLASS}>Search</label>
+            <Input
+              id="agents-q"
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
+              placeholder="agent, machine…"
+              className="w-52"
+            />
+          </div>
+          <RefreshButton onClick={retry} />
+        </div>
       </div>
       {(notice || commandErr) && (
         <p
@@ -3478,15 +3505,15 @@ function AgentsView() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Agent</TableHead>
-                <TableHead>State</TableHead>
+                <SortableHead column="name" sort={sort}>Agent</SortableHead>
+                <SortableHead column="state" sort={sort}>State</SortableHead>
                 <TableHead className="hidden md:table-cell">Lanes</TableHead>
-                <TableHead className="hidden sm:table-cell">Last seen</TableHead>
+                <SortableHead column="last_seen" defaultDir="desc" sort={sort} className="hidden sm:table-cell">Last seen</SortableHead>
                 <TableHead>Controls</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {agents.map((a, i) => {
+              {visibleAgents.map((a, i) => {
                 const name = s(a.agent);
                 // A corrupt presence row can have no agent name; a command
                 // would POST to /api/agents//control and 404, so block it.
@@ -3556,10 +3583,12 @@ function AgentsView() {
                   </TableRow>
                 );
               })}
-              {agents.length === 0 && (
+              {visibleAgents.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
-                    No agents have reported presence yet.
+                    {agents.length === 0
+                      ? "No agents have reported presence yet."
+                      : "No agents match that search."}
                   </TableCell>
                 </TableRow>
               )}
@@ -3620,12 +3649,10 @@ function eventTime(ts: string): string {
 function EventsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
   const progP = params.get("program") ?? "";
-  const eventP = params.get("event") ?? "";
-  const actorP = params.get("actor") ?? "";
+  const eventP = multiValues(params, "event");
+  const actorP = multiValues(params, "actor");
+  const sort = sortOf(params, "seq", "desc");
   const page = pageOf(search);
-  const [progInput, setProgInput] = useParamText("program", search);
-  const [eventInput, setEventInput] = useParamText("event", search);
-  const [actorInput, setActorInput] = useParamText("actor", search);
   const [items, setItems] = useState<AnyObj[] | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [err, setErr] = useState("");
@@ -3641,8 +3668,9 @@ function EventsView({ search }: { search: string }) {
       offset: String((page - 1) * PAGE_SIZE),
     });
     if (progP.trim()) qs.set("program", progP.trim());
-    if (eventP.trim()) qs.set("event", eventP.trim());
-    if (actorP.trim()) qs.set("actor", actorP.trim());
+    appendMulti(qs, "event", eventP);
+    appendMulti(qs, "actor", actorP);
+    appendSort(qs, sort);
     getJSON("/api/events?" + qs.toString(), ctrl.signal)
       .then((d) => {
         setItems((d.events as AnyObj[]) ?? []);
@@ -3652,10 +3680,10 @@ function EventsView({ search }: { search: string }) {
         if (!isAbortError(e)) setErr(String(e));
       });
     return () => ctrl.abort();
-  }, [progP, eventP, actorP, page, reloadTick]);
+  }, [search, reloadTick]);
 
   const retry = () => setReloadTick((t) => t + 1);
-  const filtersActive = Boolean(progP || eventP || actorP);
+  const filtersActive = Boolean(progP || eventP.length || actorP.length);
 
   const findingCell = (ref: string) => {
     if (!ref) return <span className="text-muted-foreground">-</span>;
@@ -3706,15 +3734,15 @@ function EventsView({ search }: { search: string }) {
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="ev-program" className={EYEBROW_CLASS}>Program</label>
-          <Input id="ev-program" value={progInput} onChange={(e) => setProgInput(e.target.value)} placeholder="platform/handle or handle" className="w-52" />
+          <Combobox id="ev-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="ev-event" className={EYEBROW_CLASS}>Event</label>
-          <Input id="ev-event" value={eventInput} onChange={(e) => setEventInput(e.target.value)} placeholder="finding_set" className="w-44" />
+          <MultiSelect id="ev-event" label="events" paramKey="event" search={search} field="events" />
         </div>
         <div className="flex flex-col gap-1.5">
           <label htmlFor="ev-actor" className={EYEBROW_CLASS}>Actor</label>
-          <Input id="ev-actor" value={actorInput} onChange={(e) => setActorInput(e.target.value)} placeholder="actor" className="w-40" />
+          <MultiSelect id="ev-actor" label="actors" paramKey="actor" search={search} field="actors" />
         </div>
         {filtersActive && (
           <Button type="button" variant="outline" size="sm" onClick={() => clearParams(["program", "event", "actor"])}>
@@ -3741,7 +3769,7 @@ function EventsView({ search }: { search: string }) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Time</TableHead>
+                  <SortableHead column="seq" defaultDir="desc" sort={sort}>Time</SortableHead>
                   <TableHead>Event</TableHead>
                   <TableHead className="hidden sm:table-cell">Actor</TableHead>
                   <TableHead className="hidden md:table-cell">Program</TableHead>
@@ -4409,7 +4437,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         {route.name === "overview" && <OverviewView />}
         {route.name === "board" && <Board />}
         {route.name === "active" && <ActiveView />}
-        {route.name === "agents" && <AgentsView />}
+        {route.name === "agents" && <AgentsView search={loc.search} />}
         {route.name === "programs" && <ProgramsView search={loc.search} />}
         {route.name === "programDetail" && (
           <ProgramDetailView

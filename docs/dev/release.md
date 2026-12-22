@@ -6,6 +6,68 @@ changelog body, then commits `CHANGELOG.md`, tags, and pushes the `release`
 and `main` branches. The preview script is documented in
 `docs/dev/commit-changelog.md`.
 
+## Version files
+
+Some files outside the package manifests also carry a version string. A
+repository opts in by listing them in `.github/version-files`, one
+repo-relative path per line. Blank lines and lines starting with `#` are
+ignored, duplicates collapse, and absolute paths or paths outside the
+repository are rejected. A listed file that does not exist is an error. A
+repository without the list is unaffected, so migration is gradual.
+
+```sh
+# .github/version-files
+compose.yaml
+README.md
+fixtures/version.sh
+src/version.ts
+```
+
+A line containing `x-release-version` has one semver token replaced with the
+release version, normalized without a leading `v`. The last semver token
+before the marker wins; if there is none before it, the first one after it is
+used. A marked line with no semver token is an error. Examples:
+
+```yaml
+image: registry.example/app:1.0.0 # x-release-version
+```
+
+```markdown
+Current release: 1.0.0 <!-- x-release-version -->
+```
+
+```sh
+VERSION="1.0.0" # x-release-version
+```
+
+```ts
+export const VERSION = "1.0.0"; // x-release-version
+```
+
+The release workflow runs `--write` with `--paths-output` pointing at a
+temporary paths file, then stages every path it lists with the patched
+manifests:
+
+```sh
+node .github/scripts/version-files.cjs --write --version 1.2.3 --paths-output "$RUNNER_TEMP/version-files.txt"
+if [ -s "$RUNNER_TEMP/version-files.txt" ]; then
+  while IFS= read -r f; do git add -- "$f"; done < "$RUNNER_TEMP/version-files.txt"
+fi
+```
+
+`--check` never writes and lists each stale `file:line` as `old -> new`
+with exit 1, for CI:
+
+```sh
+node .github/scripts/version-files.cjs --check --version 1.2.3
+```
+
+Both modes default to the current directory as root and
+`.github/version-files` as the list; `--root <dir>` and `--list <path>`
+override them. `--paths-output <file>` writes the resolved repo-relative
+paths, one per line in list order (empty when the list is missing). A
+missing list prints a notice and exits 0.
+
 ## ZuBot Jr app token
 
 A protected `main` ruleset rejects pushes from the workflow token. Release
@@ -26,29 +88,3 @@ bypass the ruleset: `actor_id` `6260445`, `actor_type` `Integration`,
 
 Without both secrets the workflow falls back to the workflow token. Pushes
 to a protected `main` then fail.
-
-## Binary assets
-
-- `.github/workflows/build.yml` builds on `ubuntu-latest` (Linux x86_64) and
-  uploads the artifact `<binary-name>-linux-x86_64`; for zb that is
-  `zb-linux-x86_64`. It builds the web frontend (`npm ci && npm run build` in
-  `web`) into `crates/cli/web-dist` before `cargo build`, so the binary embeds
-  the SPA.
-- `release.yml` calls `_release.yml` with `binary-name: zb` and
-  `build-binaries: true`. The build job builds
-  `--release --all-features --all-targets` and requires the patched manifests
-  from `patch-version`.
-- Asset names match `install.sh`: `zb-<os>-<arch>` (`linux`/`darwin`,
-  `x86_64`/`aarch64`). Only Linux x86_64 is built today; macOS and Windows
-  assets do not exist. Releases publish `zb-linux-x86_64` (with the embedded
-  web UI); the repository is private, so downloads require GitHub auth (see
-  `docs/zb.md`).
-- Releasing different code requires bumping the workspace version in
-  `Cargo.toml` on `main` first. Then update the `release` branch from `main`
-  and push it (the push trigger runs on `release`), or run `workflow_dispatch`
-  with `--ref release` so the workflow runs on the updated release branch
-  (`version` rejects other refs).
-- `publish-changelog` commits `CHANGELOG.md`, tags the release, pushes the
-  `release` branch and tag, and syncs the version bump back to `main`.
-  `release-github` downloads the build artifacts and uploads
-  `zb-linux-x86_64` to the GitHub release.

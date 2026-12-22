@@ -1,6 +1,6 @@
 # Vendor / platform compliance checklist (generated view)
 
-Compliance rows are recorded with `compliance_set(ref: <ref>, ...)` and rendered
+Compliance rows are recorded with `set_compliance(ref: <ref>, ...)` and rendered
 to `.scratch/stages/10_HUNTER_COMPLIANCE.md`; rule texts live in the
 versioned Rust registry (v1), and the numbered list below is the binding
 copy the registry test checks against the rendered view. Stored statuses:

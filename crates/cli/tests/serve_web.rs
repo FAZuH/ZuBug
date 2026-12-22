@@ -261,7 +261,7 @@ fn mcp_store_session(port: u16, token: &str, resp: &HttpResponse) {
 fn mcp_raw(port: u16, token: &str, method: &str, session: Option<&str>) -> HttpResponse {
     let auth = format!("Bearer {token}");
     let params = if method == "initialize" {
-        json!({"capabilities": {"zb_api": {"protocol": 1, "api": "0.4.0", "min_protocol": 1, "max_protocol": 1}}})
+        json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}})
     } else {
         json!({})
     };
@@ -529,7 +529,7 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     assert_eq!(list.status, 200);
     let list_body = list.json();
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 92, "tool count unchanged");
+    assert_eq!(tools.len(), 24, "tool count unchanged");
 }
 
 #[test]
@@ -1000,7 +1000,7 @@ fn api_version_is_public_and_matches_core_constants() {
     let resp = get(server.port, "/api/version", None);
     assert_eq!(resp.status, 200, "{}", resp.text());
     let body = resp.json();
-    assert_eq!(body["api_version"], json!("0.4.0"), "{}", body);
+    assert_eq!(body["api_version"], json!(zb_core::API_VERSION), "{}", body);
     assert_eq!(body["protocol_version"], json!(1), "{}", body);
     assert_eq!(body["min_protocol"], json!(1), "{}", body);
     assert_eq!(body["max_protocol"], json!(1), "{}", body);
@@ -1019,7 +1019,7 @@ fn api_health_gains_version_fields_additively() {
     assert_eq!(body["ok"], json!(true), "{}", body);
     assert!(body.get("store_mode").is_some_and(|v| v.is_string()), "{}", body);
     // New additive fields.
-    assert_eq!(body["api_version"], json!("0.4.0"), "{}", body);
+    assert_eq!(body["api_version"], json!(zb_core::API_VERSION), "{}", body);
     assert_eq!(body["protocol_version"], json!(1), "{}", body);
     assert_eq!(body["min_protocol"], json!(1), "{}", body);
     assert_eq!(body["max_protocol"], json!(1), "{}", body);
@@ -1053,7 +1053,7 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
         .unwrap_or_else(|| panic!("expected JSON-RPC error, got {}", value));
     assert!(msg.contains("client protocol 0"), "{}", msg);
     assert!(msg.contains("server protocol 1"), "{}", msg);
-    assert!(msg.contains("api 0.4.0"), "{}", msg);
+    assert!(msg.contains(&format!("api {}", zb_core::API_VERSION)), "{}", msg);
     assert!(msg.contains("[1, 1]"), "{}", msg);
     // A rejected initialize issues no session.
     assert!(resp.header("mcp-session-id").is_none(), "rejected initialize must not issue a session");
@@ -1084,8 +1084,8 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
     let value = ok.json();
     assert!(value.get("error").is_none(), "{}", value);
     assert_eq!(value["result"]["capabilities"]["zb_api"]["protocol"], json!(1), "{}", value);
-    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!("0.4.0"), "{}", value);
-    assert_eq!(value["result"]["serverInfo"]["version"], json!("0.4.0"), "{}", value);
+    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!(zb_core::API_VERSION), "{}", value);
+    assert_eq!(value["result"]["serverInfo"]["version"], json!(zb_core::API_VERSION), "{}", value);
     assert!(ok.header("mcp-session-id").is_some(), "accepted initialize issues a session");
 }
 
@@ -1704,14 +1704,14 @@ fn mcp_tool_child_inherits_config_dir_env_override() {
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
-        "params": {"name": "auth_status", "arguments": {}}
+        "params": {"name": "get_auth_status", "arguments": {}}
     })
     .to_string()
     .into_bytes();
     let resp = http_request(
         server.port,
         "POST",
-        "/mcp",
+        "/mcp?toolsets=admin",
         &[
             ("Content-Type", "application/json"),
             ("Authorization", auth.as_str()),
@@ -1830,3 +1830,341 @@ fn default_store_root_mode_is_unchanged_by_serve() {
     server.shutdown();
 }
 
+
+// ---- list filters, server-side sorts and /api/values ----
+
+fn seed_program(t: &T, reference: &str, data: &Value) {
+    let path = t.root.join("programs").join(reference).join("program.json");
+    t.write_json(&path, data);
+}
+
+fn seed_finding(t: &T, reference: &str, data: &Value) {
+    let path = t.root.join("findings").join(reference);
+    t.write_json(&path, data);
+}
+
+fn seed_hunt(t: &T, name: &str, data: &Value) {
+    let path = t.root.join("hunts").join(name).join("hunt.json");
+    t.write_json(&path, data);
+}
+
+fn seed_event(t: &T, program: &str, data: &Value) {
+    let path = t.root.join("programs").join(program).join("events.jsonl");
+    t.write_json(&path, data);
+}
+
+fn json_items(v: &Value, key: &str, field: &str) -> Vec<String> {
+    v[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is not an array: {v}"))
+        .iter()
+        .map(|item| match &item[field] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn api_programs_multi_state_sort_and_values() {
+    let t = T::new();
+    t.init();
+    seed_program(
+        &t,
+        "hackerone/alpha",
+        &json!({"name": "Alpha Prime", "state": "open", "tags": ["web", "api"],
+                "scope": [{"asset": "a"}, {"asset": "b"}], "offers_bounties": true}),
+    );
+    seed_program(
+        &t,
+        "bugcrowd/beta",
+        &json!({"name": "Beta", "state": "paused", "tags": ["web"],
+                "scope": [], "offers_bounties": false}),
+    );
+    seed_program(
+        &t,
+        "hackerone/gamma",
+        &json!({"name": "Gamma", "state": "open", "tags": [],
+                "scope": [{"asset": "a"}, {"asset": "b"}, {"asset": "c"}, {"asset": "d"}, {"asset": "e"}]}),
+    );
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let get_json = |path: &str| get(server.port, path, Some(&cookie));
+
+    let open = get_json("/api/programs?state=open").json();
+    assert_eq!(open["total"], json!(2), "{open}");
+    let repeated = get_json("/api/programs?state=open&state=paused").json();
+    assert_eq!(repeated["total"], json!(3), "{repeated}");
+    let comma = get_json("/api/programs?state=open,paused").json();
+    assert_eq!(comma["total"], json!(3), "{comma}");
+    assert_eq!(
+        get_json("/api/programs?state=bogus").status,
+        400,
+        "invalid state is rejected like invalid severity"
+    );
+    // Legacy single-value filters keep working.
+    assert_eq!(
+        get_json("/api/programs?platform=bugcrowd").json()["total"],
+        json!(1)
+    );
+    assert_eq!(get_json("/api/programs?tag=web").json()["total"], json!(2));
+
+    let by_name = get_json("/api/programs?sort=name&dir=desc").json();
+    assert_eq!(
+        json_items(&by_name, "programs", "name"),
+        ["Gamma", "Beta", "Alpha Prime"]
+    );
+    let by_scope = get_json("/api/programs?sort=scope_count&dir=desc").json();
+    assert_eq!(
+        json_items(&by_scope, "programs", "handle"),
+        ["gamma", "alpha", "beta"]
+    );
+    assert_eq!(get_json("/api/programs?sort=data").status, 400);
+    assert_eq!(get_json("/api/programs?sort=name&dir=sideways").status, 400);
+
+    let platforms = get_json("/api/values?field=platforms").json();
+    assert_eq!(platforms["values"], json!(["bugcrowd", "hackerone"]));
+    let platforms_q = get_json("/api/values?field=platforms&q=HACK").json();
+    assert_eq!(platforms_q["values"], json!(["hackerone"]));
+    let tags = get_json("/api/values?field=tags").json();
+    assert_eq!(tags["values"], json!(["api", "web"]));
+    let tags_q = get_json("/api/values?field=tags&q=w").json();
+    assert_eq!(tags_q["values"], json!(["web"]));
+    let programs = get_json("/api/values?field=programs").json();
+    assert_eq!(
+        programs["values"],
+        json!(["bugcrowd/beta", "hackerone/alpha", "hackerone/gamma"])
+    );
+    // programs matches the stored ref and the program name.
+    assert_eq!(
+        get_json("/api/values?field=programs&q=prime").json()["values"],
+        json!(["hackerone/alpha"])
+    );
+    assert_eq!(
+        get_json("/api/values?field=programs&q=BETA").json()["values"],
+        json!(["bugcrowd/beta"])
+    );
+    assert_eq!(
+        get_json("/api/values?field=programs&limit=1").json()["count"],
+        json!(1)
+    );
+    assert_eq!(get_json("/api/values?field=bogus").status, 400);
+    assert_eq!(get_json("/api/values").status, 400);
+    assert_eq!(get(server.port, "/api/values?field=tags", None).status, 401);
+
+    server.shutdown();
+}
+
+#[test]
+fn api_findings_multi_filters_unknown_and_sorts() {
+    let t = T::new();
+    t.init();
+    seed_finding(
+        &t,
+        "hackerone/alpha/f1",
+        &json!({"id": "f1", "title": "Zeta", "state": "reportable", "program": "hackerone/alpha",
+                "severity": "critical", "submitted": "2026-01-02T00:00:00Z", "cwe": "CWE-79"}),
+    );
+    seed_finding(
+        &t,
+        "bugcrowd/beta/f2",
+        &json!({"id": "f2", "title": "Alpha", "state": "draft", "program": "bugcrowd/beta",
+                "severity": "low", "submitted": "2026-01-03T00:00:00Z"}),
+    );
+    seed_finding(
+        &t,
+        "hackerone/alpha/f3",
+        &json!({"id": "f3", "title": "Mu", "state": "reportable", "program": "hackerone/alpha",
+                "severity": null}),
+    );
+    seed_finding(
+        &t,
+        "hackerone/alpha/f4",
+        &json!({"id": "f4", "title": "Beta", "state": "reportable", "program": "hackerone/alpha",
+                "severity": "high", "submitted": "2026-01-01T00:00:00Z"}),
+    );
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let get_json = |path: &str| get(server.port, path, Some(&cookie));
+
+    // unknown now includes a pure-null severity row.
+    let unknown = get_json("/api/findings?severity=unknown").json();
+    assert_eq!(unknown["total"], json!(1), "{unknown}");
+    assert_eq!(json_items(&unknown, "findings", "id"), ["f3"]);
+    assert_eq!(
+        unknown["findings"][0]["severity_normalized"]["bucket"],
+        json!("unknown")
+    );
+
+    for path in [
+        "/api/findings?severity=critical&severity=low",
+        "/api/findings?severity=critical,low",
+    ] {
+        let page = get_json(path).json();
+        assert_eq!(page["total"], json!(2), "{path}: {page}");
+    }
+    assert_eq!(get_json("/api/findings?severity=bogus").status, 400);
+    assert_eq!(
+        get_json("/api/findings?state=reportable").json()["total"],
+        json!(3)
+    );
+    assert_eq!(
+        get_json("/api/findings?state=reportable&state=draft").json()["total"],
+        json!(4)
+    );
+
+    let sev_desc = get_json("/api/findings?sort=severity&dir=desc").json();
+    assert_eq!(
+        json_items(&sev_desc, "findings", "id"),
+        ["f1", "f4", "f2", "f3"]
+    );
+    let sev_asc = get_json("/api/findings?sort=severity&dir=asc").json();
+    assert_eq!(
+        json_items(&sev_asc, "findings", "id"),
+        ["f3", "f2", "f4", "f1"]
+    );
+    let by_title = get_json("/api/findings?sort=title&dir=asc").json();
+    assert_eq!(
+        json_items(&by_title, "findings", "title"),
+        ["Alpha", "Beta", "Mu", "Zeta"]
+    );
+    let by_submitted = get_json("/api/findings?sort=submitted&dir=desc").json();
+    assert_eq!(
+        json_items(&by_submitted, "findings", "id"),
+        ["f2", "f1", "f4", "f3"],
+        "null submitted sorts last descending"
+    );
+    assert_eq!(
+        by_submitted["findings"][0]["submitted"],
+        json!("2026-01-03T00:00:00Z"),
+        "projection carries submitted"
+    );
+    assert_eq!(get_json("/api/findings?sort=bogus").status, 400);
+    assert_eq!(get_json("/api/findings?sort=title&dir=bogus").status, 400);
+
+    // Filter + sort + paginate compose: total is the filtered total, the
+    // page is a slice of the sorted filtered rows.
+    let paged = get_json(
+        "/api/findings?severity=critical,low,unknown&sort=severity&dir=desc&limit=1&offset=1",
+    )
+    .json();
+    assert_eq!(paged["total"], json!(3), "{paged}");
+    assert_eq!(paged["count"], json!(1));
+    assert_eq!(json_items(&paged, "findings", "id"), ["f2"]);
+
+    server.shutdown();
+}
+
+#[test]
+fn api_hunts_and_events_multi_filters_and_sorts() {
+    let t = T::new();
+    t.init();
+    seed_program(
+        &t,
+        "hackerone/alpha",
+        &json!({"name": "Alpha", "state": "open"}),
+    );
+    seed_program(
+        &t,
+        "bugcrowd/beta",
+        &json!({"name": "Beta", "state": "open"}),
+    );
+    seed_hunt(
+        &t,
+        "alpha",
+        &json!({"id": "h1", "date": "2026-01-01", "state": "open", "program": "hackerone/alpha", "asset": "a.example"}),
+    );
+    seed_hunt(
+        &t,
+        "beta",
+        &json!({"id": "h2", "date": "2026-01-03", "state": "blocked", "program": "bugcrowd/beta", "asset": "b.example"}),
+    );
+    seed_hunt(
+        &t,
+        "gamma",
+        &json!({"id": "h3", "date": "2026-01-02", "program": "hackerone/alpha", "asset": "c.example"}),
+    );
+    seed_event(
+        &t,
+        "hackerone/alpha",
+        &json!({"ts": "2026-01-01T00:00:00Z", "event": "finding_set", "actor": "alice", "data": {}}),
+    );
+    seed_event(
+        &t,
+        "bugcrowd/beta",
+        &json!({"ts": "2026-01-02T00:00:00Z", "event": "gate_check", "actor": "bot", "data": {}}),
+    );
+    seed_event(
+        &t,
+        "hackerone/alpha",
+        &json!({"ts": "2026-01-03T00:00:00Z", "event": "finding_set", "actor": "bot", "data": {}}),
+    );
+
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let get_json = |path: &str| get(server.port, path, Some(&cookie));
+
+    // Default order stays date desc.
+    let all = get_json("/api/hunts").json();
+    assert_eq!(json_items(&all, "hunts", "id"), ["h2", "h3", "h1"]);
+    let two_states = get_json("/api/hunts?state=open&state=(none)").json();
+    assert_eq!(json_items(&two_states, "hunts", "id"), ["h3", "h1"]);
+    let comma = get_json("/api/hunts?state=open,blocked").json();
+    assert_eq!(comma["total"], json!(2));
+    // by_state stays state-unscoped (it follows program/search only).
+    let by_state = get_json("/api/hunts?state=open").json();
+    assert_eq!(by_state["by_state"]["blocked"], json!(1));
+    assert_eq!(by_state["by_state"]["open"], json!(1));
+    assert_eq!(by_state["by_state"]["(none)"], json!(1));
+    // Program filter is now wired from the frontend and keeps working.
+    assert_eq!(
+        get_json("/api/hunts?program=hackerone/alpha").json()["total"],
+        json!(2)
+    );
+    let hunts_by_name = get_json("/api/hunts?sort=name&dir=asc").json();
+    assert_eq!(
+        json_items(&hunts_by_name, "hunts", "id"),
+        ["h1", "h2", "h3"]
+    );
+    let hunts_by_date_asc = get_json("/api/hunts?sort=date&dir=asc").json();
+    assert_eq!(
+        json_items(&hunts_by_date_asc, "hunts", "id"),
+        ["h1", "h3", "h2"]
+    );
+    assert_eq!(get_json("/api/hunts?sort=asset").status, 400);
+
+    assert_eq!(
+        get_json("/api/events?event=finding_set").json()["total"],
+        json!(2)
+    );
+    assert_eq!(
+        get_json("/api/events?event=finding_set&event=gate_check").json()["total"],
+        json!(3)
+    );
+    assert_eq!(
+        get_json("/api/events?event=finding_set,gate_check").json()["total"],
+        json!(3)
+    );
+    assert_eq!(get_json("/api/events?actor=bot").json()["total"], json!(2));
+    assert_eq!(
+        get_json("/api/events?actor=bot,alice").json()["total"],
+        json!(3)
+    );
+    assert_eq!(
+        get_json("/api/events?program=hackerone/alpha").json()["total"],
+        json!(2)
+    );
+    let seq_asc = get_json("/api/events?sort=seq&dir=asc").json();
+    assert_eq!(seq_asc["events"][0]["seq"], json!(1));
+    let seq_desc = get_json("/api/events?sort=seq&dir=desc").json();
+    assert_eq!(seq_desc["events"][0]["seq"], json!(3));
+    assert_eq!(get_json("/api/events?sort=ts").status, 400);
+
+    let event_values = get_json("/api/values?field=events").json();
+    assert_eq!(event_values["values"], json!(["finding_set", "gate_check"]));
+    let actor_values = get_json("/api/values?field=actors&q=bo").json();
+    assert_eq!(actor_values["values"], json!(["bot"]));
+
+    server.shutdown();
+}

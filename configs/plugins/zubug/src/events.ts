@@ -109,7 +109,7 @@ function claimNotice(payload: Record<string, unknown>, seq: number, now: number)
   return {
     text: fence({ event: "claim_expiring", lane }, [
       `Lane ${lane}: ${timeLeftText(secondsLeft(payload, now))}.`,
-      `Renew with lane_heartbeat (zb lane heartbeat ${lane}), or release it (zb lane release ${lane}) if you are done.`,
+      `Renew with heartbeat_lane (zb lane heartbeat ${lane}), or release it (zb lane release ${lane}) if you are done.`,
     ]),
     description: `ZuBug: claim expiring on ${lane}`,
     metadata: { source: "zubug", kind: "claim_expiring", seq, lane },
@@ -124,7 +124,7 @@ function assignmentNotice(payload: Record<string, unknown>, seq: number, now: nu
   return {
     text: fence({ event: "assignment", lane }, [
       `Lane ${lane} assigned to you: ${timeLeftText(secondsLeft(payload, now))}.`,
-      `Start with lane_show (zb lane show ${lane}); renew with lane_heartbeat (zb lane heartbeat ${lane}).`,
+      `Start with get_record kind=lane (zb lane show ${lane}); renew with heartbeat_lane (zb lane heartbeat ${lane}).`,
     ]),
     description: `ZuBug: lane assigned: ${lane}`,
     metadata: { source: "zubug", kind: "assignment", seq, lane },
