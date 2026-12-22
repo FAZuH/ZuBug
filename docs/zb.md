@@ -1031,11 +1031,17 @@ serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
 data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
-`/api/hunts`, `/api/lanes`, `/api/agents`, `/api/overview`, `/api/events`)
+`/api/hunts`, `/api/lanes`, `/api/agents`, `/api/overview`, `/api/events`,
+`/api/values`)
 require a web session cookie and answer `401` JSON without one; handlers
 read the store read-only (with the snapshot fallback when the live
 database cannot be opened read-only), and `/api/lanes` runs `zb lane list`
-through the in-process operation table. `/api/agents` lists the agent
+through the in-process operation table. List endpoints accept repeated or
+comma-joined token filters (`state`, `severity`, `event`, `actor`) with
+single values unchanged, plus a whitelisted `sort`/`dir` ordering per
+endpoint; `/api/values?field=platforms|tags|events|actors|programs&q=&limit=`
+returns distinct stored spellings (`programs` as `platform/handle`) for
+filter autocomplete. `/api/agents` lists the agent
 presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
