@@ -705,7 +705,7 @@ static TOOLS: &[Tool] = &[
         &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
     tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings, lanes have list_lanes.",
         &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
-    tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable or verified ones with no report_id. Use search_records for free text.",
+    tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
         &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
     tool("search_records", Core, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
         &[s("query").req(), e("scope", &["prior", "ledger", "findings", "reports"]).or(Dflt::S("prior")), s("field"), i("limit").or(Dflt::I(SEARCH_LIMIT)), OFFSET], search_records),

@@ -70,8 +70,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
   live store even in snapshot mode, where the panel read may lag.
 - Lanes via zb MCP, never reimplemented. Lane derivation (claimable,
   expiry, focus overlap, priority sort) lives only in zb (`zb lane list`). The
-  /api/lanes handler calls it in-process through the same dispatch as the
-  HTTP MCP endpoint (3s TTL cache, single-flight) and returns the parsed
+  /api/lanes handler runs that command in-process, not the paged `list_lanes`
+  tool (3s TTL cache, single-flight) and returns the parsed
   array projected to the fields the UI reads (claim keeps agent and machine; any
   nested nonce is stripped recursively), plus a board_note computed with
   zb's fallback chain (handoff to progress to result to parts). Upstream

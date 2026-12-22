@@ -1182,9 +1182,12 @@ only listed tools. `check_finding` offers `check: "video"` only where
 
 Record references are `ref` and free text is `query`. List and search results
 are `{total, items, next_offset}` pages that take `limit` (lists 50, search
-20) and `offset`; `read_artifact` and `read_wiki` page long text by character
-`offset`. JSON results drop nulls and internal keys, and one result is capped
-at about 40,000 bytes.
+20) and `offset`. `get_record`, `get_status`, `read_artifact`, `read_wiki`,
+`plan_gc` and `run_doctor` return long results in windows of about 40,000
+bytes, continued from a character `offset`. JSON results drop nulls and
+internal keys. `search_records` with the default `scope: "prior"` merges the
+ledger, every finding metadata field and hunt summaries, with the three kinds
+taking turns.
 
 These have no MCP tool: `gc dedup`, `gc sweep`, `finding migrate`,
 `finding remote`, `finding sync-setup`, `init`, `import policies`,
@@ -1202,8 +1205,8 @@ no server-side permission check beyond the connection's scope; see
 Permissions below.
 
 A CLI verdict is a result, not a tool error: `run_gate` (exit 2/3),
-`check_repo` (1/2), `check_finding`, `run_doctor` and `get_workspace`
-(1, with their report). Other failures come back as tool results with
+`check_repo` (1/2), `check_finding` with `check: "form"`, `run_doctor` and
+`get_workspace` (1, with their report). Other failures come back as tool results with
 `isError: true` and the CLI's stderr as text, not as JSON-RPC errors. Unknown
 tools, unknown arguments and malformed `tools/call` params are JSON-RPC
 `-32602`, unknown methods `-32601`, unparseable lines `-32700`.
