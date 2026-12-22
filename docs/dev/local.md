@@ -1,0 +1,108 @@
+# Local development stack
+
+One command builds the web UI and the `zb` binary, seeds a disposable store
+with synthetic data, and serves the whole stack on loopback.
+
+Canonical serve port: **7700** (the `zb serve` default used by the web UI and
+the deploy docs). The Vite hot-reload dev server stays on 5173 and proxies to
+7700. Older docs said 8765; that port is not used.
+
+## Quick start
+
+```bash
+scripts/local-dev.sh                 # build, seed (small), serve on 127.0.0.1:7700
+scripts/local-dev.sh --detach        # same, in the background
+scripts/local-dev.sh --stop          # stop the recorded serve PID
+scripts/local-dev.sh --clean         # stop and remove target/local-dev/
+```
+
+Requirements: Rust toolchain, Node.js/npm, `python3`, and network access for
+the first `npm ci`. Everything the stack writes lives under
+`target/local-dev/` (gitignored):
+
+```text
+target/local-dev/
+├── store/         seeded zb store (ZUBUG_DATA, auth.db)
+├── home/          isolated HOME for the serve process
+├── config/        isolated XDG config
+├── cache/         isolated XDG cache
+├── serve-token    0600 bearer token for /mcp
+├── serve.pid      PID recorded by the last run
+└── serve.log      detached serve output
+```
+
+Flags: `--port N` (default 7700), `--seed-scale tiny|small|large` (default
+small), `--detach`, `--stop`, `--clean`.
+
+`--stop` only signals the PID recorded in `serve.pid`, after checking its
+`/proc/<pid>/cmdline` mentions `serve`; it never searches by port or process
+name. `--clean` refuses to remove anything but `target/local-dev/` itself.
+
+## Web password and token
+
+- First run: open `http://127.0.0.1:7700/` and set the single-operator web
+  password. It is stored as an argon2id credential in
+  `target/local-dev/store/auth.db`.
+- Later runs: log in with that password. `--clean` (or deleting `auth.db`)
+  resets it to first-run setup.
+- MCP and git routes use the bearer token in `target/local-dev/serve-token`
+  (mode 0600), not the web password.
+
+## Environment
+
+`scripts/local-dev.sh` exports an isolated environment before starting the
+server; run it rather than exporting these by hand:
+
+| Variable | Value |
+|---|---|
+| `ZUBUG_DATA` | `target/local-dev/store` |
+| `ZUBUG_WEB_DATA_DIR` | `target/local-dev/store` (holds `auth.db`) |
+| `ZUBUG_CONFIG_DIR` | `target/local-dev/config/zubug` |
+| `ZUBUG_CACHE` | `target/local-dev/cache/zubug` |
+| `HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` | `target/local-dev/{home,config,cache}` |
+
+`zb serve` also reads `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_SNAPSHOT` and
+`ZUBUG_FORCE_SNAPSHOT`; the full resolution order for every root is in
+[`docs/zb.md`](../zb.md#runtime-directories). The token is passed with
+`--token-file`, which wins over the environment.
+
+## Seeding
+
+`scripts/seed-store.py --root <dir> --scale tiny|small|large` writes a
+deterministic fictional dataset through the `zb` CLI only: platforms,
+vendors, programs in every state, hunts in every state, findings in every
+state with CVSS/vendor/text/null severities, ledger verdicts, lanes in
+several states and agent presence. Dates span about 90 days and every list
+filter has both matching and non-matching rows.
+
+The root must be disposable: under this checkout's `target/` or `.scratch/`,
+or an initialized store with a `.zubug` marker. The real store
+(`~/.local/share/zubug`) is always refused. The script prints record counts
+grouped by state/severity/verdict, checks them against the `zb` list
+commands, and finishes with `zb doctor` (0 errors; the "no workspace
+configured" warning is expected in a dev store).
+
+Seeding an existing store is refused; use a fresh root or
+`scripts/local-dev.sh --clean`.
+
+## Smoke test
+
+```bash
+scripts/smoke-local.sh
+```
+
+Seeds `target/local-dev/smoke/store`, starts `zb serve` on a free port,
+checks `/api/health`, `GET /`, first-run setup plus logout/login, non-zero
+counts for overview/programs/findings/hunts/lanes/agents, matching and empty
+results for the list filters, MCP `tools/list` parity between HTTP and stdio,
+and a clean exit on SIGTERM. Evidence lands in `target/local-dev/smoke.log`
+and `target/local-dev/smoke-evidence/`.
+
+It needs `target/debug/zb` and a built frontend; run `scripts/local-dev.sh`
+once first.
+
+## Other dev commands
+
+`./dev.sh help` lists the repo helper commands: `format` (writes), `lint`
+(non-mutating clippy), `test` (locked, same command as `AGENTS.md`), `docs`
+(Mermaid diagrams). Use `scripts/local-dev.sh` for the local stack.
