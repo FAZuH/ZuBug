@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +14,45 @@ use serde_json::Value;
 
 use crate::httpd;
 
-pub type QueryMap = HashMap<String, String>;
+/// Parsed query string that keeps every occurrence of a key, in order.
+/// `get` keeps the historical last-wins single-value behavior; `get_all`
+/// exposes repeated params plus comma-joined values for token filters.
+#[derive(Debug, Default, Clone)]
+pub struct QueryMap {
+    pairs: Vec<(String, String)>,
+}
+
+impl QueryMap {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.pairs
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.pairs.iter().any(|(k, _)| k == key)
+    }
+
+    /// Every value for `key`: repeated params and comma-joined values are
+    /// split, trimmed, de-duplicated and stripped of empties.
+    pub fn get_all(&self, key: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (k, v) in &self.pairs {
+            if k != key {
+                continue;
+            }
+            for part in v.split(',') {
+                let t = part.trim();
+                if !t.is_empty() && !out.iter().any(|x| x == t) {
+                    out.push(t.to_string());
+                }
+            }
+        }
+        out
+    }
+}
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -122,7 +159,7 @@ fn detail_query<T>(result: Result<T, rusqlite::Error>, not_found: &str) -> ApiRe
 }
 
 fn q_trimmed(query: &QueryMap, key: &str) -> Option<String> {
-    trimmed_filter(&query.get(key).cloned())
+    trimmed_filter(&query.get(key).map(str::to_string))
 }
 
 fn q_i64(query: &QueryMap, key: &str) -> ApiResult<Option<i64>> {
@@ -133,6 +170,50 @@ fn q_i64(query: &QueryMap, key: &str) -> ApiResult<Option<i64>> {
             api_err(400, "invalid query parameters")
         }),
     }
+}
+
+fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+/// Append `values` to `params` and return a `column IN (...)` clause.
+fn in_clause(column_sql: &str, values: &[String], params: &mut Vec<String>) -> String {
+    params.extend(values.iter().cloned());
+    format!("{column_sql} IN ({})", placeholders(values.len()))
+}
+
+/// Whitelisted sort: only names in `allowed` reach SQL, and the direction is
+/// exactly asc or desc. Returns (column, descending).
+fn parse_sort<'a>(
+    query: &QueryMap,
+    allowed: &[&'a str],
+    default: (&'a str, bool),
+) -> ApiResult<(&'a str, bool)> {
+    let column = match q_trimmed(query, "sort") {
+        None => default.0,
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            *allowed
+                .iter()
+                .find(|c| **c == lower)
+                .ok_or_else(|| api_err(400, "invalid sort"))?
+        }
+    };
+    let dir = match q_trimmed(query, "dir") {
+        None => {
+            if default.1 {
+                "desc"
+            } else {
+                "asc"
+            }
+        }
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "asc" => "asc",
+            "desc" => "desc",
+            _ => return Err(api_err(400, "invalid sort direction")),
+        },
+    };
+    Ok((column, dir == "desc"))
 }
 
 pub fn percent_decode(input: &str, plus_as_space: bool) -> String {
@@ -168,7 +249,7 @@ pub fn percent_decode(input: &str, plus_as_space: bool) -> String {
 }
 
 pub fn parse_query(target: &str) -> QueryMap {
-    let mut map = HashMap::new();
+    let mut map = QueryMap::default();
     if let Some(query) = target.split_once('?').map(|(_, q)| q) {
         for pair in query.split('&') {
             if pair.is_empty() {
@@ -178,7 +259,8 @@ pub fn parse_query(target: &str) -> QueryMap {
                 Some((k, v)) => (k, v),
                 None => (pair, ""),
             };
-            map.insert(percent_decode(k, true), percent_decode(v, true));
+            map.pairs
+                .push((percent_decode(k, true), percent_decode(v, true)));
         }
     }
     map
@@ -1662,16 +1744,29 @@ fn stats(st: &WebState) -> ApiResult<httpd::Response> {
 
 fn list_programs(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
-    let state_filter = q_trimmed(query, "state");
+    let state_filters = query.get_all("state");
+    for v in &state_filters {
+        if !zb_core::store::PROGRAM_STATES.contains(&v.as_str()) {
+            return Err(api_err(400, "invalid state filter"));
+        }
+    }
     let platform_filter = q_trimmed(query, "platform");
     let tag_filter = q_trimmed(query, "tag");
     let search_filter = q_trimmed(query, "q");
     let bounties_filter = q_trimmed(query, "bounties").map(|v| v.to_ascii_lowercase());
+    let (sort_col, sort_desc) = parse_sort(
+        query,
+        &["name", "platform", "handle", "state", "scope_count"],
+        ("platform", false),
+    )?;
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
-    if let Some(v) = &state_filter {
-        clauses.push("json_extract(data, '$.state') = ?".into());
-        params.push(v.clone());
+    if !state_filters.is_empty() {
+        clauses.push(in_clause(
+            "json_extract(data, '$.state')",
+            &state_filters,
+            &mut params,
+        ));
     }
     if let Some(v) = &platform_filter {
         clauses.push("platform = ?".into());
@@ -1705,13 +1800,28 @@ fn list_programs(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> 
     } else {
         String::new()
     };
+    // Whitelisted sort names map to fixed SQL expressions; user input never
+    // reaches the ORDER BY text. platform,handle breaks ties deterministically.
+    let dir_sql = if sort_desc { "DESC" } else { "ASC" };
+    let sort_expr = match sort_col {
+        "name" => "lower(COALESCE(CAST(json_extract(data, '$.name') AS TEXT), handle))".to_string(),
+        "platform" => "platform".to_string(),
+        "handle" => "handle".to_string(),
+        "state" => "COALESCE(CAST(json_extract(data, '$.state') AS TEXT), '')".to_string(),
+        _ => "COALESCE(CASE WHEN NOT json_valid(data) THEN NULL WHEN json_type(data, '$.scope') = 'array' THEN json_array_length(json_extract(data, '$.scope')) ELSE NULL END, -1)".to_string(),
+    };
+    let order_sql = match (sort_col, sort_desc) {
+        ("platform", false) => "platform, handle".to_string(),
+        ("handle", false) => "handle, platform".to_string(),
+        _ => format!("{sort_expr} {dir_sql}, platform, handle"),
+    };
     let sql = format!(
         "SELECT platform, handle, \
               CASE WHEN json_valid(data) THEN COALESCE(CAST(json_extract(data, '$.name') AS TEXT), handle) ELSE handle END, \
               CASE WHEN json_valid(data) THEN CAST(json_extract(data, '$.state') AS TEXT) ELSE NULL END, \
               CASE WHEN NOT json_valid(data) THEN NULL WHEN json_type(data, '$.offers_bounties') = 'true' THEN json('true') WHEN json_type(data, '$.offers_bounties') = 'false' THEN json('false') WHEN json_type(data, '$.offers_bounties') IS NULL THEN NULL ELSE json_quote(json_extract(data, '$.offers_bounties')) END, \
               CASE WHEN NOT json_valid(data) THEN NULL WHEN json_type(data, '$.scope') = 'array' THEN json_array_length(json_extract(data, '$.scope')) ELSE NULL END \
-             FROM programs WHERE {where_sql} ORDER BY platform, handle{limit_sql}",
+             FROM programs WHERE {where_sql} ORDER BY {order_sql}{limit_sql}",
     );
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     let rows = stmt
@@ -1789,49 +1899,110 @@ fn project_finding(platform: &str, handle: &str, slug: &str, data: &str) -> Valu
         "state": get("state"),
         "program": get("program"),
         "cwe": get("cwe"),
+        "submitted": get("submitted"),
         "severity_raw": stored_raw,
         "severity_normalized": normalize_record_severity(&v),
     })
 }
 
-// SQL prefilter superset for the severity filter: every row whose
-// normalized bucket could match must be a candidate. Objects, numbers,
-// bools and arrays can bucket from any shape, so they always qualify;
-// text qualifies on an alias substring or a numeric-looking prefix
-// (GLOB); null/missing severity qualifies when a legacy pair or a stored
-// severity_raw could supply the bucket.
-const SEVERITY_CANDIDATE_SQL: &str = "(json_type(data, '$.severity') IN ('object', 'number', 'true', 'false', 'array') OR (json_type(data, '$.severity') = 'text' AND (trim(json_extract(data, '$.severity')) = '' OR trim(json_extract(data, '$.severity')) GLOB '[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '-[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '+[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '.[0-9]*' OR lower(json_extract(data, '$.severity')) LIKE '%critical%' OR lower(json_extract(data, '$.severity')) LIKE '%crit%' OR lower(json_extract(data, '$.severity')) LIKE '%high%' OR lower(json_extract(data, '$.severity')) LIKE '%medium%' OR lower(json_extract(data, '$.severity')) LIKE '%moderate%' OR lower(json_extract(data, '$.severity')) LIKE '%low%' OR lower(json_extract(data, '$.severity')) LIKE '%informational%' OR lower(json_extract(data, '$.severity')) LIKE '%info%' OR lower(json_extract(data, '$.severity')) LIKE '%information%' OR lower(json_extract(data, '$.severity')) LIKE '%none%' OR lower(json_extract(data, '$.severity')) LIKE '%negligible%' OR lower(json_extract(data, '$.severity')) LIKE '%unknown%')) OR (json_extract(data, '$.severity') IS NULL AND (json_extract(data, '$.severity_type') IS NOT NULL OR json_extract(data, '$.severity_raw') IS NOT NULL)))";
+#[derive(Clone)]
+struct FindingRow {
+    platform: String,
+    handle: String,
+    slug: String,
+    data: String,
+    program: String,
+}
+
+impl FindingRow {
+    fn new(platform: String, handle: String, slug: String, data: String) -> Self {
+        let program = match parse_data(&data).get("program") {
+            Some(Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+        FindingRow {
+            platform,
+            handle,
+            slug,
+            data,
+            program,
+        }
+    }
+}
+
+// Bucket rank for severity sorting: critical highest, unknown lowest.
+fn severity_rank(bucket: &str) -> i32 {
+    match bucket {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 3,
+        "low" => 2,
+        "info" => 1,
+        _ => 0,
+    }
+}
+
+fn severity_score(normalized: &Value) -> f64 {
+    normalized
+        .get("score")
+        .and_then(Value::as_f64)
+        .unwrap_or(-1.0)
+}
+
+fn finding_sort_text(row: &FindingRow, column: &str) -> String {
+    match column {
+        "program" => row.program.clone(),
+        "slug" => row.slug.clone(),
+        other => match parse_data(&row.data).get(other) {
+            Some(Value::String(s)) => s.to_lowercase(),
+            Some(value) => value.to_string(),
+            None => String::new(),
+        },
+    }
+}
 
 fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
     let limit = clamp_limit(q_i64(query, "limit")?) as usize;
     let offset = q_i64(query, "offset")?.unwrap_or(0).max(0) as usize;
+    let states = query.get_all("state");
     let mut clauses = vec!["1=1".to_string()];
     let mut param_list: Vec<String> = Vec::new();
-    if let Some(v) = q_trimmed(query, "state") {
-        clauses.push("json_extract(data, '$.state') = ?".into());
-        param_list.push(v);
+    if !states.is_empty() {
+        clauses.push(in_clause(
+            "json_extract(data, '$.state')",
+            &states,
+            &mut param_list,
+        ));
     }
     if let Some(v) = q_trimmed(query, "program") {
         program_clause(&v, &mut clauses, &mut param_list);
     }
     let where_sql = clauses.join(" AND ");
-    let sev_filter = match q_trimmed(query, "severity") {
-        None => None,
-        Some(raw) => Some(
-            severity_filter_bucket(&raw).ok_or_else(|| api_err(400, "invalid severity filter"))?,
-        ),
-    };
+    let mut severity_buckets: Vec<String> = Vec::new();
+    for raw in query.get_all("severity") {
+        let bucket =
+            severity_filter_bucket(&raw).ok_or_else(|| api_err(400, "invalid severity filter"))?;
+        if !severity_buckets.contains(&bucket) {
+            severity_buckets.push(bucket);
+        }
+    }
+    let (sort_col, sort_desc) = parse_sort(
+        query,
+        &["program", "slug", "severity", "state", "title", "submitted"],
+        ("program", false),
+    )?;
 
     let fetch = |where_sql: &str,
-                 sql_limit: Option<usize>|
-     -> Result<Vec<(String, String, String, String)>, rusqlite::Error> {
-        let limit_sql = match sql_limit {
-            Some(l) => format!(" LIMIT {l} OFFSET {offset}"),
-            None => String::new(),
-        };
+                 order_sql: &str,
+                 page: Option<(usize, usize)>|
+     -> Result<Vec<FindingRow>, rusqlite::Error> {
+        let limit_sql = page
+            .map(|(l, o)| format!(" LIMIT {l} OFFSET {o}"))
+            .unwrap_or_default();
         let sql = format!(
-            "SELECT platform, handle, slug, data FROM findings WHERE {where_sql} ORDER BY json_extract(data, '$.program'), slug{limit_sql}"
+            "SELECT platform, handle, slug, data FROM findings WHERE {where_sql} ORDER BY {order_sql}{limit_sql}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_list.iter()), |r| {
@@ -1844,45 +2015,108 @@ fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> 
         })?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            let (p, h, s, d) = row?;
+            out.push(FindingRow::new(p, h, s, d));
         }
         Ok(out)
     };
+    let count = |where_sql: &str| -> Result<i64, rusqlite::Error> {
+        let total_sql = format!("SELECT COUNT(*) FROM findings WHERE {where_sql}");
+        let mut tstmt = conn.prepare(&total_sql)?;
+        tstmt.query_row(rusqlite::params_from_iter(param_list.iter()), |r| r.get(0))
+    };
 
-    let (raw_rows, total): (Vec<(String, String, String, String)>, i64) =
-        if let Some(bucket) = &sev_filter {
-            let candidate_where = format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}");
-            let all = fetch(&candidate_where, None).map_err(db_err)?;
-            let filtered: Vec<(String, String, String, String)> = all
-                .into_iter()
-                .filter(|(_, _, _, data)| {
-                    let v = parse_data(data);
-                    let norm = normalize_record_severity(&v);
-                    norm.get("bucket").and_then(|b| b.as_str()) == Some(bucket.as_str())
-                })
-                .collect();
-            let total = filtered.len() as i64;
-            let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-            (page, total)
-        } else {
-            let page = fetch(&where_sql, Some(limit)).map_err(db_err)?;
-            let total_sql = format!("SELECT COUNT(*) FROM findings WHERE {where_sql}");
-            let mut tstmt = conn.prepare(&total_sql).map_err(db_err)?;
-            let total: i64 = tstmt
-                .query_row(rusqlite::params_from_iter(param_list.iter()), |r| r.get(0))
-                .map_err(db_err)?;
-            (page, total)
+    let items: Vec<Value>;
+    let total: i64;
+    let needs_severity_pass = !severity_buckets.is_empty() || sort_col == "severity";
+    if !needs_severity_pass {
+        // Whitelisted column -> fixed SQL expression; never user text.
+        let order_sql = match (sort_col, sort_desc) {
+            ("program", false) => "json_extract(data, '$.program'), slug".to_string(),
+            ("slug", false) => "slug, json_extract(data, '$.program')".to_string(),
+            _ => {
+                let expr = match sort_col {
+                    "program" => "json_extract(data, '$.program')",
+                    "slug" => "slug",
+                    "state" => "json_extract(data, '$.state')",
+                    "title" => "lower(CAST(json_extract(data, '$.title') AS TEXT))",
+                    _ => "COALESCE(CAST(json_extract(data, '$.submitted') AS TEXT), '')",
+                };
+                let dir = if sort_desc { "DESC" } else { "ASC" };
+                format!("{expr} {dir}, json_extract(data, '$.program'), slug")
+            }
         };
-
-    let items: Vec<Value> = raw_rows
-        .iter()
-        .map(|(p, h, s, d)| project_finding(p, h, s, d))
-        .collect();
+        let rows = fetch(&where_sql, &order_sql, Some((limit, offset))).map_err(db_err)?;
+        total = count(&where_sql).map_err(db_err)?;
+        items = rows
+            .iter()
+            .map(|row| project_finding(&row.platform, &row.handle, &row.slug, &row.data))
+            .collect();
+    } else {
+        // Severity normalizes in Rust, so fetch candidates, filter, sort and
+        // only then paginate. `unknown` also matches pure-null severity rows,
+        // which the SQL candidate superset skips.
+        let candidate_where = if severity_buckets.is_empty() {
+            where_sql.clone()
+        } else if severity_buckets.iter().any(|b| b == "unknown") {
+            format!("{where_sql} AND ({SEVERITY_CANDIDATE_SQL} OR json_extract(data, '$.severity') IS NULL)")
+        } else {
+            format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}")
+        };
+        let all = fetch(&candidate_where, "1", None).map_err(db_err)?;
+        let mut decorated: Vec<(FindingRow, String, f64)> = all
+            .into_iter()
+            .filter_map(|row| {
+                let normalized = normalize_record_severity(&parse_data(&row.data));
+                let bucket = normalized
+                    .get("bucket")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                if !severity_buckets.is_empty() && !severity_buckets.contains(&bucket) {
+                    return None;
+                }
+                let score = severity_score(&normalized);
+                Some((row, bucket, score))
+            })
+            .collect();
+        total = decorated.len() as i64;
+        decorated.sort_by(|a, b| {
+            let base = if sort_col == "severity" {
+                let cmp = severity_rank(&a.1).cmp(&severity_rank(&b.1));
+                let cmp = if sort_desc { cmp.reverse() } else { cmp };
+                cmp.then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+            } else {
+                let cmp = finding_sort_text(&a.0, sort_col).cmp(&finding_sort_text(&b.0, sort_col));
+                if sort_desc {
+                    cmp.reverse()
+                } else {
+                    cmp
+                }
+            };
+            base.then_with(|| a.0.program.cmp(&b.0.program))
+                .then_with(|| a.0.slug.cmp(&b.0.slug))
+        });
+        items = decorated
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(row, _, _)| project_finding(&row.platform, &row.handle, &row.slug, &row.data))
+            .collect();
+    }
     Ok(ok_json(
         200,
         json!({ "count": items.len(), "total": total, "findings": items }),
     ))
 }
+
+// SQL prefilter superset for the severity filter: every row whose
+// normalized bucket could match must be a candidate. Objects, numbers,
+// bools and arrays can bucket from any shape, so they always qualify;
+// text qualifies on an alias substring or a numeric-looking prefix
+// (GLOB); null/missing severity qualifies when a legacy pair or a stored
+// severity_raw could supply the bucket.
+const SEVERITY_CANDIDATE_SQL: &str = "(json_type(data, '$.severity') IN ('object', 'number', 'true', 'false', 'array') OR (json_type(data, '$.severity') = 'text' AND (trim(json_extract(data, '$.severity')) = '' OR trim(json_extract(data, '$.severity')) GLOB '[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '-[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '+[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '.[0-9]*' OR lower(json_extract(data, '$.severity')) LIKE '%critical%' OR lower(json_extract(data, '$.severity')) LIKE '%crit%' OR lower(json_extract(data, '$.severity')) LIKE '%high%' OR lower(json_extract(data, '$.severity')) LIKE '%medium%' OR lower(json_extract(data, '$.severity')) LIKE '%moderate%' OR lower(json_extract(data, '$.severity')) LIKE '%low%' OR lower(json_extract(data, '$.severity')) LIKE '%informational%' OR lower(json_extract(data, '$.severity')) LIKE '%info%' OR lower(json_extract(data, '$.severity')) LIKE '%information%' OR lower(json_extract(data, '$.severity')) LIKE '%none%' OR lower(json_extract(data, '$.severity')) LIKE '%negligible%' OR lower(json_extract(data, '$.severity')) LIKE '%unknown%')) OR (json_extract(data, '$.severity') IS NULL AND (json_extract(data, '$.severity_type') IS NOT NULL OR json_extract(data, '$.severity_raw') IS NOT NULL)))";
 
 fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) -> Value {
     let mut v = parse_data(data);
@@ -2010,18 +2244,26 @@ fn list_hunts(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
     let limit = clamp_limit(q_i64(query, "limit")?);
     let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
-    let state_filter = q_trimmed(query, "state");
+    let state_filters = query.get_all("state");
     let program_filter = q_trimmed(query, "program");
     let search_filter = q_trimmed(query, "q");
+    let (sort_col, sort_desc) =
+        parse_sort(query, &["date", "name", "state", "id"], ("date", true))?;
     let mut clauses = vec!["1=1".to_string()];
     let mut param_list: Vec<String> = Vec::new();
-    if let Some(v) = &state_filter {
-        if v == "(none)" {
-            clauses.push("json_extract(data, '$.state') IS NULL".into());
-        } else {
-            clauses.push("json_extract(data, '$.state') = ?".into());
-            param_list.push(v.clone());
+    if !state_filters.is_empty() {
+        // Each value keeps its own semantics: "(none)" matches a missing
+        // state, anything else matches that state exactly; values OR.
+        let mut parts: Vec<String> = Vec::new();
+        for v in &state_filters {
+            if v == "(none)" {
+                parts.push("json_extract(data, '$.state') IS NULL".into());
+            } else {
+                parts.push("json_extract(data, '$.state') = ?".into());
+                param_list.push(v.clone());
+            }
         }
+        clauses.push(format!("({})", parts.join(" OR ")));
     }
     if let Some(v) = &program_filter {
         program_clause(v, &mut clauses, &mut param_list);
@@ -2030,8 +2272,16 @@ fn list_hunts(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
         hunts_search_clause(v, &mut clauses, &mut param_list);
     }
     let where_sql = clauses.join(" AND ");
+    let dir_sql = if sort_desc { "DESC" } else { "ASC" };
+    let order_sql = match sort_col {
+        "name" => format!("name {dir_sql}, json_extract(data, '$.date') DESC"),
+        "state" => format!("json_extract(data, '$.state') {dir_sql}, name"),
+        "id" => format!("json_extract(data, '$.id') {dir_sql}, name"),
+        _ if sort_desc => "json_extract(data, '$.date') DESC, name".to_string(),
+        _ => "json_extract(data, '$.date') ASC, name".to_string(),
+    };
     let sql = format!(
-        "SELECT name, data, COUNT(*) OVER() AS total_count FROM hunts WHERE {where_sql} ORDER BY json_extract(data, '$.date') DESC, name LIMIT {limit} OFFSET {offset}"
+        "SELECT name, data, COUNT(*) OVER() AS total_count FROM hunts WHERE {where_sql} ORDER BY {order_sql} LIMIT {limit} OFFSET {offset}"
     );
     let mut stmt = conn.prepare(&sql).map_err(db_err)?;
     let rows = stmt
@@ -2337,8 +2587,9 @@ fn overview(st: &WebState) -> ApiResult<httpd::Response> {
 fn query_events(
     conn: &Connection,
     program_filter: &Option<String>,
-    event_filter: &Option<String>,
-    actor_filter: &Option<String>,
+    event_filters: &[String],
+    actor_filters: &[String],
+    seq_desc: bool,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<Value>, i64), rusqlite::Error> {
@@ -2354,17 +2605,24 @@ fn query_events(
             params.push(escape_like(v));
         }
     }
-    if let Some(v) = event_filter {
-        clauses.push("json_extract(data, '$.event') = ?".into());
-        params.push(v.clone());
+    if !event_filters.is_empty() {
+        clauses.push(in_clause(
+            "json_extract(data, '$.event')",
+            event_filters,
+            &mut params,
+        ));
     }
-    if let Some(v) = actor_filter {
-        clauses.push("json_extract(data, '$.actor') = ?".into());
-        params.push(v.clone());
+    if !actor_filters.is_empty() {
+        clauses.push(in_clause(
+            "json_extract(data, '$.actor')",
+            actor_filters,
+            &mut params,
+        ));
     }
     let where_sql = clauses.join(" AND ");
+    let order_sql = if seq_desc { "seq DESC" } else { "seq ASC" };
     let sql = format!(
-        "SELECT seq, program, data, COUNT(*) OVER() AS total_count FROM events WHERE {where_sql} ORDER BY seq DESC LIMIT {limit} OFFSET {offset}"
+        "SELECT seq, program, data, COUNT(*) OVER() AS total_count FROM events WHERE {where_sql} ORDER BY {order_sql} LIMIT {limit} OFFSET {offset}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
@@ -2412,11 +2670,13 @@ fn list_events(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
     let limit = clamp_limit(q_i64(query, "limit")?);
     let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
+    let (_, seq_desc) = parse_sort(query, &["seq"], ("seq", true))?;
     let (items, total) = query_events(
         &conn,
         &q_trimmed(query, "program"),
-        &q_trimmed(query, "event"),
-        &q_trimmed(query, "actor"),
+        &query.get_all("event"),
+        &query.get_all("actor"),
+        seq_desc,
         limit,
         offset,
     )
@@ -2428,6 +2688,64 @@ fn list_events(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
             "total": total,
             "events": items,
         }),
+    ))
+}
+
+// ---- autocomplete values (#web-filters) ----
+
+// GET /api/values?field=platforms|tags|events|actors|programs&q=&limit=
+// Returns distinct stored spellings for filter autocomplete: {"field",
+// "count", "values"}. q is a case-insensitive substring match, limit clamps
+// to 1..=500 (default 50). Read-only, token/session auth like the rest of
+// /api. programs yields "platform/handle", matched on ref and program name.
+fn values(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+    let field = q_trimmed(query, "field").ok_or_else(|| api_err(400, "missing field"))?;
+    let q = q_trimmed(query, "q").unwrap_or_default().to_lowercase();
+    let limit = q_i64(query, "limit")?.unwrap_or(50).clamp(1, 500);
+    let pattern = format!("%{}%", escape_like(&q));
+    let conn = open_conn(st)?;
+    let sql = match field.as_str() {
+        "platforms" => {
+            "SELECT DISTINCT platform FROM programs WHERE lower(platform) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
+        }
+        "tags" => {
+            "WITH valid AS MATERIALIZED (SELECT data FROM programs WHERE json_valid(data) AND json_type(data, '$.tags') = 'array') \
+             SELECT DISTINCT CAST(j.value AS TEXT) FROM valid, json_each(valid.data, '$.tags') j \
+             WHERE j.value IS NOT NULL AND lower(CAST(j.value AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
+        }
+        "events" => {
+            "WITH valid AS MATERIALIZED (SELECT json_extract(data, '$.event') AS e FROM events WHERE json_valid(data)) \
+             SELECT DISTINCT CAST(e AS TEXT) FROM valid \
+             WHERE e IS NOT NULL AND trim(CAST(e AS TEXT)) <> '' AND lower(CAST(e AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
+        }
+        "actors" => {
+            "WITH valid AS MATERIALIZED (SELECT json_extract(data, '$.actor') AS a FROM events WHERE json_valid(data)) \
+             SELECT DISTINCT CAST(a AS TEXT) FROM valid \
+             WHERE a IS NOT NULL AND trim(CAST(a AS TEXT)) <> '' AND lower(CAST(a AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
+        }
+        "programs" => {
+            "SELECT DISTINCT platform || '/' || handle FROM programs \
+             WHERE lower(platform || '/' || handle) LIKE ? ESCAPE '\\' \
+                OR lower(CASE WHEN json_valid(data) THEN COALESCE(CAST(json_extract(data, '$.name') AS TEXT), handle) ELSE handle END) LIKE ? ESCAPE '\\' \
+             ORDER BY 1 LIMIT ?"
+        }
+        _ => return Err(api_err(400, "invalid field")),
+    };
+    let mut stmt = conn.prepare(sql).map_err(db_err)?;
+    let read = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+    let rows: Result<Vec<String>, rusqlite::Error> = if field == "programs" {
+        stmt.query_map(params![pattern, pattern, limit], read)
+            .map_err(db_err)?
+            .collect()
+    } else {
+        stmt.query_map(params![pattern, limit], read)
+            .map_err(db_err)?
+            .collect()
+    };
+    let rows = rows.map_err(db_err)?;
+    Ok(ok_json(
+        200,
+        json!({ "field": field, "count": rows.len(), "values": rows }),
     ))
 }
 
@@ -2731,6 +3049,7 @@ pub fn dispatch_api(
             | ["api", "agents", _, "control"]
             | ["api", "overview"]
             | ["api", "events"]
+            | ["api", "values"]
             | ["api", "health"]
             | ["api", "programs", _, _]
             | ["api", "findings", "by-id", _]
@@ -2755,6 +3074,7 @@ pub fn dispatch_api(
         }
         ["api", "overview"] if method == "GET" => overview(st),
         ["api", "events"] if method == "GET" => list_events(st, query),
+        ["api", "values"] if method == "GET" => values(st, query),
         ["api", "health"] if method == "GET" => return health(st),
         _ => {
             let allow = if matches!(seg.as_slice(), ["api", "agents", _, "control"]) {
@@ -3598,19 +3918,37 @@ mod api_delta_tests {
     fn events_filters_trailing_program_and_totals() {
         let conn = seeded_conn();
         let none: Option<String> = None;
-        let (items, total) = query_events(&conn, &none, &none, &none, 50, 0).expect("all events");
+        let (items, total) = query_events(&conn, &none, &[], &[], true, 50, 0).expect("all events");
         assert_eq!(total, 3);
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["seq"].as_i64(), Some(3)); // newest first
 
-        let by_event = Some("finding_set".to_string());
-        let (items, total) = query_events(&conn, &none, &by_event, &none, 50, 0).expect("by event");
+        let by_event = vec!["finding_set".to_string()];
+        let (items, total) =
+            query_events(&conn, &none, &by_event, &[], true, 50, 0).expect("by event");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 2);
 
+        // Multiple event/actor values OR together.
+        let multi = vec!["finding_set".to_string(), "gate_check".to_string()];
+        let (_, total) = query_events(&conn, &none, &multi, &[], true, 50, 0).expect("multi event");
+        assert_eq!(total, 3);
+        let actors = vec!["fazuh".to_string(), "bot".to_string()];
+        let (_, total) =
+            query_events(&conn, &none, &[], &actors, true, 50, 0).expect("multi actor");
+        assert_eq!(total, 3);
+        let (_, total) =
+            query_events(&conn, &none, &[], &actors[..1], true, 50, 0).expect("actor slice");
+        assert_eq!(total, 1);
+
+        // seq direction is honoured.
+        let (items, _) = query_events(&conn, &none, &[], &[], false, 50, 0).expect("seq asc");
+        assert_eq!(items[0]["seq"].as_i64(), Some(1));
+
         // Trailing-segment program match (no slash in filter).
         let trailing = Some("acme".to_string());
-        let (items, total) = query_events(&conn, &trailing, &none, &none, 50, 0).expect("trailing");
+        let (items, total) =
+            query_events(&conn, &trailing, &[], &[], true, 50, 0).expect("trailing");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["program"].as_str(), Some("bugcrowd/acme"));
@@ -3618,9 +3956,9 @@ mod api_delta_tests {
 
         // Exact program + actor compose; finding ref projects from payload.
         let exact = Some("bugcrowd/acme".to_string());
-        let actor = Some("fazuh".to_string());
+        let actor = vec!["fazuh".to_string()];
         let (items, total) =
-            query_events(&conn, &exact, &none, &actor, 50, 0).expect("exact+actor");
+            query_events(&conn, &exact, &[], &actor, true, 50, 0).expect("exact+actor");
         assert_eq!(total, 1);
         assert_eq!(items[0]["finding"].as_str(), Some("bugcrowd/acme/slug-1"));
         assert_eq!(
@@ -3629,7 +3967,7 @@ mod api_delta_tests {
         );
 
         // Paging keeps the filtered total.
-        let (items, total) = query_events(&conn, &none, &by_event, &none, 1, 1).expect("paged");
+        let (items, total) = query_events(&conn, &none, &by_event, &[], true, 1, 1).expect("paged");
         assert_eq!(total, 2);
         assert_eq!(items.len(), 1);
     }
@@ -3674,5 +4012,64 @@ mod api_delta_tests {
         assert_eq!(points.len(), 30);
         assert_eq!(points[29]["date"].as_str(), Some("2026-01-02"));
         assert_eq!(series_sum(&hunts["points"]), 1);
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    #[test]
+    fn query_map_keeps_repeats_splits_commas_and_keeps_last_wins_get() {
+        let q = parse_query(
+            "/api/findings?state=open&state=draft&severity=high,low%20&q=a%2Cb&empty=&flag",
+        );
+        assert_eq!(q.get("state"), Some("draft"), "get keeps last-wins");
+        assert_eq!(q.get_all("state"), vec!["open", "draft"]);
+        assert_eq!(q.get_all("severity"), vec!["high", "low"], "trimmed");
+        assert_eq!(q.get("q"), Some("a,b"), "get does not split commas");
+        assert_eq!(q.get_all("q"), vec!["a", "b"]);
+        assert!(q.get_all("empty").is_empty());
+        assert!(q.contains_key("empty"));
+        assert!(q.contains_key("flag"));
+        assert_eq!(q.get("missing"), None);
+    }
+
+    #[test]
+    fn query_map_deduplicates_and_preserves_order() {
+        let q = parse_query("?tag=web&tag=api,web&tag=%20api%20");
+        assert_eq!(q.get_all("tag"), vec!["web", "api"]);
+    }
+
+    #[test]
+    fn sort_only_accepts_whitelisted_columns_and_directions() {
+        let ok = parse_query("?sort=SEVERITY&dir=DESC");
+        assert_eq!(
+            parse_sort(&ok, &["severity", "state"], ("state", false)).unwrap(),
+            ("severity", true)
+        );
+        let default = parse_query("");
+        assert_eq!(
+            parse_sort(&default, &["severity"], ("severity", false)).unwrap(),
+            ("severity", false)
+        );
+        let default_desc = parse_query("?sort=date");
+        assert_eq!(
+            parse_sort(&default_desc, &["date"], ("date", true)).unwrap(),
+            ("date", true)
+        );
+        let bad_col = parse_query("?sort=id");
+        assert!(parse_sort(&bad_col, &["severity"], ("severity", false)).is_err());
+        let bad_dir = parse_query("?sort=severity&dir=sideways");
+        assert!(parse_sort(&bad_dir, &["severity"], ("severity", false)).is_err());
+    }
+
+    #[test]
+    fn severity_rank_orders_critical_first_and_unknown_last() {
+        let order = ["unknown", "info", "low", "medium", "high", "critical"];
+        for pair in order.windows(2) {
+            assert!(severity_rank(pair[0]) < severity_rank(pair[1]), "{pair:?}");
+        }
+        assert_eq!(severity_rank("bogus"), severity_rank("unknown"));
     }
 }
