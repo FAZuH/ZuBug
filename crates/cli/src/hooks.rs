@@ -387,7 +387,7 @@ fn run_discord_hook(
         .load_finding(&full_ref)
         .map_err(|_| "finding record not found for discord hook".to_string())?;
     let program = store.load_program(program_ref).map(|(_, v)| v).ok();
-    let dir: &Path = path.parent().unwrap_or(Path::new("."));
+    let dir: &Path = &path;
     let evidence_rel = dir
         .strip_prefix(&store.root)
         .map(|p| p.display().to_string())

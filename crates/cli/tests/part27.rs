@@ -9,7 +9,7 @@ fn plant(t: &T) -> PathBuf {
     t.init();
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
-    t.root.join("findings/hackerone/acme/x/finding.json")
+    t.root.join("findings/hackerone/acme/x")
 }
 
 fn show(t: &T) -> Value {

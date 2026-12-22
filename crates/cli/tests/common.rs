@@ -385,9 +385,7 @@ impl T {
                 Some(Rec::Events(format!("{}/{}", p, h)))
             }
             [a, name, f] if a == "hunts" && f == "hunt.json" => Some(Rec::Hunt(name.clone())),
-            [a, p, h, s, f] if a == "findings" && f == "finding.json" => {
-                Some(Rec::Finding(p.clone(), h.clone(), s.clone()))
-            }
+            [a, p, h, s] if a == "findings" => Some(Rec::Finding(p.clone(), h.clone(), s.clone())),
             [a] if a == "ledger.jsonl" => Some(Rec::Ledger),
             _ => None,
         }

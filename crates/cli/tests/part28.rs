@@ -17,7 +17,7 @@ fn plant(t: &T) {
 }
 
 fn finding(t: &T) -> Value {
-    t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"))
+    t.read_json(&t.root.join("findings/hackerone/acme/x"))
 }
 
 fn risk_of(t: &T) -> Value {
@@ -57,7 +57,11 @@ fn risk_with_default_and_custom_codes_round_trips_unchanged() {
         },
         "note": "Overall: likely paid at Medium."
     });
-    assert_eq!(risk_of(&t), expected, "finding.json keeps the risk object");
+    assert_eq!(
+        risk_of(&t),
+        expected,
+        "stored finding record keeps the risk object"
+    );
 
     let shown: Value = serde_json::from_str(&t.zb_ok(&["finding", "show", "x"])).unwrap();
     assert_eq!(

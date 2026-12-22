@@ -9,7 +9,7 @@ fn test_finding_flags_roundtrip_and_caps() {
     t.init();
     t.program("hackerone/org-alpha", &[]);
     t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
-    let path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let path = t.root.join("findings/hackerone/org-alpha/x");
     let record = t.read_json(&path);
     assert_eq!(record["flags"], json!([]));
     t.zb_ok(&[

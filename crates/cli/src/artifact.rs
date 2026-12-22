@@ -30,16 +30,7 @@ fn artifact_entry_json(entry: &ArtifactEntry) -> Value {
 }
 
 fn resolve_finding_dir(store: &Store, reference: &str) -> Res<PathBuf> {
-    let record_path = store.resolve_finding(reference)?;
-    let dir = record_path
-        .parent()
-        .ok_or_else(|| {
-            format!(
-                "finding directory missing for {}",
-                mask_value_str(reference)
-            )
-        })?
-        .to_path_buf();
+    let dir = store.resolve_finding(reference)?;
     let canon = std::fs::canonicalize(&dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("finding directory not found: {}", dir.display())

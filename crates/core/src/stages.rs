@@ -1426,7 +1426,7 @@ pub fn write_stage_views(views: &[(PathBuf, String)]) -> Res<()> {
 }
 
 pub fn save_finding_stages(store: &Store, path: &Path, record: &mut Value) -> Res<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
+    let dir = path;
     let views = refresh_stage_views_except(dir, record, &[])?;
     validate_record("finding", record)?;
     store.write_record(path, record)?;
@@ -1445,7 +1445,7 @@ fn log_stage(store: &Store, record: &Value, block: &str) {
 
 fn load_for_stage(store: &Store, reference: &str) -> Res<(PathBuf, PathBuf, Value)> {
     let (path, record) = store.load_finding(reference)?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = path.clone();
     Ok((path, dir, record))
 }
 
@@ -2277,7 +2277,7 @@ fn tool_missing(tool: &str) -> String {
 
 pub fn cmd_finding_video_check(store: &Store, reference: String) -> Res<i32> {
     let (_path, record) = store.load_finding(&reference)?;
-    let dir = _path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = _path.clone();
     let final_path = dir.join(".scratch/video/final.mp4");
     match std::fs::read_link(dir.join("POC.mp4")) {
         Ok(target) if target == Path::new(".scratch/video/final.mp4") => {
