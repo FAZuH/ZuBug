@@ -266,6 +266,10 @@ struct Plan {
     out: Out,
     offset: usize,
     limit: usize,
+    /// The tool takes `offset`, so a long text is windowed instead of cut.
+    continues: bool,
+    /// A field a merged search keeps hits for.
+    field: Option<String>,
 }
 
 impl Plan {
@@ -275,6 +279,8 @@ impl Plan {
             out,
             offset: 0,
             limit: LIST_LIMIT as usize,
+            continues: false,
+            field: None,
         }
     }
 
@@ -435,46 +441,45 @@ fn search_records(a: &Args) -> Result<Plan, String> {
         "" => "prior",
         scope => scope,
     };
-    let call = match scope {
-        "prior" | "ledger" => call(
-            "ledger_search",
-            with(
-                take(a, &["query=text", "field"]),
-                "findings",
-                json!(scope == "prior"),
-            ),
-        ),
+    let ledger = |findings: bool| {
+        let args = take(a, &["query=text", "field"]);
+        call("ledger_search", with(args, "findings", json!(findings)))
+    };
+    let findings = |within: &str| {
+        let mut args = take(a, &["query=text"]);
+        args.insert("in".to_string(), json!(within));
+        args.insert("json".to_string(), json!(true));
+        // The CLI would stop at 100 hits; paging happens here instead.
+        args.insert("maxHits".to_string(), json!(1_000_000));
+        call("finding_search", args)
+    };
+    let calls = match scope {
+        // The ledger search matches findings on title and fingerprint only.
+        "prior" => vec![ledger(true), findings("meta")],
+        "ledger" => vec![ledger(false)],
         _ => {
             reject(a, &["field"], &format!("scope={}", scope))?;
-            let mut args = take(a, &["query=text"]);
-            args.insert(
-                "in".to_string(),
-                json!(if scope == "reports" {
-                    "reports"
-                } else {
-                    "meta"
-                }),
-            );
-            args.insert("json".to_string(), json!(true));
-            // The CLI would stop at 100 hits; paging happens here instead.
-            args.insert("maxHits".to_string(), json!(1_000_000));
-            call("finding_search", args)
+            vec![findings(if scope == "reports" {
+                "reports"
+            } else {
+                "meta"
+            })]
         }
     };
-    Plan::new(vec![call], Out::Hits).paged(a, SEARCH_LIMIT)
+    let mut plan = Plan::new(calls, Out::Hits).paged(a, SEARCH_LIMIT)?;
+    plan.field = a.get("field").and_then(Value::as_str).map(str::to_string);
+    Ok(plan)
 }
 
 fn read_artifact(a: &Args) -> Result<Plan, String> {
     if a.contains_key("path") {
         reject(a, &["kind"], "reading one file")?;
-        let mut plan = Plan::new(
+        let plan = Plan::new(
             vec![call("finding_artifact_show", take(a, &["ref", "path"]))],
             Out::Window,
         );
-        plan.offset = int(a, "offset").unwrap_or(0).max(0) as usize;
         return Ok(plan);
     }
-    reject(a, &["offset"], "a listing; pass `path` to read a file")?;
     Ok(run("finding_artifact_list", take(a, &["ref", "kind"])))
 }
 
@@ -633,7 +638,7 @@ fn read_wiki(a: &Args) -> Result<Plan, String> {
     if chosen.len() > 1 {
         return Err("pass at most one of `page`, `query` and `note`".to_string());
     }
-    let mut plan = match chosen.first().copied() {
+    let plan = match chosen.first().copied() {
         Some("page") => Plan::new(
             vec![call("wiki_show", take(a, &["page=target"]))],
             Out::Window,
@@ -652,10 +657,6 @@ fn read_wiki(a: &Args) -> Result<Plan, String> {
             Out::Merge(&["clone", "pages", "notes"]),
         ),
     };
-    if !matches!(plan.out, Out::Window) {
-        reject(a, &["offset"], "a listing or search")?;
-    }
-    plan.offset = int(a, "offset").unwrap_or(0).max(0) as usize;
     Ok(plan)
 }
 
@@ -700,13 +701,13 @@ use Toolset::{Admin, Default as Core, Ops, Presence, Stages, Wiki};
 #[rustfmt::skip]
 static TOOLS: &[Tool] = &[
     // Default: reads.
-    tool("get_record", Core, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. Use search_records when you do not know the ref.",
-        &[e("kind", RECORD_KINDS).req(), s("ref")], get_record),
+    tool("get_record", Core, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
+        &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
     tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings, lanes have list_lanes.",
         &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
     tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable or verified ones with no report_id. Use search_records for free text.",
         &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
-    tool("search_records", Core, READ, "Free-text search. scope=prior (novelty check): ledger, finding titles/fingerprints, hunt summaries. ledger: ledger only. findings: all finding metadata. reports: also NOTES and reports.",
+    tool("search_records", Core, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
         &[s("query").req(), e("scope", &["prior", "ledger", "findings", "reports"]).or(Dflt::S("prior")), s("field"), i("limit").or(Dflt::I(SEARCH_LIMIT)), OFFSET], search_records),
     tool("read_artifact", Core, READ, "List a finding's markdown artifacts (FORM, NOTES, video reviews, critiques), or read one by passing its path. Long files page with offset, in characters.",
         &[s("ref").req(), s("path"), e("kind", &["all", "form", "notes", "video-review", "critic"]), OFFSET], read_artifact),
@@ -715,8 +716,8 @@ static TOOLS: &[Tool] = &[
     tool("get_path", Core, READ, "Directory of one record on the server, or the store root with no selector. platform, vendor and ledger resolve to the database file.",
         &[s("program"), s("vendor"), s("platform"), s("hunt"), s("finding"), b("ledger")],
         |a| Ok(run("path", a.clone()))),
-    tool("get_status", Core, READ, "Overview: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate.",
-        &[s("since")], |a| Ok(run("status", a.clone()))),
+    tool("get_status", Core, READ, "Overview: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate. Long output continues from offset.",
+        &[s("since"), OFFSET], |a| Ok(run("status", take(a, &["since"])))),
     tool("score_cvss", Core, READ, "Score a CVSS 2.0, 3.x or 4.0 vector without saving it. update_finding validates and stores one on a finding.",
         &[s("vector").req(), s("version")], |a| Ok(run("cvss_score", a.clone()))),
     tool("check_repo", Core, READ_OPEN, "Is a GitHub repo eligible for a program: scope rows plus live archived/private flags. offline=true skips GitHub. run_gate gives the program-level verdict.",
@@ -796,7 +797,8 @@ static TOOLS: &[Tool] = &[
     tool("record_notify", Ops, WRITE, "Record that a finding round was announced, refusing duplicates. sent=true records one already sent and skips eligibility.",
         &[s("ref").req(), i("round"), b("sent")], |a| Ok(run("finding_notify_record", a.clone()))),
     tool("plan_gc", Ops, READ, "Dry plan of duplicate and stale data that could be reclaimed. Writes nothing.",
-        &[i("minBytes"), i("retentionDays"), s("finding"), s("hunt")], |a| Ok(run("gc_plan", a.clone()))),
+        &[i("minBytes"), i("retentionDays"), s("finding"), s("hunt"), OFFSET],
+        |a| Ok(run("gc_plan", take(a, &["minBytes", "retentionDays", "finding", "hunt"])))),
     tool("register_gc", Ops, WRITE_SAME, "Register or update a cache clone so cleanup knows its owner and can keep it (pin).",
         &[s("path").req(), s("kind").req(), s("remote").req(), s("head"), s("ownerHunt"), s("ownerProgram"), b("pin"), b("unpin"), s("pinReason")],
         |a| Ok(run("gc_register", a.clone()))),
@@ -815,8 +817,8 @@ static TOOLS: &[Tool] = &[
         &[s("ref").req(), l("set").req().about("key=value"), s("reason")], |a| Ok(run("program_set", take(a, &["ref", "set=kv", "reason"])))),
     tool("set_config", Admin, WRITE_SAME, "Set editable store config keys.",
         &[l("set").req().about("key=value")], |a| Ok(run("config_set", take(a, &["set=kv"])))),
-    tool("run_doctor", Admin, READ, "Validate the store and report errors, warnings and info.",
-        &[], |_| Ok(run("doctor", Args::new()))),
+    tool("run_doctor", Admin, READ, "Validate the store and report errors, warnings and info. Long output continues from offset.",
+        &[OFFSET], |_| Ok(run("doctor", Args::new()))),
     tool("get_config", Admin, READ, "Show the stored config.",
         &[], |_| Ok(run("config_show", Args::new()))),
     tool("get_workspace", Admin, READ, "view=show: store, workspace and installed release. view=check: validate links and release.",
@@ -970,7 +972,7 @@ pub(crate) fn instructions(scope: &Scope) -> String {
             "Findings: create_finding, update_finding, commit_finding.",
         ),
     ];
-    let mut out = vec!["zb is the ZuBug bug bounty store. Record references are `ref`, free text is `query`, long lists page with `limit` and `offset`.".to_string()];
+    let mut out = vec!["zb is the ZuBug bug bounty store. Record references are `ref`, free text is `query`, lists and searches return one page: follow `next_offset` before treating one as complete.".to_string()];
     for (names, line) in LINES {
         if names.iter().all(|n| scope.has(n)) {
             out.push((*line).to_string());
@@ -1088,6 +1090,18 @@ fn parsed(stdout: &str) -> Value {
     value
 }
 
+/// Add a result's text: the window from `offset` when the tool can continue,
+/// else the text, already capped.
+fn push_text(plan: &Plan, text: String, blocks: &mut Vec<String>) {
+    if plan.continues {
+        let (chunk, note) = shape::window(&text, plan.offset);
+        blocks.push(chunk);
+        blocks.extend(note);
+    } else {
+        blocks.push(text);
+    }
+}
+
 fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
     let shown: Vec<&str> = outcomes
         .iter()
@@ -1098,18 +1112,40 @@ fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
     let mut blocks: Vec<String> = vec![];
     match plan.out {
         Out::Raw => blocks.push(first.to_string()),
-        Out::Auto => blocks.push(
-            shown
+        Out::Auto => {
+            let text = shown
                 .iter()
-                .map(|s| shape::auto(s))
+                .map(|s| {
+                    if plan.continues {
+                        shape::whole(s)
+                    } else {
+                        shape::auto(s)
+                    }
+                })
                 .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Out::Claim => blocks.push(shape::auto(&shape::lift_claim(first))),
+                .join("\n");
+            push_text(plan, text, &mut blocks);
+        }
+        // The claimer needs the nonce wherever it falls, so nothing is cut.
+        Out::Claim => blocks.push(shape::whole(&shape::lift_claim(first))),
         Out::Window => {
             let (chunk, note) = shape::window(first, plan.offset);
             blocks.push(chunk);
             blocks.extend(note);
+        }
+        Out::Hits if shown.len() > 1 => {
+            let lists = shown
+                .iter()
+                .map(|s| serde_json::from_str::<Vec<Value>>(s))
+                .collect::<Result<Vec<_>, _>>();
+            match lists {
+                Ok(lists) => {
+                    let mut items = shape::merge_hits(lists, plan.field.as_deref());
+                    items.iter_mut().for_each(shape::slim_hit);
+                    blocks.push(shape::page(items, plan.offset, plan.limit).to_string());
+                }
+                Err(_) => blocks.extend(shown.iter().map(|s| shape::auto(s))),
+            }
         }
         Out::List | Out::Hits => match serde_json::from_str::<Value>(first) {
             Ok(Value::Array(mut items)) => {
@@ -1133,7 +1169,13 @@ fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
                 .zip(&shown)
                 .map(|(key, s)| (key.to_string(), parsed(s)))
                 .collect();
-            blocks.push(shape::auto(&Value::Object(merged).to_string()));
+            let text = Value::Object(merged).to_string();
+            let text = if plan.continues {
+                text
+            } else {
+                shape::auto(&text)
+            };
+            push_text(plan, text, &mut blocks);
         }
         Out::Review => {}
     }
@@ -1213,7 +1255,12 @@ pub(crate) fn handle_call(
             missing.join(", ")
         )));
     }
-    let plan = (tool.route)(&args).map_err(invalid)?;
+    let mut plan = (tool.route)(&args).map_err(invalid)?;
+    let takes_offset = tool.params.iter().any(|p| p.name == "offset");
+    if takes_offset && !matches!(plan.out, Out::List | Out::Hits) {
+        plan.offset = int(&args, "offset").unwrap_or(0).max(0) as usize;
+        plan.continues = true;
+    }
     // Every call is checked before the first one runs.
     for call in &plan.calls {
         ops::validate_args(find_op(call.op), &call.args).map_err(|()| {

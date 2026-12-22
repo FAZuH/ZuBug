@@ -1,6 +1,8 @@
 //! Turns CLI output into tool text: nulls and internal keys dropped, lists
 //! paged, and every payload capped so one call cannot fill a context window.
 
+use std::collections::HashMap;
+
 use serde_json::{json, Map, Value};
 
 /// Ceiling on one result's text, in bytes (about 10k tokens).
@@ -84,6 +86,18 @@ fn fit(mut value: Value, budget: usize) -> (Value, usize) {
     (value, size)
 }
 
+/// JSON output stripped and compacted, other text as is. Nothing is cut: for a
+/// result the caller can read in windows.
+pub(crate) fn whole(stdout: &str) -> String {
+    match serde_json::from_str::<Value>(stdout) {
+        Ok(mut value @ (Value::Object(_) | Value::Array(_))) => {
+            strip(&mut value);
+            value.to_string()
+        }
+        _ => stdout.to_string(),
+    }
+}
+
 /// JSON output is stripped and compacted; anything else is capped as text.
 pub(crate) fn auto(stdout: &str) -> String {
     match serde_json::from_str::<Value>(stdout) {
@@ -116,6 +130,56 @@ pub(crate) fn slim_hit(hit: &mut Value) {
     if let Some(record) = hit.get_mut("record").and_then(Value::as_object_mut) {
         record.retain(|key, _| HIT_KEYS.contains(&key.as_str()));
     }
+}
+
+/// One hit list out of several searches. A record found twice is kept once with
+/// the fields of both, and the kinds take turns, so the first page shows each of
+/// them. `field` keeps only hits that matched in that field.
+pub(crate) fn merge_hits(lists: Vec<Vec<Value>>, field: Option<&str>) -> Vec<Value> {
+    let mut kinds: Vec<(String, Vec<Value>)> = ["finding", "ledger", "hunt"]
+        .map(|kind| (kind.to_string(), vec![]))
+        .into();
+    let mut seen: HashMap<String, (usize, usize)> = HashMap::new();
+    for hit in lists.into_iter().flatten() {
+        let text = |key: &str| hit.get(key).and_then(Value::as_str).unwrap_or_default();
+        let fields = hit.get("fields").and_then(Value::as_array);
+        if field.is_some_and(|f| !fields.is_some_and(|all| all.iter().any(|v| v == f))) {
+            continue;
+        }
+        let kind = text("kind").to_string();
+        // Every ledger entry lives in one file, so only its ref tells them apart.
+        let place = text(if kind == "ledger" { "ref" } else { "path" });
+        let key = format!("{}:{}", kind, place);
+        if let Some(&(group, index)) = seen.get(&key) {
+            if let Some(all) = kinds[group].1[index]["fields"].as_array_mut() {
+                for name in fields.into_iter().flatten() {
+                    if !all.contains(name) {
+                        all.push(name.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        let group = match kinds.iter().position(|(k, _)| *k == kind) {
+            Some(group) => group,
+            None => {
+                kinds.push((kind, vec![]));
+                kinds.len() - 1
+            }
+        };
+        seen.insert(key, (group, kinds[group].1.len()));
+        kinds[group].1.push(hit);
+    }
+    let longest = kinds.iter().map(|(_, hits)| hits.len()).max().unwrap_or(0);
+    let mut queues: Vec<_> = kinds
+        .into_iter()
+        .map(|(_, hits)| hits.into_iter())
+        .collect();
+    let mut merged = vec![];
+    for _ in 0..longest {
+        merged.extend(queues.iter_mut().filter_map(Iterator::next));
+    }
+    merged
 }
 
 /// One page of a JSON array as `{total, items, next_offset}`. A page stops
