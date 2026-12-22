@@ -1,8 +1,8 @@
 # Finding report template (generated)
 
 `REPORT.md` is no longer agent-filled. The hunter records it with
-`report_set(ref: <ref>, ...)` (a complete 8-field fingerprint is required on
-first write) and `stages_generate(ref: <ref>)` renders
+`set_report(ref: <ref>, ...)` (a complete 8-field fingerprint is required on
+first write) and `render_stages(ref: <ref>)` renders
 `.scratch/stages/10_HUNTER_REPORT.md` from the finding record plus the report
 block. The view shape lives in the Rust renderers (`crates/core/src/stages.rs`);
 `check_finding` warns B14 on drift. Judgment stays with the hunter:

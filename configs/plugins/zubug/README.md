@@ -53,10 +53,13 @@ mode 0600 and gitignored (by default it lives under `<project>/.opencode/zubug/`
 
 ## Presence heartbeat
 
-While a session is bound, the plugin calls the `agent_status` MCP tool over
+While a session is bound, the plugin calls the `report_presence` MCP tool over
 the configured server's `POST /mcp` endpoint (bearer token, `Mcp-Session-Id`
 from `initialize`, `zb_api.protocol` 1) with `agent`, `machine`, `session` and
-`state`. There is one row per agent: parent and subagent sessions of one agent
+`state`. It reads events with `poll_events`. Both are in the server's
+`presence` toolset, so the plugin sets `?toolsets=presence` on the URL; a
+server from before the toolsets is called by the old names, `agent_status` and
+`agent_events`. There is one row per agent: parent and subagent sessions of one agent
 aggregate (busy if any of them is busy), and `session` is the first session
 seen for that agent, so the row never flaps between them. Sessions nobody bound
 to an identity are not reported.
@@ -112,12 +115,13 @@ is not persisted.
 A `pause` control is enforced, not only announced. The plugin registers an
 `execute.before` tool hook: while the session's agent is paused it refuses
 every tool call except read-only built-ins (`read`, `grep`, `glob`, `list`,
-`webfetch`), `zubug_whoami`, `lane_heartbeat` and `path`, and zb tools ending
-in `_list`, `_show`, `_search` or `_status`. The host names an MCP tool
-`zb-<server id>.<tool>` (`zb-86d53d1e.lane_heartbeat`), the client docs say
-`zb.<tool>` and a permission rule matches `zb_<tool>`: every spelling
-normalizes to the same bare tool name before it is classified.
-`agent_status` and `agent_events` are never allowed - the plugin makes those
+`webfetch`), `zubug_whoami`, `heartbeat_lane`, `get_path` and the zb tools the
+server marks read-only (`ZB_READ_TOOLS` in `src/server.ts`). The host names an
+MCP tool `zb-<server id>_<tool>` (`zb-86d53d1e_heartbeat_lane`), Code Mode
+says `zb-<server id>.<tool>` and a permission rule may say `zb_<tool>`: every
+spelling normalizes to the same bare tool name before it is classified. The
+names a server from before the toolsets offers are classified the same way.
+`report_presence` and `poll_events` are never allowed - the plugin makes those
 calls itself, and a session call could overwrite presence or ack the resume.
 
 A refused call throws an error naming the paused state, the tool and the

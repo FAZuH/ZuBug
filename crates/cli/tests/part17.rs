@@ -209,7 +209,7 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
     t.init();
     let cache = fixture_cache(&t);
     let mut cmd = Command::new(zb_bin());
-    cmd.args(["mcp"]);
+    cmd.args(["mcp", "--toolsets", "default,wiki"]);
     isolate_zb_env(&mut cmd, &t.home);
     cmd.env("ZUBUG_DATA", &t.root).env("ZUBUG_CACHE", &cache);
     let mut child = cmd
@@ -225,22 +225,22 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "wiki_status", "arguments": {}}),
+            json!({"name": "read_wiki", "arguments": {}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "wiki_note_add", "arguments": {"slug": "idor", "text": "mcp note roundtrip"}}),
+            json!({"name": "add_wiki_note", "arguments": {"slug": "idor", "text": "mcp note roundtrip"}}),
         ),
         req_line(
             json!(5),
             "tools/call",
-            json!({"name": "wiki_note_show", "arguments": {"slug": "idor"}}),
+            json!({"name": "read_wiki", "arguments": {"note": "idor"}}),
         ),
         req_line(
             json!(6),
             "tools/call",
-            json!({"name": "wiki_search", "arguments": {"query": "needle-idor"}}),
+            json!({"name": "read_wiki", "arguments": {"query": "needle-idor"}}),
         ),
     ];
     {
@@ -265,19 +265,7 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 93, "full parity tool count");
-    for name in [
-        "wiki_status",
-        "wiki_init",
-        "wiki_pull",
-        "wiki_list",
-        "wiki_show",
-        "wiki_search",
-        "wiki_note_add",
-        "wiki_note_list",
-        "wiki_note_show",
-        "wiki_note_remove",
-    ] {
+    for name in ["read_wiki", "add_wiki_note"] {
         assert!(
             tools.iter().any(|tool| tool["name"] == json!(name)),
             "missing tool {}",
@@ -287,7 +275,8 @@ fn wiki_mcp_twins_status_and_note_roundtrip() {
     let status = &responses[2]["result"];
     assert_eq!(status["isError"], json!(false));
     let status_text = status["content"][0]["text"].as_str().expect("status text");
-    assert!(status_text.contains("\"present\": true"), "{}", status_text);
+    let overview: Value = serde_json::from_str(status_text).expect("overview JSON");
+    assert_eq!(overview["clone"]["present"], json!(true), "{}", status_text);
     let add = &responses[3]["result"];
     assert_eq!(add["isError"], json!(false), "{}", add);
     let shown = &responses[4]["result"];

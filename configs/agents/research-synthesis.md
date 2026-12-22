@@ -50,40 +50,28 @@ permissions:
   - action: shell
     resource: "sort *"
     effect: allow
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_status
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_program_list
+  - action: zb*_list_findings
     resource: "*"
     effect: allow
-  - action: zb_policy_show
+  - action: zb*_search_records
     resource: "*"
     effect: allow
-  - action: zb_hunt_show
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_finding_show
-    resource: "*"
-    effect: allow
-  - action: zb_finding_artifact_list
-    resource: "*"
-    effect: allow
-  - action: zb_finding_artifact_show
-    resource: "*"
-    effect: allow
-  - action: zb_finding_list
-    resource: "*"
-    effect: allow
-  - action: zb_ledger_search
+  - action: zb*_get_status
     resource: "*"
     effect: allow
   - action: shell
@@ -129,8 +117,8 @@ Skills: @zubug-data, @zubug-scope.
 
 Read the finding artifacts from the finding path: `FORM.md`, `NOTES.md`,
 `attachments/`, `.scratch/` (handoff, PoC notes, video review, critic
-rounds, stages). Use `finding_show` and `program_show` for the records, and
-`finding_artifact_list` / `finding_artifact_show` for the finding markdown
+rounds, stages). Use `get_record` for the finding and program records, and
+`read_artifact` for the finding markdown
 artifacts (`FORM.md`, `NOTES.md`, `REVIEW.md`, `CRITIQUE.md`, `.scratch/*.md`);
 other files stay direct reads.
 Quote the exact line, version, clause or artifact you rely on; never infer

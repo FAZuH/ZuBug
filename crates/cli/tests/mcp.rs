@@ -9,9 +9,15 @@ fn req_line(id: Value, method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
 
+/// A server offering every tool.
 fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
+    run_mcp_args(t, &["--toolsets", "all"], lines)
+}
+
+fn run_mcp_args(t: &T, args: &[&str], lines: &[String]) -> (i32, Vec<Value>, String) {
     let mut cmd = Command::new(zb_bin());
     cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    cmd.args(args);
     isolate_zb_env(&mut cmd, &t.home);
     let mut child = cmd
         .current_dir(&t.tmp)
@@ -96,10 +102,10 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "path", "arguments": {}}),
+            json!({"name": "get_path", "arguments": {}}),
         ),
     ];
-    let (code, responses, stderr) = run_mcp(&t, &lines);
+    let (code, responses, stderr) = run_mcp_args(&t, &[], &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
     assert_eq!(
         responses.len(),
@@ -131,7 +137,9 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 93, "full parity tool count");
+    assert_eq!(tools.len(), 24, "default tool set");
+    let instructions = init["instructions"].as_str().expect("instructions");
+    assert!(instructions.contains("search_records"), "{}", instructions);
     assert_eq!(responses[2]["result"], json!({}), "ping result");
     let call = &responses[3]["result"];
     assert_eq!(call["isError"], json!(false));
@@ -192,7 +200,7 @@ fn mcp_tools_list_schemas_and_annotations() {
             name
         );
     }
-    let review = tool_by_name(&tools, "finding_review");
+    let review = tool_by_name(&tools, "review_findings");
     assert_eq!(
         review["_meta"]["ui"]["resourceUri"],
         json!("ui://zubug/finding-review.html"),
@@ -206,36 +214,41 @@ fn mcp_tools_list_schemas_and_annotations() {
     names.sort();
     names.dedup();
     assert_eq!(names.len(), total, "tool names unique");
-    let gate = tool_by_name(&tools, "gate_check");
+    let gate = tool_by_name(&tools, "run_gate");
     assert_eq!(
         gate["annotations"]["readOnlyHint"],
         json!(false),
-        "gate_check mutates"
+        "run_gate mutates"
     );
     assert_eq!(
         gate["inputSchema"]["properties"]["maxAgeDays"]["type"],
         json!("integer")
     );
-    let fetch = tool_by_name(&tools, "policy_fetch");
+    let fetch = tool_by_name(&tools, "fetch_policy");
     assert_eq!(fetch["annotations"]["openWorldHint"], json!(true));
     assert_eq!(fetch["annotations"]["readOnlyHint"], json!(false));
-    let import = tool_by_name(&tools, "import_records");
-    assert_eq!(import["annotations"]["destructiveHint"], json!(true));
-    assert_eq!(import["annotations"]["readOnlyHint"], json!(false));
-    let config_show = tool_by_name(&tools, "config_show");
-    assert_eq!(config_show["annotations"]["readOnlyHint"], json!(true));
-    let program_set = tool_by_name(&tools, "program_set");
-    assert_eq!(program_set["annotations"]["readOnlyHint"], json!(false));
-    for name in ["program_set", "hunt_set", "finding_set"] {
+    let destructive: Vec<&str> = tools
+        .iter()
+        .filter(|tool| tool["annotations"]["destructiveHint"] == json!(true))
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        destructive,
+        ["fetch_policy", "copy_lane_files", "delete_wiki_note"],
+        "only what overwrites or deletes is destructive"
+    );
+    let config = tool_by_name(&tools, "get_config");
+    assert_eq!(config["annotations"]["readOnlyHint"], json!(true));
+    for name in ["update_program", "update_hunt", "update_finding"] {
+        let tool = tool_by_name(&tools, name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], json!(false), "{}", name);
         assert!(
-            tool_by_name(&tools, name)["annotations"]
-                .get("idempotentHint")
-                .is_none(),
+            tool["annotations"].get("idempotentHint").is_none(),
             "{} appends timestamped events, so it is not idempotent",
             name
         );
     }
-    for name in ["vendor_set", "config_set"] {
+    for name in ["update_vendor", "set_config"] {
         assert_eq!(
             tool_by_name(&tools, name)["annotations"]["idempotentHint"],
             json!(true),
@@ -243,46 +256,29 @@ fn mcp_tools_list_schemas_and_annotations() {
             name
         );
     }
-    let init_tool = tool_by_name(&tools, "init");
-    assert_eq!(
-        init_tool["annotations"]["destructiveHint"],
-        json!(true),
-        "init replaces links and can remove stale ones"
-    );
-    let list = tool_by_name(&tools, "program_list");
+    let list = tool_by_name(&tools, "list_records");
     assert_eq!(list["annotations"]["readOnlyHint"], json!(true));
     assert_eq!(list["annotations"]["destructiveHint"], json!(false));
-    let path = tool_by_name(&tools, "path");
+    let path = tool_by_name(&tools, "get_path");
     assert_eq!(
         path["inputSchema"]["properties"]["ledger"]["type"],
         json!("boolean")
     );
-    let vendor_add = tool_by_name(&tools, "vendor_add");
+    let vendor_add = tool_by_name(&tools, "add_vendor");
     assert_eq!(
         vendor_add["inputSchema"]["properties"]["domain"]["type"],
         json!("array")
     );
     assert_eq!(vendor_add["inputSchema"]["required"], json!(["id", "name"]));
-    for name in ["finding_stats", "lane_stats"] {
+    for tool in &tools {
         assert!(
-            tool_by_name(&tools, name)["inputSchema"]["properties"]
-                .get("json")
-                .is_none(),
-            "{} always returns JSON, so it must not take a redundant json argument",
-            name
+            tool["inputSchema"]["properties"].get("json").is_none(),
+            "{} picks the output format itself",
+            tool["name"]
         );
     }
-    let search = tool_by_name(&tools, "finding_search");
-    assert_eq!(
-        search["inputSchema"]["properties"]["json"]["type"],
-        json!("boolean"),
-        "finding_search takes json to return the full hit records"
-    );
-    assert_eq!(
-        search["inputSchema"]["required"],
-        json!(["text"]),
-        "json is optional: text stays the only required argument"
-    );
+    let search = tool_by_name(&tools, "search_records");
+    assert_eq!(search["inputSchema"]["required"], json!(["query"]));
 }
 
 #[test]
@@ -379,7 +375,7 @@ fn mcp_bad_ref_call_is_tool_error_not_rpc_error() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "program_show", "arguments": {"ref": "nope/missing"}}),
+        json!({"name": "get_record", "arguments": {"kind": "program", "ref": "nope/missing"}}),
     )];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     assert!(
@@ -411,7 +407,7 @@ fn mcp_gate_ruled_out_is_not_tool_error() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "gate_check", "arguments": {"program": "acme"}}),
+        json!({"name": "run_gate", "arguments": {"program": "acme"}}),
     )];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     assert!(responses[0].get("error").is_none(), "{}", responses[0]);
@@ -442,12 +438,12 @@ fn mcp_evidence_package_then_check_roundtrip() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "evidence_package", "arguments": {"ref": "hackerone/org-alpha/x"}}),
+            json!({"name": "package_evidence", "arguments": {"ref": "hackerone/org-alpha/x"}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "evidence_check", "arguments": {"ref": "hackerone/org-alpha/x"}}),
+            json!({"name": "check_finding", "arguments": {"ref": "hackerone/org-alpha/x", "check": "evidence"}}),
         ),
     ];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
@@ -503,21 +499,24 @@ fn mcp_gate_asset_from_finding_passes() {
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "gate_check", "arguments": {"program": "acme", "assetFrom": "finding:hackerone/acme/x"}}),
+            json!({"name": "run_gate", "arguments": {"program": "acme", "assetFrom": "finding:hackerone/acme/x"}}),
         ),
     ];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     let tools = responses[0]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    let gate = tool_by_name(tools, "gate_check");
+    let gate = tool_by_name(tools, "run_gate");
     assert_eq!(
         gate["inputSchema"]["properties"]["assetFrom"]["type"],
         json!("string")
     );
     assert!(
-        gate["description"].as_str().unwrap().contains("assetFrom"),
-        "gate description names assetFrom"
+        gate["inputSchema"]["properties"]["assetFrom"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("finding:<ref>"),
+        "the assetFrom form is documented"
     );
     assert!(responses[1].get("error").is_none(), "{}", responses[1]);
     assert_eq!(responses[1]["result"]["isError"], json!(false));
@@ -550,7 +549,7 @@ fn mcp_policy_show_returns_policy_body() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "policy_show", "arguments": {"program": "acme"}}),
+        json!({"name": "get_record", "arguments": {"kind": "policy", "ref": "acme"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
@@ -585,7 +584,7 @@ fn mcp_write_tool_then_cli_read_roundtrip() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "platform_add", "arguments": {"id": "hackerone", "name": "HackerOne", "url": "https://hackerone.com"}}),
+        json!({"name": "add_platform", "arguments": {"id": "hackerone", "name": "HackerOne", "url": "https://hackerone.com"}}),
     )];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     assert_eq!(
@@ -624,7 +623,7 @@ fn mcp_invalid_ids_rejected_without_executing_tools() {
         req_line(
             id,
             "tools/call",
-            json!({"name": "platform_add", "arguments": {"id": "evilplat", "name": "Evil"}}),
+            json!({"name": "add_platform", "arguments": {"id": "evilplat", "name": "Evil"}}),
         )
     };
     let lines = vec![
@@ -670,17 +669,17 @@ fn mcp_ledger_search_findings_returns_finding_hit() {
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "ledger_search", "arguments": {"text": "needle", "findings": true}}),
+            json!({"name": "search_records", "arguments": {"query": "needle"}}),
         ),
     ];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     let tools = responses[0]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    let search = tool_by_name(tools, "ledger_search");
+    let search = tool_by_name(tools, "search_records");
     assert_eq!(
-        search["inputSchema"]["properties"]["findings"]["type"],
-        json!("boolean")
+        search["inputSchema"]["properties"]["scope"]["enum"],
+        json!(["prior", "ledger", "findings", "reports"])
     );
     assert!(responses[1].get("error").is_none(), "{}", responses[1]);
     assert_eq!(responses[1]["result"]["isError"], json!(false));
@@ -688,7 +687,8 @@ fn mcp_ledger_search_findings_returns_finding_hit() {
         .as_str()
         .expect("search text");
     let payload: Value = serde_json::from_str(text).expect("search JSON");
-    let hits = payload.as_array().expect("hits array");
+    assert_eq!(payload["total"], json!(1), "{}", payload);
+    let hits = payload["items"].as_array().expect("hits array");
     assert_eq!(hits.len(), 1, "{:?}", payload);
     assert_eq!(hits[0]["kind"], "finding");
     assert_eq!(hits[0]["ref"], "hackerone/org-alpha/x");
@@ -705,22 +705,22 @@ fn mcp_root_token_values_rejected_and_pinned_store_wins() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "platform_add", "arguments": {"id": evil_root, "name": "Evil"}}),
+            json!({"name": "add_platform", "arguments": {"id": evil_root, "name": "Evil"}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "ledger_search", "arguments": {"text": evil_root}}),
+            json!({"name": "search_records", "arguments": {"query": evil_root}}),
         ),
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "config_set", "arguments": {"kv": [evil_root]}}),
+            json!({"name": "set_config", "arguments": {"set": [evil_root]}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "platform_add", "arguments": {"id": "goodplat", "name": "Good"}}),
+            json!({"name": "add_platform", "arguments": {"id": "goodplat", "name": "Good"}}),
         ),
     ];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
@@ -757,17 +757,17 @@ fn mcp_leading_dash_positional_rejected_option_value_allowed() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "ledger_search", "arguments": {"text": "--help"}}),
+            json!({"name": "search_records", "arguments": {"query": "--help"}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "platform_show", "arguments": {"id": "-h"}}),
+            json!({"name": "get_record", "arguments": {"kind": "platform", "ref": "-h"}}),
         ),
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "program_add", "arguments": {"ref": "hackerone/dashx", "name": "-h"}}),
+            json!({"name": "add_program", "arguments": {"ref": "hackerone/dashx", "name": "-h"}}),
         ),
     ];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
@@ -810,7 +810,7 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "finding_new", "arguments": {"path": "hackerone/acme/warnx", "title": "Warn"}}),
+        json!({"name": "create_finding", "arguments": {"path": "hackerone/acme/warnx", "title": "Warn"}}),
     )];
     let (_code, responses, _stderr) = run_mcp(&t, &lines);
     assert!(responses[0].get("error").is_none(), "{}", responses[0]);
@@ -820,12 +820,16 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
         "warning path exits 0: {}",
         responses[0]
     );
-    let text = responses[0]["result"]["content"][0]["text"]
-        .as_str()
-        .expect("result text");
+    let blocks = responses[0]["result"]["content"]
+        .as_array()
+        .expect("content blocks");
+    let text = blocks
+        .last()
+        .and_then(|block| block["text"].as_str())
+        .expect("warning text");
     assert!(
-        text.contains("[stderr]") && text.contains("warning:") && text.contains("git-init"),
-        "stderr warning must reach the result text under a [stderr] heading: {}",
+        text.starts_with("[stderr]") && text.contains("warning:") && text.contains("git-init"),
+        "stderr warning must reach the result under a [stderr] heading: {}",
         text
     );
 }
@@ -837,6 +841,7 @@ fn mcp_live_session_flushes_before_eof() {
     t.init();
     let mut cmd = Command::new(zb_bin());
     cmd.args(["--root", &t.root.display().to_string(), "mcp"]);
+    cmd.args(["--toolsets", "all"]);
     isolate_zb_env(&mut cmd, &t.home);
     let mut child = cmd
         .current_dir(&t.tmp)
@@ -887,14 +892,14 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 93);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 53);
     writeln!(
         stdin,
         "{}",
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "platform_add", "arguments": {"id": "liveone", "name": "LiveOne"}})
+            json!({"name": "add_platform", "arguments": {"id": "liveone", "name": "LiveOne"}})
         )
     )
     .expect("write platform_add");
@@ -931,7 +936,7 @@ fn mcp_path_selector_returns_store_relative_identity_without_newline() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "path", "arguments": {"finding": "hackerone/acme/x"}}),
+        json!({"name": "get_path", "arguments": {"finding": "hackerone/acme/x"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
@@ -947,7 +952,7 @@ fn mcp_cvss_score_call() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "cvss_score", "arguments": {"vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"}}),
+        json!({"name": "score_cvss", "arguments": {"vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
@@ -977,12 +982,12 @@ fn mcp_finding_attach_call_idempotent() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "finding_attach", "arguments": {"ref": "x", "files": [source_arg.clone()]}}),
+            json!({"name": "update_finding", "arguments": {"ref": "x", "attach": [source_arg.clone()]}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "finding_attach", "arguments": {"ref": "x", "files": [source_arg]}}),
+            json!({"name": "update_finding", "arguments": {"ref": "x", "attach": [source_arg]}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1031,17 +1036,17 @@ fn mcp_finding_list_report_id_flags() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "finding_list", "arguments": {"withReportId": true}}),
+            json!({"name": "list_findings", "arguments": {"withReportId": true}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "finding_list", "arguments": {"withoutReportId": true}}),
+            json!({"name": "list_findings", "arguments": {"withoutReportId": true}}),
         ),
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "finding_list", "arguments": {"withReportId": true, "withoutReportId": true}}),
+            json!({"name": "list_findings", "arguments": {"withReportId": true, "withoutReportId": true}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1053,8 +1058,8 @@ fn mcp_finding_list_report_id_flags() {
         responses[0]
     );
     let with_ids: Value = serde_json::from_str(&call_text(&responses[0])).expect("with list JSON");
-    assert_eq!(with_ids.as_array().unwrap().len(), 1);
-    assert_eq!(with_ids[0]["id"], json!("with-id"));
+    assert_eq!(with_ids["total"], json!(1));
+    assert_eq!(with_ids["items"][0]["id"], json!("with-id"));
     assert_eq!(
         responses[1]["result"]["isError"],
         json!(false),
@@ -1063,8 +1068,8 @@ fn mcp_finding_list_report_id_flags() {
     );
     let without_ids: Value =
         serde_json::from_str(&call_text(&responses[1])).expect("without list JSON");
-    assert_eq!(without_ids.as_array().unwrap().len(), 1);
-    assert_eq!(without_ids[0]["id"], json!("no-id"));
+    assert_eq!(without_ids["total"], json!(1));
+    assert_eq!(without_ids["items"][0]["id"], json!("no-id"));
     assert_eq!(
         responses[2]["result"]["isError"],
         json!(true),
@@ -1088,12 +1093,12 @@ fn mcp_finding_cvss_set_and_show_derived() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "finding_set", "arguments": {"ref": "x", "kv": ["severity_type=cvss-3.1", "cvss_vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"]}}),
+            json!({"name": "update_finding", "arguments": {"ref": "x", "set": ["severity_type=cvss-3.1", "cvss_vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"]}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "finding_show", "arguments": {"ref": "x"}}),
+            json!({"name": "get_record", "arguments": {"kind": "finding", "ref": "x"}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1146,7 +1151,7 @@ fn mcp_finding_show_includes_report_body() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "finding_show", "arguments": {"ref": "x"}}),
+        json!({"name": "get_record", "arguments": {"kind": "finding", "ref": "x"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
@@ -1219,18 +1224,18 @@ fn mcp_stage_tools_drive_writes_and_check_clean() {
         )
     };
     let lines = vec![
-        call(1, "finding_commit", json!({"ref": "x", "kind": "form"})),
+        call(1, "commit_finding", json!({"ref": "x", "kind": "form"})),
         call(
             2,
-            "compliance_set",
+            "set_compliance",
             json!({"ref": "x", "n": 1, "status": "PASS", "evidence": "scope row", "checkedAt": "2026-01-01", "verdict": "No rule violation found"}),
         ),
         call(
             3,
-            "poc_set",
-            json!({"ref": "x", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
+            "set_poc",
+            json!({"ref": "x", "part": "record", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": t.tmp.join("sections.json").display().to_string(), "checklistFile": t.tmp.join("checklist.json").display().to_string()}),
         ),
-        call(4, "stages_generate", json!({"ref": "x"})),
+        call(4, "render_stages", json!({"ref": "x"})),
         call(5, "check_finding", json!({"ref": "x"})),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1261,7 +1266,7 @@ fn mcp_gc_plan_is_read_only_twin() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "gc_plan", "arguments": {"minBytes": 1, "retentionDays": 0}}),
+        json!({"name": "plan_gc", "arguments": {"minBytes": 1, "retentionDays": 0}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
@@ -1312,7 +1317,7 @@ fn mcp_lane_transfer_and_stats_roundtrip() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "lane_open", "arguments": {
+            json!({"name": "open_lane", "arguments": {
                 "hunt": "lane1",
                 "kind": "video",
                 "sourceEvent": source,
@@ -1323,7 +1328,7 @@ fn mcp_lane_transfer_and_stats_roundtrip() {
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "lane_claim", "arguments": {"lane": lane.clone(), "agent": "a/video", "json": true}}),
+            json!({"name": "claim_lane", "arguments": {"lane": lane.clone(), "agent": "a/video"}}),
         ),
     ];
     let (_code, responses, stderr) = run_mcp(&t, &lines);
@@ -1352,7 +1357,7 @@ fn mcp_lane_transfer_and_stats_roundtrip() {
     let lines = vec![req_line(
         json!(3),
         "tools/call",
-        json!({"name": "lane_materialize", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "to": work.to_str().unwrap()}}),
+        json!({"name": "copy_lane_files", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "direction": "materialize", "dir": work.to_str().unwrap()}}),
     )];
     let (_code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(
@@ -1373,17 +1378,17 @@ fn mcp_lane_transfer_and_stats_roundtrip() {
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "lane_submit", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "from": work.to_str().unwrap()}}),
+            json!({"name": "copy_lane_files", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "direction": "submit", "dir": work.to_str().unwrap()}}),
         ),
         req_line(
             json!(5),
             "tools/call",
-            json!({"name": "lane_release", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "outcome": "done"}}),
+            json!({"name": "release_lane", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "outcome": "done"}}),
         ),
         req_line(
             json!(6),
             "tools/call",
-            json!({"name": "lane_stats", "arguments": {"since": "1d"}}),
+            json!({"name": "get_lane_stats", "arguments": {"since": "1d"}}),
         ),
     ];
     let (_code, responses, stderr) = run_mcp(&t, &lines);
@@ -1429,7 +1434,7 @@ fn mcp_lane_board_params_reach_the_board() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "lane_open", "arguments": {
+            json!({"name": "open_lane", "arguments": {
                 "hunt": "lane1",
                 "kind": "video",
                 "focus": "POC-Video",
@@ -1439,7 +1444,7 @@ fn mcp_lane_board_params_reach_the_board() {
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "lane_claim", "arguments": {"lane": lane.clone(), "agent": "a/video", "focus": "idor", "json": true}}),
+            json!({"name": "claim_lane", "arguments": {"lane": lane.clone(), "agent": "a/video", "focus": "idor"}}),
         ),
     ];
     let (_code, responses, stderr) = run_mcp(&t, &lines);
@@ -1460,12 +1465,12 @@ fn mcp_lane_board_params_reach_the_board() {
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "lane_heartbeat", "arguments": {"lane": lane.clone(), "nonce": nonce, "focus": "poc-video"}}),
+            json!({"name": "heartbeat_lane", "arguments": {"lane": lane.clone(), "nonce": nonce, "focus": "poc-video"}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "lane_list", "arguments": {"program": "acme", "agent": "a/video", "focus": "poc-video"}}),
+            json!({"name": "list_lanes", "arguments": {"program": "acme", "agent": "a/video", "focus": "poc-video"}}),
         ),
     ];
     let (_code, responses, stderr) = run_mcp(&t, &lines);
@@ -1480,7 +1485,7 @@ fn mcp_lane_board_params_reach_the_board() {
         );
     }
     let rows: Value = serde_json::from_str(&call_text(&responses[1])).expect("board JSON");
-    let rows = rows.as_array().expect("board array");
+    let rows = rows["items"].as_array().expect("board array");
     assert_eq!(
         rows.len(),
         1,
@@ -1527,22 +1532,22 @@ fn mcp_query_tools_call_stats_search_and_schema() {
         req_line(
             json!(1),
             "tools/call",
-            json!({"name": "finding_stats", "arguments": {"groupBy": "severity"}}),
+            json!({"name": "get_finding_stats", "arguments": {"groupBy": "severity"}}),
         ),
         req_line(
             json!(2),
             "tools/call",
-            json!({"name": "finding_search", "arguments": {"text": "needle"}}),
+            json!({"name": "search_records", "arguments": {"query": "needle", "scope": "findings"}}),
         ),
         req_line(
             json!(3),
             "tools/call",
-            json!({"name": "schema", "arguments": {"recordType": "finding"}}),
+            json!({"name": "get_record", "arguments": {"kind": "schema", "ref": "finding"}}),
         ),
         req_line(
             json!(4),
             "tools/call",
-            json!({"name": "schema", "arguments": {}}),
+            json!({"name": "get_record", "arguments": {"kind": "schema"}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1556,11 +1561,8 @@ fn mcp_query_tools_call_stats_search_and_schema() {
     assert_eq!(stats["total"], json!(1));
     assert_eq!(stats["buckets"][0]["severity"], json!("high"));
     assert_eq!(stats["buckets"][0]["count"], json!(1));
-    assert_eq!(
-        call_text(&responses[1]).trim_end(),
-        "hackerone/acme/x\tprovisional\tNeedle cache poison",
-        "finding_search defaults to the compact text row"
-    );
+    let found: Value = serde_json::from_str(&call_text(&responses[1])).expect("search JSON");
+    assert_eq!(found["items"][0]["ref"], json!("hackerone/acme/x"));
     let finding: Value = serde_json::from_str(&call_text(&responses[2])).expect("schema JSON");
     assert_eq!(finding["$id"], json!("zb:finding"));
     let all: Value = serde_json::from_str(&call_text(&responses[3])).expect("schema JSON");
@@ -1569,7 +1571,7 @@ fn mcp_query_tools_call_stats_search_and_schema() {
 }
 
 #[test]
-fn mcp_finding_search_defaults_to_compact_text_rows() {
+fn mcp_search_records_pages_trimmed_hits() {
     let t = T::new();
     t.init();
     t.program("hackerone/acme", &[]);
@@ -1582,70 +1584,41 @@ fn mcp_finding_search_defaults_to_compact_text_rows() {
             &format!("Needle cache poison {}", n),
         ]);
     }
+    let search = |id: i64, arguments: Value| {
+        req_line(
+            json!(id),
+            "tools/call",
+            json!({"name": "search_records", "arguments": arguments}),
+        )
+    };
     let lines = vec![
-        req_line(
-            json!(1),
-            "tools/call",
-            json!({"name": "finding_search", "arguments": {"text": "needle"}}),
-        ),
-        req_line(
-            json!(2),
-            "tools/call",
-            json!({"name": "finding_search", "arguments": {"text": "needle", "maxHits": 2}}),
+        search(1, json!({"query": "needle", "scope": "findings", "limit": 10})),
+        search(
+            2,
+            json!({"query": "needle", "scope": "findings", "limit": 2, "offset": 10}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
-    for response in &responses {
-        assert_eq!(response["result"]["isError"], json!(false), "{}", response);
-    }
-    let text = call_text(&responses[0]);
-    let rows: Vec<&str> = text.lines().collect();
-    assert_eq!(rows.len(), 11, "10 rows plus the stats line: {}", text);
-    assert_eq!(rows[10], "showing 10 of 11");
-    let first: Vec<&str> = rows[0].split('\t').collect();
-    assert_eq!(first.len(), 3, "ref, state, title: {}", rows[0]);
-    assert_eq!(first[0], "hackerone/acme/f01");
-    assert_eq!(first[1], "provisional");
-    assert_eq!(first[2], "Needle cache poison 1");
-    assert_eq!(rows[9].split('\t').next(), Some("hackerone/acme/f10"));
-    let capped = call_text(&responses[1]);
-    assert_eq!(capped.lines().count(), 3, "{}", capped);
-    assert!(capped.trim_end().ends_with("showing 2 of 11"), "{}", capped);
-}
-
-#[test]
-fn mcp_finding_search_json_returns_full_hit_records() {
-    let t = T::new();
-    t.init();
-    t.program("hackerone/acme", &[]);
-    t.zb_ok(&[
-        "finding",
-        "new",
-        "hackerone/acme/x",
-        "--title",
-        "Needle cache poison",
-    ]);
-    let lines = vec![req_line(
-        json!(1),
-        "tools/call",
-        json!({"name": "finding_search", "arguments": {"text": "needle", "json": true}}),
-    )];
-    let (code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(code, 0, "stderr: {}", stderr);
-    assert_eq!(
-        responses[0]["result"]["isError"],
-        json!(false),
-        "{}",
-        responses[0]
-    );
-    let hits: Value = serde_json::from_str(&call_text(&responses[0])).expect("search JSON");
-    assert_eq!(hits.as_array().map(|a| a.len()), Some(1), "{}", hits);
-    assert_eq!(hits[0]["kind"], json!("finding"));
-    assert_eq!(hits[0]["ref"], json!("hackerone/acme/x"));
-    assert_eq!(hits[0]["fields"], json!(["title"]));
-    assert_eq!(hits[0]["record"]["title"], json!("Needle cache poison"));
-    assert_eq!(hits[0]["record"]["state"], json!("provisional"));
+    let pages: Vec<Value> = responses
+        .iter()
+        .map(|response| {
+            assert_eq!(response["result"]["isError"], json!(false), "{}", response);
+            serde_json::from_str(&call_text(response)).expect("search JSON")
+        })
+        .collect();
+    assert_eq!(pages[0]["total"], json!(11));
+    assert_eq!(pages[0]["items"].as_array().unwrap().len(), 10);
+    assert_eq!(pages[0]["next_offset"], json!(10));
+    let hit = &pages[0]["items"][0];
+    assert_eq!(hit["kind"], json!("finding"));
+    assert_eq!(hit["ref"], json!("hackerone/acme/f01"));
+    assert_eq!(hit["fields"], json!(["title"]));
+    assert_eq!(hit["record"]["title"], json!("Needle cache poison 1"));
+    assert_eq!(hit["record"]["state"], json!("provisional"));
+    assert!(hit["record"].get("created_at").is_none(), "trimmed: {}", hit);
+    assert_eq!(pages[1]["items"].as_array().unwrap().len(), 1);
+    assert!(pages[1].get("next_offset").is_none(), "{}", pages[1]);
 }
 
 #[test]
@@ -1655,7 +1628,7 @@ fn mcp_agent_status_upserts_presence() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "agent_status", "arguments": {
+        json!({"name": "report_presence", "arguments": {
             "agent": "hunter-a",
             "machine": "machine-a",
             "session": "session-a",
@@ -1669,7 +1642,7 @@ fn mcp_agent_status_upserts_presence() {
     let call = &responses[0]["result"];
     assert_eq!(call["isError"], json!(false), "{}", call);
     let record: Value = serde_json::from_str(&call_text(&responses[0]))
-        .expect("agent_status returns the stored record as JSON");
+        .expect("report_presence returns the stored record as JSON");
     assert_eq!(record["agent"], json!("hunter-a"));
     assert_eq!(record["machine"], json!("machine-a"));
     assert_eq!(record["lanes"], json!(["hunt1/video"]));
@@ -1693,13 +1666,13 @@ fn mcp_agent_status_requires_agent() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "agent_status", "arguments": {"state": "busy"}}),
+        json!({"name": "report_presence", "arguments": {"state": "busy"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
     let call = &responses[0]["result"];
     assert_eq!(call["isError"], json!(true), "{}", call);
-    assert!(call_text(&responses[0]).contains("--agent"), "{}", call);
+    assert!(call_text(&responses[0]).contains("agent, machine"), "{}", call);
     let rows: i64 = t
         .db()
         .query_row("SELECT COUNT(*) FROM agent_presence", [], |row| row.get(0))
@@ -1714,13 +1687,13 @@ fn mcp_agent_status_requires_machine() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "agent_status", "arguments": {"agent": "hunter-a", "state": "busy"}}),
+        json!({"name": "report_presence", "arguments": {"agent": "hunter-a", "state": "busy"}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);
     let call = &responses[0]["result"];
     assert_eq!(call["isError"], json!(true), "{}", call);
-    assert!(call_text(&responses[0]).contains("--machine"), "{}", call);
+    assert!(call_text(&responses[0]).contains("machine"), "{}", call);
     let rows: i64 = t
         .db()
         .query_row("SELECT COUNT(*) FROM agent_presence", [], |row| row.get(0))
@@ -1790,7 +1763,7 @@ fn mcp_apps_resources_and_finding_review_tool() {
         req_line(
             json!(7),
             "tools/call",
-            json!({"name": "finding_review", "arguments": {"query": "cache", "limit": 1}}),
+            json!({"name": "review_findings", "arguments": {"query": "cache", "limit": 1}}),
         ),
     ];
     let (code, responses, stderr) = run_mcp(&t, &lines);
@@ -1806,7 +1779,7 @@ fn mcp_apps_resources_and_finding_review_tool() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    let review = tool_by_name(tools, "finding_review");
+    let review = tool_by_name(tools, "review_findings");
     assert_eq!(
         review["_meta"]["ui"]["resourceUri"],
         json!("ui://zubug/finding-review.html")
@@ -1907,7 +1880,7 @@ fn mcp_finding_review_cli_error_is_is_error_without_structured_content() {
     let lines = vec![req_line(
         json!(1),
         "tools/call",
-        json!({"name": "finding_review", "arguments": {}}),
+        json!({"name": "review_findings", "arguments": {}}),
     )];
     let (code, responses, stderr) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "stderr: {}", stderr);

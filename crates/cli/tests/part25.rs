@@ -334,68 +334,45 @@ fn run_mcp(t: &T, lines: &[String]) -> (i32, Vec<Value>, String) {
 }
 
 #[test]
-fn mcp_watch_twins_are_read_only_and_read_lanes_and_events() {
+fn mcp_claim_lane_without_a_lane_waits_then_claims() {
     let t = T::new();
     let hunt = setup(&t);
     t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
     let lines = vec![
         req_line(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}})),
         req_line(json!(2), "tools/list", json!({})),
-        call(3, "watch_events", json!({"since": 0, "count": 1})),
-        call(4, "watch_lane", json!({"kind": "video", "timeout": "5s"})),
-        call(5, "watch_events", json!({"follow": true})),
+        call(
+            3,
+            "claim_lane",
+            json!({"agent": "m/video", "kind": "video", "timeout": "5s"}),
+        ),
+        call(4, "watch_events", json!({"since": 0, "count": 1})),
     ];
     let (code, responses, err) = run_mcp(&t, &lines);
     assert_eq!(code, 0, "{}", err);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 93);
-    for (name, read_only) in [("watch_lane", false), ("watch_events", true)] {
-        let tool = tools
-            .iter()
-            .find(|tool| tool["name"] == json!(name))
-            .unwrap_or_else(|| panic!("missing {}", name));
-        assert_eq!(
-            tool["annotations"]["readOnlyHint"],
-            json!(read_only),
-            "{}",
-            name
-        );
-    }
-    let lane_tool = tools
+    let claim_tool = tools
         .iter()
-        .find(|tool| tool["name"] == json!("watch_lane"))
-        .unwrap();
+        .find(|tool| tool["name"] == json!("claim_lane"))
+        .expect("claim_lane");
+    assert_eq!(claim_tool["annotations"]["readOnlyHint"], json!(false));
     assert!(
-        lane_tool["description"]
-            .as_str()
-            .unwrap()
-            .contains("annotated as a write"),
-        "the optional claim must be documented: {}",
-        lane_tool["description"]
+        claim_tool["description"].as_str().unwrap().contains("waits"),
+        "the wait must be documented: {}",
+        claim_tool["description"]
     );
-    let event_text = responses[2]["result"]["content"][0]["text"]
+    let claim_text = responses[2]["result"]["content"][0]["text"]
         .as_str()
-        .expect("events text");
-    let events: Value = serde_json::from_str(event_text.trim()).expect("event array");
-    let events = events.as_array().expect("json mode collects into an array");
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["action"], json!("open"));
-    let lane_text = responses[3]["result"]["content"][0]["text"]
-        .as_str()
-        .expect("lane text");
-    let record: Value = serde_json::from_str(lane_text).expect("lane record JSON");
-    assert_eq!(record["lane"], json!(format!("{}/video", hunt)));
-    assert_eq!(record["claim"], Value::Null);
-    let unbounded = &responses[4];
-    assert_eq!(unbounded["error"]["code"], json!(-32602), "{}", unbounded);
+        .expect("claim text");
+    let record: Value = serde_json::from_str(claim_text).expect("claim JSON");
+    assert_eq!(record["lane"], json!(format!("{}/video", hunt)), "{}", record);
     assert!(
-        unbounded["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("needs count"),
-        "{}",
-        unbounded
+        record["nonce"].is_string(),
+        "the nonce sits where a named claim puts it: {}",
+        record
     );
+    // Following the event stream is not a request/response tool.
+    assert_eq!(responses[3]["error"]["code"], json!(-32602), "{}", responses[3]);
 }
 
 #[test]

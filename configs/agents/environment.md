@@ -128,34 +128,31 @@ permissions:
   - action: shell
     resource: "zb import *"
     effect: deny
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_hunt_show
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_gc_registry_list
+  - action: zb*_claim_lane
     resource: "*"
     effect: allow
-  - action: zb_gc_register
+  - action: zb*_heartbeat_lane
     resource: "*"
     effect: allow
-  - action: zb_watch_lane
+  - action: zb*_release_lane
     resource: "*"
     effect: allow
-  - action: zb_lane_claim
+  - action: zb*_copy_lane_files
     resource: "*"
     effect: allow
-  - action: zb_lane_materialize
-    resource: "*"
-    effect: allow
-  - action: zb_lane_submit
+  - action: zb*_register_gc
     resource: "*"
     effect: allow
 ---
@@ -178,7 +175,7 @@ Skills: @zubug-environment, @zubug-data.
 - Reuse what is ready. Before creating anything, check the cache and the
   previous receipt for an existing container, tool, tenant or account.
   Clones are the exception: never reuse a clone from memory or a past
-  receipt. Look the clone up in the cache registry (`gc_registry_list`)
+  receipt. Look the clone up in the cache registry (`list_records(kind: "gc")`, every `next_offset` page)
   by remote and owner; a registered path is the only reusable clone.
 
 ## Request protocol
@@ -194,8 +191,8 @@ A request is accepted only with an envelope carrying both:
 
 Refuse anything without both, and report the refusal in the receipt.
 
-1. Read the brief: `program_show(ref: <ref>)` for the record, then
-   `path(program: <ref>)` for `policy.md` and `notes.md` (read what exists).
+1. Read the brief: `get_record(kind: "program", ref: <ref>)` for the record, then
+   `get_path(program: <ref>)` for `policy.md` and `notes.md` (read what exists).
 2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}` in the
    canonical layout only: one bare mirror per remote at
    `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per
@@ -223,7 +220,7 @@ Refuse anything without both, and report the refusal in the receipt.
      path basename (`<remote-hash>`), so the second owner's add would fail
      with "already used by worktree". The registry `head` field records the
      detached commit; agents create their own branches inside the worktree.
-     Register mirror and worktree through `gc_register` (path, kind, the
+     Register mirror and worktree through `register_gc` (path, kind, the
      remote as given, head, owner hunt/program). Registration goes through
      the `zb` verb, never a direct edit of `registry.json`.
    - Before `git worktree add` at a canonical path, run `git worktree prune`

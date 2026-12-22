@@ -56,58 +56,31 @@ permissions:
   - action: shell
     resource: "sort *"
     effect: allow
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_path
+  - action: zb*_get_path
     resource: "*"
     effect: allow
-  - action: zb_status
+  - action: zb*_get_record
     resource: "*"
     effect: allow
-  - action: zb_platform_list
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_platform_show
+  - action: zb*_list_findings
     resource: "*"
     effect: allow
-  - action: zb_program_show
+  - action: zb*_search_records
     resource: "*"
     effect: allow
-  - action: zb_program_list
+  - action: zb*_read_artifact
     resource: "*"
     effect: allow
-  - action: zb_hunt_show
+  - action: zb*_get_status
     resource: "*"
     effect: allow
-  - action: zb_hunt_list
-    resource: "*"
-    effect: allow
-  - action: zb_finding_show
-    resource: "*"
-    effect: allow
-  - action: zb_finding_artifact_list
-    resource: "*"
-    effect: allow
-  - action: zb_finding_artifact_show
-    resource: "*"
-    effect: allow
-  - action: zb_finding_list
-    resource: "*"
-    effect: allow
-  - action: zb_vendor_list
-    resource: "*"
-    effect: allow
-  - action: zb_vendor_show
-    resource: "*"
-    effect: allow
-  - action: zb_policy_show
-    resource: "*"
-    effect: allow
-  - action: zb_policy_fetch
-    resource: "*"
-    effect: allow
-  - action: zb_ledger_search
+  - action: zb*_fetch_policy
     resource: "*"
     effect: allow
   - action: shell
@@ -172,10 +145,10 @@ current set from the store on every run; never hardcode, assume or persist a
 platform list:
 
 ```
-path()                              # store root
-program_list()                      # every current program record
-platform_list()                     # platform records that exist now
-status()                            # open hunts and findings
+get_path()                              # store root
+list_records(kind: "program")                      # program records; follow next_offset for all
+list_records(kind: "platform")                     # platform records that exist now
+get_status()                            # open hunts and findings
 ```
 
 With a target hint, filter those records by platform, handle, vendor, asset or
@@ -189,9 +162,9 @@ Scope eligibility is @zubug-scope. Scout is its primary owner: propose a
 candidate only when its tested asset matches a bounty scope row (exact,
 then wildcard, then org).
 
-For each shortlisted program, `path(program: <ref>)` prints its directory.
+For each shortlisted program, `get_path(program: <ref>)` prints its directory.
 Read the program record (state, offers_bounties, recorded gate, scope) with
-`program_show(ref: <ref>)`, and search `policy.md`
+`get_record(kind: "program", ref: <ref>)`, and search `policy.md`
 and `notes.md` there with `rg`:
 
 ```bash
@@ -201,7 +174,7 @@ rg -i 'out of scope|prohibited|rate limit|disclosure' <dir>/policy.md <dir>/note
 `policy.md` may be absent (and `notes.md` often is), and the stored snapshot
 can also be stale or incomplete: no payout band, no scope rows, or a
 `policy.fetched_at` older than 30 days. In any of those cases run
-`policy_fetch(program: <ref>)` yourself, then re-read the program record and
+`fetch_policy(program: <ref>)` yourself, then re-read the program record and
 `policy.md`: this is the one store write you may run, and the way a program with no
 findings yet gets its payout table and scope populated on demand. If the
 fetch fails, quote no rules from the stale snapshot and put the failure in
@@ -210,7 +183,7 @@ fetch fails, quote no rules from the stale snapshot and put the failure in
 program record, quote no rules, and add `Needs: policy fetch (<policy_url or
 none>)` to the receipt.
 
-Do not run `gate_check`: it writes the gate event, and only the orchestrator
+Do not run `run_gate`: it writes the gate event, and only the orchestrator
 writes store records. `gate` is `{}` until it is checked; when set,
 `gate.state` is lowercase `pass`, `blocked` or `ruled_out`. Report that value;
 the orchestrator runs the check for GateTest.
@@ -227,7 +200,7 @@ Build the fingerprint from @zubug-hunting:
 TARGET | COMPONENT | ENTRY POINT | SINK | ROOT CAUSE | CWE | IMPACT | PREREQUISITES
 ```
 
-Compare it with prior work: `ledger_search(text: '<target/component>')` and `rg`
+Compare it with prior work: `search_records(query: '<target/component>')` and `rg`
 over `{{ZUBUG_DATA}}/findings/` and `{{ZUBUG_DATA}}/hunts/`. The verdict is
 `new`, `variant` (name the separate boundary, sink or impact), `duplicate`, or
 `unknown` (say what could not be searched).
@@ -255,12 +228,12 @@ logs, no policy dump.
 ## Hard limits
 
 - Never contact a vendor, create an account, send email, test or scan a
-  target, or write a store record, except `policy_fetch` to refresh a
+  target, or write a store record, except `fetch_policy` to refresh a
   stale or incomplete program snapshot (absent `policy.md`, empty payout or
   scope, or `policy.fetched_at` older than 30 days).
 - Never hardcode a platform or program list: the store is the only source.
-- Never run `gate_check`, `*_set`, `*_add`, `finding_new`,
-  `finding_attach`, `import_records` or `init`. `policy_fetch` is the one allowed write
+- Never run `run_gate`, `set_*`, `add_*`, `update_*`, `create_finding`,
+  `zb import` or `zb init`. `fetch_policy` is the one allowed write
   (above); every other store write is the orchestrator's.
 - Any store-writing tool not listed as allowed here is not yours to
   approve: return it to the orchestrator.
