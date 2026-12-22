@@ -160,9 +160,10 @@ A wave is a batch of lanes launched together. The free tier has a hard usage
 limit and kills every lane of an over-subscribed wave at once (`Free usage
 limit reached`), so launch deliberately:
 
-- **Preflight.** Before a wave: count live lanes (the `total` of
-  `list_lanes(state: "claimed")` plus `list_lanes(state: "working")`) against the caps (3 vendors, 10 hunting lanes
-  per vendor across both machines), read `get_status()` for blocked items, and
+- **Preflight.** Before a wave: count live lanes
+  (`list_lanes(state: "claimed")` and `list_lanes(state: "working")`, every
+  `next_offset` page, leaving out `display_state: "expired"`) against the caps
+  (3 vendors, 10 hunting lanes per vendor across both machines), read `get_status()` for blocked items, and
   check the previous wave's outcome. A wave that ended in a quota error is
   not relaunched until the user says quota is back: park its lanes and
   report. The last wave's outcome is the only capacity signal; when it is
