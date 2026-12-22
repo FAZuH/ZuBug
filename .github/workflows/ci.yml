@@ -4,7 +4,7 @@ on:
   pull_request:
   workflow_call:
   push:
-    branches: [main, release]
+    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
