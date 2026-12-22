@@ -99,7 +99,7 @@ fn import_record_path(store: &Store, kind: &str, record: &Value) -> Res<Option<P
             let id_v = record.get("id").cloned().unwrap_or(Value::Null);
             let reference = format!("{}/{}", python_str(&program_v), python_str(&id_v));
             let (p, h, s) = split_finding_path(&reference)?;
-            Ok(Some(store.finding_dir(&p, &h, &s)?.join("finding.json")))
+            Ok(Some(store.finding_dir(&p, &h, &s)?))
         }
         _ => Ok(None),
     }
@@ -629,6 +629,9 @@ fn prepare_import_entries(
         if let Some(files_v) = entry_obj.get("files") {
             let base: Option<PathBuf> = if kind == "archive" {
                 Some(store.root.join("archive"))
+            } else if kind == "finding" {
+                // A finding record's path is its directory.
+                item.path.clone()
             } else {
                 item.path
                     .as_ref()

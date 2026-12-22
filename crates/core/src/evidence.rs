@@ -209,11 +209,7 @@ struct EvidenceLayout {
 }
 
 fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
-    let finding_path = store.resolve_finding(reference)?;
-    let finding_dir = finding_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| format!("finding has no directory: {}", finding_path.display()))?;
+    let finding_dir = store.resolve_finding(reference)?;
     let slug = finding_dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
