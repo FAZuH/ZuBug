@@ -33,8 +33,8 @@ Repo-local control surface for verifying zb (see SKILL.md).
   new-run                create target/verify-runs/<id>/{instance/{store,home},evidence}; print run dir
   doctor <run>           PASS/FAIL checks: binary, --help, init, doctor, MCP probe; nonzero exit on any FAIL
   zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
-  mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 93 tools
-  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 93 tools, path, one SSE event), SIGTERM exit 0
+  mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 24 tools
+  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 24 tools, path, one SSE event), SIGTERM exit 0
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
   ws-create <name>       create target/verify-ws/<name>/instance/{store,home,workspace,cache} plus evidence/; print ws path
@@ -270,7 +270,7 @@ probe_run() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":"list-2","method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"ping","params":{}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"path","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_path","arguments":{}}}
 BATCH
   (
     CDPATH= cd -- "$run" || exit 127
@@ -339,7 +339,7 @@ assertions_ok() {
   local file=$1
   [ "$PROBE_SERVER_RC" -eq 0 ] &&
     grep -qx 'protocol=2025-11-25' "$file" &&
-    grep -qx 'tools=93' "$file" &&
+    grep -qx 'tools=24' "$file" &&
     grep -qx 'tools_names=ok' "$file" &&
     grep -qx 'ping=ok' "$file" &&
     grep -qx 'path=ok' "$file"
@@ -473,7 +473,7 @@ cmd_doctor() {
     cat "$run/evidence/mcp-assertions.txt"
   } >>"$DOCTOR_LOG"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    dpass "mcp: protocolVersion 2025-11-25, 93 tools, ping ok, path ok"
+    dpass "mcp: protocolVersion 2025-11-25, 24 tools, ping ok, path ok"
   else
     dfail "mcp: probe assertions failed (see evidence/mcp-assertions.txt)"
     fails=$((fails + 1))
@@ -556,7 +556,7 @@ cmd_mcp_probe() {
   probe_run "$run"
   cat "$run/evidence/mcp-assertions.txt"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    printf 'PASS mcp: protocolVersion 2025-11-25, 93 tools, ping ok, path ok\n'
+    printf 'PASS mcp: protocolVersion 2025-11-25, 24 tools, ping ok, path ok\n'
     printf 'evidence: %s/evidence/mcp-transcript.jsonl\n' "$run"
     return 0
   fi
@@ -675,12 +675,12 @@ import sys
 
 tools = json.load(open(sys.argv[1]))["result"]["tools"]
 names = [tool.get("name", "") for tool in tools]
-ok = len(tools) == 93 and all(not name.startswith("zb_") for name in names) and len(set(names)) == len(names)
+ok = len(tools) == 24 and all(not name.startswith("zb_") for name in names) and len(set(names)) == len(names)
 print("ok" if ok else "fail")
 PYEOF
 )
   fi
-  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"path","arguments":{}}}' "$out-call.json" "$sid")
+  status=$(serve_http "$base" "$auth_header" '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_path","arguments":{}}}' "$out-call.json" "$sid")
   if [ "$status" = 200 ]; then
     call=$(python3 - "$out-call.json" "$store" <<'PYEOF'
 import json
@@ -726,7 +726,7 @@ PYEOF
   cat "$assertions"
   if [ "$noauth" = ok ] && [ "$badtoken" = ok ] && [ "$init" = ok ] && [ "$list" = ok ] \
     && [ "$call" = ok ] && [ "$sse" = ok ] && [ "$shutdown" = ok ]; then
-    printf 'PASS serve: 401 without/bad token, initialize, 93 tools, path call, one SSE lane event, SIGTERM exit 0\n'
+    printf 'PASS serve: 401 without/bad token, initialize, 24 tools, path call, one SSE lane event, SIGTERM exit 0\n'
     printf 'evidence: %s/evidence/serve-assertions.txt\n' "$run"
     return 0
   fi
