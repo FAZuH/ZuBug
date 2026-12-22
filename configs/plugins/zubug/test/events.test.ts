@@ -51,7 +51,7 @@ test("each event is injected once as a fenced notice with resume, then acked", a
     [
       '<zubug event="claim_expiring" lane="hunt/video">',
       "Lane hunt/video: claim expires in 12 min.",
-      "Renew with lane_heartbeat (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.",
+      "Renew with heartbeat_lane (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.",
       "</zubug>",
     ].join("\n"),
   )
@@ -87,7 +87,7 @@ test("an assignment event wakes the agent once with a resume notice", async () =
       '<zubug event="assignment" lane="hunt/video">',
       // The sweep advances the fake clock 5 s before the poll: 715 s left.
       "Lane hunt/video assigned to you: claim expires in 11 min.",
-      "Start with lane_show (zb lane show hunt/video); renew with lane_heartbeat (zb lane heartbeat hunt/video).",
+      "Start with get_record kind=lane (zb lane show hunt/video); renew with heartbeat_lane (zb lane heartbeat hunt/video).",
       "</zubug>",
     ].join("\n"),
   )

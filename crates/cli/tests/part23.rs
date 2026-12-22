@@ -440,7 +440,7 @@ fn fence_errors_name_missing_claim_and_nonce_mismatch() {
     let (code, _, err) = t.run(&["lane", "heartbeat", &poc, "--nonce", "abc123"]);
     assert_ne!(code, 0, "{}", err);
     assert!(err.contains("no live claim"), "{}", err);
-    assert!(err.contains("lane_show --json"), "{}", err);
+    assert!(err.contains("zb lane show --json"), "{}", err);
     // A wrong nonce on the claimed lane names the attempt and the recovery.
     let (code, _, err) = t.run(&[
         "lane",
@@ -453,7 +453,7 @@ fn fence_errors_name_missing_claim_and_nonce_mismatch() {
     ]);
     assert_ne!(code, 0, "{}", err);
     assert!(err.contains("nonce mismatch on attempt 1"), "{}", err);
-    assert!(err.contains("lane_show --json"), "{}", err);
+    assert!(err.contains("zb lane show --json"), "{}", err);
     // Both refusals left the record and event log untouched.
     let record = record(&t, &hunt, "video");
     assert_eq!(record["claim"]["nonce"], json!(nonce));

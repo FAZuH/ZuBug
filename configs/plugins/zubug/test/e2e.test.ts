@@ -54,7 +54,7 @@ test("one scenario drives status push and notice injection together", async () =
     [
       '<zubug event="claim_expiring" lane="hunt/video">',
       "Lane hunt/video: claim expires in 12 min.",
-      "Renew with lane_heartbeat (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.",
+      "Renew with heartbeat_lane (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.",
       "</zubug>",
     ].join("\n"),
   )
