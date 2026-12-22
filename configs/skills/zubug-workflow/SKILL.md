@@ -91,7 +91,7 @@ plus retention (see Recording stage state). Nine lanes once filled
 ### Finding history
 
 The finding directory is a local git repo. It tracks only `FORM.md`,
-`NOTES.md`, `finding.json`, `.gitignore` and the `POC.mp4` symlink
+`NOTES.md`, `.gitignore` and the `POC.mp4` symlink
 (git stores the link, not the video). `.scratch/` and `attachments/`
 symlinks are never tracked. The hunting-host copy is canonical: sync
 tracked files over the authenticated `/git/` endpoint:
@@ -102,8 +102,8 @@ for the saved `zb auth login --url <origin>` credential. Day-to-day sync is
 plain git fetch/pull/push (divergence shows as ahead/behind and normal merge
 conflicts). Untracked blobs (video target, `.scratch/evidence/`, evidence
 zips) are not synced. The record itself is not in the repo
-(`zb` writes no `finding.json` there; a leftover pre-SQLite one is never
-read): reviewers and clones read it from the shared store (the same
+(`zb` keeps it only as a `store.db` row; a leftover pre-SQLite
+`finding.json` there is never read): reviewers and clones read it from the shared store (the same
 store directory, or the `zb serve` / MCP endpoint), and no exported
 record mirror exists.
 
@@ -113,8 +113,8 @@ record mirror exists.
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),
   commit it then with
-  `commit_finding(ref: <ref>, kind: "form|notes|video|finding")`
-  (`finding` is for a legacy on-disk `finding.json`). `--kind` only
+  `commit_finding(ref: <ref>, kind: "form|notes|video")`.
+  `--kind` only
   labels the commit message: staging is always the whitelist, so it does
   not scope what is committed. Title/body provenance is code-generated;
   `--title` owns intent after the enforced prefix, `--note` adds one

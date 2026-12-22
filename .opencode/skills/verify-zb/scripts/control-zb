@@ -801,7 +801,7 @@ cmd_gc_probe() {
   if [ ! -f "$store/programs/hackerone/acme/program.json" ]; then
     gc_env_run "$run" program add hackerone/acme --name Acme >>"$log" 2>&1 || true
   fi
-  if [ ! -f "$fdir/finding.json" ]; then
+  if [ ! -d "$fdir" ]; then
     gc_env_run "$run" finding new hackerone/acme/gcbug --title "Gc bug" >>"$log" 2>&1 || true
   fi
   mkdir -p "$fdir/.scratch/node_modules/pkg" "$fdir/.scratch/evidence" "$fdir/.scratch/video" "$fdir/.scratch/payload" "$fdir/.scratch/captures"

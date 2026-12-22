@@ -611,24 +611,24 @@ fn gc_terminal_stamp_on_set_transition_and_clears_on_reopen() {
     let t = T::new();
     let _dir = finding_with_program(&t);
     let today = utc_now()[..10].to_string();
-    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(rec["closed"], json!(null));
     terminate_finding(&t, REF);
-    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(
         rec["closed"],
         json!(today.clone()),
         "set to terminal stamps closed=today"
     );
     t.zb_ok(&["finding", "set", REF, "state=duplicate"]);
-    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(
         rec["closed"],
         json!(today.clone()),
         "terminal->terminal keeps the first stamp"
     );
     t.zb_ok(&["finding", "set", REF, "state=provisional"]);
-    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let rec = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(
         rec["closed"],
         json!(null),

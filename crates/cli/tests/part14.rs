@@ -360,41 +360,35 @@ fn test_finding_commit_empty_note_rejected() {
     assert_eq!(short_head(&dir), before, "no commit created");
 }
 
-fn write_finding_json_update(t: &T, dir: &Path, verdict: &str) {
-    // Materialize the finding record in the finding git tree with a poc-stage
-    // update, the way a legacy store's finding.json file holds it (the SQLite
-    // store addresses the same path as a virtual row).
-    let mut record = t.read_json(&dir.join("finding.json"));
-    record["poc"] = serde_json::json!({
-        "verdict": verdict,
-        "checklist": [{"item": "scope", "status": "pass"}],
-    });
+fn write_notes_update(dir: &Path, verdict: &str) {
+    // Dirty a whitelisted finding file with a poc-stage update, so the tree
+    // is B16-unjustified until it is committed.
     fs::write(
-        dir.join("finding.json"),
-        serde_json::to_string_pretty(&record).unwrap(),
+        dir.join("NOTES.md"),
+        format!("# Notes\n\npoc verdict: {}\n", verdict),
     )
     .unwrap();
 }
 
 #[test]
-fn test_finding_commit_finding_kind_commits_finding_json_and_clears_b16() {
+fn test_finding_commit_notes_kind_commits_notes_and_clears_b16() {
     let t = T::new();
     let dir = plant(&t);
     baseline(&t);
     let prior = short_head(&dir);
-    write_finding_json_update(&t, &dir, "PASS");
+    write_notes_update(&dir, "PASS");
     let (code, out, _err) = t.run(&["check", "finding", "x"]);
-    assert_eq!(code, 1, "dirty finding.json must fail: {}", out);
+    assert_eq!(code, 1, "dirty NOTES.md must fail: {}", out);
     assert!(out.contains("B16 unjustified"), "{}", out);
-    commit_ok(&t, &["--kind", "finding"]);
-    assert_eq!(tip_subject(&dir), "finding: update finding.json");
+    commit_ok(&t, &["--kind", "notes"]);
+    assert_eq!(tip_subject(&dir), "notes: update NOTES.md");
     assert_eq!(
         tip_body_lines(&dir),
         vec![
-            "kind: finding".to_string(),
+            "kind: notes".to_string(),
             format!("finding: {}", REF),
             format!("form-pin: commit:{}", prior),
-            "files: finding.json".to_string(),
+            "files: NOTES.md".to_string(),
         ]
     );
     let (code, out, err) = t.run(&["check", "finding", "x"]);
@@ -422,21 +416,18 @@ fn test_poc_stage_record_update_leaves_finding_tree_clean_and_no_b16() {
 }
 
 #[test]
-fn test_finding_commit_finding_title_prefix() {
+fn test_finding_commit_notes_title_prefix() {
     let t = T::new();
     let dir = plant(&t);
     baseline(&t);
-    write_finding_json_update(&t, &dir, "PASS");
-    commit_ok(
-        &t,
-        &["--kind", "finding", "--title", "finding: poc verdict"],
-    );
-    assert_eq!(tip_subject(&dir), "finding: poc verdict");
+    write_notes_update(&dir, "PASS");
+    commit_ok(&t, &["--kind", "notes", "--title", "notes: poc verdict"]);
+    assert_eq!(tip_subject(&dir), "notes: poc verdict");
     let before = short_head(&dir);
-    write_finding_json_update(&t, &dir, "NEEDS_APPROVAL");
-    let (code, _out, err) = commit(&t, &["--kind", "form", "--title", "finding: wrong kind"]);
+    write_notes_update(&dir, "NEEDS_APPROVAL");
+    let (code, _out, err) = commit(&t, &["--kind", "form", "--title", "notes: wrong kind"]);
     assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("finding"), "supplied prefix named: {}", err);
+    assert!(err.contains("notes:"), "supplied prefix named: {}", err);
     assert!(err.contains("form"), "kind named: {}", err);
     assert_eq!(short_head(&dir), before, "no commit created");
 }
@@ -450,7 +441,7 @@ fn test_finding_commit_unknown_kind_rejected() {
     t.write_text(&dir.join("NOTES.md"), "# Notes\n\npending\n");
     let (code, _out, err) = commit(&t, &["--kind", "bogus"]);
     assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("form|notes|video|finding"), "{}", err);
+    assert!(err.contains("form|notes|video"), "{}", err);
     assert!(err.contains("bogus"), "{}", err);
     assert_eq!(short_head(&dir), before, "no commit created");
     assert!(

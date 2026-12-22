@@ -612,7 +612,7 @@ fn plant_x(t: &T) -> std::path::PathBuf {
     t.init();
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
-    t.root.join("findings/hackerone/acme/x/finding.json")
+    t.root.join("findings/hackerone/acme/x")
 }
 
 fn set_cvss31(t: &T) {
@@ -942,8 +942,5 @@ fn import_rejects_record_with_derived_severity_keys() {
     let (code, _out, err) = t.run(&["import", "records", records.to_str().unwrap()]);
     assert_ne!(code, 0);
     assert!(err.contains("severity_score"), "{}", err);
-    assert!(!t
-        .root
-        .join("findings/hackerone/acme/y/finding.json")
-        .exists());
+    assert!(!t.record_exists(&t.root.join("findings/hackerone/acme/y")));
 }

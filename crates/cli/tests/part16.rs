@@ -96,10 +96,13 @@ fn test_finding_git_init_tracks_user_facing_files_and_updateinstead() {
 }
 
 #[test]
-fn test_doctor_clean_with_finding_json_present() {
+fn test_doctor_warns_on_leftover_finding_json() {
     let t = T::new();
-    local_finding(&t);
+    let dir = local_finding(&t);
     t.zb_ok(&["finding", "git-init", REF]);
+    // A leftover pre-SQLite record file is never read (the row in store.db is
+    // the record); doctor surfaces it as an unexpected entry, not an error.
+    t.write_text(&dir.join("finding.json"), "{}\n");
     let (code, out, err) = t.run(&["doctor", "--json"]);
     let payload: Value = serde_json::from_str(&out)
         .unwrap_or_else(|_| panic!("doctor json: out={} err={}", out, err));
@@ -113,12 +116,20 @@ fn test_doctor_clean_with_finding_json_present() {
         "doctor exit matches errors: {}",
         out
     );
-    for key in ["errors", "warnings"] {
-        for entry in payload[key].as_array().cloned().unwrap_or_default() {
-            let text = entry.as_str().unwrap_or_default();
-            assert!(!text.contains("finding.json"), "{}: {}", key, text);
-        }
-    }
+    let warnings: Vec<String> = payload["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.as_str().map(|s| s.to_string()))
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("finding.json") && w.contains("unexpected entry")),
+        "leftover finding.json warned as unexpected entry: {:?}",
+        warnings
+    );
 }
 
 #[test]
@@ -127,23 +138,23 @@ fn test_finding_git_init_migrates_old_gitignore() {
     let dir = local_finding(&t);
     t.write_text(
         &dir.join(".gitignore"),
-        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n",
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n",
     );
     let ignored_before = git_status(&dir, &["check-ignore", "finding.json"]);
     assert!(
-        ignored_before.status.success(),
-        "old whitelist ignores finding.json"
+        !ignored_before.status.success(),
+        "old whitelist tracks finding.json (not ignored)"
     );
     let out = t.zb_ok(&["finding", "git-init", REF]);
     assert!(out.contains("updated .gitignore"), "{}", out);
     assert_eq!(
         fs::read_to_string(dir.join(".gitignore")).unwrap(),
-        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n"
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n"
     );
     let ignored_after = git_status(&dir, &["check-ignore", "finding.json"]);
     assert!(
-        !ignored_after.status.success(),
-        "finding.json trackable after migration"
+        ignored_after.status.success(),
+        "finding.json ignored after migration"
     );
     let status = git_out(&dir, &["status", "--porcelain"]);
     assert!(status.contains("FORM.md"), "{}", status);
