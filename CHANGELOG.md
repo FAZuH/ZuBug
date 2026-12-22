@@ -1,3 +1,12 @@
+## [0.5.1](https://github.com/FAZuH/ZuBug/compare/v0.5.0...v0.5.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cli:** cap MCP execution timeout in generated connect entry ([db2c880](https://github.com/FAZuH/ZuBug/commit/db2c8802d43631fea1cd6d3b51b7803f1435aa47))
+* **cli:** echo request ids and bound mcp proxy requests ([d22775c](https://github.com/FAZuH/ZuBug/commit/d22775c507260161c9fd03b60f28a47c504f46c5))
+* **install:** stop claiming the release download needs GitHub auth ([0286f85](https://github.com/FAZuH/ZuBug/commit/0286f850825e0adaa37166bbf682c678ad9bbd98))
+
 ## [0.5.0](https://github.com/FAZuH/ZuBug/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 
