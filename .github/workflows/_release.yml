@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: true
+      publish-crates:
+        description: 'Whether to publish to crates.io'
+        required: false
+        type: boolean
+        default: false
       run-build:
         description: 'Run the build stage (build.yml) even when build-binaries is false'
         required: false
@@ -39,6 +44,8 @@ on:
         value: ${{ jobs.publish-changelog.outputs.tag }}
     secrets:
       DISCORD_RELEASE_WEBHOOK_URL:
+        required: false
+      CARGO_REGISTRY_TOKEN:
         required: false
       APP_ID:
         required: false
@@ -90,6 +97,7 @@ jobs:
     uses: ./.github/workflows/patch-version.yml
     with:
       version: ${{ inputs.version || needs.changelog.outputs.tag }}
+      publish-crates: ${{ inputs.publish-crates }}
 
   build:
     name: Build Binaries
@@ -97,20 +105,60 @@ jobs:
     if: ${{ needs.changelog.outputs.skipped != 'true' && (inputs.build-binaries || inputs.run-build) }}
     uses: ./.github/workflows/build.yml
     with:
-      binary-name: ${{ inputs.binary-name }}
-      cargo-build-args: '--release --all-features --all-targets --locked'
+      cargo-build-args: '--release --all-features --all-targets'
       upload-binary: ${{ inputs.build-binaries }}
       release: true
       require-patched-cargo: true
 
-  publish-changelog:
-    name: Publish Changelog Commit
+  publish-crates:
+    name: Publish to crates.io
     needs: [changelog, patch-version, build]
     if: |
       always() && 
       needs.changelog.outputs.skipped != 'true' && 
+      inputs.publish-crates && 
       needs.changelog.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io-production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore patched manifests
+        env:
+          MANIFESTS_B64: ${{ needs.patch-version.outputs.manifests_b64 }}
+        run: |
+          printf '%s' "$MANIFESTS_B64" | base64 -d | tar xzf -
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+      
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci"
+          add-job-id-key: false
+
+      - name: Publish to crates.io
+        uses: katyo/publish-crates@v2
+        with:
+          registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          args: --allow-dirty
+          packages: ${{ needs.patch-version.outputs.packages }}
+
+  publish-changelog:
+    name: Publish Changelog Commit
+    needs: [changelog, patch-version, build, publish-crates]
+    if: |
+      always() && 
+      needs.changelog.outputs.skipped != 'true' && 
+      needs.changelog.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped')
     outputs:
       tag: ${{ steps.changelog.outputs.tag }}
       changelog-body: ${{ steps.changelog.outputs.changelog }}
@@ -158,8 +206,8 @@ jobs:
 
       - name: Stage patched files
         run: |
-          git add Cargo.toml Cargo.lock crates/cli/tear-model/Cargo.lock
-          git add crates/*/Cargo.toml 2>/dev/null || true
+          git add Cargo.toml Cargo.lock
+          find crates \( -name Cargo.toml -o -name Cargo.lock \) -print0 2>/dev/null | xargs -0 -r git add --
 
       - name: Install changelog dependencies
         run: npm ci --prefix .github --no-audit --no-fund
@@ -181,6 +229,9 @@ jobs:
             echo "::error::Recomputed tag ${{ steps.changelog.outputs.tag }} does not match the previewed tag ${{ needs.changelog.outputs.tag }}: a commit or tag moved between jobs."
             exit 1
           fi
+
+      - name: Update version files
+        run: node .github/scripts/version-files.cjs --write --version "${{ needs.changelog.outputs.tag }}" --paths-output "$RUNNER_TEMP/version-files.txt"
 
       - name: Clean stale artifacts and push release
         id: clean
@@ -223,6 +274,7 @@ jobs:
             git reset --hard HEAD
           else
             git add CHANGELOG.md
+            if [ -s "$RUNNER_TEMP/version-files.txt" ]; then while IFS= read -r f; do git add -- "$f"; done < "$RUNNER_TEMP/version-files.txt"; fi
             if ! git diff --cached --quiet; then
               git commit -m "chore(release): $TAG [skip ci]"
             fi
@@ -260,12 +312,13 @@ jobs:
 
   release-github:
     name: Release to GitHub
-    needs: [changelog, build, publish-changelog]
+    needs: [changelog, build, publish-changelog, publish-crates]
     if: |
       always() && 
       needs.changelog.outputs.skipped != 'true' && 
       needs.changelog.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped') &&
       needs.publish-changelog.result == 'success'
     runs-on: ubuntu-latest
     env:
