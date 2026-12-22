@@ -203,6 +203,12 @@ permissions:
   - action: zb*_add_ledger_entry
     resource: "*"
     effect: allow
+  - action: zb*_add_hunt
+    resource: "*"
+    effect: allow
+  - action: zb*_update_hunt
+    resource: "*"
+    effect: allow
   - action: zb*_create_finding
     resource: "*"
     effect: allow
@@ -253,7 +259,7 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
    `get_record(kind: "program", ref: <ref>)` plus `get_path(program: <ref>)` (`policy.md`, `notes.md`). The
    brief overrides any seed in your task.
 2. Run the prior-findings gate: `search_records(query: '<vendor/component>')`
-   (ledger, findings and hunts in one call), and `rg` over the store's `findings/` and
+   (ledger, findings and hunts in one call; read every `next_offset` page), and `rg` over the store's `findings/` and
    `hunts/` artifacts for the vendor and component. State the closest
    fingerprint and why yours differs.
 3. Work one surface deeply, not five shallowly.

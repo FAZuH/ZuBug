@@ -62,7 +62,9 @@ lists page with `limit` and `offset`.
 - `run_gate(program: "example", assetFrom: "finding:<slug>")`: bound to
   the finding's asset in code; an empty asset BLOCKS first; records PASS,
   BLOCKED or RULED_OUT.
-- `search_records(query: "cache poisoning")`: prior work, all fields.
+- `search_records(query: "cache poisoning")`: prior work (ledger, finding
+  metadata, hunt summaries). Lists and searches return one page: follow
+  `next_offset`. A long record continues from `offset`.
 - `list_records(kind: "hunt", state: "open", program: "example")`.
 - `list_findings(program: "example")`, `get_record(kind: "finding", ref: <slug>)`.
 - `read_artifact(ref: <slug>, kind: "all|form|notes|video-review|critic")`:
