@@ -45,7 +45,7 @@ pointers. `cmd_serve` takes a resolved `ServeConfig` plus the mcp
 `ToolExecutor` from cli.
 
 No cycles; `cargo tree -p zb-cli` is the proof. Integration tests stay
-in `crates/cli/tests` (they spawn the binary); the MCP/CLI parity test
+in `crates/cli/tests` (they spawn the binary); the MCP/CLI coverage test
 lives in `zb-mcp` beside the `CLI_LEAVES` registry it checks.
 
 ## API versioning
@@ -133,7 +133,7 @@ Rollout order (server first, so no live client is stranded):
 ## Tests
 
 - Unit tests inside modules in `crates/cli/src/`, `crates/core/src/`,
-  `crates/mcp/src/` (including the `CLI_LEAVES` parity test), and
+  `crates/mcp/src/` (including the `CLI_LEAVES` coverage test), and
   `crates/server/src/`.
 - Black-box integration tests in `crates/cli/tests/` (they spawn the `zb`
   binary): `part*.rs` suites, `mcp.rs`, `hygiene.rs`, `serve_web.rs`.

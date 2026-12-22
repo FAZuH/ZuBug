@@ -2,7 +2,7 @@
 
 Local read-only web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; the work Board (lanes) is
-never derived here: it comes from the in-process MCP lane_list tool.
+never derived here: it comes from the in-process `zb lane list` operation.
 
 The standalone axum API binary from an earlier layout is retired. One
 zb serve process now serves everything on one address: MCP (/mcp), git
@@ -69,7 +69,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
   write the live store; only control commands do, and they write to the
   live store even in snapshot mode, where the panel read may lag.
 - Lanes via zb MCP, never reimplemented. Lane derivation (claimable,
-  expiry, focus overlap, priority sort) lives only in zb (lane_list). The
+  expiry, focus overlap, priority sort) lives only in zb (`zb lane list`). The
   /api/lanes handler calls it in-process through the same dispatch as the
   HTTP MCP endpoint (3s TTL cache, single-flight) and returns the parsed
   array projected to the fields the UI reads (claim keeps agent and machine; any
@@ -115,7 +115,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
-| GET /api/lanes | session | Parsed lane_list array via the in-process MCP dispatch; 502 {error} on upstream failure |
+| GET /api/lanes | session | Parsed `zb lane list` array via the in-process operation table; 502 {error} on upstream failure |
 | GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, lanes, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
 | POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message\|focus_lane, command_id, text?/lane?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release the lane claim |
 | GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |

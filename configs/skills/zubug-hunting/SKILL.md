@@ -18,7 +18,7 @@ applies it; the critic checks it.
 
 Before spending real time on a candidate, search prior work:
 
-- `ledger_search(text: <text>)` for the target, component and defect nouns;
+- `search_records(query: <text>)` for the target, component and defect nouns;
 - `rg` over `{{ZUBUG_DATA}}/findings/` and `{{ZUBUG_DATA}}/hunts/`;
 - public issues, pull requests, advisories, CVEs, disclosed bounty reports and
   changelogs.
@@ -33,7 +33,7 @@ Compare it with the ledger before continuing. Record every fingerprint,
 including rejected ones:
 
 ```
-ledger_add(target: "example/api", verdict: "rejected", reason: "known duplicate")
+add_ledger_entry(target: "example/api", verdict: "rejected", reason: "known duplicate")
 ```
 
 ## 2. Novelty gate
@@ -56,9 +56,9 @@ target down and pivot: do not re-search the same repo, product or class.
 
 - Scope eligibility is @zubug-scope. Hunter duty: quote the exact row for
   the tested asset (and the exact vulnerability class) in the package.
-- Read the rules before testing: `program_show(ref: <ref>)` and
-  `path(program: <ref>)` (`policy.md`, `notes.md`), then the bound gate check:
-  `gate_check(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
+- Read the rules before testing: `get_record(kind: "program", ref: <ref>)` and
+  `get_path(program: <ref>)` (`policy.md`, `notes.md`), then the bound gate check:
+  `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
   first on an empty asset; never pass `null` yourself). `RULED_OUT` (exit 3) means
   the team was already ruled out: stop, do not re-check.
 - Prefer local source, released packages, official containers, test tenants or
@@ -112,7 +112,7 @@ Vary targets and classes.
 
 When a finding is genuinely verified:
 
-- The report record via `report_set(ref: <ref>, ...)`; generated view at
+- The report record via `set_report(ref: <ref>, ...)`; generated view at
   `.scratch/stages/10_HUNTER_REPORT.md`;
 - top-level `FORM.md`: front matter with the form field values, then the
   paste-ready body, from @submit-report `templates/FORM.min.md` and
@@ -130,4 +130,4 @@ When a finding is genuinely verified:
 - an explicit submission status: `NOT SUBMITTED` or the exact state.
 
 Never fabricate success. If nothing qualifies, record the rejected candidates
-with `ledger_add` and pivot.
+with `add_ledger_entry` and pivot.

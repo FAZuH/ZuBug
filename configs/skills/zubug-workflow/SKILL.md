@@ -22,12 +22,12 @@ never fill a form and never submit.
 Two gates run before hunting, both orchestrator decisions so unattended runs
 keep moving. GateTest after scout: the hunt is created with scout's
 candidate as its asset (see States); bind the gate to it with
-`gate_check(program: <program>, assetFrom: "hunt:<hunt>")` (zb blocks there on
+`run_gate(program: <program>, assetFrom: "hunt:<hunt>")` (zb blocks there on
 an empty asset; never pass `null`). Scout's
 @zubug-scope verdict for that asset passes and
 that check returns PASS (the orchestrator
 runs it; it records the event), the scout novelty verdict is `new` or
-`variant`, and a policy snapshot exists (`policy_fetch(program: <ref>)` first if
+`variant`, and a policy snapshot exists (`fetch_policy(program: <ref>)` first if
 missing). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
@@ -63,14 +63,14 @@ findings/<platform>/<handle>/<slug>/   (the finding record is in store.db)
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
-├── attachments/          finding_attach symlinks (gitignored)
+├── attachments/          update_finding attach symlinks (gitignored)
 ├── .gitignore            zb-owned whitelist
 ├── .git/                 finding history
 └── .scratch/
 ```
 
 The top level holds only those entries. Attachments are relative symlinks
-from `finding_attach` only (never copies; doctor checks the links). `.scratch/` holds every agent
+from `update_finding` `attach` only (never copies; doctor checks the links). `.scratch/` holds every agent
 artifact: builds, logs, captures, `DRAFT.md`, `handoff.md`, `evidence/`,
 `stages/` generated views (report, compliance, poc, video, drafter receipt),
 `video/`, `critic/`. Every PoC rig, generator, payload and video working
@@ -83,7 +83,7 @@ Keep parallel lanes disk-light through the zb gc tools, never by hand. The
 orchestrator owns cleanup: no agent deletes store paths with `rm`, an
 editor or `git` (the one deletion exception is @zubug-data: `gc`
 and `zb video record`'s raw rule). At a stage finish the orchestrator runs
-`gc_plan(finding: <finding>)` (or `gc_plan(hunt: <hunt>)`) scoped
+`plan_gc(finding: <finding>)` (or `plan_gc(hunt: <hunt>)`) scoped
 to the lane; candidates become deletable only at a terminal transition
 plus retention (see Recording stage state). Nine lanes once filled
 `/home` to 100% mid-run.
@@ -95,7 +95,7 @@ The finding directory is a local git repo. It tracks only `FORM.md`,
 (git stores the link, not the video). `.scratch/` and `attachments/`
 symlinks are never tracked. The hunting-host copy is canonical: sync
 tracked files over the authenticated `/git/` endpoint:
-`finding_sync_setup(ref: <ref>)` (optional `url`, defaults to
+`zb finding sync-setup <ref>` (optional `--url`, defaults to
 `server.origin`, then `server.bind`/`server.port`; http(s) only) clones or
 adds the remote, fetches, and installs the repo-local git credential helper
 for the saved `zb auth login --url <origin>` credential. Day-to-day sync is
@@ -107,13 +107,13 @@ read): reviewers and clones read it from the shared store (the same
 store directory, or the `zb serve` / MCP endpoint), and no exported
 record mirror exists.
 
-- `finding_new` creates the repo. A finding without `.git/` gets it from
-  `finding_git_init(ref: <ref>)` (safe to rerun).
+- `create_finding` creates the repo. A finding without `.git/` gets it from
+  `commit_finding`, or from `zb finding git-init <ref>` (safe to rerun).
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),
   commit it then with
-  `finding_commit(ref: <ref>, kind: "form|notes|video|finding")`
+  `commit_finding(ref: <ref>, kind: "form|notes|video|finding")`
   (`finding` is for a legacy on-disk `finding.json`). `--kind` only
   labels the commit message: staging is always the whitelist, so it does
   not scope what is committed. Title/body provenance is code-generated;
@@ -122,7 +122,7 @@ record mirror exists.
 
 - Never `FORM.vN.md` or other backup copies (`check_finding` B16 warns;
   `git -C "$d" log -p FORM.md` is the history).
-- **FORM pin**: recorded by `video_set` / `receipt_set` through the
+- **FORM pin**: recorded by `set_video` / `set_receipt` through the
   shared pin helper (commit when the form is committed+clean, else its
   sha256); `check_finding` warns B18/B21 when the current pin drifts.
 - **Re-draft after a FORM edit.** Any `FORM.md` edit after the drafter
@@ -139,7 +139,7 @@ record mirror exists.
   for a fresh agent, with the content list the template names. No word limit.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
-  quotes the literal `gate_check` output it relied on, never fields
+  quotes the literal `run_gate` output it relied on, never fields
   copied from the program record: the shared `.gate` record is overwritten by
   other lanes within a minute, so only the check output at receipt time is
   stable evidence.
@@ -160,9 +160,9 @@ A wave is a batch of lanes launched together. The free tier has a hard usage
 limit and kills every lane of an over-subscribed wave at once (`Free usage
 limit reached`), so launch deliberately:
 
-- **Preflight.** Before a wave: count live lanes (`lane_list` state
+- **Preflight.** Before a wave: count live lanes (`list_lanes` state
   `claimed` plus `working`) against the caps (3 vendors, 10 hunting lanes
-  per vendor across both machines), read `status()` for blocked items, and
+  per vendor across both machines), read `get_status()` for blocked items, and
   check the previous wave's outcome. A wave that ended in a quota error is
   not relaunched until the user says quota is back: park its lanes and
   report. The last wave's outcome is the only capacity signal; when it is
@@ -179,7 +179,7 @@ limit reached`), so launch deliberately:
 Every machine claims from the one shared board; there is no central
 scheduler, so balancing is a claim-time policy:
 
-- Before launching or claiming, read `lane_load` (`zb lane load`): live
+- Before launching or claiming, read `get_lane_stats(view: "load")` (`zb lane load`): live
   claims per machine, split into working and claimed, plus expired. Prefer
   the machine with fewer live lanes and never push one past its cap (the
   hunt shape's lane caps, and one heavy video/GPU lane per machine).
@@ -188,13 +188,13 @@ scheduler, so balancing is a claim-time policy:
 - Fairness: leases rebalance. An expired claim is claimable anywhere;
   never steal a live claim, and release a lane you cannot work as
   `parked` with a note instead of letting its lease run out.
-- Live load is `lane_load`; `zb lane stats --group-by machine` is the
+- Live load is `get_lane_stats(view: "load")`; `zb lane stats --group-by machine` is the
   historical distribution for the same machines.
 
 ## Repo-based lanes
 
 Before a hunter is spawned on a repository, run
-`program_repo_check(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`
+`check_repo(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`
 (or `zb program repo-check` in a shell):
 
 - `eligible` - a scope row covers the repo and, online, GitHub reports it
@@ -219,9 +219,9 @@ success:
   finished lane.
 - Release its lane `blocked` with the note `no-text death (attempt N)` and
   retry once in a fresh session with the same handoff (read it with
-  `lane_show <lane>` or from `lanes/<hunt>/<kind>/handoff.md`). A second
+  `get_record(kind: "lane", ref: <lane>)` or from `lanes/<hunt>/<kind>/handoff.md`). A second
   no-text death parks the lane and goes to the user.
-- An expired lease is handled the same way: `lane_list` shows `expired`;
+- An expired lease is handled the same way: `list_lanes` shows `expired`;
   re-claim or park it, never leave it counted as running.
 
 ## Checkpointing
@@ -230,7 +230,7 @@ A dead lane must lose at most one step:
 
 - After every completed step, append one line to `.scratch/progress.md`
   (`<step> -> <artifact>; next: <step>`) and send
-  `lane_heartbeat(phase: <stage>, note: <step>)`.
+  `heartbeat_lane(phase: <stage>, note: <step>)`.
 - Resume a retried lane from `progress.md` and the artifacts it names, not
   from the old session's context.
 
@@ -266,10 +266,10 @@ Installed path: `.agents/skills/zubug-workflow/templates/`.
 |---|---|
 | `handoff.md` | every lane |
 | `approval-packet.md` | every gate request |
-| `poc-receipt.md` | generated by `poc_set` (pointer stub) |
-| `video-receipt.md` | generated by `video_set` (pointer stub) |
-| `draft-receipt.md` | generated by `receipt_set` (pointer stub) |
-| `report.md` | generated by `report_set` (pointer stub) |
+| `poc-receipt.md` | generated by `set_poc` (pointer stub) |
+| `video-receipt.md` | generated by `set_video` (pointer stub) |
+| `draft-receipt.md` | generated by `set_receipt` (pointer stub) |
+| `report.md` | generated by `set_report` (pointer stub) |
 
 Approval packets live at `{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`:
 the orchestrator writes the filled packet there, and the environment session
@@ -283,7 +283,7 @@ artifacts:
 - hashes and lengths match `FORM.md`;
 - target and VRT pass @zubug-scope for the tested asset;
 - the gate passes bound to the finding's own asset:
-  `gate_check(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
+  `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
   there on an empty asset; never pass `null`); eligibility is @zubug-scope;
 - attachments and scans are as recorded;
 - the PoC rules checklist has no `fail` and no outstanding approval;
@@ -302,8 +302,8 @@ Hunts live in `hunts/<YYYY-MM-DD>-<slug>/` (`notes.md` plus artifacts; the
 hunt record is in `store.db`, and an optional `batch` field groups related
 hunts). The finding and hunt records hold the state; the zb tools are the only
 writers. Create each hunt with
-`hunt_add(slug: <slug>, program: <ref>, asset: <candidate asset from the scout
-receipt>`: `hunt.asset` is the tested asset, bound pre-finding at
+`add_hunt(slug: <slug>, program: <ref>, asset: <candidate asset from the scout
+receipt>)`: `hunt.asset` is the tested asset, bound pre-finding at
 GateTest. Setting a hunt's asset later backfills linked findings that
 have no asset yet and never overwrites a different stamped asset;
 clearing it is refused.
@@ -315,22 +315,22 @@ cannot set records. After verifying a receipt, run the matching command:
 
 | Stage outcome / receipt | Orchestrator command |
 |---|---|
-| Hunt starts or resumes | `hunt_set(ref: <hunt>, kv: ["state=open"])` |
-| hunter hands off a candidate | `finding_set(ref: <finding>, kv: ["state=poc"])` |
-| poc `PASS` | `finding_set(ref: <finding>, kv: ["state=poc_verified"])` |
-| poc `NEGATIVE` | `hunt_set(ref: <hunt>, kv: ["state=closed-negative"])` |
-| poc `BLOCKED` / `NEEDS_APPROVAL` | `hunt_set(ref: <hunt>, kv: ["state=blocked", "summary=<gate>"])` |
-| video-review `PASS` | `finding_set(ref: <finding>, kv: ["state=verified"])` |
-| drafter packet written | `finding_set(ref: <finding>, kv: ["state=draft"])` |
-| critic `READY` | `finding_set(ref: <finding>, kv: ["state=reportable"])` |
-| user submits | `finding_set(ref: <finding>, kv: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
-| platform closes as duplicate | `finding_set(ref: <finding>, kv: ["state=duplicate", "duplicate_of=<id>"])` |
-| platform closes with no pay | `finding_set(ref: <finding>, kv: ["state=informative"])` (or `not_applicable`) |
-| platform pays | `finding_set(ref: <finding>, kv: ["state=resolved", "payout=<amount>"])` |
-| release fixes it | `finding_set(ref: <finding>, kv: ["state=stale"])` |
-| hunt ends positive / duplicate | `hunt_set(ref: <hunt>, kv: ["state=closed-positive"])` (or `closed-duplicate`) |
-| finding attached to its hunt | `hunt_link(hunt: <hunt>, finding: <finding>)` |
-| prior work recorded | `ledger_add(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated|not_escalated>", reason: "<why>")` |
+| Hunt starts or resumes | `update_hunt(ref: <hunt>, set: ["state=open"])` |
+| hunter hands off a candidate | `update_finding(ref: <finding>, set: ["state=poc"])` |
+| poc `PASS` | `update_finding(ref: <finding>, set: ["state=poc_verified"])` |
+| poc `NEGATIVE` | `update_hunt(ref: <hunt>, set: ["state=closed-negative"])` |
+| poc `BLOCKED` / `NEEDS_APPROVAL` | `update_hunt(ref: <hunt>, set: ["state=blocked", "summary=<gate>"])` |
+| video-review `PASS` | `update_finding(ref: <finding>, set: ["state=verified"])` |
+| drafter packet written | `update_finding(ref: <finding>, set: ["state=draft"])` |
+| critic `READY` | `update_finding(ref: <finding>, set: ["state=reportable"])` |
+| user submits | `update_finding(ref: <finding>, set: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
+| platform closes as duplicate | `update_finding(ref: <finding>, set: ["state=duplicate", "duplicate_of=<id>"])` |
+| platform closes with no pay | `update_finding(ref: <finding>, set: ["state=informative"])` (or `not_applicable`) |
+| platform pays | `update_finding(ref: <finding>, set: ["state=resolved", "payout=<amount>"])` |
+| release fixes it | `update_finding(ref: <finding>, set: ["state=stale"])` |
+| hunt ends positive / duplicate | `update_hunt(ref: <hunt>, set: ["state=closed-positive"])` (or `closed-duplicate`) |
+| finding attached to its hunt | `update_hunt(ref: <hunt>, finding: <finding>)` |
+| prior work recorded | `add_ledger_entry(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated|not_escalated>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's event log in `store.db`.
@@ -341,8 +341,8 @@ When a `set` above makes a finding terminal (`submitted`, `duplicate`,
 `informative`, `not_applicable`, `resolved`, `stale`) or a hunt terminal
 (`closed-positive`, `closed-negative`, `closed-duplicate`), the
 orchestrator runs the scoped plan in the same close-out:
-`gc_plan(finding: <finding>)` resp. `gc_plan(hunt: <hunt>)`.
-`gc_plan` writes nothing; the close-out receipt records the plan's
+`plan_gc(finding: <finding>)` resp. `plan_gc(hunt: <hunt>)`.
+`plan_gc` writes nothing; the close-out receipt records the plan's
 per-category totals for that record.
 
 Deletion comes later, after retention elapses (`gc.retention_days`,
@@ -383,21 +383,21 @@ No item may be skipped. A missing item is a blocking defect.
 
 ## Notifications
 
-Notify once per finding+round, gated by `finding_notify_check(ref: <ref>)`
+Notify once per finding+round, gated by `check_finding(ref: <ref>, check: "notify")`
 (post-PoC state, PoC PASS, latest video-review PASS, no prior notify for
 the round — it names any blocker). The video-review contract it reads is
 `.scratch/video/review/<round>/REVIEW.md` with a `Verdict: PASS` line
 (keep it first), written by the video-review agent. Sequence: notify-check
--> call `discord-notify` -> `finding_notify_record(ref: <ref>)`. A ping
+-> call `discord-notify` -> `record_notify(ref: <ref>)`. A ping
 that already left without a record is recovered with
-`finding_notify_record(ref: <ref>, sent: true, round: <round>)`: it skips
+`record_notify(ref: <ref>, sent: true, round: <round>)`: it skips
 the gate, never double-records, and stops a resend. Never claim a
 submission. Include the estimated band when known; when it is not
 recorded locally, omit the band segment instead of sending a placeholder.
 
 ## Resume
 
-`status()` shows open hunts, findings by state, blocked items and gate
-checks due; `hunt_list(state: "open")` lists the open hunts. Continue from
-the recorded state, not from memory: call `status()`, find the record, then
+`get_status()` shows open hunts, findings by state, blocked items and gate
+checks due; `list_records(kind: "hunt", state: "open")` lists the open hunts. Continue from
+the recorded state, not from memory: call `get_status()`, find the record, then
 use the table in Recording stage state.

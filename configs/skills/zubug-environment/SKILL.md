@@ -20,11 +20,11 @@ executes it. One environment session per bounty, reused for every request.
 
 ## Before any action
 
-1. Read the program brief: `program_show(ref: <ref>)` (scope and state) and
-   `path(program: <ref>)` (`policy.md`, `notes.md`).
+1. Read the program brief: `get_record(kind: "program", ref: <ref>)` (scope and state) and
+   `get_path(program: <ref>)` (`policy.md`, `notes.md`).
 2. Reuse what is ready: an existing container, tool or tenant is not
    recreated. Clones are the exception: never reuse a clone from memory.
-   Look it up in the cache registry (`gc_registry_list`) by remote and
+   Look it up in the cache registry (`list_records(kind: "gc")`) by remote and
    owner; only a registered path is reusable.
 3. Decide the gate. Installing software, using sudo, creating an account or
    touching a vendor needs orchestrator approval first; the orchestrator asks
@@ -69,7 +69,7 @@ environment session.
   remote at `clones/worktrees/<owner-key>/<remote-hash>/`, both recorded
   in `{{ZUBUG_CACHE}}/registry.json`. The remote hash is the first 16 hex
   chars of the SHA-256 of the normalized remote URL (scheme/host case and
-  trailing slash/`.git` ignored). Register through `gc_register` on
+  trailing slash/`.git` ignored). Register through `register_gc` on
   clone, fetch and worktree create; never edit `registry.json` directly.
   Hunter and poc lanes never clone fresh copies; they use the registered
   worktree path from the environment receipt.
