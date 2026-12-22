@@ -395,7 +395,7 @@ fn submission_records_a_price_snapshot() {
     );
     finding(&t, "snap", "api.acme.com");
     set_vector(&t, "snap", V31_CRITICAL);
-    let path = t.root.join("findings/hackerone/acme/snap/finding.json");
+    let path = t.root.join("findings/hackerone/acme/snap");
     assert!(t.read_json(&path).get("price_resolution").is_none());
 
     t.zb_ok(&["finding", "set", "snap", "submitted=2026-12-13"]);

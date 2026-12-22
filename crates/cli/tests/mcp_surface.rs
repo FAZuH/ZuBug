@@ -374,7 +374,7 @@ fn every_tool_and_mode_works_end_to_end() {
     }
 
     // Finding history: each commit needs a change to record.
-    for kind in ["form", "notes", "video", "finding"] {
+    for kind in ["form", "notes", "video"] {
         match kind {
             "form" => t.write_text(&dir.join("FORM.md"), FORM),
             "video" => {

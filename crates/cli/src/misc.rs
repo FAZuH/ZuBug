@@ -677,7 +677,7 @@ pub fn cmd_path(
     } else if let Some(f) = &finding {
         let record = store.resolve_finding(f)?;
         identity = Some(record.clone());
-        path = record.parent().unwrap().to_path_buf();
+        path = record;
     } else if ledger {
         path = store.db_path();
     } else {

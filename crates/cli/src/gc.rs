@@ -49,7 +49,6 @@ const KEEP_FILE_NAMES: &[&str] = &[
     "POC.md",
     "NOTES.md",
     "FORM.md",
-    "finding.json",
     "hunt.json",
     "CRITIQUE.md",
     "REVIEW.md",
@@ -353,7 +352,11 @@ fn load_one_record(
     if !record.is_object() {
         return None;
     }
-    let dir = path.parent()?.to_path_buf();
+    let dir = if kind == "finding" {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
     Some(RecordInfo {
         kind: kind.to_string(),
         record_ref,
@@ -376,7 +379,7 @@ fn load_records(
     };
     for path in finding_paths {
         let record_ref = {
-            let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let dir = path.clone();
             let parts: Vec<String> = dir
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().to_string())

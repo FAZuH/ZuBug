@@ -1033,7 +1033,7 @@ fn store_record(path: &Path) -> Option<Option<Value>> {
             })
             .ok()
         }),
-        [a, p, h, s, f] if a == "findings" && f == "finding.json" => conn.and_then(|conn| {
+        [a, p, h, s] if a == "findings" => conn.and_then(|conn| {
             conn.query_row(
                 "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
                 rusqlite::params![p, h, s],
@@ -1768,7 +1768,7 @@ fn apply_action(
             run_ok_zb(zb, root, home, trial, "hunt-create", &args)?;
         }
         ZbAction::GateBoundFinding => {
-            let record = root.join("findings/hackerone/acme/x/finding.json");
+            let record = root.join("findings/hackerone/acme/x");
             return apply_gate(
                 zb,
                 root,
@@ -1805,7 +1805,7 @@ fn apply_action(
             );
         }
         ZbAction::GateBoundCrossProgram => {
-            let record = root.join("findings/hackerone/bravo/y/finding.json");
+            let record = root.join("findings/hackerone/bravo/y");
             return apply_gate(
                 zb,
                 root,
@@ -1921,7 +1921,7 @@ impl ZbGateApp {
             .unwrap_or(usize::MAX);
         self.gate_events = gate_check_lines(&self.root, "hackerone/acme");
         self.bravo_gate_events = gate_check_lines(&self.root, "hackerone/bravo");
-        let finding_path = self.root.join("findings/hackerone/acme/x/finding.json");
+        let finding_path = self.root.join("findings/hackerone/acme/x");
         let finding = read_record(&finding_path);
         self.finding_exists = finding.is_some();
         self.finding_asset =
@@ -4141,7 +4141,7 @@ pub struct ZbRiskApp {
 
 impl ZbRiskApp {
     fn finding_path(&self) -> PathBuf {
-        self.root.join("findings/hackerone/acme/x/finding.json")
+        self.root.join("findings/hackerone/acme/x")
     }
 
     fn refresh(&mut self) -> Result<(), Failure> {
@@ -4372,7 +4372,7 @@ impl Host for ZbRiskHost {
 }
 
 /// Risk round-trip and validation: every accepted set is visible in
-/// finding.json and doctor; a rejected level or empty reason note leaves the
+/// the stored finding record and doctor; a rejected level or empty reason note leaves the
 /// record untouched. Codes alternate between one documented default and one
 /// agent-named code, so the info-only invariant is exercised both ways.
 pub struct ZbRiskTest;

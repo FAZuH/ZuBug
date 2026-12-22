@@ -19,8 +19,7 @@ fn new_finding(t: &T, slug: &str) -> PathBuf {
         "--title",
         slug,
     ]);
-    t.root
-        .join(format!("findings/hackerone/acme/{}/finding.json", slug))
+    t.root.join(format!("findings/hackerone/acme/{}", slug))
 }
 
 fn set_field(t: &T, path: &Path, key: &str, value: Value) {
@@ -187,7 +186,7 @@ fn migrate_backs_up_the_store_root_before_writing() {
     let out = t.zb_ok(&["finding", "migrate", "--apply"]);
     let backup = backup_dir(&out);
     assert!(backup.is_dir(), "{}", backup.display());
-    let saved = backup.join("findings/hackerone/acme/x/finding.json");
+    let saved = backup.join("findings/hackerone/acme/x");
     assert_eq!(t.read_json(&saved)["severity"], json!(V31));
     assert_eq!(
         fs::read_to_string(backup.join("findings/hackerone/acme/x/store.db")).unwrap(),

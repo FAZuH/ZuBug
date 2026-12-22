@@ -747,7 +747,7 @@ static TOOLS: &[Tool] = &[
     tool("update_finding", Core, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
         &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths")], update_finding),
     tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
-        &[s("ref").req(), e("kind", &["form", "notes", "video", "finding"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
+        &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
     tool("open_lane", Core, WRITE, "Create a claimable lane under a hunt. parts splits it; input and output name store files that copy_lane_files moves.",
         &[s("hunt").req(), s("kind").req(), s("focus"), s("title"), i("parts"), s("sourceEvent"), e("priority", &["normal", "high", "low"]), l("requires"), l("input"), l("output")],
         |a| Ok(run("lane_open", a.clone()))),

@@ -71,10 +71,7 @@ fn corrupt_finding_number_is_an_error_not_a_panic() {
     t.init();
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
-    t.write_record_text(
-        &t.root.join("findings/hackerone/acme/x/finding.json"),
-        "42\n",
-    );
+    t.write_record_text(&t.root.join("findings/hackerone/acme/x"), "42\n");
     let (code, _o, err) = t.run(&["finding", "show", "x"]);
     assert_eq!(code, 1, "{}", err);
     assert!(err.contains("must be a JSON object"), "{}", err);
