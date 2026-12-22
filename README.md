@@ -22,16 +22,9 @@ Requires [OpenCode](https://opencode.ai), `git`, `curl`, and `python3`.
 ./install.sh <workspace>
 ```
 
-Releases publish `zb-linux-x86_64` for Linux x86_64, but this repository is
-private, so the download needs GitHub auth (plain `curl` gets 404). Fetch the
-asset with `gh release download <tag> -R FAZuH/ZuBug -p zb-linux-x86_64` and
-pass it in:
-
-```bash
-ZB_BINARY_PATH=./zb-linux-x86_64 ./install.sh <workspace>
-```
-
-Other OS/arch combinations have no release asset yet; build `zb` and pass it
+Releases publish `zb-linux-x86_64` for Linux x86_64 and it downloads without
+auth; `install.sh` fetches it automatically. Other OS/arch combinations (or a
+missing asset) need a local binary via `ZB_BINARY_PATH`; build `zb` and pass it
 in:
 
 ```bash
