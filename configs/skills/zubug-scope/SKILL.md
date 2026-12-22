@@ -28,7 +28,7 @@ for that platform.
   wildcard row or the org-level row covers it, and the exact row wins first.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
-- The matched row can exclude the tested asset, in `gate_check`
+- The matched row can exclude the tested asset, in `run_gate`
   only: an `excluded_assets` entry on the matched row matching it,
   or `exclude_archived: true` on the matched row (typically the
   org/wildcard row) when the tested asset's own exact row is
@@ -36,14 +36,14 @@ for that platform.
   fact only — alone it never blocks. Exclusion BLOCKs with the
   reason recorded on the event, with no fall-through to another
   row. Translate a row instruction that excludes assets into these
-  fields with `program_set` (`scope=[...]`) instead of relying on
+  fields with `zb program set` (`scope=[...]`) instead of relying on
   reading the instruction at gate time.
 
 ## Live source wins
 
 - The live scope list wins over any saved snapshot.
 - A stale snapshot (too old, or its recorded hash mismatching the snapshot
-  hash in its frontmatter) is BLOCKED by `gate_check` and forces a live
+  hash in its frontmatter) is BLOCKED by `run_gate` and forces a live
   recheck. It does not merely warn. Two hash checks apply: the recorded hash
   must match the snapshot's frontmatter hash, and the snapshot body must
   match that frontmatter hash (or, with no frontmatter hash, the recorded hash).
@@ -51,7 +51,7 @@ for that platform.
   refetch the online policy to record one. Judging a snapshot against the
   live list remains the agent's recheck duty.
 - Bind every gate check to a recorded asset, never to a placeholder: run
-  `gate_check(program: <program>, assetFrom: "finding:<ref>")` once a finding
+  `run_gate(program: <program>, assetFrom: "finding:<ref>")` once a finding
   exists, or `assetFrom: "hunt:<ref>"` before one does. zb resolves the
   asset in code and fails before writing any gate event when the ref is
   missing or its asset is empty, null, or omitted. PASS still requires the
@@ -73,7 +73,7 @@ For every scope decision, record:
 ## Submission-day live recheck
 
 On submission day, before the packet is called ready (intentionally stricter
-than `gate_check`, which also matches a wildcard or org-level row):
+than `run_gate`, which also matches a wildcard or org-level row):
 
 1. Fetch the live scope list from the platform-defined source.
 2. Search it for the exact tested-asset string.
@@ -87,7 +87,7 @@ than `gate_check`, which also matches a wildcard or org-level row):
 
 | Stage | Duty |
 |---|---|
-| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset matches a bounty row (exact, wildcard, org). Refreshes the program snapshot on demand (`policy_fetch(program: <ref>)`) when payout/scope/policy is missing or stale (older than 30 days). |
+| scout | Initial candidate eligibility (primary owner): a candidate only when the tested asset matches a bounty row (exact, wildcard, org). Refreshes the program snapshot on demand (`fetch_policy(program: <ref>)`) when payout/scope/policy is missing or stale (older than 30 days). |
 | hunter | Quote the matched scope row (exact, wildcard or org) for the tested asset in the package. |
 | poc | Verify the tested asset against the matched row before any PoC action. |
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |

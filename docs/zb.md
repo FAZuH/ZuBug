@@ -311,7 +311,7 @@ zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]
 zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
 zb watch events [--since OFFSET] [--count N] [--follow] [--json]
 zb agent status --agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]
-#   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the agent_status MCP tool runs it
+#   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the report_presence MCP tool runs it
 zb agent events --agent NAME [--cursor N] [--ack N] [--limit N] [--json]
 #   ^ poll this agent's addressed event channel; every poll also enqueues claim-expiry warnings
 zb doctor                                 # exit 1 on errors
@@ -425,8 +425,7 @@ repo-local git config as a multi-value `credential.helper`, so later plain
 `git fetch`/`pull`/`push` authenticate from the saved credential with no
 token in argv or config. An existing remote with a different URL is
 refused; remove it with `git remote remove` and rerun. `finding remote
-<ref> [--url URL]` prints the same endpoint URL. The MCP twin
-`finding_sync_setup` takes `ref`, optional `url` and `remoteName`.
+<ref> [--url URL]` prints the same endpoint URL. It is CLI-only.
 Untracked blobs (video target, `.scratch/evidence/`, evidence zips) are
 not synced. Breaking change: the old SSH sync flags, SSH fallback and the
 untracked-blob fetch command/tool are removed; tracked files sync through
@@ -634,7 +633,7 @@ carries the full record, so use it (or `finding show <ref>`) when a compact
 row is not enough.
 
 `finding artifact list <ref> [--kind all|form|notes|video-review|critic] [--json]`
-(MCP `finding_artifact_list`) is the read-only inventory scoped to the
+(MCP `read_artifact`) is the read-only inventory scoped to the
 finding directory: `form` is `FORM.md`, `notes` is `NOTES.md`,
 `video-review` is `.scratch/video/review/<numeric-round>/REVIEW.md`, and
 `critic` is `.scratch/critic/<numeric-round>/CRITIQUE.md`. Default `--kind`
@@ -642,11 +641,11 @@ is `all`, missing items are omitted, and only numeric non-symlink round
 directories and regular non-symlink files are listed. Order is deterministic:
 form, notes, video-review, critic, with numeric rounds ascending. `--json`
 prints an array of `{kind, round, path, bytes}` with finding-relative
-forward-slash paths (`round` is null for form and notes); the MCP twin always
-returns JSON, while human CLI output is one tab-separated
+forward-slash paths (`round` is null for form and notes); `read_artifact`
+returns that JSON, while human CLI output is one tab-separated
 `kind<TAB>round<TAB>path<TAB>bytes` row per entry (`-` when round is null).
 
-`finding artifact show <ref> <path>` (MCP `finding_artifact_show`) prints one
+`finding artifact show <ref> <path>` (MCP `read_artifact` with `path`) prints one
 markdown artifact verbatim with no framing, using the same ref resolution as
 `finding show` (full ref or unique slug; not-found and ambiguous errors).
 `<path>` is finding-relative with forward slashes and must match the allowlist
@@ -662,7 +661,7 @@ binaries and arbitrary paths fail the allowlist.
 ### Finding review
 
 `finding review [--query QUERY] [--limit N] [--json]` is the read-only
-candidate list behind the MCP `finding_review` tool and the interactive
+candidate list behind the MCP `review_findings` tool and the interactive
 review picker. It filters to ready findings (state `reportable`, `verified`
 or `poc_verified` and no `report_id`) and excludes any record with
 `report_id`, truthy `submitted`, `closed` or `duplicate_of`, a `legacy`
@@ -800,10 +799,11 @@ line on stdout, flushed per response. Nothing non-MCP ever goes to stdout
 `resources/templates/list` and `resources/read`; notifications
 (`notifications/initialized`, unknown ones too) get no response, and requests
 may arrive in any order. Each tool call runs
-the real `zb` CLI as a child process and returns its stdout as the text
-content (any stderr warnings are appended under a `[stderr]` heading), so
-execution cannot drift; the tool table itself is pinned to the CLI leaf
-list (`CLI_LEAVES` in `main.rs`) by a unit test.
+the real `zb` CLI as a child process and returns its output as the text
+content (stderr warnings follow in a second block headed `[stderr]`), so
+execution cannot drift; a unit test pins the operations behind the tools,
+plus the CLI-only list, to the CLI leaf list (`CLI_LEAVES` in
+`crates/mcp`).
 
 A typical MCP client stdio server entry:
 
@@ -824,8 +824,8 @@ the server process's environment and working directory, as the CLI does.
 
 ### Finding review view (MCP Apps)
 
-`finding_review` (`zb finding review`) is the read-only review picker tool:
-it takes optional `query` and `limit` (default 6, clamped 1..20), always
+`review_findings` (`zb finding review`, `ops` toolset) is the read-only
+review picker tool: it takes optional `query` and `limit` (default 6, clamped 1..20), always
 runs the CLI with `--json`, and returns both a readable text summary and
 additive `structuredContent` parsed from that JSON. Its tool entry carries
 `_meta.ui.resourceUri` = `ui://zubug/finding-review.html`; the list schema
@@ -884,7 +884,8 @@ harmless, because each entry lives in its own workspace's project
 file and the suffix only has to dedupe within that file.
 The registered entry is `mcp.servers.zb-<hash>` as
 `{"type": "local", "command": [<absolute path to this zb>, "mcp"],
-"environment": {"ZUBUG_DATA": <store>}}` — replacing any existing
+"environment": {"ZUBUG_DATA": <store>, "ZB_MCP_TOOLSETS":
+"default,stages,wiki,ops"}}` — replacing any existing
 entry under that name wholesale (including a remote or disabled one)
 and preserving every other key and server. For an installed release
 the `command` path is the stable `<store>/configs/current/bin/zb`,
@@ -917,7 +918,8 @@ zb mcp connect --remote reviewer@hunt-host --remote-store /srv/zubug/store
 
 The registered entry is a local server whose command is the ssh wrapper
 `{"type": "local", "command": ["ssh", "reviewer@hunt-host",
-"ZUBUG_DATA=/srv/zubug/store zb mcp"]}`: no local `environment` field, and
+"ZUBUG_DATA=/srv/zubug/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}`:
+no local `environment` field, and
 the remote login shell resolves `zb` from the remote user's PATH while
 `ZUBUG_DATA` is exported for that one command. `--remote-store` is required
 with `--remote` (a local store path need not exist on the remote host), and
@@ -992,9 +994,10 @@ zb config set server.origin=https://hunt-host.example/zb   # public origin + opt
 Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
 JSON-RPC message and answers `application/json` (or `202` for a
 notification), and a `GET` with `Accept: text/event-stream` is the
-server-initiated event stream. Tool names, schemas, annotations and the
-`resources/list`, `resources/templates/list` and `resources/read` handlers
-are exactly the stdio set; both transports share one dispatch path. The SSE
+server-initiated event stream. Both transports share one dispatch path; the
+URL query picks the tools of a request (`?toolsets=`, `?read_only=true`, see
+Tools below), and any other parameter except OpenCode's `codemode` answers
+`400`. The SSE
 stream carries `notifications/zb_event` messages for new rows in a
 program's event log (keepalive comments between events), with a
 bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
@@ -1031,8 +1034,8 @@ data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
 `/api/hunts`, `/api/lanes`, `/api/agents`, `/api/overview`, `/api/events`)
 require a web session cookie and answer `401` JSON without one; handlers
 read the store read-only (with the snapshot fallback when the live
-database cannot be opened read-only), and `/api/lanes` calls `lane_list`
-through the in-process MCP dispatch. `/api/agents` lists the agent
+database cannot be opened read-only), and `/api/lanes` runs `zb lane list`
+through the in-process operation table. `/api/agents` lists the agent
 presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
@@ -1043,9 +1046,9 @@ transaction that also writes an `agent_control_audit` row, keyed by the
 caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
 presence `paused` and never release the lane claim; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
-agent only through the plugin that injects it. Tool count is 93.
+agent only through the plugin that injects it.
 
-Addressed agent events (`agent_events` MCP tool, `zb agent events`) are the
+Addressed agent events (`poll_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
 and gets only its own events, acks what it processed, and unacked events are
 redelivered (at-least-once). A successful lane claim (including a
@@ -1155,63 +1158,79 @@ deployment's own store config, never in this repo.
 
 ### Tools, annotations, errors
 
-Parity is full with a few CLI-only exceptions: every `zb` command leaf is
-an MCP tool (`path`, `platform_add`, `program_set`, ...), 93
-tools in all, always listed. `zb gc dedup` and `zb gc sweep` are
-operator commands with no MCP twin (`gc_plan`, `gc_register` and
-`gc_registry_list` cover the registry side); `zb finding remote` only
-prints the git endpoint URL for git clients; `zb finding migrate` is a
-hidden store-wide migration; `zb serve` and
-`zb mcp proxy` are long-running processes a request/response tool call
-could never return from; `zb auth login`, `zb auth logout` and
-`zb auth git-credential` handle the client credential and the internal git
-credential helper (a secret read from a tty/stdin, credential lookup),
-while `zb auth status` is twinned as `auth_status`. The video engines are
-CLI-only:
-`zb video record` drives an X display for a whole capture, and
-`zb video frames|scan|fillcheck` are file utilities around
-ffmpeg/ffprobe/tesseract that read and write a caller-given directory outside
-the store. `zb mcp` itself (the
-stdio server) has no tool; its `connect` subcommand has the twin
-`mcp_connect`. There is no server-side
-write gate or flag: the server lists everything, and each tool's
-annotations say what it does: `readOnlyHint` for reads,
-`destructiveHint: true` for `import_records` (always, even for `dryRun`
-calls, because annotations are static), for `init` and for `wiki_note_remove`,
-`idempotentHint: true` only for `vendor_set`, `config_set`,
-`gc_register`, `mcp_connect`, `finding_attach` and `agent_events` (re-running it with the same files is a no-op,
-and a poll with the same cursor and ack changes nothing;
-`program_set`, `hunt_set` and `finding_set` append a timestamped
-event on every call, so they are not idempotent), and
-`openWorldHint: true` only for `policy_fetch` and for `wiki_init` /
-`wiki_pull`, the tools that reach the network.
+Tools are organised by task, not one per CLI leaf. Each takes one flat
+argument object, rejects unknown keys before anything runs, and runs the
+matching `zb` leaves. `tools/list` carries every schema.
 
-Three annotations deserve a second look:
+| Toolset | Tools |
+|---|---|
+| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
+| `stages` | `set_report`, `set_compliance`, `set_poc`, `set_receipt`, `set_video`, `render_stages`, `package_evidence` |
+| `wiki` | `read_wiki`, `add_wiki_note` |
+| `ops` | `review_findings`, `get_finding_stats`, `get_lane_stats`, `record_notify`, `plan_gc`, `register_gc` |
+| `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
+| `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
 
-- `gate_check` is **mutating** despite the name: it records the verdict
+A connection gets `default` unless it names others: `--toolsets LIST` or
+`ZB_MCP_TOOLSETS` on stdio, `?toolsets=` over HTTP (comma-separated, or
+`all`; naming sets drops `default`). `--read-only`, `ZB_MCP_READ_ONLY=true` or
+`?read_only=true` keeps only the tools with `readOnlyHint: true`. An unknown
+toolset or query parameter is an error. A tool outside the connection's scope
+is neither listed nor callable. `initialize` returns `instructions` that name
+only listed tools. `check_finding` offers `check: "video"` only where
+`ffmpeg` and `ffprobe` are on `PATH`.
+
+Record references are `ref` and free text is `query`. List and search results
+are `{total, items, next_offset}` pages that take `limit` (lists 50, search
+20) and `offset`; `read_artifact` and `read_wiki` page long text by character
+`offset`. JSON results drop nulls and internal keys, and one result is capped
+at about 40,000 bytes.
+
+These have no MCP tool: `gc dedup`, `gc sweep`, `finding migrate`,
+`finding remote`, `finding sync-setup`, `init`, `import policies`,
+`import records`, `workspace move`, `mcp connect`, `serve`, `mcp proxy`,
+`watch events`, `auth login`, `auth logout`, `auth git-credential` and
+`video record|frames|scan|fillcheck`: operator setup, credentials,
+long-running processes and host-bound video work.
+
+`readOnlyHint` marks reads. `destructiveHint: true` only for `fetch_policy`,
+`copy_lane_files` and `delete_wiki_note`, which overwrite or delete.
+`openWorldHint: true` only for `check_repo`, `fetch_policy` and `pull_wiki`,
+which reach the network. `idempotentHint: true` for `render_stages`,
+`register_gc`, `update_vendor`, `set_config` and `report_presence`. There is
+no server-side permission check beyond the connection's scope; see
+Permissions below.
+
+A CLI verdict is a result, not a tool error: `run_gate` (exit 2/3),
+`check_repo` (1/2), `check_finding`, `run_doctor` and `get_workspace`
+(1, with their report). Other failures come back as tool results with
+`isError: true` and the CLI's stderr as text, not as JSON-RPC errors. Unknown
+tools, unknown arguments and malformed `tools/call` params are JSON-RPC
+`-32602`, unknown methods `-32601`, unparseable lines `-32700`.
+
+Three behaviors deserve a second look:
+
+- `run_gate` **writes** despite reading like a check: it records the verdict
   on the program (`gate` state and `checked_at`) and appends a `gate_check`
-  event, exactly like the CLI. It is annotated `readOnlyHint: false`, and
-  its `PASS` / `BLOCKED` / `RULED_OUT` verdicts (CLI exits 0/2/3) are
-  successful tool results, never tool errors (a gate call that fails
-  before any verdict, such as an unknown program, is a tool error).
-- `check_finding` (`zb check finding <ref>`) is read-only: it lints
-  `FORM.md` (warnings B1/B2/B5-B9 plus generated stage-view drift
-  B12/B13/B14/B18 plus video B21 (view drift, FORM-command mismatch,
-  stale FORM pin); absent stage/video blocks warn nothing). Each warning is justified by one
+  event, exactly like `zb gate check`. It is annotated `readOnlyHint: false`,
+  and `PASS`, `BLOCKED` and `RULED_OUT` are all results (a gate call that
+  fails before any verdict, such as an unknown program, is a tool error).
+- `check_finding` is read-only. With `check: "form"` it lints `FORM.md`
+  (warnings B1/B2/B5-B9 plus generated stage-view drift B12/B13/B14/B18 plus
+  video B21 (view drift, FORM-command mismatch, stale FORM pin); absent
+  stage/video blocks warn nothing). Each warning is justified by one
   `- B<n>: <reason>` bullet under `## Lint justifications` in `NOTES.md`
-  (bullets are consumed per code in warning order); justified warnings
-  still print, and any unjustified warning fails the check (a tool error
-  over MCP) with one line per warning.
+  (bullets are consumed per code in warning order); justified warnings still
+  print, and any unjustified warning fails the check, one line per warning.
 - Stage records live in the finding record (`compliance`, `report`, `poc`,
   `draft_receipt`, `video`) and render to generated views under `.scratch/stages/`
   (`10_HUNTER_COMPLIANCE.md`, `10_HUNTER_REPORT.md`, `30_POC.md`,
   `30_POC_RECEIPT.md`, `40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`, and
   `.scratch/video/video-commands.txt`). Write them only through
   `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`,
-  `zb receipt set` and `zb video set` (MCP twins `compliance_set`, `report_set`,
-  `poc_set`, `poc_section`, `poc_checklist`, `poc_verdict`,
-  `receipt_set`, `video_set`); every write re-renders its view and updates the block's
-  `view_sha256`. `zb stages generate <ref>` (`stages_generate`) re-renders
+  `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
+  `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
+  `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
   all present views. Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
@@ -1226,14 +1245,14 @@ Three annotations deserve a second look:
   `finding set` rejects an explicit forged hash, `zb check finding` warns
   B14) instead of in the pure record validator.
 - The video block (`video` in the finding record, written via `zb video set` /
-  `video_set`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
+  `set_video`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (`zb video record` directives; pane commands may contain `{rc}`) and
   `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
   steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
   incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
   forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
-  mismatch. `zb finding video-check` (`finding_video_check`) is the B20
+  mismatch. `zb finding video-check` (`check_finding` `check: "video"`) is the B20
   surface and is not duplicated in check finding: it asserts 1920x1080,
   15 fps, h264, yuv420p, no audio, 20-60 s, size under 10000000 bytes, frame
   count == round(duration*15) within tolerance 1, a clean full ffmpeg
@@ -1247,7 +1266,7 @@ Three annotations deserve a second look:
   video-check also requires `.scratch/video/capture.log` (with a matching
   last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
 - Notify gate (message sending stays outside zb): `zb finding notify-check <ref> [--round N]`
-  (`finding_notify_check`, read-only) passes only when the finding state is
+  (`check_finding` `check: "notify"`, read-only) passes only when the finding state is
   post-PoC (`poc_verified`, `verified`, `draft` or `reportable`), the poc
   verdict is PASS, the latest video-review round (highest numeric dir under
   `.scratch/video/review/`; any `Verdict: ...` line in its `REVIEW.md`) is
@@ -1256,48 +1275,32 @@ Three annotations deserve a second look:
   never block; when `data.finding` is present it must equal the full
   ref). Sequence:
   notify-check -> send via the notify plugin -> `zb finding notify-record <ref>`
-  (`finding_notify_record`), which re-runs the gate and appends exactly one
+  (`record_notify`), which re-runs the gate and appends exactly one
   dedup notify event; a second record for the same round refuses.
   `--sent` records a notification that already left (skips the gate, takes
   `--round N` or the latest video-review round) so an old ping is not resent;
   the duplicate check still applies.
-- `config_show` is read-only and returns the stored `config.json`.
-  `workspace_check` is also read-only (verified: it writes nothing).
-- `init` has `destructiveHint: true`: it replaces workspace symlinks,
-  overwrites the workspace marker and rewrites rendered files, and
-  `rollback: true` also removes stale workspace links. No store records
-  are deleted.
-
-Other CLI failures (exit 1 or 2) come back as tool results with
-`isError: true` and the CLI's stderr as the text, not as JSON-RPC errors.
-So a store with `doctor` errors, workspace problems or import conflicts
-reports `isError: true` with the JSON/text report in the text. Unknown
-tools and malformed `tools/call` params are JSON-RPC `-32602`, unknown
-methods `-32601`, unparseable lines `-32700`. Where a leaf supports
-`--json` (lists, ledger search, doctor, status, gate check, import
-records), the tool returns the JSON form.
-
 ### Permissions live in the client, not the server
 
-Because the server lists every tool to every client, restrict writes where
-the client enforces agent permissions: for ZuBug agents, the `permissions:`
-frontmatter in `configs/agents/*.md`. An agent gets the zb MCP tools its
-lane needs and nothing else: each file starts its zb block with a `zb_*`
-deny, then allows single tools. The action is the client's tool name:
-OpenCode exposes an MCP tool as `zb.<tool>`, and a permission rule matches
-it as `zb_<tool>`, so the MCP tool `finding_list` is `zb_finding_list` in a
-rule (the MCP tool name itself carries no `zb_` prefix). Scout, for example, allows its read tools plus
-`policy_fetch`; the wildcard deny covers every write it does not list:
+A connection's toolsets bound what exists; restrict further where the client
+enforces agent permissions: for ZuBug agents, the `permissions:` frontmatter
+in `configs/agents/*.md`. An agent gets the zb tools its lane needs and
+nothing else: each file starts its zb block with a `zb*_*` deny, then allows
+single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
+OpenCode matches a rule against `<server>_<tool>`, so rules are written
+`zb*_<tool>` (no tool name is an `_`-suffix of another). Scout, for example,
+allows its read tools plus `fetch_policy`; the wildcard deny covers every
+write it does not list:
 
 ```yaml
 permissions:
-  - action: zb_*
+  - action: zb*_*
     resource: "*"
     effect: deny
-  - action: zb_program_list
+  - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb_policy_fetch
+  - action: zb*_fetch_policy
     resource: "*"
     effect: allow
 ```
@@ -1308,7 +1311,7 @@ Shell rules stay only where the MCP surface cannot go: CLI-only leaves
 (scout, video-review) has no zb shell allow beyond those, and a capture lane
 keeps just the `zb video record|frames|scan|fillcheck` rules. The shell
 denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
-close the CLI path, and the `zb_*` deny closes every MCP tool the lane does
+close the CLI path, and the `zb*_*` deny closes every MCP tool the lane does
 not allow, so neither entry point widens the lane.
 
 ## OpenCode plugin (zubug)
@@ -1390,7 +1393,7 @@ memory. Presence state is runtime only and is not persisted.
 
 ### Plugin presence heartbeat
 
-While a session is bound, one `agent_status` MCP tool call per agent keeps
+While a session is bound, one `report_presence` MCP tool call per agent keeps
 that agent's row current over the configured server's `POST /mcp` endpoint
 (bearer token, `Mcp-Session-Id` from `initialize`, `zb_api.protocol` 1).
 The report carries `agent`, `machine`, `session` and `state`; parent and
@@ -1417,7 +1420,7 @@ unconfigured server is skipped silently. Constants live in
 
 ### Plugin events, notices and the wake budget
 
-While a session is bound, the plugin polls the `agent_events` MCP tool once
+While a session is bound, the plugin polls the `poll_events` MCP tool once
 per agent (events are addressed to the agent and the ack is agent-wide) with
 the stored cursor and a page limit of 50, every 5 s. Each event becomes one
 fenced notice injected into the agent's newest active session with
@@ -1445,7 +1448,7 @@ present, else `expires_in_seconds`):
 ```text
 <zubug event="claim_expiring" lane="hunt/video">
 Lane hunt/video: claim expires in 12 min.
-Renew with lane_heartbeat (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.
+Renew with heartbeat_lane (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.
 </zubug>
 ```
 
@@ -1458,7 +1461,7 @@ while control notices are never deferred (they exist for a busy agent):
 ```text
 <zubug event="assignment" lane="hunt/video">
 Lane hunt/video assigned to you: claim expires in 12 min.
-Start with lane_show (zb lane show hunt/video); renew with lane_heartbeat (zb lane heartbeat hunt/video).
+Start with get_record kind=lane (zb lane show hunt/video); renew with heartbeat_lane (zb lane heartbeat hunt/video).
 </zubug>
 ```
 
@@ -1501,15 +1504,17 @@ ZuBug control: focus on lane hunt/video.
 `pause` is enforced, not only announced: while the agent is paused, the
 plugin's `execute.before` tool hook refuses every tool call except the
 read-only built-ins (`read`, `grep`, `glob`, `list`, `webfetch`),
-`zubug_whoami`, `lane_heartbeat` and `path`, and zb tools ending in
-`_list`, `_show`, `_search` or `_status` - so the claim stays renewable
-and the resume notice stays deliverable. The host names an MCP tool
-`zb-<server id>.<tool>` (`zb-86d53d1e.lane_heartbeat`), the client exposes
-`zb.<tool>` and a permission rule matches `zb_<tool>`: every spelling
-normalizes to the bare tool name before it is classified. `agent_status` and
-`agent_events` are never allowed (the plugin calls them itself; a session call
-could overwrite presence or ack the resume). A refused call fails with an
-error that names the paused state, the tool and the way out:
+`zubug_whoami`, `heartbeat_lane` and the zb tools the server marks read-only
+(`get_record`, `list_records`, `search_records`, `get_path`, `get_status` and
+the rest) - so the claim stays renewable and the resume notice stays
+deliverable. For a server from before the toolsets, `lane_heartbeat`, `path`
+and names ending in `_list`, `_show`, `_search` or `_status` also pass. A tool
+call names an MCP tool `zb-<server id>_<tool>` and Code Mode names it
+`zb-<server id>.<tool>`: every spelling normalizes to the bare tool name
+before it is classified. `report_presence` and `poll_events` are never
+allowed (the plugin calls them itself; a session call could overwrite presence
+or ack the resume). A refused call fails with an error that names the paused
+state, the tool and the way out:
 
 ```text
 ZuBug: bash did not run: the agent is paused by the operator. Read-only and status tools stay available. Resume from the ZuBug web panel to continue.
@@ -1721,7 +1726,7 @@ with a reason naming the row and the matched exclusion. There is
 no fall-through to another row. Rows without these fields behave
 as before; an unbound check likewise counts only live rows with
 `bounty: true`. Set the fields with `program set <ref> scope=[...]`
-(the `program_set` tool takes the same `kv`); clear by omitting a
+(the `update_program` tool takes the same pairs in `set`); clear by omitting a
 field or setting it null. The exact `archived: true` row supplies
 only the archived fact — alone it never blocks; `exclude_archived:`
 `true` itself must sit on the precedence-selected row (typically
@@ -1837,9 +1842,9 @@ is plan-only. Retention is `gc.retention_days` in `config.json`
 apply). Cache entries follow the registry: a pinned entry is never
 eligible, and with no registry (or an unregistered legacy entry) cache
 
-paths stay plan-only. `gc_plan` and `gc_registry_list` are
-read-only MCP twins and `gc_register` is the idempotent registration
-twin; dedup and sweep are CLI-only operator commands.
+paths stay plan-only. Over MCP, `plan_gc` and `list_records` `kind: "gc"`
+read, and `register_gc` registers idempotently; dedup and sweep are CLI-only
+operator commands.
 
 ### Cache registry and canonical clones
 
@@ -1992,7 +1997,7 @@ set`, `program set`, `hunt set`/`link`, `gate check`, `policy fetch`,
 stage sets, `finding notify-record`, and policy imports — the `import`
 event; record-import writes its events directly and does not dispatch
 hooks). Hooks are config-only:
-there is no `zb hooks` command and no MCP twin, so CLI/MCP parity is
+there is no `zb hooks` command and no MCP tool, so CLI/MCP coverage is
 unchanged. `zb doctor` validates the `hooks` key in `config.json`;
 invalid entries are reported there and skipped by the runner.
 
@@ -2373,11 +2378,9 @@ output stays JSONL. An incomplete last line is held back until its newline
 arrives, so a cursor never prints half an event; a log that shrank
 (truncation) resets the cursor to 0 with a note on stderr.
 
-Over MCP the two watchers are bounded because the server is synchronous:
-`watch_lane` defaults `timeout` to 60s (the CLI defaults to 10m; pass a
-larger value to wait longer) and `watch_events` requires `count` when
-`follow` is true. `watch_lane` is annotated as a write tool since
-`claim=true` writes a claim; without it the call only reads and waits.
+Over MCP, `claim_lane` without `lane` waits for a matching card and claims it,
+with `timeout` 60s by default (the CLI watcher defaults to 10m; pass a larger
+value to wait longer). `watch events` has no MCP tool.
 
 ## Install and workspace
 
@@ -2489,7 +2492,7 @@ sqlite3 "$db" "SELECT data FROM events WHERE program = 'hackerone/example' ORDER
 
 Read records via `zb ... show` / `zb ... list --json`, finding markdown
 artifacts via `zb finding artifact list` / `zb finding artifact show` (MCP
-`finding_artifact_list` / `finding_artifact_show`), other artifacts via
+`read_artifact`), other artifacts via
 `zb path` plus `jq`/`rg`, and the database with `sqlite3`. Write only
 through `zb`.
 
