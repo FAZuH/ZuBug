@@ -3,8 +3,6 @@ name: CI
 on:
   pull_request:
   workflow_call:
-  push:
-    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,12 +32,12 @@ jobs:
         run: python3 scripts/version.py --self-test
       - name: Version literal and lock guard
         env:
-          # Only PRs and pushes to main use a base for the lock diff. Release
-          # pushes and workflow calls from release.yml pass an empty base: a
-          # manual main->release update legitimately carries external lock
-          # changes plus a version bump, which the base guard would reject.
+          # Only PRs use a base for the lock diff. The release gate
+          # (workflow_call from release.yml) passes an empty base: a manual
+          # main->release update legitimately carries external lock changes
+          # plus a version bump, which the base guard would reject.
           # Literal and lock invariants still run on every ref.
-          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+          BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: python3 scripts/version.py check --base "$BASE"
 
   cargo-test:
