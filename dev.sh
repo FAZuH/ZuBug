@@ -62,17 +62,17 @@ dev_desc format "Format code with \"cargo +nightly fmt --all\""
 
 cmd_lint() {
     inf "Linting code..."
-    cargo clippy --workspace --all-targets --all-features --no-deps --fix --allow-dirty
+    cargo clippy --workspace --all-targets --all-features --no-deps --locked
     scs "Linting completed"
 }
-dev_desc lint "Run linter with \"cargo clippy --workspace --all-targets --all-features --fix --allow-dirty\""
+dev_desc lint "Run linter with \"cargo clippy --workspace --all-targets --all-features --no-deps --locked\""
 
 cmd_test() {
     inf "Running tests..."
-    cargo test --workspace --all-targets --all-features --no-fail-fast
+    CARGO_TARGET_DIR="$SCRIPT_DIR/target" cargo test --workspace --locked --manifest-path "$SCRIPT_DIR/Cargo.toml"
     scs "Tests completed"
 }
-dev_desc test "Run tests with \"cargo test --workspace --all-targets --all-features\""
+dev_desc test "Run tests with \"CARGO_TARGET_DIR=target cargo test --workspace --locked --manifest-path Cargo.toml\""
 
 cmd_docs() {
     inf "Compiling Mermaid diagrams..."
@@ -113,33 +113,6 @@ cmd_docs() {
     scs "Mermaid diagrams compiled to docs/diagrams/"
 }
 dev_desc docs "Compile Mermaid diagrams to images"
-
-cmd_demo() {
-    inf "Building release binary..."
-    cargo build --release
-    scs "Release build completed"
-
-    inf "Creating wrapper script..."
-    local wrapper_dir="/tmp/tomo-demo-bin"
-    mkdir -p "$wrapper_dir"
-    cat > "$wrapper_dir/tomo" << SCRIPT
-#!/usr/bin/env bash
-exec $PWD/target/release/tomo --config-path /tmp/tomo-demo "\$@"
-SCRIPT
-    chmod +x "$wrapper_dir/tomo"
-    export PATH="$wrapper_dir:$PATH"
-    trap "rm -rf $wrapper_dir" EXIT
-    scs "Wrapper created at $wrapper_dir/tomo"
-
-    if ! command -v vhs &> /dev/null; then
-        wrn "vhs not found. Install it: https://github.com/charmbracelet/vhs"
-    fi
-
-    inf "Running demo tape..."
-    vhs scripts/demo.tape
-    scs "Demo tape completed"
-}
-dev_desc demo "Build release, alias, and run vhs demo tape"
 
 cmd_all() {
     inf "Running all tasks..."
@@ -201,7 +174,6 @@ Examples:
   ./dev.sh lint                    # Run linter
   ./dev.sh test                    # Run tests
   ./dev.sh docs                    # Compile Mermaid diagrams
-  ./dev.sh demo                    # Build release, alias, and run demo tape
   ./dev.sh format lint             # Format then lint
   ./dev.sh all                     # Run format, lint, and test
 
