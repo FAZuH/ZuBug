@@ -7,10 +7,16 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus, Stdio};
 
 /// A pipe whose reader is already gone, so the first write fails with EPIPE
-/// whatever the pipe capacity or the scheduling.
+/// whatever the pipe capacity or the scheduling. Both ends are
+/// close-on-exec: without it, a child spawned by a parallel test inherits
+/// the read end and the write no longer fails.
 fn closed_pipe() -> Stdio {
     let mut fds = [0i32; 2];
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "create pipe");
+    assert_eq!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) },
+        0,
+        "create pipe"
+    );
     assert_eq!(unsafe { libc::close(fds[0]) }, 0, "close read end");
     unsafe { Stdio::from(OwnedFd::from_raw_fd(fds[1])) }
 }
