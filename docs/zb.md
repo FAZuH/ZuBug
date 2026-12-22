@@ -885,9 +885,11 @@ file and the suffix only has to dedupe within that file.
 The registered entry is `mcp.servers.zb-<hash>` as
 `{"type": "local", "command": [<absolute path to this zb>, "mcp"],
 "environment": {"ZUBUG_DATA": <store>, "ZB_MCP_TOOLSETS":
-"default,stages,wiki,ops"}}` — replacing any existing
+"default,stages,wiki,ops"}, "timeout": {"execution": 180000}}` — replacing any existing
 entry under that name wholesale (including a remote or disabled one)
-and preserving every other key and server. For an installed release
+and preserving every other key and server. The per-server `timeout`
+caps one MCP tool execution at 3 minutes, below OpenCode's 12-hour
+default, so a stuck call fails and returns control to the agent. For an installed release
 the `command` path is the stable `<store>/configs/current/bin/zb`,
 not `<store>/configs/releases/<release>/bin/zb`, where `<store>` is
 derived from the executable path — the store the binary was installed
@@ -918,7 +920,8 @@ zb mcp connect --remote reviewer@hunt-host --remote-store /srv/zubug/store
 
 The registered entry is a local server whose command is the ssh wrapper
 `{"type": "local", "command": ["ssh", "reviewer@hunt-host",
-"ZUBUG_DATA=/srv/zubug/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}`:
+"ZUBUG_DATA=/srv/zubug/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+"timeout": {"execution": 180000}}`:
 no local `environment` field, and
 the remote login shell resolves `zb` from the remote user's PATH while
 `ZUBUG_DATA` is exported for that one command. `--remote-store` is required
@@ -1154,12 +1157,18 @@ file carrying `Authorization: Bearer <token>` as shown above.
 `zb mcp connect --http http://127.0.0.1:8765` registers the stdio proxy
 with OpenCode instead of a direct server: the entry is
 `{"type": "local", "command": [<this zb>, "mcp", "proxy", "--url",
-"http://127.0.0.1:8765/mcp"]}`, and `zb mcp proxy --url <url>` reads the
-saved credential and forwards each stdio message to the HTTP endpoint,
-streaming server notifications back. The OpenCode config therefore never
-contains the token. The entry lands in the same project config
-(`<workspace>/.opencode/opencode.json`) under the workspace's suffixed
-zb name, like the local and `--remote` entries. Deployment-specific bind addresses belong in the
+"http://127.0.0.1:8765/mcp"], "timeout": {"execution": 180000}}`, and
+`zb mcp proxy --url <url>` reads the saved credential and forwards each
+stdio message to the HTTP endpoint, streaming server notifications back.
+The OpenCode config therefore never contains the token. The entry lands in
+the same project config (`<workspace>/.opencode/opencode.json`) under the
+workspace's suffixed zb name, like the local and `--remote` entries.
+`zb mcp proxy` bounds each request to 120 s total across DNS resolution,
+connect, write and read (a stalled or slow-dripping server fails on that
+deadline, and the connect phase keeps its 5 s cap). A transport or HTTP
+failure replies with a JSON-RPC error carrying the request's `id`
+(string or number, never `null`); notifications get no reply.
+Deployment-specific bind addresses belong in the
 deployment's own store config, never in this repo.
 
 ### Tools, annotations, errors
@@ -2389,7 +2398,10 @@ arrives, so a cursor never prints half an event; a log that shrank
 
 Over MCP, `claim_lane` without `lane` waits for a matching card and claims it,
 with `timeout` 60s by default (the CLI watcher defaults to 10m; pass a larger
-value to wait longer). `watch events` has no MCP tool.
+value to wait longer). Through `zb mcp proxy` a single call is capped at
+120 s total, so a larger `claim_lane` wait fails with a JSON-RPC error at
+120 s; the generated OpenCode entry's `timeout.execution` of 180000 ms
+bounds it at 3 minutes otherwise. `watch events` has no MCP tool.
 
 ## Install and workspace
 

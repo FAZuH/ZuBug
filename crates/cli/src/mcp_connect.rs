@@ -9,6 +9,7 @@ use crate::util::*;
 
 pub const SERVER_NAME: &str = "zb";
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+const MCP_EXECUTION_TIMEOUT_MS: u64 = 180_000;
 
 /// What `zb mcp connect` offers: the default tools plus report stages, the
 /// wiki and lane and finding operations. Admin and presence stay opt-in.
@@ -307,16 +308,22 @@ fn local_environment(store: &Path) -> Value {
     })
 }
 
+fn mcp_timeout() -> Value {
+    json!({"execution": MCP_EXECUTION_TIMEOUT_MS})
+}
+
 pub fn expected_entry_for(target: &ConnectTarget) -> Value {
     match target {
         ConnectTarget::Local { exe, store } => json!({
             "type": "local",
             "command": [exe, "mcp"],
             "environment": local_environment(store),
+            "timeout": mcp_timeout(),
         }),
         ConnectTarget::Remote { .. } | ConnectTarget::Http { .. } => json!({
             "type": "local",
             "command": target.command_argv(),
+            "timeout": mcp_timeout(),
         }),
     }
 }
@@ -325,7 +332,8 @@ fn entry_shape_ok_for(entry: &Value, target: &ConnectTarget) -> bool {
     let common_ok = entry.get("type") == Some(&json!("local"))
         && entry.get("url").is_none()
         && entry.get("disabled") != Some(&Value::Bool(true))
-        && entry.get("oauth").is_none();
+        && entry.get("oauth").is_none()
+        && entry.get("timeout") == Some(&mcp_timeout());
     if !common_ok {
         return false;
     }
@@ -883,6 +891,7 @@ mod tests {
             "type": "local",
             "command": [exe, "mcp"],
             "environment": {"ZUBUG_DATA": store, "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS},
+            "timeout": {"execution": 180000},
         })
     }
 
@@ -947,6 +956,8 @@ mod tests {
             json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/other/store"}}),
             json!({"type": "local", "command": ["/old/zb", "mcp"], "environment": {"ZUBUG_DATA": "/data/store"}}),
             json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"]}),
+            json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/data/store", "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS}}),
+            json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/data/store", "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS}, "timeout": {"execution": 1}}),
         ] {
             assert!(
                 !entry_shape_ok(&bad, "/opt/zb/bin/zb", store),
@@ -1411,6 +1422,7 @@ mod tests {
             json!({
                 "type": "local",
                 "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"],
+                "timeout": {"execution": 180000},
             })
         );
         let entry = expected_entry_for(&target);
@@ -1462,6 +1474,7 @@ mod tests {
             json!({
                 "type": "local",
                 "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+                "timeout": {"execution": 180000},
             })
         );
     }
@@ -1475,6 +1488,7 @@ mod tests {
             json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}),
             json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
             json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "disabled": true}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}),
             json!({"type": "remote", "url": "https://example.invalid/mcp"}),
         ] {
             assert!(!entry_shape_ok_for(&bad, &target), "must reject: {}", bad);
@@ -1562,6 +1576,7 @@ mod tests {
             json!({
                 "type": "local",
                 "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+                "timeout": {"execution": 180000},
             })
         );
     }
@@ -1809,6 +1824,7 @@ mod tear_tests {
             "type": "local",
             "command": [EXE, "mcp"],
             "environment": {"ZUBUG_DATA": STORE, "ZB_MCP_TOOLSETS": REGISTERED_TOOLSETS},
+            "timeout": {"execution": 180000},
         })
     }
 

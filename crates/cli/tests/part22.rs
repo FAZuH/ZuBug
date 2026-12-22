@@ -347,6 +347,12 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
         "the store is exported remotely, not in the local environment: {}",
         entry
     );
+    assert_eq!(
+        entry["timeout"],
+        json!({"execution": 180000}),
+        "remote entry carries a bounded MCP execution timeout: {}",
+        entry
+    );
     let report: Value = serde_json::from_str(&out).expect("json report");
     assert_eq!(report["registration"], "direct-merge");
     assert_eq!(report["server"], name.as_str());
@@ -604,6 +610,12 @@ fn test_mcp_connect_writes_suffixed_entry_to_project_config_and_dedupes_on_rerun
     assert_eq!(
         entry["environment"]["ZUBUG_DATA"],
         t.root.display().to_string()
+    );
+    assert_eq!(
+        entry["timeout"],
+        json!({"execution": 180000}),
+        "entry carries a bounded MCP execution timeout: {}",
+        entry
     );
     let entry_before = entry.clone();
     let report: Value = serde_json::from_str(&out).expect("json report");

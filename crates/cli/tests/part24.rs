@@ -1138,6 +1138,12 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
         ])
     );
     assert!(entry.get("environment").is_none());
+    assert_eq!(
+        entry["timeout"],
+        json!({"execution": 180000}),
+        "proxy entry carries a bounded MCP execution timeout: {}",
+        entry
+    );
     let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
     let report: Value = serde_json::from_str(&out).unwrap();
