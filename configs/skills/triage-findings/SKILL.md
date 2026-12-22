@@ -36,6 +36,8 @@ list_findings(severity: "high", sort: "severity")
 list_findings(state: "submitted")           # what already went out
 ```
 
+Each list is one page: follow `next_offset` until it is gone before ranking.
+
 `--ready` gives the shortlist, not the ranking. `draft`, `blocked`,
 `stale` and anything with a `report_id` is not a candidate; `submitted`,
 `duplicate` and `resolved` are history. `stats` counts every finding into

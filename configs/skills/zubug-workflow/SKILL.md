@@ -160,8 +160,8 @@ A wave is a batch of lanes launched together. The free tier has a hard usage
 limit and kills every lane of an over-subscribed wave at once (`Free usage
 limit reached`), so launch deliberately:
 
-- **Preflight.** Before a wave: count live lanes (`list_lanes` state
-  `claimed` plus `working`) against the caps (3 vendors, 10 hunting lanes
+- **Preflight.** Before a wave: count live lanes (the `total` of
+  `list_lanes(state: "claimed")` plus `list_lanes(state: "working")`) against the caps (3 vendors, 10 hunting lanes
   per vendor across both machines), read `get_status()` for blocked items, and
   check the previous wave's outcome. A wave that ended in a quota error is
   not relaunched until the user says quota is back: park its lanes and
@@ -229,7 +229,7 @@ success:
 A dead lane must lose at most one step:
 
 - After every completed step, append one line to `.scratch/progress.md`
-  (`<step> -> <artifact>; next: <step>`) and send
+  (`<step> -> <artifact>; next: <step>`). A lane that holds a card also sends
   `heartbeat_lane(phase: <stage>, note: <step>)`.
 - Resume a retried lane from `progress.md` and the artifacts it names, not
   from the old session's context.
@@ -311,7 +311,7 @@ clearing it is refused.
 ### Recording stage state
 
 Only the orchestrator records stage state: stage agents return a receipt and
-cannot set records. After verifying a receipt, run the matching command:
+do not record it. After verifying a receipt, run the matching command:
 
 | Stage outcome / receipt | Orchestrator command |
 |---|---|

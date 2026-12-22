@@ -175,7 +175,7 @@ Skills: @zubug-environment, @zubug-data.
 - Reuse what is ready. Before creating anything, check the cache and the
   previous receipt for an existing container, tool, tenant or account.
   Clones are the exception: never reuse a clone from memory or a past
-  receipt. Look the clone up in the cache registry (`list_records(kind: "gc")`)
+  receipt. Look the clone up in the cache registry (`list_records(kind: "gc")`, every `next_offset` page)
   by remote and owner; a registered path is the only reusable clone.
 
 ## Request protocol

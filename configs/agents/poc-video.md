@@ -164,9 +164,6 @@ permissions:
   - action: zb*_list_lanes
     resource: "*"
     effect: allow
-  - action: zb*_commit_finding
-    resource: "*"
-    effect: allow
   - action: zb*_claim_lane
     resource: "*"
     effect: allow
@@ -193,7 +190,7 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
 ## Preconditions
 
 - The generated poc receipt view (`.scratch/stages/30_POC_RECEIPT.md`,
-  written by the `poc_*` tools) with `Verdict: PASS`. Anything else
+  written by the `set_poc` tool) with `Verdict: PASS`. Anything else
   is not a video task:
   stop and return `blocked` with the receipt's actual state.
 - Read `FORM.md` so the recorded commands and payloads match it exactly;

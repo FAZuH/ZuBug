@@ -117,7 +117,7 @@ Skills: @zubug-data, @zubug-scope.
 
 Read the finding artifacts from the finding path: `FORM.md`, `NOTES.md`,
 `attachments/`, `.scratch/` (handoff, PoC notes, video review, critic
-rounds, stages). Use `get_record` and `get_record` for the records, and
+rounds, stages). Use `get_record` for the finding and program records, and
 `read_artifact` for the finding markdown
 artifacts (`FORM.md`, `NOTES.md`, `REVIEW.md`, `CRITIQUE.md`, `.scratch/*.md`);
 other files stay direct reads.

@@ -17,7 +17,8 @@ HackerOne form.
 - One zb MCP call (or one `zb` command plus `jq`) beats walking
   directories. Start from `list_findings()` or `get_status()`: the finding record already
   has `program`, `id`, `state`, `severity`, `payout`, `report_id`,
-  `submitted` and `asset`.
+  `submitted` and `asset`. A list is one page: follow `next_offset` before
+  calling it complete.
 - Read finding markdown artifacts through `read_artifact(ref: <ref>)`
   and `read_artifact(ref: <ref>, path: "<path>")`: read-only, scoped
   to the finding directory, `FORM.md`/`NOTES.md` and `.scratch/**/*.md`

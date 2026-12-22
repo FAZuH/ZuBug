@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-22 (444 entries, 10 agents including
+// captured from the tree on 2026-12-22 (445 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -670,6 +670,8 @@ zb*_check_repo | * | allow
 zb*_list_lanes | * | allow
 zb*_run_gate | * | allow
 zb*_add_ledger_entry | * | allow
+zb*_add_hunt | * | allow
+zb*_update_hunt | * | allow
 zb*_create_finding | * | allow
 zb*_update_finding | * | allow
 zb*_commit_finding | * | allow
@@ -737,7 +739,6 @@ zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
 zb*_list_lanes | * | allow
-zb*_commit_finding | * | allow
 zb*_claim_lane | * | allow
 zb*_heartbeat_lane | * | allow
 zb*_release_lane | * | allow
