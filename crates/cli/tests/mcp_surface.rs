@@ -708,6 +708,81 @@ fn toolsets_and_read_only_narrow_what_is_listed_and_callable() {
     }
 }
 
+#[test]
+fn a_long_result_is_read_to_the_end_with_offset() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    let mut mcp = Mcp::start(&t, &["--toolsets", "all"], &[]);
+    let rows: Vec<Value> = (0..900)
+        .map(|n| json!({"asset": format!("host-{}.example.invalid", n), "bounty": true, "max_severity": "critical"}))
+        .collect();
+    let set = format!("scope={}", Value::Array(rows));
+    let written = mcp.call(
+        "update_program",
+        json!({"ref": "hackerone/acme", "set": [set]}),
+    );
+    assert_eq!(written["result"]["isError"], json!(false), "{}", written);
+
+    let mut whole = String::new();
+    let mut offset = 0;
+    let mut parts = 0;
+    loop {
+        let reply = mcp.call(
+            "get_record",
+            json!({"kind": "program", "ref": "hackerone/acme", "offset": offset}),
+        );
+        let content = &reply["result"]["content"];
+        whole.push_str(content[0]["text"].as_str().expect("text"));
+        parts += 1;
+        let next = content[1]["text"]
+            .as_str()
+            .and_then(|note| note.split_once("pass offset="))
+            .and_then(|(_, rest)| rest.split(' ').next());
+        let Some(next) = next else { break };
+        offset = next.parse().expect("offset");
+    }
+    assert!(parts > 1, "the record fits in one result");
+    let record: Value = serde_json::from_str(&whole).expect("the parts join into the record");
+    assert_eq!(record["scope"].as_array().map(Vec::len), Some(900));
+}
+
+#[test]
+fn prior_work_search_matches_every_finding_field_beside_the_ledger() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[("state", "open")]);
+    let mut mcp = Mcp::start(&t, &[], &[]);
+    let created = mcp.call(
+        "create_finding",
+        json!({"path": "hackerone/acme/quiet", "title": "Stored script in zetaservice", "asset": "zetaservice.example.invalid"}),
+    );
+    assert_eq!(created["result"]["isError"], json!(false), "{}", created);
+    for n in 0..25 {
+        let added = mcp.call(
+            "add_ledger_entry",
+            json!({"target": format!("zetaservice/{}", n), "verdict": "rejected"}),
+        );
+        assert_eq!(added["result"]["isError"], json!(false), "{}", added);
+    }
+
+    let mut search = |arguments: Value| -> Value {
+        let reply = mcp.call("search_records", arguments);
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}", reply));
+        serde_json::from_str(text).expect("page")
+    };
+    let first = search(json!({"query": "zetaservice"}));
+    // Both searches find the finding by its title; it is listed once.
+    assert_eq!(first["total"], json!(26), "{}", first);
+    assert_eq!(first["next_offset"], json!(20), "{}", first);
+    // Kinds take turns, so many ledger entries do not push the finding back.
+    assert_eq!(first["items"][0]["kind"], json!("finding"), "{}", first);
+    let by_field = search(json!({"query": "zetaservice", "field": "asset"}));
+    assert_eq!(by_field["total"], json!(1), "{}", by_field);
+}
+
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();

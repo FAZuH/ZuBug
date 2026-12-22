@@ -152,7 +152,10 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         (
             "search_records",
             json!({"query": "x"}),
-            vec!["ledger search x --findings --json"],
+            vec![
+                "ledger search x --findings --json",
+                "finding search x --in meta --max-hits 1000000 --json",
+            ],
         ),
         (
             "search_records",
@@ -565,7 +568,6 @@ fn arguments_of_another_mode_never_reach_the_backend() {
             "read_artifact",
             json!({"ref": "f", "path": "NOTES.md", "kind": "form"}),
         ),
-        ("read_artifact", json!({"ref": "f", "offset": 1})),
         (
             "check_finding",
             json!({"ref": "f", "check": "form", "round": 1}),
@@ -588,7 +590,6 @@ fn arguments_of_another_mode_never_reach_the_backend() {
         ),
         ("set_video", json!({"ref": "f", "fromFile": "-"})),
         ("read_wiki", json!({"page": "p", "query": "q"})),
-        ("read_wiki", json!({"query": "q", "offset": 1})),
         ("get_lane_stats", json!({"view": "load", "since": "1d"})),
         ("get_workspace", json!({"repo": "r"})),
         ("score_cvss", json!({"vector": 1})),
