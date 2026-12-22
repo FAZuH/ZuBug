@@ -1,3 +1,41 @@
+## [0.5.0](https://github.com/FAZuH/ZuBug/compare/v0.4.0...v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* finding records are addressed by directory; drop legacy JSON file detection
+* **plugin:** follow the MCP tool renames and keep old servers working
+* **mcp:** the old MCP tool names are removed without aliases. A node's
+server and agent definitions must be updated together.
+
+### Features
+
+* finding records are addressed by directory; drop legacy JSON file detection ([4369c2f](https://github.com/FAZuH/ZuBug/commit/4369c2f4a3edf539e50bb2f4194834af97557165))
+* **mcp:** add interactive finding review picker ([e56cba3](https://github.com/FAZuH/ZuBug/commit/e56cba3d89227edb10747befb074094e612e226a)), closes [#276](https://github.com/FAZuH/ZuBug/issues/276) [#277](https://github.com/FAZuH/ZuBug/issues/277)
+* **mcp:** replace the 93-tool surface with 24 task tools and opt-in toolsets ([063cf0b](https://github.com/FAZuH/ZuBug/commit/063cf0b34d5d18a11c13a315acd63f254c044948))
+* **release:** automate single-source version bumps ([ed90303](https://github.com/FAZuH/ZuBug/commit/ed90303798afec12970b92a70c69dff9ec138bb1))
+* **scripts:** add deterministic synthetic store seeder ([83017e3](https://github.com/FAZuH/ZuBug/commit/83017e30d373649cc32016cd20ddc686de2dd5ab))
+* **scripts:** add one-command local dev stack and smoke test ([5227dd7](https://github.com/FAZuH/ZuBug/commit/5227dd750fcc7aa5726cdc9137fe9be4acb96892))
+* **web:** add multi-select, combobox and sortable head controls ([c854d67](https://github.com/FAZuH/ZuBug/commit/c854d67305f8322c2f9ebc80320cece29821b987))
+* **web:** multi-value list filters, whitelisted sorts and values endpoint ([a9e2c05](https://github.com/FAZuH/ZuBug/commit/a9e2c053fd5a937bec2bbee9e096b3ac7f7b6c3b))
+* **web:** wire filters, autocomplete and sorting into list pages ([c26b9cd](https://github.com/FAZuH/ZuBug/commit/c26b9cd018c96eeb91f9a73cab9b0bab8516950d))
+
+
+### Bug Fixes
+
+* **agents:** grant the renamed MCP tools with rules that match ([b6f7062](https://github.com/FAZuH/ZuBug/commit/b6f706281fa901826f0471a06a231f7e712d2bcd))
+* **agents:** let hunters record hunts and read every page of a list ([91e444c](https://github.com/FAZuH/ZuBug/commit/91e444cb4be6f0de88ff451c670cc72481a6f774))
+* **ci:** match manifest cache path list between save and restore ([af7991f](https://github.com/FAZuH/ZuBug/commit/af7991f8866e7886f6426442670bc08c498ea664))
+* **ci:** provide binary-name to build and align manifest cache key ([e8b7b23](https://github.com/FAZuH/ZuBug/commit/e8b7b23987dc11a63c585468ebb62aaf9d7f98d0))
+* **ci:** scope version guard base diff and harden release workflows ([0f184a2](https://github.com/FAZuH/ZuBug/commit/0f184a26dd09867dda180b7f72c93607f7f7a5ad))
+* **ci:** stop running CI twice on release pushes ([93ad811](https://github.com/FAZuH/ZuBug/commit/93ad81106dddbccc0f53104a0a9bac144be9423e))
+* **dev:** drop stale demo, make lint non-mutating, run locked tests ([2a1dbe4](https://github.com/FAZuH/ZuBug/commit/2a1dbe4ec26f4b67835852f442300d52aa77c083))
+* **mcp:** page cache records and ignore the client codemode parameter ([0758161](https://github.com/FAZuH/ZuBug/commit/07581610d8cc2f3b8bd780aa23ec9efe0d00cada))
+* **mcp:** read long results to the end and search every finding field for prior work ([2849d6e](https://github.com/FAZuH/ZuBug/commit/2849d6e45f5bdf6a0123085d687c8e448b15e95b))
+* **plugin:** follow the MCP tool renames and keep old servers working ([7ca18c0](https://github.com/FAZuH/ZuBug/commit/7ca18c0aa50ccb7791fea8c9a3eea9abbcb30c2b))
+* **plugin:** name the new tools in notices and claim errors ([9698ca9](https://github.com/FAZuH/ZuBug/commit/9698ca9fce24e3097ed7c42d187568215c5937d4))
+* **serve:** copy MCP UI assets into Docker build ([71809b1](https://github.com/FAZuH/ZuBug/commit/71809b190e0570e2cbc089251c0b9481db8e0c6a))
+
 ## [0.4.0](https://github.com/FAZuH/ZuBug/compare/v0.3.0...v0.4.0) (2026-12-18)
 
 
