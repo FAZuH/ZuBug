@@ -51,19 +51,19 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             binary: ${{ inputs.binary-name }}
-            asset_name: ${{ inputs.binary-name }}-linux-x86_64
+            asset_name: ${{ inputs.binary-name }}-linux-x64
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             binary: ${{ inputs.binary-name }}.exe
-            asset_name: ${{ inputs.binary-name }}-windows-x86_64.exe
+            asset_name: ${{ inputs.binary-name }}-windows-x64.exe
           - target: x86_64-apple-darwin
             os: macos-latest
             binary: ${{ inputs.binary-name }}
-            asset_name: ${{ inputs.binary-name }}-darwin-x86_64
+            asset_name: ${{ inputs.binary-name }}-macos-x64
           - target: aarch64-apple-darwin
             os: macos-latest
             binary: ${{ inputs.binary-name }}
-            asset_name: ${{ inputs.binary-name }}-darwin-aarch64
+            asset_name: ${{ inputs.binary-name }}-macos-arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -109,11 +109,12 @@ jobs:
         id: download-cargo
         uses: actions/cache/restore@v4
         with:
-          key: release-manifests-${{ github.run_id }}
+          key: release-manifests-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             Cargo.toml
             Cargo.lock
             crates/**/Cargo.toml
+            crates/**/Cargo.lock
           fail-on-cache-miss: false
         continue-on-error: true
 

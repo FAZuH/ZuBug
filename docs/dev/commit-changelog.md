@@ -66,12 +66,10 @@ A visible commit can also declare a breaking change. Add `!` after the type,
 or add a `BREAKING CHANGE:` footer to the body. The changelog then shows the
 entry under a "Breaking Changes" section.
 
-In Rust projects, the workspace declares one version under
-`[workspace.package].version` in the root `Cargo.toml`; workspace members
-inherit it (`version.workspace = true`) and carry no version of their own.
-The release workflow bumps that single version with
-`scripts/version.py bump X.Y.Z`. Commit scope is a human-readable
-convention; it has no effect on the bump logic.
+In Rust projects, workspace members (crates) are bumped independently. The
+Rust release workflow detects changed members by file path under
+`crates/<member>/`, not by commit scope. Commit scope is a human-readable
+convention. It has no effect on the bump logic.
 
 ## Per-repo changelog mode
 
