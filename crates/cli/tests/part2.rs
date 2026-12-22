@@ -121,7 +121,7 @@ fn test_finding_new_show_set_and_hunt_link() {
     ]);
     let directory = t.root.join("findings/hackerone/acme/cache-poison");
     assert_eq!(Path::new(out.trim()), directory.as_path());
-    let record = t.read_json(&directory.join("finding.json"));
+    let record = t.read_json(&directory);
     assert_eq!(record["state"], "provisional");
     let hunt_dir = first_hunt_dir(&t);
     assert_eq!(
@@ -177,7 +177,7 @@ fn test_finding_new_stamps_asset_from_hunt() {
         "--hunt",
         "lane1",
     ]);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert_eq!(record["asset"], "org-alpha/sub-repo");
 }
 
@@ -187,7 +187,7 @@ fn test_finding_new_without_hunt_asset_records_null() {
     t.init();
     t.program("hackerone/org-alpha", &[]);
     t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert!(record["asset"].is_null());
 }
 
@@ -205,7 +205,7 @@ fn test_finding_new_asset_flag_stamps_without_hunt() {
         "--asset",
         "org-alpha/sub-repo",
     ]);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert_eq!(record["asset"], "org-alpha/sub-repo");
 }
 
@@ -244,7 +244,7 @@ fn test_finding_legacy_finding_without_asset_still_validates() {
     t.init();
     t.program("hackerone/org-alpha", &[]);
     t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
-    let path = t.root.join("findings/hackerone/org-alpha/x/finding.json");
+    let path = t.root.join("findings/hackerone/org-alpha/x");
     let mut record = t.read_json(&path);
     record.as_object_mut().unwrap().remove("asset");
     t.write_json(&path, &record);
@@ -285,8 +285,8 @@ fn test_finding_hunt_set_asset_backfills_linked_findings() {
     ]);
     t.zb_ok(&["finding", "set", "y", "asset=org-alpha/other"]);
     t.zb_ok(&["hunt", "set", "lane1", "asset=org-alpha/sub-repo"]);
-    let x = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
-    let y = t.read_json(&t.root.join("findings/hackerone/org-alpha/y/finding.json"));
+    let x = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
+    let y = t.read_json(&t.root.join("findings/hackerone/org-alpha/y"));
     assert_eq!(x["asset"], "org-alpha/sub-repo");
     assert_eq!(y["asset"], "org-alpha/other");
 }
@@ -310,7 +310,7 @@ fn test_finding_hunt_link_cross_program_refused() {
     let (code, _o, err) = t.run(&["hunt", "link", "lane1", "y"]);
     assert_eq!(code, 1, "{}", err);
     assert!(err.contains("belongs to program"), "{}", err);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-beta/y/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-beta/y"));
     assert!(record["asset"].is_null());
     assert!(record["hunt"].is_null());
     let hunt = t.read_json(&first_hunt_dir(&t).join("hunt.json"));
@@ -343,7 +343,7 @@ fn test_finding_set_rejects_cross_program_hunt() {
     let (code, _o, err) = t.run(&["finding", "set", "x", "hunt=lane1"]);
     assert_eq!(code, 1, "{}", err);
     assert!(err.contains("belongs to program"), "{}", err);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert!(record["hunt"].is_null());
 }
 
@@ -363,7 +363,7 @@ fn test_finding_set_asset_requires_scope_row() {
         "scope=[{\"asset\": \"org-alpha/sub-repo\", \"bounty\": false}]",
     ]);
     t.zb_ok(&["finding", "set", "x", "asset=org-alpha/sub-repo"]);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert_eq!(record["asset"], "org-alpha/sub-repo");
 }
 
@@ -396,18 +396,17 @@ fn test_finding_hunt_link_stamps_already_linked_finding() {
     t.zb_ok(&["finding", "new", "hackerone/org-alpha/y", "--title", "Y"]);
     t.zb_ok(&["finding", "set", "y", "asset=org-alpha/other"]);
     for slug in ["x", "y"] {
-        let path = t.root.join(format!(
-            "findings/hackerone/org-alpha/{}/finding.json",
-            slug
-        ));
+        let path = t
+            .root
+            .join(format!("findings/hackerone/org-alpha/{}", slug));
         let mut record = t.read_json(&path);
         record["hunt"] = json!(hunt_name);
         t.write_json(&path, &record);
     }
     t.zb_ok(&["hunt", "link", "lane1", "x"]);
     t.zb_ok(&["hunt", "link", "lane1", "y"]);
-    let x = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
-    let y = t.read_json(&t.root.join("findings/hackerone/org-alpha/y/finding.json"));
+    let x = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
+    let y = t.read_json(&t.root.join("findings/hackerone/org-alpha/y"));
     assert_eq!(x["asset"], "org-alpha/sub-repo");
     assert_eq!(y["asset"], "org-alpha/other");
 }
@@ -428,7 +427,7 @@ fn test_finding_hunt_link_same_program_stamps() {
     ]);
     t.zb_ok(&["finding", "new", "hackerone/org-alpha/x", "--title", "X"]);
     t.zb_ok(&["hunt", "link", "lane1", "x"]);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert_eq!(record["asset"], "org-alpha/sub-repo");
 }
 
@@ -455,7 +454,7 @@ fn test_finding_hunt_set_wrong_hunt_linkage_does_not_stamp() {
     let (code, _o, err) = t.run(&["hunt", "set", "h2", "asset=org-alpha/sub-repo"]);
     assert_eq!(code, 0, "{}", err);
     assert!(err.contains("warning"), "{}", err);
-    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x/finding.json"));
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
     assert!(record["asset"].is_null());
 }
 
@@ -549,7 +548,7 @@ fn test_finding_link_moves_finding_between_hunts() {
         t.read_json(&h2_dir.join("hunt.json"))["findings"],
         json!(["hackerone/acme/x"])
     );
-    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(
         finding["hunt"],
         h2_dir.file_name().unwrap().to_string_lossy().to_string()
@@ -566,7 +565,7 @@ fn test_finding_hunt_link_updates_both_sides() {
     let hunt_dir = first_hunt_dir(&t);
     let hunt = t.read_json(&hunt_dir.join("hunt.json"));
     assert_eq!(hunt["findings"], json!(["hackerone/acme/x"]));
-    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(
         finding["hunt"],
         hunt_dir.file_name().unwrap().to_string_lossy().to_string()
@@ -596,7 +595,7 @@ fn test_finding_git_new_tracks_only_user_facing_files() {
     assert!(directory.join(".git").is_dir());
     assert_eq!(
         fs::read_to_string(directory.join(".gitignore")).unwrap(),
-        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n"
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n"
     );
     t.write_text(
         &directory.join("FORM.md"),
@@ -645,7 +644,7 @@ fn test_finding_git_init_migrates_a_custom_gitignore() {
     assert!(out.contains("updated .gitignore"), "{}", out);
     assert_eq!(
         fs::read_to_string(&ignore).unwrap(),
-        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/finding.json\n!/POC.mp4\n"
+        "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n"
     );
 }
 
@@ -668,7 +667,7 @@ fn test_finding_new_without_git_still_creates_the_finding() {
         err
     );
     let directory = PathBuf::from(out.trim());
-    assert!(t.record_exists(&directory.join("finding.json")));
+    assert!(t.record_exists(&directory));
     assert!(!directory.join(".git").exists());
 }
 
@@ -959,7 +958,7 @@ fn test_ledger_search_findings_skips_scratch_and_binary() {
     fs::create_dir_all(&scratch).unwrap();
     t.write_text(&scratch.join("noise.txt"), "needle in scratch noise\n");
     let finding_dir = t.root.join("findings/hackerone/org-alpha/x");
-    let record = t.read_json(&finding_dir.join("finding.json"));
+    let record = t.read_json(&finding_dir);
     t.write_json(&finding_dir.join(".scratch/finding.json"), &record);
     fs::write(finding_dir.join("blob.bin"), b"\xffneedle\xfe binary").unwrap();
     let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
@@ -1006,7 +1005,7 @@ fn test_ledger_search_findings_oversize_record_skipped_with_note() {
         "--title",
         "needle oversize title",
     ]);
-    let big_path = t.root.join("findings/hackerone/org-alpha/big/finding.json");
+    let big_path = t.root.join("findings/hackerone/org-alpha/big");
     let mut record = t.read_json(&big_path);
     record["pad"] = json!("a".repeat(2 * 1024 * 1024));
     t.write_record(&big_path, &record);
@@ -1036,9 +1035,7 @@ fn test_ledger_search_findings_unparseable_record_counted_in_note() {
         "--title",
         "needle broken title",
     ]);
-    let broken_path = t
-        .root
-        .join("findings/hackerone/org-alpha/broken/finding.json");
+    let broken_path = t.root.join("findings/hackerone/org-alpha/broken");
     t.write_record_text(&broken_path, "{not json needle");
     let (code, out, err) = t.run(&["ledger", "search", "needle", "--findings", "--json"]);
     assert_eq!(code, 0, "{}", err);

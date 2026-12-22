@@ -46,11 +46,8 @@ fn plant(t: &T, slug: &str) -> PathBuf {
     dir
 }
 
-fn finding_json(t: &T, slug: &str) -> Value {
-    t.read_json(
-        &t.root
-            .join(format!("findings/hackerone/acme/{}/finding.json", slug)),
-    )
+fn finding_record(t: &T, slug: &str) -> Value {
+    t.read_json(&t.root.join(format!("findings/hackerone/acme/{}", slug)))
 }
 
 fn check(t: &T, slug: &str) -> (i32, String, String) {
@@ -124,7 +121,7 @@ fn video_validator_matrix_rejects_bad_blocks() {
     let mut no_reason = valid_video_block();
     no_reason["scripted_exceptions"] = json!([{"command": "./poc.sh", "reason": ""}]);
     set_block_fails(&t, no_reason, "exception without reason", "reason");
-    assert!(finding_json(&t, "x").get("video").is_none());
+    assert!(finding_record(&t, "x").get("video").is_none());
 }
 
 #[test]
@@ -273,8 +270,8 @@ fn video_renderers_script_commands_and_receipt() {
         "receipt frame count after set: {}",
         receipt
     );
-    assert_eq!(finding_json(&t, "x")["video"]["duration_s"], json!(20));
-    assert_eq!(finding_json(&t, "x")["video"]["frame_count"], json!(300));
+    assert_eq!(finding_record(&t, "x")["video"]["duration_s"], json!(20));
+    assert_eq!(finding_record(&t, "x")["video"]["frame_count"], json!(300));
 }
 
 #[test]
@@ -526,7 +523,7 @@ fn generic_forged_video_hash_rejected_on_finding_set() {
     let t = T::new();
     let dir = plant(&t, "x");
     video_set_from_file(&t, &valid_video_block());
-    let path = dir.join("finding.json");
+    let path = dir;
     let before = t.record_text(&path);
     let (code, _o, err) = t.run(&[
         "finding",
@@ -557,7 +554,7 @@ fn video_set_from_file_rejects_forged_hash() {
     let (code, _o, err) = t.run(&["video", "set", "x", "--from-file", file.to_str().unwrap()]);
     assert_ne!(code, 0, "forged hash in --from-file JSON must be rejected");
     assert!(err.contains("view_sha256"), "{}", err);
-    assert!(finding_json(&t, "x").get("video").is_none());
+    assert!(finding_record(&t, "x").get("video").is_none());
 }
 
 #[test]
@@ -565,7 +562,7 @@ fn generic_forged_video_pin_rejected_on_finding_set() {
     let t = T::new();
     let dir = plant(&t, "x");
     video_set_from_file(&t, &valid_video_block());
-    let path = dir.join("finding.json");
+    let path = dir;
     let before = t.record_text(&path);
     let forged = format!(
         "video.form_pin={{\"kind\":\"sha256\",\"value\":\"{}\"}}",
@@ -589,7 +586,7 @@ fn doctor_and_import_reject_forged_video_hash() {
     let t = T::new();
     let dir = plant(&t, "x");
     video_set_from_file(&t, &valid_video_block());
-    let path = dir.join("finding.json");
+    let path = dir;
     let mut rec = t.read_json(&path);
     rec["video"]["view_sha256"] = json!("0".repeat(64));
     t.write_json(&path, &rec);
@@ -601,7 +598,7 @@ fn doctor_and_import_reject_forged_video_hash() {
         out,
         err
     );
-    let mut import_rec = finding_json(&t, "x");
+    let mut import_rec = finding_record(&t, "x");
     import_rec["id"] = json!("y");
     let line = json!({"kind": "finding", "record": import_rec});
     let records = t.tmp.join("records.jsonl");
@@ -609,10 +606,7 @@ fn doctor_and_import_reject_forged_video_hash() {
     let (code, _out, err) = t.run(&["import", "records", records.to_str().unwrap()]);
     assert_ne!(code, 0, "import must reject a forged video hash");
     assert!(err.contains("view_sha256"), "{}", err);
-    assert!(!t
-        .root
-        .join("findings/hackerone/acme/y/finding.json")
-        .exists());
+    assert!(!t.record_exists(&t.root.join("findings/hackerone/acme/y")));
 }
 
 #[test]
@@ -894,7 +888,7 @@ fn video_newline_injection_rejected() {
         "event newline injection",
         "on_camera_events",
     );
-    let mut import_rec = finding_json(&t, "x");
+    let mut import_rec = finding_record(&t, "x");
     let mut block = valid_video_block();
     block["panes"][0]["command"] = json!("bash -i\nrun victim evil");
     import_rec["video"] = block;
@@ -905,10 +899,7 @@ fn video_newline_injection_rejected() {
     let (code, _out, err) = t.run(&["import", "records", records.to_str().unwrap()]);
     assert_ne!(code, 0, "import must reject newline injection");
     assert!(err.contains("command"), "{}", err);
-    assert!(!t
-        .root
-        .join("findings/hackerone/acme/y/finding.json")
-        .exists());
+    assert!(!t.record_exists(&t.root.join("findings/hackerone/acme/y")));
 }
 
 #[test]
@@ -950,7 +941,7 @@ fn video_set_nonstring_hash_and_pin_rejected() {
     assert_ne!(code, 0, "non-string supplied view_sha256 must be rejected");
     assert!(err.contains("view_sha256"), "{}", err);
     assert!(
-        finding_json(&t, "x").get("video").is_none(),
+        finding_record(&t, "x").get("video").is_none(),
         "record unchanged"
     );
     let mut block = valid_video_block();
@@ -961,7 +952,7 @@ fn video_set_nonstring_hash_and_pin_rejected() {
     assert_ne!(code, 0, "non-object supplied form_pin must be rejected");
     assert!(err.contains("form_pin"), "{}", err);
     assert!(
-        finding_json(&t, "x").get("video").is_none(),
+        finding_record(&t, "x").get("video").is_none(),
         "record unchanged"
     );
     let mut block = valid_video_block();

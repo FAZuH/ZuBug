@@ -45,11 +45,8 @@ fn plant(t: &T, slug: &str) -> PathBuf {
     dir
 }
 
-fn finding_json(t: &T, slug: &str) -> Value {
-    t.read_json(
-        &t.root
-            .join(format!("findings/hackerone/acme/{}/finding.json", slug)),
-    )
+fn finding_record(t: &T, slug: &str) -> Value {
+    t.read_json(&t.root.join(format!("findings/hackerone/acme/{}", slug)))
 }
 
 fn stage_view(dir: &Path, name: &str) -> PathBuf {
@@ -245,7 +242,7 @@ fn compliance_registry_texts_match_checklist_and_render_in_order() {
         "--verdict",
         "No rule violation found",
     ]);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     let comp = &rec["compliance"];
     assert_eq!(comp["version"], json!(1));
     assert_eq!(comp["rows"].as_array().expect("rows").len(), 27);
@@ -311,7 +308,7 @@ fn compliance_validator_rejects_unknown_version() {
         "version",
     );
     assert!(
-        finding_json(&t, "x").get("compliance").is_none(),
+        finding_record(&t, "x").get("compliance").is_none(),
         "rejected set must not save"
     );
 }
@@ -336,7 +333,7 @@ fn compliance_validator_matrix_rejects_bad_rows() {
     for (name, block, needle) in cases {
         set_block_fails(&t, "x", format!("compliance={}", block), &name, needle);
     }
-    assert!(finding_json(&t, "x").get("compliance").is_none());
+    assert!(finding_record(&t, "x").get("compliance").is_none());
 }
 
 #[test]
@@ -359,7 +356,7 @@ fn derived_view_sha256_rejected_on_finding_set_then_generate_fixes() {
         &format!("compliance={}", compliance_block()),
     ]);
     t.zb_ok(&["stages", "generate", "x"]);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     let view = fs::read_to_string(stage_view(&dir, "10_HUNTER_COMPLIANCE.md")).unwrap();
     assert_eq!(
         rec["compliance"]["view_sha256"].as_str(),
@@ -491,7 +488,7 @@ fn dedicated_writes_render_views_and_update_hashes() {
     let t = T::new();
     let dir = plant(&t, "x");
     set_all_stages(&t);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     for (view_name, hash) in [
         (
             "10_HUNTER_COMPLIANCE.md",
@@ -547,7 +544,7 @@ fn dedicated_writes_render_views_and_update_hashes() {
         "--text",
         "Updated scope text.",
     ]);
-    let rec2 = finding_json(&t, "x");
+    let rec2 = finding_record(&t, "x");
     assert_ne!(rec2["poc"]["view_sha256"].as_str().unwrap(), before);
     let view = fs::read_to_string(stage_view(&dir, "30_POC.md")).unwrap();
     assert!(view.contains("Updated scope text."));
@@ -633,7 +630,7 @@ fn form_pin_commit_clean_and_sha256_when_dirty() {
     );
     let short = git_out(&dir, &["rev-parse", "--short", "HEAD"]);
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     assert_eq!(
         rec["draft_receipt"]["pin"],
         json!({"kind": "commit", "value": short})
@@ -645,14 +642,14 @@ fn form_pin_commit_clean_and_sha256_when_dirty() {
     );
     t.write_text(&form_path, &mutated);
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     assert_eq!(
         rec["draft_receipt"]["pin"],
         json!({"kind": "sha256", "value": sha256_hex(mutated.as_bytes())})
     );
     let dir2 = plant(&t, "y");
     t.zb_ok(&["receipt", "set", "y", "--guideline-score", "17/18"]);
-    let rec2 = finding_json(&t, "y");
+    let rec2 = finding_record(&t, "y");
     let form2 = fs::read(dir2.join("FORM.md")).unwrap();
     assert_eq!(
         rec2["draft_receipt"]["pin"],
@@ -709,7 +706,7 @@ fn legacy_record_without_stage_blocks_passes_check_and_doctor() {
 fn doctor_rejects_invalid_stage_block_written_directly() {
     let t = T::new();
     let dir = plant(&t, "x");
-    let path = dir.join("finding.json");
+    let path = dir;
     let mut rec = t.read_json(&path);
     let mut block = poc_block();
     block["checklist"][0]["status"] = json!("fail");
@@ -777,7 +774,7 @@ fn receipt_view_sha256_rejected_on_finding_set() {
     let t = T::new();
     plant(&t, "x");
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let before = finding_json(&t, "x")["draft_receipt"]["view_sha256"]
+    let before = finding_record(&t, "x")["draft_receipt"]["view_sha256"]
         .as_str()
         .unwrap()
         .to_string();
@@ -790,7 +787,7 @@ fn receipt_view_sha256_rejected_on_finding_set() {
     assert_ne!(code, 0, "forged receipt hash must be rejected on set");
     assert!(err.contains("view_sha256"), "{}", err);
     assert_eq!(
-        finding_json(&t, "x")["draft_receipt"]["view_sha256"]
+        finding_record(&t, "x")["draft_receipt"]["view_sha256"]
             .as_str()
             .unwrap(),
         before
@@ -802,7 +799,7 @@ fn receipt_view_sha256_rejected_on_doctor() {
     let t = T::new();
     let dir = plant(&t, "x");
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let path = dir.join("finding.json");
+    let path = dir;
     let mut rec = t.read_json(&path);
     rec["draft_receipt"]["view_sha256"] = json!("0".repeat(64));
     t.write_json(&path, &rec);
@@ -821,7 +818,7 @@ fn receipt_view_sha256_rejected_on_import_records() {
     let t = T::new();
     plant(&t, "x");
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let mut rec = finding_json(&t, "x");
+    let mut rec = finding_record(&t, "x");
     rec["draft_receipt"]["view_sha256"] = json!("0".repeat(64));
     rec["id"] = json!("y");
     let line = json!({"kind": "finding", "record": rec});
@@ -830,10 +827,7 @@ fn receipt_view_sha256_rejected_on_import_records() {
     let (code, _out, err) = t.run(&["import", "records", records.to_str().unwrap()]);
     assert_ne!(code, 0, "import must reject a forged receipt hash");
     assert!(err.contains("view_sha256"), "{}", err);
-    assert!(!t
-        .root
-        .join("findings/hackerone/acme/y/finding.json")
-        .exists());
+    assert!(!t.record_exists(&t.root.join("findings/hackerone/acme/y")));
 }
 
 #[test]
@@ -849,7 +843,7 @@ fn receipt_snapshot_captures_attachments_and_scan_outcome() {
     t.write_text(&form_path, &dirty);
     t.write_text(&dir.join("attachments/evidence.txt"), "payload");
     t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
-    let rec = finding_json(&t, "x");
+    let rec = finding_record(&t, "x");
     let receipt = &rec["draft_receipt"];
     assert_eq!(receipt["attachment_count"], json!(1));
     assert_eq!(
@@ -875,7 +869,7 @@ fn receipt_snapshot_captures_attachments_and_scan_outcome() {
     let _ = dir2;
     t.zb_ok(&["receipt", "set", "y", "--guideline-score", "18/18"]);
     assert_eq!(
-        finding_json(&t, "y")["draft_receipt"]["scan_outcome"],
+        finding_record(&t, "y")["draft_receipt"]["scan_outcome"],
         json!("clean")
     );
 }
@@ -999,7 +993,7 @@ fn finding_show_includes_the_rendered_report_body() {
     assert_eq!(shown["id"], json!("x"), "metadata shape intact");
     assert!(shown["report"].is_object(), "record report block kept");
     assert!(
-        finding_json(&t, "x").get("report_body").is_none(),
+        finding_record(&t, "x").get("report_body").is_none(),
         "report_body is a read view, never stored"
     );
 }
@@ -1083,7 +1077,7 @@ fn doctor_flags_hand_edited_report_view_and_forged_hash() {
     t.zb_ok(&["stages", "generate", "x"]);
     let (code, _o, err) = t.run(&["doctor"]);
     assert_eq!(code, 0, "doctor clean after regenerate: {}", err);
-    let path = dir.join("finding.json");
+    let path = dir;
     let mut rec = t.read_json(&path);
     rec["report"]["view_sha256"] = json!("0".repeat(64));
     t.write_json(&path, &rec);
@@ -1109,7 +1103,7 @@ fn generic_set_rejects_forged_report_hash() {
         "forged report hash",
         "view_sha256",
     );
-    assert!(finding_json(&t, "x").get("report").is_none());
+    assert!(finding_record(&t, "x").get("report").is_none());
 }
 
 #[test]
@@ -1120,7 +1114,7 @@ fn poc_checklist_short_crafted_block_errors_cleanly() {
     let owned = poc_set_args(&t);
     let args: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     t.zb_ok(&args);
-    let path = dir.join("finding.json");
+    let path = dir;
     let mut rec = t.read_json(&path);
     rec["poc"]["checklist"].as_array_mut().unwrap().truncate(3);
     t.write_json(&path, &rec);
@@ -1133,7 +1127,7 @@ fn poc_checklist_short_crafted_block_errors_cleanly() {
     assert!(err.contains("checklist"), "named error: {}", err);
     assert!(!err.contains("panic"), "no panic: {}", err);
     assert_eq!(
-        finding_json(&t, "x")["poc"]["checklist"]
+        finding_record(&t, "x")["poc"]["checklist"]
             .as_array()
             .unwrap()
             .len(),

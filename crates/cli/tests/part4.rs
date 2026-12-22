@@ -1106,7 +1106,7 @@ fn test_legacy_hunt_and_finding() {
         "x",
         &format!("legacy={}", legacy_json(&[("path", json!("old/x"))])),
     ]);
-    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x/finding.json"));
+    let finding = t.read_json(&t.root.join("findings/hackerone/acme/x"));
     assert_eq!(finding["legacy"]["path"], "old/x");
     let (code, _o, err) = t.run(&[
         "finding",

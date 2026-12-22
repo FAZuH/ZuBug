@@ -331,7 +331,7 @@ fn list_json_adds_derived_and_price_without_touching_the_stored_record() {
     t.program("hackerone/acme", &[]);
     new_finding(&t, "hackerone/acme", "x", "X");
     set_cvss(&t, "x", V31_CRITICAL);
-    let record_path = t.root.join("findings/hackerone/acme/x/finding.json");
+    let record_path = t.root.join("findings/hackerone/acme/x");
     let stored = t.read_json(&record_path);
 
     let records = list_json(&t, &[]);
@@ -885,10 +885,7 @@ fn schema_accepts_the_nullable_legacy_fields_the_store_accepts() {
     let schema: Value =
         serde_json::from_str(&t.zb_ok(&["schema", "finding"])).expect("schema JSON");
     for slug in ["null-type", "null-level", "empty-risk", "null-reasons"] {
-        let record = t.read_json(
-            &t.root
-                .join(format!("findings/hackerone/acme/{}/finding.json", slug)),
-        );
+        let record = t.read_json(&t.root.join(format!("findings/hackerone/acme/{}", slug)));
         validate_schema(&schema, &record, slug)
             .unwrap_or_else(|e| panic!("stored {} does not validate: {}", slug, e));
     }
