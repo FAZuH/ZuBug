@@ -235,6 +235,25 @@ test("malformed events are skipped and acked, never injected", async () => {
   expect(channel.acks()).toEqual([valid])
 })
 
+test("a web message control reaches the agent from the payload the server stores", async () => {
+  const { harness, channel } = await setup()
+  // The exact payload of the `control` event zb serve writes for
+  // POST /api/agents/{name}/control {action: "message", command_id, text}
+  // (crates/server/src/web.rs): the message lives in `text`, not `message`.
+  const seq = channel.append("control", {
+    text: "tighten the PoC",
+    action: "message",
+    command_id: "cmd-msg",
+    actor: "web",
+    queued_at: "2026-12-17T12:00:00Z",
+  })
+  await sweep()
+
+  expect(harness.syntheticCalls.length).toBe(1)
+  expect(String(harness.syntheticCalls[0].text)).toContain("tighten the PoC")
+  expect(channel.acks()).toEqual([seq])
+})
+
 test("a failing poll backs off exponentially and returns to the poll interval", async () => {
   jest.useFakeTimers()
   const mcp = fakeMcp()
