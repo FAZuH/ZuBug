@@ -1100,7 +1100,9 @@ value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
-64 concurrent connections (`503` beyond), 15 s SSE keepalive, and
+64 concurrent requests (`503` beyond), 64 open `GET /mcp` event streams on a
+separate budget (`503` beyond; a stream gives back its request slot once
+established, so open streams do not keep requests out), 15 s SSE keepalive, and
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.

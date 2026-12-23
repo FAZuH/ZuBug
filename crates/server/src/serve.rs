@@ -12,7 +12,11 @@ use crate::auth;
 use crate::httpd;
 use crate::util::*;
 
+/// Budget for requests in flight. A `GET /mcp` event stream gives its slot
+/// back once it is established and takes one of `MAX_EVENT_STREAMS` instead,
+/// so open streams never keep ordinary requests out.
 const MAX_CONNECTIONS: usize = 64;
+const MAX_EVENT_STREAMS: usize = 64;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Total budget for reading one request head and body, so a slow-drip client
 /// cannot pin a connection by staying under the per-read timeout forever.
@@ -122,6 +126,8 @@ struct ServerState {
     root: Option<String>,
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
+    /// Open `GET /mcp` event streams, budgeted by `MAX_EVENT_STREAMS`.
+    streams: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
     /// Version-accepted MCP session ids issued at initialize; in-memory only.
     mcp_sessions: Arc<Mutex<HashSet<String>>>,
@@ -235,23 +241,25 @@ impl Read for DeadlineReader {
     }
 }
 
+/// One unit of a bounded budget (requests in flight, or open event streams),
+/// returned to the budget when dropped.
 struct ConnectionSlot {
-    conns: Arc<AtomicUsize>,
+    used: Arc<AtomicUsize>,
 }
 
 impl ConnectionSlot {
-    fn acquire(conns: Arc<AtomicUsize>) -> Option<Self> {
-        if conns.fetch_add(1, Ordering::SeqCst) + 1 > MAX_CONNECTIONS {
-            conns.fetch_sub(1, Ordering::SeqCst);
+    fn acquire(used: Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        if used.fetch_add(1, Ordering::SeqCst) + 1 > max {
+            used.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(ConnectionSlot { conns })
+        Some(ConnectionSlot { used })
     }
 }
 
 impl Drop for ConnectionSlot {
     fn drop(&mut self) {
-        self.conns.fetch_sub(1, Ordering::SeqCst);
+        self.used.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -316,6 +324,7 @@ fn run(
         auth: auth_db,
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
+        streams: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
         mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
     });
@@ -327,19 +336,7 @@ fn run(
     };
     while !state.stop.load(Ordering::SeqCst) && !SIGNAL_STOP.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _peer)) => {
-                let Some(slot) = ConnectionSlot::acquire(state.conns.clone()) else {
-                    let mut stream = stream;
-                    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-                    let _ = httpd::write_response(&mut stream, &httpd::Response::empty(503));
-                    continue;
-                };
-                let state = state.clone();
-                std::thread::spawn(move || {
-                    let _slot = slot;
-                    handle_connection(stream, state);
-                });
-            }
+            Ok((stream, _peer)) => dispatch_connection(stream, &state),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -350,14 +347,32 @@ fn run(
     state.stop.store(true, Ordering::SeqCst);
     drop(listener);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while state.conns.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+    while (state.conns.load(Ordering::SeqCst) > 0 || state.streams.load(Ordering::SeqCst) > 0)
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
     let _ = watcher.join();
     Ok(0)
 }
 
-fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
+/// Hands an accepted socket to its own thread, or answers `503` when the
+/// request budget is full.
+fn dispatch_connection(stream: TcpStream, state: &Arc<ServerState>) {
+    let Some(slot) = ConnectionSlot::acquire(state.conns.clone(), MAX_CONNECTIONS) else {
+        let mut stream = stream;
+        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+        let _ = httpd::write_response(&mut stream, &httpd::Response::empty(503));
+        return;
+    };
+    let state = state.clone();
+    std::thread::spawn(move || handle_connection(stream, state, slot));
+}
+
+/// `slot` is this connection's request-budget slot. It is released by
+/// whichever path ends the request, or handed to `handle_sse`, which
+/// releases it once the connection becomes an event stream.
+fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: ConnectionSlot) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
     let mut writer = stream;
@@ -415,7 +430,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
         }
         match (request.method.as_str(), request.path()) {
             ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-            ("GET", "/mcp") => handle_sse(&mut writer, &request, &state),
+            ("GET", "/mcp") => handle_sse(&mut writer, &request, &state, slot),
             ("DELETE", "/mcp") => {
                 let terminated = valid_mcp_session(&state, &request).map(|session| {
                     state
@@ -819,7 +834,14 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
     }
 }
 
-fn handle_sse(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
+/// Serves a `GET /mcp` event stream. The stream takes an event-stream slot
+/// and gives back `request_slot`, so it no longer counts against requests.
+fn handle_sse(
+    stream: &mut TcpStream,
+    request: &httpd::Request,
+    state: &ServerState,
+    request_slot: ConnectionSlot,
+) {
     let accepts = request
         .header("accept")
         .map(|value| value.to_ascii_lowercase().contains("text/event-stream"))
@@ -828,6 +850,12 @@ fn handle_sse(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         let _ = httpd::write_response(stream, &httpd::Response::empty(406));
         return;
     }
+    let Some(_stream_slot) = ConnectionSlot::acquire(state.streams.clone(), MAX_EVENT_STREAMS)
+    else {
+        let _ = httpd::write_response(stream, &httpd::Response::empty(503));
+        return;
+    };
+    drop(request_slot);
     let last_event_id = request
         .header("last-event-id")
         .and_then(|value| value.trim().parse::<u64>().ok());
@@ -1205,6 +1233,101 @@ mod tests {
     }
 
     #[test]
+    fn event_streams_have_their_own_budget() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicBool;
+
+        static CTR: AtomicUsize = AtomicUsize::new(0);
+        let n = CTR.fetch_add(1, Ordering::SeqCst);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/serve-streams")
+            .join(format!("budget-{}-{}", std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let token = "stream-budget-token";
+        let state = Arc::new(ServerState {
+            executor: Arc::new(NoopExecutor),
+            token_hash: Arc::new(RwLock::new(auth::hash_token(token))),
+            token_reset_lock: Mutex::new(()),
+            token_path: root.join("serve-token"),
+            root: Some(root.display().to_string()),
+            web: Arc::new(crate::web::WebState::new(root.clone(), Arc::new(NoopExecutor))),
+            auth: crate::webauth::AuthDb::open(&root).unwrap(),
+            stop: Arc::new(AtomicBool::new(false)),
+            conns: Arc::new(AtomicUsize::new(0)),
+            streams: Arc::new(AtomicUsize::new(0)),
+            events: Arc::new(Mutex::new(EventBus::default())),
+            mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
+        });
+
+        // Plays the accept loop for one client: connect, then hand the
+        // server side to `dispatch_connection`.
+        fn open(state: &Arc<ServerState>, head: &str) -> TcpStream {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            client.write_all(head.as_bytes()).unwrap();
+            let (server_side, _) = listener.accept().unwrap();
+            dispatch_connection(server_side, state);
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client
+        }
+
+        // Reads the status code of the response head, byte by byte so no
+        // body or SSE event is consumed.
+        fn status(client: &mut TcpStream) -> u16 {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                client.read_exact(&mut byte).expect("response head");
+                head.push(byte[0]);
+            }
+            let line = String::from_utf8_lossy(&head);
+            line.split_whitespace()
+                .nth(1)
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status code")
+        }
+
+        let stream_head = format!(
+            "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        );
+        let version_head = "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+        // Every stream the event budget allows is open at once.
+        let mut streams: Vec<TcpStream> = (0..MAX_EVENT_STREAMS)
+            .map(|_| open(&state, &stream_head))
+            .collect();
+        for client in &mut streams {
+            assert_eq!(status(client), 200, "stream within its budget");
+        }
+
+        // Open streams must not keep ordinary requests out.
+        let mut version = open(&state, version_head);
+        assert_eq!(status(&mut version), 200, "request answered while streams are open");
+
+        // Streams past their own budget are refused, not queued.
+        let mut extra = open(&state, &stream_head);
+        assert_eq!(status(&mut extra), 503, "stream over its budget");
+
+        // Closing streams gives their budget back once they notice.
+        state.stop.store(true, Ordering::SeqCst);
+        drop(streams);
+        drop(version);
+        drop(extra);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (state.conns.load(Ordering::SeqCst) > 0 || state.streams.load(Ordering::SeqCst) > 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(state.streams.load(Ordering::SeqCst), 0);
+        assert_eq!(state.conns.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn slow_drip_request_hits_the_total_deadline() {
         use std::io::Write;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1371,6 +1494,7 @@ mod tests {
             auth: crate::webauth::AuthDb::open(&root).unwrap(),
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         });
