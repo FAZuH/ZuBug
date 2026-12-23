@@ -1,0 +1,66 @@
+/* The work list. It shares the frame and the dotted trails of the chart. */
+
+.work-frame {
+  --panel-fill: #0c0c0f;
+}
+
+/* A trail of 2px squares after a group's name. */
+.work-trail {
+  height: 2px;
+  background: repeating-linear-gradient(to right, currentColor 0 2px, transparent 2px 8px);
+  opacity: 0.45;
+}
+
+.work-row {
+  position: relative;
+  border-top: 1px dotted #232327;
+}
+.work-row:first-child {
+  border-top: 0;
+}
+.work-row:hover {
+  background: rgb(255 255 255 / 0.025);
+}
+.work-row[data-selected] {
+  background: color-mix(in srgb, var(--work-mark) 9%, transparent);
+}
+.work-row[data-selected]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--work-mark);
+}
+
+/* The state square: stair corners, tinted like a cell of the chart. */
+.work-square {
+  --panel-step: 2px;
+  --panel-fill: color-mix(in oklab, var(--work-color) 14%, #0f0f12);
+  --panel-border: color-mix(in oklab, var(--work-color) 65%, #27272a);
+  color: var(--work-color);
+}
+/* What is stuck is solid: it is the first thing to find. */
+.work-square[data-state="blocked"] {
+  --panel-fill: var(--work-color);
+  --panel-border: var(--work-color);
+  color: #09090b;
+}
+
+.work-link {
+  text-decoration: underline dotted #63636b;
+  text-underline-offset: 4px;
+}
+.work-link:hover {
+  color: #fafafa;
+  text-decoration-color: currentColor;
+}
+.work-link:focus-visible,
+.work-agent:focus-visible,
+.work-more:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.work-agent:hover .work-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

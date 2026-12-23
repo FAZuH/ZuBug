@@ -2,16 +2,10 @@ import { expect } from "bun:test";
 import { gen, property, type Gen } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import {
-  AGENT_STAGE_KINDS,
   expiryBand,
   expiryInfo,
-  feedState,
   findingsParams,
   laneGroup,
-  laneOverviewGroups,
-  laneStripCounts,
-  lanesByKind,
-  unmappedKindLanes,
   type AnyObj,
 } from "./lanes";
 
@@ -350,100 +344,6 @@ propTest(
   }),
 );
 
-propTest(
-  "laneOverviewGroups: buckets partition all lanes",
-  property(gen.array(laneGenV2, { minLength: 0, maxLength: 12 }), (lanes) => {
-    const g = laneOverviewGroups(lanes);
-    const total = g.claimable + g.working + g.blocked + g.expired + g.other;
-    expect(total, "overview-groups-sum-to-total").toBe(lanes.length);
-    expect(g.claimable, "overview-claimable-matches-laneGroup").toBe(
-      lanes.filter((l) => laneGroup(l) === "claimable").length,
-    );
-    expect(g.blocked, "overview-blocked-matches-laneGroup").toBe(
-      lanes.filter((l) => laneGroup(l) === "blocked").length,
-    );
-  }),
-);
-
-propTest(
-  "laneOverviewGroups: expired display_state lanes land in expired unless blocked or claimable",
-  property(
-    gen.array(
-      gen
-        .tuple(laneGenV2, gen.bool())
-        .map(([lane, avail]) => ({ ...lane, available: avail, display_state: "expired", state: "expired" })),
-      { minLength: 0, maxLength: 12 },
-    ),
-    (lanes) => {
-      const g = laneOverviewGroups(lanes);
-      const total = g.claimable + g.working + g.blocked + g.expired + g.other;
-      expect(total, "expired-lanes-still-partition").toBe(lanes.length);
-      expect(g.other, "expired-lanes-never-other").toBe(0);
-    },
-  ),
-);
-
-const laneWithKindGen = gen
-  .tuple(
-    laneGenV2,
-    gen.oneOf([
-      gen.constantFrom(...AGENT_STAGE_KINDS, "video", "kali-xss", ""),
-      gen.string({ maxLength: 10 }),
-      gen.constant(null),
-    ]),
-  )
-  .map(([lane, kind]) => ({ ...lane, kind }));
-
-propTest(
-  "kind mapping: mapped kinds plus remainder reconcile to the lane total",
-  property(gen.array(laneWithKindGen, { minLength: 0, maxLength: 12 }), (lanes) => {
-    const mapped = AGENT_STAGE_KINDS.reduce((acc, k) => acc + lanesByKind(lanes, k).length, 0);
-    const remainder = unmappedKindLanes(lanes).length;
-    expect(mapped + remainder, "kind-counts-reconcile").toBe(lanes.length);
-    for (const k of AGENT_STAGE_KINDS) {
-      expect(lanesByKind(lanes, k).length, "kind-members-carry-kind-" + k).toBe(
-        lanes.filter((l) => l.kind === k).length,
-      );
-    }
-  }),
-);
-
-
-propTest(
-  "laneStripCounts: display-state buckets match filters and claimable matches laneGroup",
-  property(gen.array(laneGenV2, { minLength: 0, maxLength: 12 }), (lanes) => {
-    const c = laneStripCounts(lanes);
-    const ds = (l: AnyObj) => String(l.display_state ?? l.state ?? "");
-    expect(c.claimed, "strip-claimed").toBe(lanes.filter((l) => ds(l) === "claimed").length);
-    expect(c.working, "strip-working").toBe(lanes.filter((l) => ds(l) === "working").length);
-    expect(c.blocked, "strip-blocked").toBe(lanes.filter((l) => ds(l) === "blocked").length);
-    expect(c.expired, "strip-expired").toBe(lanes.filter((l) => ds(l) === "expired").length);
-    expect(c.claimable, "strip-claimable-matches-laneGroup").toBe(
-      lanes.filter((l) => laneGroup(l) === "claimable").length,
-    );
-    expect(
-      c.claimed + c.working + c.blocked + c.expired,
-      "strip-display-state-sum-within-total",
-    ).toBeLessThanOrEqual(lanes.length);
-  }),
-);
-propTest(
-  "feedState: null is tick, zero is hollow, positive is filled",
-  property(
-    gen.tuple(
-      gen.constant(null),
-      gen.constant(0),
-      gen.int({ min: 1, max: 100000 }),
-      gen.int({ min: -100000, max: -1 }),
-    ),
-    ([none, zero, pos, neg]) => {
-      expect(feedState(none), "feedState-null-tick").toBe("tick");
-      expect(feedState(zero), "feedState-zero-hollow").toBe("hollow");
-      expect(feedState(pos), "feedState-positive-filled").toBe("filled");
-      expect(feedState(neg), "feedState-negative-tick").toBe("tick");
-    },
-  ),
-);
 propTest(
   "findingsParams: multiple token values repeat as params, one stays single",
   property(

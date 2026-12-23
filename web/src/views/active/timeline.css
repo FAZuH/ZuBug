@@ -1,0 +1,187 @@
+/* The claim timeline. Positions and widths come from timeline-layout.ts. */
+
+.tl-frame {
+  --panel-fill: #0c0c0f;
+  --tl-bar: color-mix(in srgb, var(--state-working) 35%, #0c0c0f);
+}
+
+.tl-row {
+  position: relative;
+  border-top: 1px dotted #232327;
+  content-visibility: auto;
+  /* The focus ring of a bar at the plot's edge stands outside the row. */
+  overflow-clip-margin: 4px;
+}
+.tl-row:hover {
+  background: rgb(255 255 255 / 0.025);
+}
+.tl-row[data-selected] {
+  background: color-mix(in srgb, var(--tl-mark) 9%, transparent);
+}
+/* The marker is two stair steps wide, like the corners. */
+.tl-row[data-selected]::before {
+  content: "";
+  position: absolute;
+  inset: -1px auto 0 0;
+  width: 4px;
+  background: var(--tl-mark);
+}
+.tl-row[data-dim] .tl-plot,
+.tl-row[data-dim] .tl-who svg {
+  opacity: 0.4;
+}
+
+/* A name above its bars hides the hour lines behind its letters. */
+.tl-over {
+  background: #0c0c0f;
+}
+.tl-row[data-selected] .tl-over {
+  background: color-mix(in srgb, var(--tl-mark) 9%, #0c0c0f);
+  margin-left: 4px;
+  padding-left: 4px;
+}
+
+.tl-who:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.tl-bar {
+  position: absolute;
+  display: block;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.tl-bar:focus-visible {
+  outline: none;
+  z-index: 2;
+}
+.tl-shape,
+.tl-fill,
+.tl-chip,
+.tl-kind,
+.tl-glyph {
+  position: absolute;
+  pointer-events: none;
+}
+/* A bar with 2px stair corners; a side that is cut or still running is flat. */
+.tl-fill {
+  --l: 2px;
+  --r: 2px;
+  inset: 0;
+  background: var(--tl-bar);
+  clip-path: polygon(
+    var(--l) 0, calc(100% - var(--r)) 0, calc(100% - var(--r)) 2px, 100% 2px,
+    100% calc(100% - 2px), calc(100% - var(--r)) calc(100% - 2px), calc(100% - var(--r)) 100%,
+    var(--l) 100%, var(--l) calc(100% - 2px), 0 calc(100% - 2px), 0 2px, var(--l) 2px
+  );
+}
+.tl-fill[data-narrow] {
+  clip-path: none;
+  background: color-mix(in srgb, var(--state-working) 55%, #0c0c0f);
+}
+.tl-fill[data-cut] {
+  --l: 0px;
+}
+.tl-fill[data-outcome="done"] {
+  border-right: 3px solid var(--state-idle);
+}
+.tl-fill[data-narrow][data-outcome="done"] {
+  border-right-width: 0;
+}
+.tl-fill[data-outcome="open"] {
+  --r: 0px;
+  background: color-mix(in srgb, var(--state-working) 48%, #0c0c0f);
+  border-right: 3px solid #dbeafe;
+}
+/* Ends and starts that were never logged fade in pixel steps, not smoothly. */
+.tl-fill[data-outcome="unknown"] {
+  --r: 0px;
+  /* 8px steps, shorter on a short bar so that half of it stays solid. */
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--tl-bar) 15%, transparent) 0 min(8px, 17%),
+    color-mix(in srgb, var(--tl-bar) 40%, transparent) min(8px, 17%) min(16px, 34%),
+    color-mix(in srgb, var(--tl-bar) 68%, transparent) min(16px, 34%) min(24px, 50%),
+    var(--tl-bar) min(24px, 50%)
+  );
+}
+.tl-fill[data-unstarted] {
+  --l: 0px;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    rgb(0 0 0 / 0.15) 0 8px,
+    rgb(0 0 0 / 0.4) 8px 16px,
+    rgb(0 0 0 / 0.7) 16px 24px,
+    #000 24px
+  );
+  mask-image: linear-gradient(
+    to right,
+    rgb(0 0 0 / 0.15) 0 8px,
+    rgb(0 0 0 / 0.4) 8px 16px,
+    rgb(0 0 0 / 0.7) 16px 24px,
+    #000 24px
+  );
+}
+.tl-bar:hover .tl-fill,
+.tl-bar:focus-visible .tl-fill {
+  filter: brightness(1.45);
+}
+
+/* In the key the same fade has to show in 18px, in three pixel steps. */
+.tl-key-unknown {
+  --tl-key: color-mix(in srgb, var(--state-working) 60%, #0c0c0f);
+  background: linear-gradient(
+    to right,
+    var(--tl-key) 0 8px,
+    transparent 8px 10px,
+    color-mix(in srgb, var(--tl-key) 75%, transparent) 10px 13px,
+    transparent 13px 15px,
+    color-mix(in srgb, var(--tl-key) 45%, transparent) 15px 18px
+  );
+}
+
+/* A claim that did not work out ends in a solid warm block with its sign. */
+.tl-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #09090b;
+  clip-path: polygon(
+    2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px),
+    calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px),
+    0 calc(100% - 2px), 0 2px, 2px 2px
+  );
+}
+.tl-chip[data-outcome="blocked"] {
+  background: var(--sev-critical);
+}
+.tl-chip[data-outcome="lapsed"] {
+  background: var(--state-paused);
+}
+
+.tl-bar:focus-visible .tl-shape::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid #fafafa;
+}
+
+.tl-kind {
+  top: 0;
+  left: 5px;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #dbeafe;
+}
+.tl-glyph {
+  color: var(--state-idle);
+}
+
+.tl-axis-label {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}

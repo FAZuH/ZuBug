@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import zubugMark from "./assets/zubug-mark.svg";
 import type { FormEvent } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -38,12 +37,8 @@ import {
   ALL_FILTER,
   PAGE_SIZE,
   expiryInfo,
-  feedState,
   findingsParams,
   laneGroup,
-  laneStripCounts,
-  lanesByKind,
-  type FeedState,
   type LaneGroupKey,
 } from "@/lib/lanes";
 import {
@@ -53,81 +48,47 @@ import {
   sortOf,
   writeMulti,
 } from "@/lib/filters";
-import {
-  agentLanesText,
-  commandAttempt,
-  commandKey,
-  sendAgentControl,
-  type AgentControlAction,
-  type AgentControlArgs,
-  type CommandAttempt,
-} from "@/lib/agents";
+import { agentLanesText, type AgentControlAction } from "@/lib/agents";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
-
-const UNAUTH_EVENT = "zb-unauthenticated";
-
-function notifyUnauthenticated() {
-  window.dispatchEvent(new Event(UNAUTH_EVENT));
-}
-
-async function postJSON(path: string, body?: unknown): Promise<{ status: number; data: AnyObj }> {
-  const r = await fetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (r.status === 401) notifyUnauthenticated();
-  let data: AnyObj = {};
-  try {
-    data = (await r.json()) as AnyObj;
-  } catch {
-    // Empty or non-JSON body: callers only read optional fields.
-  }
-  return { status: r.status, data };
-}
-
-type AnyObj = Record<string, unknown>;
-
-function isAbortError(e: unknown): boolean {
-  return (e as { name?: string } | null)?.name === "AbortError";
-}
-
-async function getJSON(path: string, signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch(path, { signal, credentials: "same-origin" });
-  if (r.status === 401) notifyUnauthenticated();
-  if (!r.ok) throw new Error(r.status + " " + path + ": " + (await r.text()));
-  return (await r.json()) as AnyObj;
-}
-
-// Lanes errors: surface the API's {error} message, not the raw envelope.
-async function getLanes(signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch("/api/lanes", { signal, credentials: "same-origin" });
-  if (r.status === 401) notifyUnauthenticated();
-  if (!r.ok) {
-    let msg = r.status + " /api/lanes";
-    try {
-      const body = (await r.json()) as AnyObj;
-      if (typeof body.error === "string" && body.error) msg = body.error;
-    } catch {
-      msg += ": " + r.statusText;
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as AnyObj;
-}
-
-function s(v: unknown): string {
-  if (v == null) return "";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
-}
-
-function enc(v: string): string {
-  return encodeURIComponent(v);
-}
+import { Bug } from "@/components/bug";
+import {
+  ActiveIcon,
+  AgentsIcon,
+  BoardIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  EventsIcon,
+  FindingsIcon,
+  HuntsIcon,
+  OverviewIcon,
+  ProgramsIcon,
+  SettingsIcon,
+  type IconProps,
+} from "@/components/icons";
+import {
+  EYEBROW_CLASS,
+  ErrorAlert,
+  Eyebrow,
+  LoadingRows,
+  RefreshButton,
+  SeverityBadge,
+  ViewTitle,
+  findingHref,
+  findingStateClass,
+  huntDate,
+  huntSlug,
+  huntStateClass,
+  huntStateDot,
+} from "@/components/shared";
+import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
+import { UNAUTH_EVENT, enc, getJSON, getLanes, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
+import { applyPresence, refreshLive, useLive } from "@/lib/live";
+import { useAgentControl } from "@/lib/use-agent-control";
+import { ActiveView } from "@/views/active/active-view";
+import { OverviewView } from "@/views/overview/overview-view";
 
 function pageOf(search: string): number {
   const raw = parseInt(new URLSearchParams(search).get("page") ?? "1", 10);
@@ -201,202 +162,6 @@ function usePageClamp(page: number, total: number | null) {
   return totalPages;
 }
 
-// ------- tiny inline icons (hand-written, lucide-style strokes) -------
-
-type IconProps = ComponentProps<"svg">;
-
-function svgBase(props: IconProps) {
-  return {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.75,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true,
-    ...props,
-  };
-}
-
-function BoardIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <rect x="3" y="3" width="7" height="9" rx="1" />
-      <rect x="14" y="3" width="7" height="5" rx="1" />
-      <rect x="14" y="12" width="7" height="9" rx="1" />
-      <rect x="3" y="16" width="7" height="5" rx="1" />
-    </svg>
-  );
-}
-
-function ProgramsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="5" />
-      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
-function FindingsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10" />
-      <circle cx="12" cy="10" r="2.5" />
-    </svg>
-  );
-}
-
-function HuntsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="7" />
-      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-    </svg>
-  );
-}
-
-function ChevronLeftIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m15 18-6-6 6-6" />
-    </svg>
-  );
-}
-
-function ChevronRightIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m9 18 6-6-6-6" />
-    </svg>
-  );
-}
-
-function AlertIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
-      <path d="M12 9v4" />
-      <path d="M12 17h.01" />
-    </svg>
-  );
-}
-
-function CheckIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-
-function RefreshIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-    </svg>
-  );
-}
-
-function SettingsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h0a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h0a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v0a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
-    </svg>
-  );
-}
-
-function OverviewIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1Z" />
-    </svg>
-  );
-}
-
-function ActiveIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-    </svg>
-  );
-}
-
-function AgentsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <rect x="3" y="8" width="18" height="12" rx="2" />
-      <path d="M12 8V4" />
-      <path d="M8 14h.01M16 14h.01" />
-      <path d="M9 20v-2M15 20v-2" />
-    </svg>
-  );
-}
-
-function EventsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M8 6h13M8 12h13M8 18h13" />
-      <path d="M3 6h.01M3 12h.01M3 18h.01" />
-    </svg>
-  );
-}
-
-// ------- shared bits -------
-
-const EYEBROW_CLASS =
-  "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground";
-
-function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn(EYEBROW_CLASS, className)}>{children}</div>;
-}
-
-function ViewTitle({ children }: { children: ReactNode }) {
-  return (
-    <h1
-      tabIndex={-1}
-      data-view-title
-      className="mt-1 text-2xl font-semibold tracking-tight outline-none"
-    >
-      {children}
-    </h1>
-  );
-}
-
-function ErrorAlert({
-  title,
-  children,
-  onRetry,
-}: {
-  title: string;
-  children?: ReactNode;
-  onRetry: () => void;
-}) {
-  return (
-    <Alert variant="destructive">
-      <AlertIcon />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>
-        {children}
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-function RefreshButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
-  return (
-    <Button type="button" variant="outline" size="sm" onClick={onClick} disabled={disabled}>
-      <RefreshIcon className="size-3.5" /> Refresh
-    </Button>
-  );
-}
-
 function Pager({
   page,
   totalPages,
@@ -440,55 +205,6 @@ function setPage(page: number) {
   });
 }
 
-function sevBadgeClass(bucket: string): string {
-  switch (bucket) {
-    case "critical":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    case "high":
-      return "border-orange-500/40 bg-orange-500/15 text-orange-300";
-    case "medium":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
-    case "low":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "info":
-      return "border-zinc-500/40 bg-zinc-500/15 text-zinc-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-muted-foreground";
-  }
-}
-
-function SeverityBadge({ label, bucket, score, vector }: { label: string; bucket: string; score?: string; vector?: string }) {
-  const display = score ? label + " · " + score : label;
-  return (
-    <Badge
-      variant="outline"
-      title={vector || label}
-      className={cn("max-w-44 font-mono text-[11px] whitespace-nowrap", sevBadgeClass(bucket))}
-    >
-      <span className="sr-only">severity {bucket}: {display}</span>
-      <span aria-hidden="true" className="min-w-0 truncate">{display}</span>
-    </Badge>
-  );
-}
-
-function findingStateClass(state: string): string {
-  switch (state) {
-    case "reportable":
-    case "submitted":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    case "verified":
-    case "poc_verified":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "provisional":
-    case "poc":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
-    case "blocked":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
-  }
-}
-
 function programStateClass(state: string): string {
   switch (state) {
     case "open":
@@ -497,38 +213,6 @@ function programStateClass(state: string): string {
       return "border-amber-500/40 bg-amber-500/15 text-amber-300";
     case "ineligible":
       return "border-red-500/40 bg-red-500/15 text-red-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
-  }
-}
-
-function huntStateDot(state: string): string {
-  switch (state) {
-    case "open":
-      return "bg-emerald-400";
-    case "blocked":
-      return "bg-red-400";
-    case "closed-positive":
-      return "bg-sky-400";
-    case "closed-duplicate":
-      return "bg-amber-400";
-    case "closed-negative":
-      return "bg-zinc-500";
-    default:
-      return "bg-zinc-400";
-  }
-}
-
-function huntStateClass(state: string): string {
-  switch (state) {
-    case "open":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    case "blocked":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    case "closed-positive":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "closed-duplicate":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
     default:
       return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
   }
@@ -574,16 +258,6 @@ function BackLink({ to, children }: { to: string; children: ReactNode }) {
     >
       <ChevronLeftIcon className="size-3.5" /> {children}
     </Link>
-  );
-}
-
-function LoadingRows({ count = 5 }: { count?: number }) {
-  return (
-    <div className="flex flex-col gap-2">
-      {Array.from({ length: count }, (_, i) => (
-        <Skeleton key={i} className="h-11 w-full" />
-      ))}
-    </div>
   );
 }
 
@@ -1278,22 +952,6 @@ function normalizedOf(f: AnyObj): AnyObj {
   return n && typeof n === "object" ? (n as AnyObj) : {};
 }
 
-function findingHref(f: AnyObj): { to: string; state?: Record<string, unknown> } {
-  const slug = s(f.slug);
-  const id = s(f.id);
-  if (slug) {
-    return {
-      to: `/findings/${enc(s(f.platform))}/${enc(s(f.handle))}/${enc(slug)}`,
-      state: id ? { findingId: id } : undefined,
-    };
-  }
-  // No slug to route by: carry the id in the slug slot and fetch by id.
-  return {
-    to: `/findings/${enc(s(f.platform))}/${enc(s(f.handle))}/${enc(id)}`,
-    state: { findingId: id, viaById: true },
-  };
-}
-
 function FindingsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
   const stateP = multiValues(params, "state");
@@ -1786,19 +1444,6 @@ function FindingDetailView({
 
 // ------- Hunts -------
 
-function huntSlug(h: AnyObj): string {
-  const id = s(h.id);
-  if (id) return id;
-  return s(h.name).replace(/^\d{4}-\d{2}-\d{2}-/, "");
-}
-
-function huntDate(h: AnyObj): string {
-  const d = s(h.date);
-  if (d) return d;
-  const m = s(h.name).match(/^(\d{4}-\d{2}-\d{2})-/);
-  return m ? m[1] : "";
-}
-
 function HuntsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
   const stateP = multiValues(params, "state");
@@ -1965,1366 +1610,6 @@ function HuntsView({ search }: { search: string }) {
   );
 }
 
-// ------- Overview -------
-
-interface SeriesPoint {
-  date: string;
-  count: number;
-}
-
-interface ParsedSeries {
-  points: SeriesPoint[];
-  dated: number;
-  total: number;
-}
-
-function parseSeries(series: AnyObj | undefined, key: string): ParsedSeries {
-  const obj = (series?.[key] as AnyObj | undefined) ?? {};
-  const raw = Array.isArray(obj.points) ? obj.points : [];
-  return {
-    points: raw.map((p) => {
-      const o = p as AnyObj;
-      return { date: s(o.date), count: Number(o.count) || 0 };
-    }),
-    dated: Number(obj.dated) || 0,
-    total: Number(obj.total_records) || 0,
-  };
-}
-
-function SeriesChart({
-  title,
-  subline,
-  points,
-  variant,
-}: {
-  title: string;
-  subline: string;
-  points: SeriesPoint[];
-  variant: "area" | "bars";
-}) {
-  const [showTable, setShowTable] = useState(false);
-  const total = points.reduce((acc, p) => acc + p.count, 0);
-  const max = points.reduce((m, p) => Math.max(m, p.count), 0);
-  const peak = points.reduce<SeriesPoint | null>(
-    (best, p) => (!best || p.count > best.count ? p : best),
-    null,
-  );
-  const W = 640;
-  const H = 190;
-  const padL = 38;
-  const padR = 10;
-  const padT = 12;
-  const padB = 24;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-  const yOf = (v: number) => padT + plotH - (max > 0 ? (v / max) * plotH : 0);
-  const xOf = (i: number) =>
-    points.length <= 1 ? padL + plotW / 2 : padL + (i / (points.length - 1)) * plotW;
-  const ticks = [...new Set(max === 0 ? [0] : [0, Math.ceil(max / 2), max])];
-  const linePath = points
-    .map((p, i) => (i === 0 ? "M" : "L") + xOf(i).toFixed(1) + "," + yOf(p.count).toFixed(1))
-    .join(" ");
-  const areaPath =
-    points.length > 0
-      ? linePath +
-        " L" + xOf(points.length - 1).toFixed(1) + "," + (padT + plotH) +
-        " L" + xOf(0).toFixed(1) + "," + (padT + plotH) + " Z"
-      : "";
-  const barW = plotW / Math.max(1, points.length);
-  const labelIdx = [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])].filter(
-    (i) => i >= 0 && i < points.length,
-  );
-  const axisLabel = (t: number): string => {
-    const compact = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
-    if (Math.abs(t) >= 1e9) return compact(t / 1e9) + "B";
-    if (Math.abs(t) >= 1e6) return compact(t / 1e6) + "M";
-    return String(t);
-  };
-  const ariaLabel =
-    title +
-    ": " + total + " in the last " + points.length + " days" +
-    (peak && peak.count > 0 ? ", peak " + peak.count + " on " + peak.date : "");
-
-  return (
-    <Card className="gap-0 py-0 shadow-none">
-      <CardHeader className="pt-5">
-        <Eyebrow>{title}</Eyebrow>
-        <p className="mt-1 text-xs text-muted-foreground">{subline}</p>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 pb-5">
-        {points.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No dated records yet.</p>
-        ) : (
-          <>
-            <svg
-              viewBox={"0 0 " + W + " " + H}
-              className="h-auto w-full text-muted-foreground"
-              role="img"
-              aria-label={ariaLabel}
-              data-series-chart={title}
-            >
-              {ticks.map((t) => (
-                <g key={t}>
-                  <line x1={padL} x2={W - padR} y1={yOf(t)} y2={yOf(t)} className="stroke-zinc-800" strokeWidth={1} />
-                  <text x={padL - 6} y={yOf(t) + 3} textAnchor="end" fontSize={10} fill="currentColor">
-                    {axisLabel(t)}
-                  </text>
-                </g>
-              ))}
-              {variant === "bars" ? (
-                points.map((p, i) => (
-                  <rect
-                    key={p.date}
-                    x={xOf(i) - barW * 0.35}
-                    y={yOf(p.count)}
-                    width={barW * 0.7}
-                    height={Math.max(0, padT + plotH - yOf(p.count))}
-                    className="fill-emerald-400"
-                  >
-                    <title>{p.date}: {p.count}</title>
-                  </rect>
-                ))
-              ) : (
-                <>
-                  <path d={areaPath} className="fill-sky-400/20" />
-                  <path d={linePath} fill="none" className="stroke-sky-400" strokeWidth={2} />
-                  {points.map((p, i) => (
-                    <circle key={p.date} cx={xOf(i)} cy={yOf(p.count)} r={2.5} className="fill-sky-300">
-                      <title>{p.date}: {p.count}</title>
-                    </circle>
-                  ))}
-                </>
-              )}
-              {labelIdx.map((i) => (
-                <text
-                  key={i}
-                  x={xOf(i)}
-                  y={H - 6}
-                  textAnchor={i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}
-                  fontSize={10}
-                  fill="currentColor"
-                >
-                  {points[i].date}
-                </text>
-              ))}
-            </svg>
-            <div>
-              <button
-                type="button"
-                className="font-mono text-[11px] text-primary underline-offset-2 hover:underline"
-                aria-expanded={showTable}
-                onClick={() => setShowTable((v) => !v)}
-              >
-                {showTable ? "Hide data table" : "Data table"}
-              </button>
-            </div>
-            {showTable && (
-              <div className="max-h-56 overflow-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr>
-                      <th className="text-left font-medium text-muted-foreground">Date</th>
-                      <th className="text-right font-medium text-muted-foreground">Count</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {points.map((p) => (
-                      <tr key={p.date} className="border-t border-border">
-                        <td className="py-1 font-mono text-xs">{p.date}</td>
-                        <td className="py-1 text-right tabular-nums">{p.count}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-function OverviewView() {
-  const [overview, setOverview] = useState<AnyObj | null>(null);
-  const [ovErr, setOvErr] = useState("");
-  const [lanes, setLanes] = useState<AnyObj[] | null>(null);
-  const [lanesErr, setLanesErr] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setOvErr("");
-    getJSON("/api/overview", ctrl.signal)
-      .then(setOverview)
-      .catch((e) => {
-        if (!isAbortError(e)) setOvErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setLanesErr("");
-    getLanes(ctrl.signal)
-      .then((d) => setLanes((d.lanes as AnyObj[]) ?? []))
-      .catch((e) => {
-        if (!isAbortError(e)) setLanesErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  const retry = () => setReloadTick((t) => t + 1);
-
-  if (ovErr && overview === null) {
-    return (
-      <div className="flex flex-col gap-4">
-        <div>
-          <Eyebrow>Store at a glance</Eyebrow>
-          <ViewTitle>Overview</ViewTitle>
-        </div>
-        <ErrorAlert title="Couldn't load the overview." onRetry={retry}>
-          <p>Try again in a moment.</p>
-        </ErrorAlert>
-      </div>
-    );
-  }
-
-  if (overview === null) {
-    return (
-      <div className="flex flex-col gap-4">
-        <div>
-          <Eyebrow>Store at a glance</Eyebrow>
-          <ViewTitle>Overview</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground">Loading overview…</p>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-24 w-full" />
-          ))}
-        </div>
-        <p className="sr-only">Loading overview statistics…</p>
-        <Skeleton className="h-64 w-full" />
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Skeleton className="h-64 w-full" />
-          <Skeleton className="h-64 w-full" />
-        </div>
-        <LoadingRows count={4} />
-      </div>
-    );
-  }
-
-  const totals = (overview.totals as AnyObj | undefined) ?? {};
-  const series = overview.series as AnyObj | undefined;
-  const eventsSeries = parseSeries(series, "events_per_day");
-  const findingsSeries = parseSeries(series, "findings_submitted_per_day");
-  const huntsSeries = parseSeries(series, "hunts_per_day");
-  const claimableNow = lanes === null ? null : lanes.filter((l) => laneGroup(l) === "claimable").length;
-  const recentFindings = (overview.recent_findings as AnyObj[]) ?? [];
-  const recentHunts = (overview.recent_hunts as AnyObj[]) ?? [];
-
-  const statCards: { label: string; value: string; sub?: string }[] = [
-    { label: "Programs", value: s(totals.programs) },
-    { label: "Findings", value: s(totals.findings) },
-    { label: "Hunts", value: s(totals.hunts) },
-    { label: "Events", value: s(totals.events) },
-    {
-      label: "Lanes",
-      value: lanes === null ? "—" : String(lanes.length),
-      sub:
-        lanes === null
-          ? lanesErr
-            ? "Unavailable right now"
-            : "Loading…"
-          : claimableNow + " claimable now",
-    },
-  ];
-
-  return (
-    <div className="flex flex-col gap-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <Eyebrow>Store at a glance</Eyebrow>
-          <ViewTitle>Overview</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {s(totals.ledger)} ledger entries · {s(totals.platforms)} platforms
-          </p>
-        </div>
-        <RefreshButton onClick={retry} />
-      </div>
-      {ovErr && (
-        <ErrorAlert title="Couldn't refresh the overview." onRetry={retry}>
-          <p>Showing the last loaded overview.</p>
-        </ErrorAlert>
-      )}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        {statCards.map((c) => (
-          <Card key={c.label} className="gap-0 py-0 shadow-none">
-            <CardContent className="p-4">
-              <Eyebrow>{c.label}</Eyebrow>
-              <p className="mt-1.5 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere]">{c.value}</p>
-              {c.sub && <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{c.sub}</p>}
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-      <div className="flex flex-col gap-4">
-        <SeriesChart
-          title="Events per day"
-          subline={"Last 30 days · from event timestamps (" + eventsSeries.dated + " of " + eventsSeries.total + " events dated)"}
-          points={eventsSeries.points}
-          variant="area"
-        />
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <SeriesChart
-            title="Findings submitted per day"
-            subline={"Submitted dates, last 30 days (" + findingsSeries.dated + " of " + findingsSeries.total + " findings dated)"}
-            points={findingsSeries.points}
-            variant="bars"
-          />
-          <SeriesChart
-            title="Hunts per day"
-            subline={"Hunt dates, last 30 days (" + huntsSeries.dated + " of " + huntsSeries.total + " hunts dated)"}
-            points={huntsSeries.points}
-            variant="bars"
-          />
-        </div>
-      </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card className="gap-0 py-0 shadow-none">
-          <CardHeader className="pt-5">
-            <Eyebrow>Recent findings</Eyebrow>
-          </CardHeader>
-          <CardContent className="pb-5">
-            {recentFindings.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No findings yet.</p>
-            ) : (
-              <ul className="flex flex-col divide-y divide-border">
-                {recentFindings.map((f, i) => {
-                  const sev = (f.severity as AnyObj | undefined) ?? {};
-                  const to =
-                    s(f.platform) && s(f.handle) && s(f.slug)
-                      ? "/findings/" + enc(s(f.platform)) + "/" + enc(s(f.handle)) + "/" + enc(s(f.slug))
-                      : "/findings";
-                  return (
-                    <li key={i} className="flex flex-col gap-1 py-2.5">
-                      <Link to={to} className="min-w-0 font-medium break-all underline-offset-2 hover:text-primary hover:underline">
-                        {s(f.title ?? f.slug) || "(untitled)"}
-                      </Link>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <SeverityBadge label={s(sev.label) || "-"} bucket={s(sev.bucket) || "unknown"} score={typeof sev.score === "number" ? sev.score.toFixed(1) : undefined} vector={s(sev.vector) || undefined} />
-                        <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(f.state)))}>
-                          {s(f.state) || "-"}
-                        </Badge>
-                        {s(f.submitted) && (
-                          <span className="font-mono text-[11px] text-muted-foreground">{s(f.submitted).slice(0, 10)}</span>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-        <Card className="gap-0 py-0 shadow-none">
-          <CardHeader className="pt-5">
-            <Eyebrow>Recent hunts</Eyebrow>
-          </CardHeader>
-          <CardContent className="pb-5">
-            {recentHunts.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No hunts yet.</p>
-            ) : (
-              <ul className="flex flex-col divide-y divide-border">
-                {recentHunts.map((h, i) => (
-                  <li key={i} className="flex flex-col gap-1 py-2.5">
-                    <Link
-                      to={"/hunts?q=" + enc(huntSlug(h))}
-                      className="min-w-0 font-medium break-all underline-offset-2 hover:text-primary hover:underline"
-                    >
-                      {s(h.id ?? h.name) || "(unnamed hunt)"}
-                    </Link>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={cn("size-2 rounded-full", huntStateDot(s(h.state)))} aria-hidden="true" />
-                      <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", huntStateClass(s(h.state)))}>
-                        {s(h.state) || "-"}
-                      </Badge>
-                      {huntDate(h) && <span className="font-mono text-[11px] break-all text-muted-foreground">{huntDate(h)}</span>}
-                      {s(h.asset) && <span className="font-mono text-[11px] break-all text-muted-foreground">{s(h.asset)}</span>}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    </div>
-  );
-}
-// ------- Active (bounty workflow, Split Metro) -------
-
-interface FeedList {
-  items: AnyObj[];
-  total: number;
-}
-
-function useFeedList(path: string, reloadTick: number): { feed: FeedList | null; err: string } {
-  const [feed, setFeed] = useState<FeedList | null>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setErr("");
-    getJSON(path, ctrl.signal)
-      .then((d) => {
-        const items =
-          (d.findings as AnyObj[] | undefined) ??
-          (d.hunts as AnyObj[] | undefined) ??
-          (d.events as AnyObj[] | undefined) ??
-          [];
-        setFeed({
-          items,
-          total: typeof d.total === "number" ? d.total : items.length,
-        });
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) setErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [path, reloadTick]);
-  return { feed, err };
-}
-
-type StationShape = "round" | "diamond" | "cap" | "double";
-type StationFeed = "poc" | "draft" | "submitted" | "video-lanes";
-
-interface StationDef {
-  id: string;
-  label: string;
-  sub?: string;
-  shape: StationShape;
-  feed?: StationFeed;
-  noun?: string;
-  filterLabel?: string;
-  tickNote: string;
-}
-
-interface ExitDef {
-  id: string;
-  name: string;
-  edge: string;
-  kindLabel: string;
-}
-
-interface FlowRow {
-  station: StationDef;
-  exit?: ExitDef;
-  gutter?: "rework-tick" | "video-retry" | "rework-pill";
-  offset?: boolean;
-}
-
-const FLOW_ROWS: FlowRow[] = [
-  { station: { id: "start", label: "Start", shape: "cap", tickNote: "Entry point. No count is kept for Start; claimable lanes are listed in its dialog." } },
-  { station: { id: "scout", label: "Scout", sub: "Discovery, scope, novelty", shape: "round", tickNote: "No verified feed for this stage: no hunt or finding state means scout/discovery in the store." } },
-  {
-    station: { id: "gate1", label: "Gate 1", sub: "Novel and approved to test?", shape: "diamond", tickNote: "Decision gate. Gate outcomes are not counted." },
-    exit: { id: "x1", name: "X1", edge: "duplicate / no", kindLabel: "Stop" },
-  },
-  { station: { id: "prep", label: "Prep", sub: "environment — Prep and mission brief", shape: "round", tickNote: "No verified feed for this stage: no prep/mission hunt state exists." } },
-  {
-    station: { id: "gate2", label: "Gate 2", sub: "Mission approved?", shape: "diamond", tickNote: "Decision gate. A refused mission creates no record." },
-    exit: { id: "x2", name: "X2", edge: "no", kindLabel: "Stop" },
-  },
-  {
-    station: { id: "hunter", label: "Hunter", sub: "package, FORM.md, NOTES.md, PoC candidate", shape: "round", tickNote: "No verified Hunter finding state: provisional is the pre-PoC creation state, but no source ties it to the Hunter stage." },
-    gutter: "rework-tick",
-  },
-  {
-    station: { id: "poc", label: "Poc", sub: "rules gate, fresh rerun, negative control", shape: "round", feed: "poc", noun: "findings", filterLabel: "state=poc", tickNote: "" },
-    gutter: "rework-tick",
-  },
-  {
-    station: { id: "verdict", label: "Verdict", shape: "diamond", tickNote: "Decision gate. Rule-conflict outcomes branch to Approval; no verdict feed is counted here." },
-    exit: { id: "x3", name: "X3", edge: "FAIL / no impact", kindLabel: "Discard" },
-  },
-  {
-    station: { id: "approval", label: "Approval", sub: "Approval obtained? yes → re-run PoC · denied → Discard", shape: "diamond", tickNote: "Rule-conflict branch off Verdict. No approval feed exists: denied outcomes are not recorded." },
-    exit: { id: "x4", name: "X4", edge: "denied", kindLabel: "Discard" },
-    offset: true,
-  },
-  {
-    station: { id: "video", label: "Video", sub: "poc-video — capture, self-check, receipt", shape: "round", feed: "video-lanes", noun: "poc-video lanes", filterLabel: "kind=poc-video", tickNote: "" },
-    gutter: "video-retry",
-  },
-  { station: { id: "draft", label: "Draft", sub: "drafter — local packet and receipt", shape: "round", feed: "draft", noun: "findings", filterLabel: "state=draft", tickNote: "" } },
-  { station: { id: "critic", label: "Critic", sub: "counterarguments, claims, receipts", shape: "round", tickNote: "No verified feed for this stage: there is no critic finding state and no critic stage in the store." } },
-  {
-    station: { id: "ready", label: "Ready", sub: "READY?", shape: "diamond", tickNote: "Decision gate. The critic outcome itself is not counted." },
-    gutter: "rework-pill",
-  },
-  {
-    station: { id: "user", label: "User", sub: "User review: submit?", shape: "diamond", tickNote: "Human decision outside the store. Declines are not recorded." },
-    exit: { id: "x5", name: "X5", edge: "no", kindLabel: "Discard" },
-  },
-  { station: { id: "end", label: "Submitted", shape: "double", feed: "submitted", noun: "findings", filterLabel: "state=submitted", tickNote: "" } },
-];
-
-const FLOW_EXIT_IDS = ["x1", "x2", "x3", "x4", "x5"];
-const FLOW_STATION_IDS = FLOW_ROWS.map((r) => r.station.id);
-
-function FlowDisc({ state, shape }: { state: FeedState; shape: StationShape | "exit" }) {
-  const common = "size-6 shrink-0 sm:size-7";
-  if (shape === "exit") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="#f87171" strokeWidth="1.8" />
-        <path d="M9 9l6 6M15 9l-6 6" stroke="#f87171" strokeWidth="1.8" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (shape === "diamond") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <path d="M12 2.5 21.5 12 12 21.5 2.5 12Z" fill="none" stroke="#fbbf24" strokeWidth="1.8" />
-        <path d="M8.5 12.5l2.5 2.5 4.5-5" fill="none" stroke="#d4d4d8" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (shape === "cap") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="#818cf8" strokeWidth="1.8" />
-        <circle cx="12" cy="12" r="2.4" fill="#818cf8" />
-      </svg>
-    );
-  }
-  if (shape === "double") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <circle cx="12" cy="12" r="9" fill="none" stroke="#818cf8" strokeWidth="1.6" />
-        <circle cx="12" cy="12" r="4.5" fill={state === "filled" ? "#818cf8" : "none"} stroke="#818cf8" strokeWidth="1.6" />
-      </svg>
-    );
-  }
-  if (state === "filled") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="#34d399" stroke="#34d399" strokeWidth="1.5" />
-      </svg>
-    );
-  }
-  if (state === "hollow") {
-    return (
-      <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-        <circle cx="12" cy="12" r="8.5" fill="none" stroke="#6ee7b7" strokeWidth="2" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" className={common} aria-hidden="true">
-      <path d="M5 13l4.5 4.5L19 8" fill="none" stroke="#a1a1aa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function ActiveView() {
-  const [lanes, setLanes] = useState<AnyObj[] | null>(null);
-  const [fetchedAt, setFetchedAt] = useState(0);
-  const [err, setErr] = useState("");
-  const [overview, setOverview] = useState<AnyObj | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [countedAt, setCountedAt] = useState(0);
-  const lastTriggerRef = useRef<string | null>(null);
-  const diagramRef = useRef<HTMLDivElement | null>(null);
-
-  const pocFeedQ = useFeedList("/api/findings?state=poc&limit=500", reloadTick);
-  const draftFeedQ = useFeedList("/api/findings?state=draft&limit=500", reloadTick);
-  const submittedFeedQ = useFeedList("/api/findings?state=submitted&limit=500", reloadTick);
-  const provisionalQ = useFeedList("/api/findings?state=provisional&limit=5", reloadTick);
-  const closedDupQ = useFeedList("/api/hunts?state=closed-duplicate&limit=5", reloadTick);
-  const closedNegQ = useFeedList("/api/hunts?state=closed-negative&limit=5", reloadTick);
-  const gateEventsQ = useFeedList("/api/events?event=gate_check&limit=5", reloadTick);
-
-  const openFlowNode = (id: string) => {
-    lastTriggerRef.current = id;
-    setSelectedId(id);
-  };
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setErr("");
-    getLanes(ctrl.signal)
-      .then((d) => {
-        setLanes((d.lanes as AnyObj[]) ?? []);
-        setFetchedAt(Date.now());
-        setCountedAt(Date.now());
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) setErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    getJSON("/api/overview", ctrl.signal)
-      .then(setOverview)
-      .catch(() => undefined);
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    }, 60000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      clearInterval(iv);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const elapsedSeconds = fetchedAt > 0 ? Math.max(0, Math.floor((now - fetchedAt) / 1000)) : 0;
-  const retry = () => setReloadTick((t) => t + 1);
-
-  // ---- feed counts per station (null = no verified feed yet) ----
-  const feedFor = (feed: StationFeed | undefined): FeedList | null => {
-    if (feed === "poc") return pocFeedQ.feed;
-    if (feed === "draft") return draftFeedQ.feed;
-    if (feed === "submitted") return submittedFeedQ.feed;
-    return null;
-  };
-  const stationCount = (st: StationDef): number | null => {
-    if (st.feed === "video-lanes") return lanes === null ? null : lanesByKind(lanes, "poc-video").length;
-    const f = feedFor(st.feed);
-    return f === null ? null : f.total;
-  };
-  const stationState = (st: StationDef): FeedState => {
-    if (!st.feed) return "tick";
-    if (st.feed === "video-lanes") return feedState(stationCount(st));
-    const q = st.feed === "poc" ? pocFeedQ : st.feed === "draft" ? draftFeedQ : submittedFeedQ;
-    if (q.feed === null) return "tick";
-    return feedState(q.feed.total);
-  };
-  const countedTime =
-    countedAt > 0
-      ? new Date(countedAt).toLocaleTimeString("en-GB", { hour12: false })
-      : "--:--:--";
-
-  const findingsByState = (overview?.findings_by_state as AnyObj | undefined) ?? null;
-  const huntsByState = (overview?.hunts_by_state as AnyObj | undefined) ?? null;
-  const byStateCount = (map: AnyObj | null, key: string): number | null =>
-    map === null ? null : Number(map[key] ?? 0);
-
-  const strip = lanes === null ? null : laneStripCounts(lanes);
-  const CENSUS: { key: string; label: string; count: number; filterLabel: string; test: (l: AnyObj) => boolean }[] = strip
-    ? [
-        { key: "claimable", label: "Claimable", count: strip.claimable, filterLabel: "available, not blocked", test: (l) => laneGroup(l) === "claimable" },
-        { key: "claimed", label: "Claimed", count: strip.claimed, filterLabel: "display_state = claimed", test: (l) => s(l.display_state ?? l.state) === "claimed" },
-        { key: "working", label: "Working", count: strip.working, filterLabel: "display_state = working", test: (l) => s(l.display_state ?? l.state) === "working" },
-        { key: "blocked", label: "Blocked", count: strip.blocked, filterLabel: "display_state = blocked", test: (l) => s(l.display_state ?? l.state) === "blocked" },
-        { key: "expired", label: "Expired", count: strip.expired, filterLabel: "display_state = expired (lease passed)", test: (l) => s(l.display_state ?? l.state) === "expired" },
-      ]
-    : [];
-
-  const onDiagramKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    const root = diagramRef.current;
-    if (!root) return;
-    const buttons = [...root.querySelectorAll<HTMLElement>("button[data-flow-node]")];
-    const idx = buttons.indexOf(document.activeElement as HTMLElement);
-    if (idx < 0) return;
-    e.preventDefault();
-    const next = e.key === "ArrowDown" ? buttons[idx + 1] : buttons[idx - 1];
-    next?.focus();
-  };
-
-  if (err && lanes === null) {
-    return (
-      <div className="flex flex-col gap-4">
-        <div>
-          <Eyebrow>Bounty workflow</Eyebrow>
-          <ViewTitle>Active</ViewTitle>
-        </div>
-        <ErrorAlert title="Couldn't load lanes right now." onRetry={retry}>
-          <p>Findings and hunts are unaffected.</p>
-        </ErrorAlert>
-      </div>
-    );
-  }
-
-  const byDisplayState = (ds: string) =>
-    (lanes ?? []).filter((l) => s(l.display_state ?? l.state) === ds);
-  const laneSections: { key: string; label: string; laneList: AnyObj[]; empty: string; muted?: boolean }[] = [
-    { key: "claimed", label: "Claimed", laneList: byDisplayState("claimed"), empty: "No claimed lanes right now." },
-    { key: "working", label: "Working", laneList: byDisplayState("working"), empty: "Nothing in progress." },
-    { key: "blocked", label: "Blocked", laneList: byDisplayState("blocked"), empty: "Nothing blocked." },
-    { key: "expired", label: "Expired", laneList: byDisplayState("expired"), empty: "No expired lanes.", muted: true },
-  ];
-
-  const laneRows = (list: AnyObj[]) => (
-    <ul className="flex flex-col divide-y divide-border">
-      {list.map((lane, i) => {
-        const expiry = expiryInfo(lane, elapsedSeconds);
-        const ds = s(lane.display_state ?? lane.state);
-        return (
-          <li key={i} className="flex flex-col gap-0.5 py-2">
-            <span className="text-sm font-medium break-all">{s(lane.program) || s(lane.lane) || "(no program)"}</span>
-            <span className="font-mono text-[11px] break-all text-muted-foreground">
-              {[s(lane.focus), agentOf(lane) ? "agent " + agentOf(lane) : "unclaimed", ds || "-", expiry ? expiry.text : "-"]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  const findingRows = (items: AnyObj[]) => (
-    <ul className="flex flex-col divide-y divide-border">
-      {items.map((f, i) => {
-        const href = findingHref(f);
-        return (
-          <li key={i} className="py-2">
-            <Link to={href.to} state={href.state} className="text-sm font-medium break-all underline-offset-2 hover:text-primary hover:underline">
-              {s(f.title ?? f.slug ?? f.id)}
-            </Link>
-            <span className="ml-2 font-mono text-[11px] break-all text-muted-foreground">{s(f.program)}</span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  const huntRows = (items: AnyObj[]) => (
-    <ul className="flex flex-col divide-y divide-border">
-      {items.map((h, i) => (
-        <li key={i} className="flex flex-col gap-0.5 py-2">
-          <Link to={"/hunts?q=" + enc(huntSlug(h))} className="min-w-0 text-sm font-medium break-all underline-offset-2 hover:text-primary hover:underline">
-            {s(h.id ?? h.name) || "(unnamed hunt)"}
-          </Link>
-          <span className="font-mono text-[11px] break-all text-muted-foreground">
-            {[s(h.state), huntDate(h)].filter(Boolean).join(" · ")}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-
-  const dialogSection = (title: string, body: ReactNode) => (
-    <div className="flex flex-col gap-1.5">
-      <Eyebrow>{title}</Eyebrow>
-      {body}
-    </div>
-  );
-
-  const tallyLine = (noun: string, filterLabel: string, count: number) => (
-    <p className="font-mono text-xs text-muted-foreground tabular-nums">
-      {count} {noun} · {filterLabel} · counted {countedTime}
-    </p>
-  );
-
-  const dialogMeta = (id: string): { title: string; desc: string } => {
-    if (id.startsWith("census-")) {
-      const seg = CENSUS.find((c) => "census-" + c.key === id);
-      return {
-        title: seg ? seg.label + " lanes" : "Lane census",
-        desc: seg ? "Filter: " + seg.filterLabel : "",
-      };
-    }
-    if (id === "rework") {
-      return { title: "Rework", desc: "Loop back from Ready when the critic outcome is no." };
-    }
-    const exit = FLOW_ROWS.flatMap((r) => (r.exit ? [r.exit] : [])).find((x) => x.id === id);
-    if (exit) {
-      return { title: exit.name + " — " + exit.kindLabel, desc: "Exit on: " + exit.edge };
-    }
-    const st = FLOW_ROWS.map((r) => r.station).find((x) => x.id === id);
-    if (st) {
-      return { title: st.label, desc: st.sub ?? (st.shape === "diamond" ? "Decision gate — no live count." : "Workflow stage") };
-    }
-    return { title: id, desc: "" };
-  };
-
-  const renderDialogBody = (id: string): ReactNode => {
-    // Header census segments: list exactly the counted lanes.
-    if (id.startsWith("census-")) {
-      const seg = CENSUS.find((c) => "census-" + c.key === id);
-      if (!seg || lanes === null) return <p className="text-sm text-muted-foreground">Loading lanes…</p>;
-      const list = lanes.filter(seg.test);
-      return (
-        <div className="flex flex-col gap-3">
-          {tallyLine("lanes", seg.filterLabel, list.length)}
-          {list.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No items are in this state right now.</p>
-          ) : (
-            laneRows(list)
-          )}
-        </div>
-      );
-    }
-
-    const emptyNote = <p className="text-sm text-muted-foreground">No items are in this state right now.</p>;
-    const proxyNote = (text: string) => <p className="text-xs text-muted-foreground">{text}</p>;
-
-    switch (id) {
-      case "start":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Entry point of the bounty workflow. No count is kept for Start itself.
-            </p>
-            {dialogSection(
-              "Claimable now",
-              lanes === null ? (
-                <p className="text-sm text-muted-foreground">Loading lanes…</p>
-              ) : lanes.filter((l) => laneGroup(l) === "claimable").length === 0 ? (
-                emptyNote
-              ) : (
-                laneRows(lanes.filter((l) => laneGroup(l) === "claimable"))
-              ),
-            )}
-            {proxyNote("Filter: available lanes (laneGroup = claimable, blocked excluded).")}
-          </div>
-        );
-      case "scout":
-      case "prep":
-      case "critic": {
-        const st = FLOW_ROWS.map((r) => r.station).find((x) => x.id === id)!;
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">{st.tickNote}</p>
-            {proxyNote("No verified feed exists for this stage yet, so it carries no count.")}
-          </div>
-        );
-      }
-      case "gate1":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Duplicate or rejected candidates stop at X1.
-            </p>
-            {dialogSection(
-              "Closed-duplicate hunts (proxy)",
-              closedDupQ.feed === null ? (
-                <p className="text-sm text-muted-foreground">
-                  {closedDupQ.err ? "Unavailable right now." : "Loading…"}
-                </p>
-              ) : closedDupQ.feed.items.length === 0 ? (
-                emptyNote
-              ) : (
-                huntRows(closedDupQ.feed.items)
-              ),
-            )}
-            {proxyNote("Proxy only: the closure gate is not recorded per hunt.")}
-          </div>
-        );
-      case "gate2":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              A refused mission creates no record, so there is nothing to list.
-            </p>
-            {proxyNote("No feed exists for this decision.")}
-          </div>
-        );
-      case "hunter":
-        return (
-          <div className="flex flex-col gap-3">
-            {dialogSection(
-              "Provisional findings (proxy)",
-              provisionalQ.feed === null ? (
-                <p className="text-sm text-muted-foreground">
-                  {provisionalQ.err ? "Unavailable right now." : "Loading…"}
-                </p>
-              ) : provisionalQ.feed.items.length === 0 ? (
-                emptyNote
-              ) : (
-                findingRows(provisionalQ.feed.items)
-              ),
-            )}
-            {proxyNote(
-              "Provisional is the pre-PoC creation state; Hunter attribution is unverified, so this stage carries no count." +
-                (byStateCount(findingsByState, "provisional") !== null
-                  ? " Provisional findings: " + byStateCount(findingsByState, "provisional") + "."
-                  : ""),
-            )}
-            {byStateCount(huntsByState, "blocked") !== null &&
-              dialogSection(
-                "Needs attention",
-                <p className="text-sm text-muted-foreground">
-                  Blocked hunts: {byStateCount(huntsByState, "blocked")} (separate population, not a Hunter count).
-                </p>,
-              )}
-          </div>
-        );
-      case "poc":
-      case "draft": {
-        const q = id === "poc" ? pocFeedQ : draftFeedQ;
-        const st = FLOW_ROWS.map((r) => r.station).find((x) => x.id === id)!;
-        if (q.feed === null) {
-          return (
-            <p className="text-sm text-muted-foreground">
-              {q.err ? "This feed is unavailable right now." : "Loading findings…"}
-            </p>
-          );
-        }
-        return (
-          <div className="flex flex-col gap-3">
-            {tallyLine(st.noun ?? "findings", st.filterLabel ?? "", q.feed.total)}
-            {q.feed.total > q.feed.items.length &&
-              proxyNote("Showing first " + q.feed.items.length + " of " + q.feed.total + ".")}
-            {dialogSection(
-              "Findings",
-              q.feed.items.length === 0 ? emptyNote : findingRows(q.feed.items),
-            )}
-          </div>
-        );
-      }
-      case "verdict":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              PASS proceeds to Video. FAIL or no impact discards at X3. A rule conflict branches to Approval.
-            </p>
-            {dialogSection(
-              "Latest gate checks",
-              gateEventsQ.feed === null ? (
-                <p className="text-sm text-muted-foreground">
-                  {gateEventsQ.err ? "Unavailable right now." : "Loading…"}
-                </p>
-              ) : gateEventsQ.feed.items.length === 0 ? (
-                emptyNote
-              ) : (
-                <ul className="flex flex-col divide-y divide-border">
-                  {gateEventsQ.feed.items.map((ev, i) => (
-                    <li key={i} className="flex flex-col gap-0.5 py-2">
-                      <span className="text-sm font-medium">{s(ev.event)} · {s((ev.data as AnyObj | undefined)?.result) || "-"}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {[s(ev.program), eventTime(s(ev.ts))].filter(Boolean).join(" · ")}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ),
-            )}
-            {byStateCount(findingsByState, "poc_verified") !== null &&
-              proxyNote(
-                "Downstream context: " + byStateCount(findingsByState, "poc_verified") +
-                  " findings in state poc_verified (passed PoC; not a Verdict count).",
-              )}
-          </div>
-        );
-      case "approval":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Denied outcomes are not recorded anywhere, so there is no list to show.
-            </p>
-            {byStateCount(huntsByState, "blocked") !== null &&
-              proxyNote(
-                "Context: " + byStateCount(huntsByState, "blocked") +
-                  " hunts are blocked (some may await approval; they are never labelled denied).",
-              )}
-          </div>
-        );
-      case "video": {
-        if (lanes === null) return <p className="text-sm text-muted-foreground">Loading lanes…</p>;
-        const list = lanesByKind(lanes, "poc-video");
-        const dsOf = (l: AnyObj) => s(l.display_state ?? l.state);
-        const needs = list.filter((l) => dsOf(l) === "blocked" || dsOf(l) === "expired");
-        const activeL = list.filter((l) => dsOf(l) === "claimed" || dsOf(l) === "working");
-        const doneL = list.filter((l) => dsOf(l) === "done" || dsOf(l) === "cancelled");
-        const accounted = new Set([...needs, ...activeL, ...doneL]);
-        const queued = list.filter((l) => !accounted.has(l));
-        return (
-          <div className="flex flex-col gap-3">
-            {tallyLine("poc-video lanes", "kind=poc-video", list.length)}
-            {dialogSection("Needs attention", needs.length === 0 ? emptyNote : laneRows(needs))}
-            {dialogSection("Active", activeL.length === 0 ? emptyNote : laneRows(activeL))}
-            {dialogSection("Queued", queued.length === 0 ? emptyNote : laneRows(queued))}
-            {dialogSection("Done", doneL.length === 0 ? emptyNote : laneRows(doneL))}
-            {byStateCount(findingsByState, "poc_verified") !== null &&
-              dialogSection(
-                "Findings proxy (not counted above)",
-                <p className="text-sm text-muted-foreground">
-                  {byStateCount(findingsByState, "poc_verified")} findings in state poc_verified ·{" "}
-                  <Link to="/findings?state=poc_verified" className="text-primary underline-offset-2 hover:underline">
-                    View findings
-                  </Link>
-                </p>,
-              )}
-            {proxyNote("Video self-loop: checklist fail (max 2) re-takes the capture up to twice.")}
-          </div>
-        );
-      }
-      case "ready":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Yes proceeds to user review. No loops back through Rework to Hunter, PoC, or Video depending on the finding.
-            </p>
-            {byStateCount(findingsByState, "reportable") !== null &&
-              proxyNote(
-                "Downstream context: " + byStateCount(findingsByState, "reportable") +
-                  " findings are reportable (ready to submit, no report_id yet).",
-              )}
-          </div>
-        );
-      case "user":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              A decline discards at X5 and is not recorded.
-            </p>
-            {proxyNote("No feed exists for this decision.")}
-          </div>
-        );
-      case "end": {
-        if (submittedFeedQ.feed === null) {
-          return (
-            <p className="text-sm text-muted-foreground">
-              {submittedFeedQ.err ? "Submitted findings are unavailable right now." : "Loading submitted findings…"}
-            </p>
-          );
-        }
-        const f = submittedFeedQ.feed;
-        return (
-          <div className="flex flex-col gap-3">
-            {tallyLine("findings", "state=submitted", f.total)}
-            {f.total > f.items.length &&
-              proxyNote("Showing first " + f.items.length + " of " + f.total + ".")}
-            {dialogSection("Findings", f.items.length === 0 ? emptyNote : findingRows(f.items))}
-          </div>
-        );
-      }
-      case "rework":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Re-runs Hunter, PoC, or Video depending on the finding. The loop itself is not counted anywhere.
-            </p>
-            {proxyNote("No feed exists for rework entries; consult the lane and finding lists for the current state.")}
-          </div>
-        );
-      case "x1":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Duplicate or not novel at Gate 1: testing stops here.
-            </p>
-            {dialogSection(
-              "Closed-duplicate hunts (proxy)",
-              closedDupQ.feed === null ? (
-                <p className="text-sm text-muted-foreground">
-                  {closedDupQ.err ? "Unavailable right now." : "Loading…"}
-                </p>
-              ) : closedDupQ.feed.items.length === 0 ? (
-                emptyNote
-              ) : (
-                huntRows(closedDupQ.feed.items)
-              ),
-            )}
-            {proxyNote("Proxy only: the closure gate is not recorded per hunt.")}
-          </div>
-        );
-      case "x2":
-        return (
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            Mission not approved at Gate 2: work stops and no record is created.
-          </p>
-        );
-      case "x3":
-        return (
-          <div className="flex flex-col gap-3">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              The finding is discarded here.
-            </p>
-            {dialogSection(
-              "Closed-negative hunts (proxy)",
-              closedNegQ.feed === null ? (
-                <p className="text-sm text-muted-foreground">
-                  {closedNegQ.err ? "Unavailable right now." : "Loading…"}
-                </p>
-              ) : closedNegQ.feed.items.length === 0 ? (
-                emptyNote
-              ) : (
-                huntRows(closedNegQ.feed.items)
-              ),
-            )}
-            {proxyNote("Proxy only: the closure gate is not recorded per hunt.")}
-          </div>
-        );
-      case "x4":
-        return (
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            The finding is discarded. Denied outcomes are not recorded, so there is no list to show.
-          </p>
-        );
-      case "x5":
-        return (
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            The user declined to submit: the finding is discarded and the decline is not recorded.
-          </p>
-        );
-      default:
-        return <p className="text-sm text-muted-foreground">No details available.</p>;
-    }
-  };
-
-  const selected = selectedId;
-  const meta = selected ? dialogMeta(selected) : null;
-
-  const stationAria = (st: StationDef): string => {
-    const state = stationState(st);
-    if (st.shape === "diamond") {
-      return "Decision: " + st.label + ", " + (st.sub ?? "") + ". No live count. Activate for criteria.";
-    }
-    if (st.id === "start") return "Start, workflow entry. Activate to list claimable lanes.";
-    if (st.feed) {
-      const count = stationCount(st);
-      if (count === null) return st.label + " station, feed loading or unavailable. Activate for details.";
-      return (
-        st.label + " station, " + count + " " + (st.noun ?? "items") + ", " + (st.filterLabel ?? "") +
-        (state === "hollow" ? ", feed empty" : "") + ". Activate to list."
-      );
-    }
-    return st.label + " station, uninstrumented, no verified feed. Activate for details.";
-  };
-
-  const srSummary = (
-    <ol className="sr-only">
-      {FLOW_ROWS.map((row) => (
-        <li key={row.station.id}>{stationAria(row.station)}</li>
-      ))}
-      {FLOW_ROWS.filter((r) => r.exit).map((r) => (
-        <li key={r.exit!.id}>
-          Exit {r.exit!.name} {r.exit!.kindLabel.toLowerCase()} on {r.exit!.edge} from {r.station.label}.
-        </li>
-      ))}
-      <li>Rework loop from Ready back to Hunter, PoC, or Video.</li>
-    </ol>
-  );
-
-  return (
-    <div className="flex flex-col gap-7">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <Eyebrow>Bounty workflow</Eyebrow>
-          <ViewTitle>Active</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
-            {lanes === null ? "Loading lanes…" : lanes.length + " lanes · " + lanesByKind(lanes, "poc-video").length + " at poc-video"}
-          </p>
-        </div>
-        <RefreshButton onClick={retry} />
-      </div>
-      {err && (
-        <ErrorAlert title="Couldn't refresh lanes." onRetry={retry}>
-          <p>Showing the last loaded lanes.</p>
-        </ErrorAlert>
-      )}
-
-      <section aria-label="Bounty workflow diagram" className="flex flex-col gap-4">
-        {lanes === null ? (
-          <>
-            <Skeleton className="h-48 w-full" />
-            <p className="sr-only">Loading workflow diagram…</p>
-          </>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Lane census">
-              <span className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-                Lanes
-              </span>
-              {CENSUS.map((seg) => (
-                <button
-                  key={seg.key}
-                  type="button"
-                  data-flow-node={"census-" + seg.key}
-                  onClick={() => openFlowNode("census-" + seg.key)}
-                  className="flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-zinc-900/40 px-3 font-mono text-xs text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
-                  aria-label={seg.label + " lanes: " + seg.count + ", filter " + seg.filterLabel + ". Activate to list."}
-                >
-                  {seg.label} <span className="text-foreground">{seg.count}</span>
-                </button>
-              ))}
-              {byStateCount(huntsByState, "blocked") !== null && (
-                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                  Blocked hunts {byStateCount(huntsByState, "blocked")} (separate)
-                </span>
-              )}
-            </div>
-            <div
-              ref={diagramRef}
-              className="flow-diagram flex w-full max-w-3xl flex-col"
-              role="group"
-              aria-label="Workflow stages in flow order. Use arrow keys to move between stages."
-              onKeyDown={onDiagramKeyDown}
-            >
-              {FLOW_ROWS.map((row) => {
-                const st = row.station;
-                const state = stationState(st);
-                const count = stationCount(st);
-                const tally = state === "filled" && count !== null ? String(count) : "";
-                return (
-                  <div key={st.id} className="flex items-stretch gap-1 sm:gap-2">
-                    <div className="flex w-11 shrink-0 flex-col items-center gap-0.5 pt-2 sm:w-[5.5rem]">
-                      {row.exit ? (
-                        <>
-                          <button
-                            type="button"
-                            data-flow-node={row.exit.id}
-                            onClick={() => openFlowNode(row.exit!.id)}
-                            className="flex min-h-11 min-w-11 items-center justify-center rounded-full transition-colors hover:bg-zinc-800/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden sm:min-h-0 sm:min-w-0"
-                            aria-label={
-                              "Exit " + row.exit.name + " " + row.exit.kindLabel + " on " + row.exit.edge +
-                              " from " + st.label + ". Activate for details."
-                            }
-                          >
-                            <FlowDisc state="tick" shape="exit" />
-                          </button>
-                          <span className="hidden text-center font-mono text-[9px] leading-tight text-muted-foreground sm:block" aria-hidden="true">
-                            {row.exit.name}
-                          </span>
-                        </>
-                      ) : (
-                        <span aria-hidden="true" className="hidden h-2 sm:block" />
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      data-flow-node={st.id}
-                      onClick={() => openFlowNode(st.id)}
-                      className={cn(
-                        "flex min-h-11 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-zinc-800/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden sm:gap-3",
-                        row.offset && "ml-3 border-l border-dashed border-zinc-700 sm:ml-8",
-                      )}
-                      aria-label={stationAria(st)}
-                    >
-                      <span className="flex w-7 shrink-0 justify-center sm:w-9">
-                        <FlowDisc state={state} shape={st.shape} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-semibold tracking-tight">{st.label}</span>
-                        {tally && <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground tabular-nums sm:hidden">{tally}</span>}
-                      </span>
-                      <span className="hidden w-40 shrink-0 text-right sm:block" aria-hidden="true">
-                        {tally && <span className="block text-base font-semibold tabular-nums">{tally}</span>}
-                      </span>
-                    </button>
-
-                    <div className="flex w-6 shrink-0 items-start justify-center pt-2 sm:w-10">
-                      {row.gutter === "rework-tick" && (
-                        <span
-                          aria-hidden="true"
-                          className="font-mono text-[9px] whitespace-nowrap text-zinc-500 [writing-mode:vertical-rl]"
-                        >
-                          rework
-                        </span>
-                      )}
-                      {row.gutter === "video-retry" && (
-                        <span
-                          aria-hidden="true"
-                          className="rounded-full border border-zinc-700 px-1.5 py-0.5 font-mono text-[9px] whitespace-nowrap text-muted-foreground"
-                        >
-                          ≤2
-                        </span>
-                      )}
-                      {row.gutter === "rework-pill" && (
-                        <button
-                          type="button"
-                          data-flow-node="rework"
-                          onClick={() => openFlowNode("rework")}
-                          className="flex min-h-11 items-center justify-center rounded-md border border-dashed border-zinc-600 px-1 font-mono text-[9px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
-                          aria-label="Rework loop from Ready back to Hunter, PoC, or Video. Activate for details."
-                        >
-                          <span className="[writing-mode:vertical-rl]">rework</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <p className="max-w-3xl text-[11px] text-muted-foreground" aria-label="Legend">
-              <span aria-hidden="true">●</span> items · <span aria-hidden="true">○</span> clear · <span aria-hidden="true">✓</span> no-feed · <span aria-hidden="true">◆</span> gate · <span aria-hidden="true">✕</span> exit
-            </p>
-
-            {srSummary}
-          </>
-        )}
-      </section>
-
-      {lanes === null ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} className="h-36 w-full" />
-          ))}
-        </div>
-      ) : laneSections.map((sec) => (
-        <section key={sec.key} aria-label={sec.label} className={cn("flex flex-col gap-3", sec.muted && "opacity-60")}>
-          <div className="flex items-center gap-3">
-            <h3 className={EYEBROW_CLASS}>{sec.label}</h3>
-            <span className="text-xs text-muted-foreground tabular-nums">{sec.laneList.length}</span>
-            <Separator className="flex-1" />
-          </div>
-          {sec.key === "blocked" && (
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Blocked — claimed work stalled, waiting on a blocker such as review, credentials, or a live check. Not actively progressing.
-            </p>
-          )}
-          {sec.laneList.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{sec.empty}</p>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {sec.laneList.map((lane, i) => (
-                <LaneCard key={i} lane={lane} elapsedSeconds={elapsedSeconds} />
-              ))}
-            </div>
-          )}
-        </section>
-      ))}
-
-      <Dialog
-        open={selected !== null}
-        onOpenChange={(open) => {
-          if (open) return;
-          const restoreId = lastTriggerRef.current;
-          setSelectedId(null);
-          if (restoreId) {
-            requestAnimationFrame(() => {
-              document.querySelector<HTMLElement>('button[data-flow-node="' + restoreId + '"]')?.focus();
-            });
-          }
-        }}
-      >
-        <DialogContent className="max-h-[85vh] overflow-y-auto">
-          {selected && meta && (
-            <>
-              <DialogHeader>
-                <DialogTitle>{meta.title}</DialogTitle>
-                <DialogDescription>{meta.desc}</DialogDescription>
-              </DialogHeader>
-              {renderDialogBody(selected)}
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
 // ------- Agents -------
 
 function agentStateClass(state: string): string {
@@ -3354,10 +1639,6 @@ function AgentsView({ search }: { search: string }) {
   const [agents, setAgents] = useState<AnyObj[] | null>(null);
   const [err, setErr] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
-  const [notice, setNotice] = useState("");
-  const [commandErr, setCommandErr] = useState("");
-  const [pending, setPending] = useState(false);
-  const [lastAttempt, setLastAttempt] = useState<CommandAttempt | null>(null);
   const [dialog, setDialog] = useState<{ agent: string; action: "message" | "focus_lane" } | null>(
     null,
   );
@@ -3413,43 +1694,26 @@ function AgentsView({ search }: { search: string }) {
       return sort.dir === "asc" ? cmp : -cmp;
     });
 
-  const run = async (agent: string, action: AgentControlAction, args: AgentControlArgs = {}) => {
-    setPending(true);
-    setNotice("");
-    setCommandErr("");
-    // A retry of the same command must reuse its id (the server applies it
-    // exactly once per id); a different command mints a fresh one.
-    const attempt = commandAttempt(lastAttempt, commandKey(agent, action, args));
-    setLastAttempt(attempt);
-    try {
-      const result = await sendAgentControl(fetch, agent, action, attempt.commandId, args);
-      if (!result.ok) {
-        setCommandErr(result.error || action + " failed (" + result.status + ")");
-        return;
-      }
-      setLastAttempt(null);
-      // The 200 carries the updated presence: apply it so the panel shows the
-      // effect even in snapshot mode, where a reload would not see it.
-      const presence = result.presence;
-      if (presence) {
-        setAgents((rows) =>
-          (rows ?? []).map((row) => (s(row.agent) === agent ? { ...row, ...presence } : row)),
-        );
-      }
-      const seq = result.eventSeq === null ? "" : " (event #" + result.eventSeq + ")";
-      setNotice(
-        result.deduplicated
-          ? action + " was already queued for " + agent + seq
-          : action + " queued for " + agent + seq,
+  const {
+    pending,
+    notice,
+    error: commandErr,
+    run,
+  } = useAgentControl((agent, result) => {
+    // The 200 carries the updated presence: apply it so the panel shows the
+    // effect even in snapshot mode, where a reload would not see it.
+    const presence = result.presence;
+    if (presence) {
+      setAgents((rows) =>
+        (rows ?? []).map((row) => (s(row.agent) === agent ? { ...row, ...presence } : row)),
       );
-      setDialog(null);
-      retry();
-    } catch (e) {
-      setCommandErr(String(e));
-    } finally {
-      setPending(false);
+      // The sidebar reads the live store: it must not contradict this table.
+      applyPresence(agent, presence);
     }
-  };
+    void refreshLive();
+    setDialog(null);
+    retry();
+  });
 
   const openDialog = (agent: string, action: "message" | "focus_lane") => {
     setDialogText("");
@@ -4232,42 +2496,91 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   settings: "Settings · zb web",
 };
 
+// The sidebar and the phone bar read the live store on their own, so a poll
+// re-renders them and not the whole page.
+function SidebarLive() {
+  const { agents, work, agentsError, workError } = useLive();
+  const count = (state: string) => (work ?? []).filter((w) => w.state === state).length;
+  const online = (agents ?? [])
+    .filter((a) => a.state !== "offline")
+    .sort((a, b) => ROSTER_ORDER.indexOf(a.state) - ROSTER_ORDER.indexOf(b.state) || a.name.localeCompare(b.name));
+  return (
+    <div className="flex flex-col gap-4">
+      <div>
+        <Eyebrow className="mb-2.5">Live work</Eyebrow>
+        {work === null ? (
+          workError ? (
+            <p className="text-xs text-muted-foreground">Work stats unavailable right now.</p>
+          ) : (
+            <>
+              <div className="flex flex-col gap-2" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <Skeleton key={i} className="h-4 w-full" />
+                ))}
+              </div>
+              <span className="sr-only">Loading work stats…</span>
+            </>
+          )
+        ) : (
+          <dl className="flex flex-col gap-1.5">
+            {[
+              ["Ready", "ready"],
+              ["Claimed", "claimed"],
+              ["Blocked", "blocked"],
+            ].map(([label, state]) => (
+              <div key={state} className="flex items-baseline justify-between gap-4">
+                <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
+                <dd className="text-sm font-medium tabular-nums">{count(state)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <Eyebrow>Online agents{agents === null ? "" : " (" + online.length + ")"}</Eyebrow>
+        {agents === null ? (
+          <p className="text-xs text-muted-foreground">
+            {agentsError ? "Agents unavailable right now." : "Loading agents…"}
+          </p>
+        ) : online.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No agents online right now.</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {online.slice(0, 5).map((agent) => (
+              <li key={agent.name} className="flex items-center gap-2">
+                <Bug name={agent.name} state={agent.state} scale={2} />
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={agent.name}>
+                  {agent.name}
+                </span>
+                <span className="font-mono text-[11px] text-muted-foreground">{AGENT_STATES[agent.state].label}</span>
+              </li>
+            ))}
+            {online.length > 5 && (
+              <li className="font-mono text-[11px] text-muted-foreground">+{online.length - 5} more</li>
+            )}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ReadyCount() {
+  const { work, workError } = useLive();
+  return (
+    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+      {work === null
+        ? workError
+          ? "Work unavailable"
+          : "Loading work…"
+        : work.filter((w) => w.state === "ready").length + " ready"}
+    </span>
+  );
+}
+
 function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
   const loc = useLocation();
   const route = parseRoute(loc.pathname);
-  const [liveLanes, setLiveLanes] = useState<AnyObj[] | null>(null);
-  const [liveErr, setLiveErr] = useState(false);
-  const [liveTick, setLiveTick] = useState(0);
-
-  // Sidebar live-lane stats: refetch on route change and every 60s while
-  // visible, matching the Board poll cadence.
-  useEffect(() => {
-    const ctrl = new AbortController();
-    getLanes(ctrl.signal)
-      .then((d) => {
-        setLiveLanes((d.lanes as AnyObj[]) ?? []);
-        setLiveErr(false);
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) setLiveErr(true);
-      });
-    return () => ctrl.abort();
-  }, [loc.pathname, liveTick]);
-
-  useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState === "visible") setLiveTick((t) => t + 1);
-    }, 60000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") setLiveTick((t) => t + 1);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      clearInterval(iv);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
   useEffect(() => {
     document.title = ROUTE_TITLES[route.name];
   }, [route.name]);
@@ -4287,26 +2600,6 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
     return () => cancelAnimationFrame(raf);
   }, [loc.pathname, loc.search, loc.navType, loc.state]);
 
-  const liveStrip = liveLanes === null ? null : laneStripCounts(liveLanes);
-  const agentMachines = new Map<string, string>();
-  if (liveLanes !== null) {
-    for (const lane of liveLanes) {
-      const ds = s(lane.display_state ?? lane.state);
-      if (ds !== "claimed" && ds !== "working") continue;
-      const agent = agentOf(lane);
-      if (!agent) continue;
-      const claim = lane.claim as AnyObj | undefined;
-      const machine = s(lane.machine ?? claim?.machine);
-      if (!agentMachines.has(agent)) agentMachines.set(agent, machine);
-    }
-  }
-  const agentList = [...agentMachines.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const statsText = liveStrip
-    ? liveStrip.claimable + " claimable"
-    : liveErr
-      ? "Lanes unavailable"
-      : "Loading lanes…";
-
   const findingId = typeof loc.state?.findingId === "string" ? loc.state.findingId : "";
   const viaById = loc.state?.viaById === true;
 
@@ -4316,7 +2609,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
       <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur lg:hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <Brand />
-          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{statsText}</span>
+          <ReadyCount />
         </div>
         <nav className="flex gap-1 overflow-x-auto px-4 pb-3" aria-label="Views">
           {NAV.map(({ id, label, to, Icon }) => {
@@ -4369,74 +2662,20 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         <div className="flex-1" />
         <div className="px-4 pb-5">
           <Separator className="mb-4" />
-          <Eyebrow className="mb-2.5">Live lanes</Eyebrow>
-          {liveLanes === null ? (
-            liveErr ? (
-              <p className="text-xs text-muted-foreground">Lane stats unavailable right now.</p>
-            ) : (
-              <div className="flex flex-col gap-2" aria-hidden="true">
-                {[0, 1, 2, 3].map((i) => (
-                  <Skeleton key={i} className="h-4 w-full" />
-                ))}
-                <span className="sr-only">Loading lane stats…</span>
-              </div>
-            )
-          ) : (
-            <div className="flex flex-col gap-4">
-              <dl className="flex flex-col gap-1.5">
-                {liveStrip && (
-                  <>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Claimable</dt>
-                      <dd className="text-sm font-medium tabular-nums">{liveStrip.claimable}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Claimed</dt>
-                      <dd className="text-sm font-medium tabular-nums">{liveStrip.claimed}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Working</dt>
-                      <dd className="text-sm font-medium tabular-nums">{liveStrip.working}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Blocked</dt>
-                      <dd className="text-sm font-medium tabular-nums">{liveStrip.blocked}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-4">
-                      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Expired</dt>
-                      <dd className="text-sm font-medium tabular-nums">{liveStrip.expired}</dd>
-                    </div>
-                  </>
-                )}
-              </dl>
-              <div className="flex flex-col gap-1.5">
-                <Eyebrow>Active agents ({agentList.length})</Eyebrow>
-                {agentList.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No agents active right now.</p>
-                ) : (
-                  <ul className="flex flex-col gap-1">
-                    {agentList.slice(0, 5).map(([agent, machine]) => (
-                      <li key={agent} className="flex items-baseline justify-between gap-4">
-                        <span className="min-w-0 font-mono text-[11px] break-all" title={agent}>{agent}</span>
-                        <span className="min-w-0 font-mono text-[11px] break-all text-right text-muted-foreground" title={machine || undefined}>{machine || "-"}</span>
-                      </li>
-                    ))}
-                    {agentList.length > 5 && (
-                      <li className="font-mono text-[11px] text-muted-foreground">+{agentList.length - 5} more</li>
-                    )}
-                  </ul>
-                )}
-              </div>
-            </div>
-          )}
+          <SidebarLive />
           <SidebarVersion />
         </div>
       </aside>
 
-      <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 px-4 py-6 lg:px-8 lg:py-8">
+      <main
+        className={cn(
+          "mx-auto w-full min-w-0 flex-1 px-4 py-6 lg:px-8 lg:py-8",
+          route.name === "active" || route.name === "overview" ? "max-w-[1480px]" : "max-w-6xl",
+        )}
+      >
         {route.name === "overview" && <OverviewView />}
         {route.name === "board" && <Board />}
-        {route.name === "active" && <ActiveView />}
+        {route.name === "active" && <ActiveView search={loc.search} />}
         {route.name === "agents" && <AgentsView search={loc.search} />}
         {route.name === "programs" && <ProgramsView search={loc.search} />}
         {route.name === "programDetail" && (

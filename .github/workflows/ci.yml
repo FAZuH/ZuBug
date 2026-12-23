@@ -203,8 +203,8 @@ jobs:
         run: npm ci
       - name: Build web
         run: npm run build
-      - name: Web property tests (lanes)
-        run: bun test src/lib/lanes.test.ts
+      - name: Web tests
+        run: bun test src
 
   docker:
     name: docker build+smoke

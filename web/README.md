@@ -43,8 +43,8 @@ normally and 404s static routes.
     # severity/overview/events unit tests ported from the retired API crate
     CARGO_TARGET_DIR=$PWD/target cargo test --workspace --manifest-path Cargo.toml
 
-    # TypeScript: bun adapter suite (needs bun on PATH)
-    cd web && npm run test:tear
+    # TypeScript: every web test, tear property tests included (needs bun on PATH)
+    cd web && npm run test:tear   # bun test src
 
 Failures are saved under .tear-failures/ (gitignored) with replay commands.
 
@@ -125,4 +125,16 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
 router library; views are Overview, Board, Active, Agents, Programs,
-Findings, Hunts, Events and Settings.
+Findings, Hunts, Events and Settings. Overview and Active live in src/views/,
+the other views in src/App.tsx.
+
+Active shows each agent in one state of a state machine (idle, busy, working,
+holding, paused, offline), derived in the browser from /api/agents and
+/api/lanes (src/lib/agent-machine.ts). The sidebar and Active share one poller
+(src/lib/live.ts); claim history comes from the lane_* events
+(src/lib/history.ts). src/lib/work.ts is the only file that knows where work
+comes from.
+
+The pixel font is [Departure Mono](https://departuremono.com/), SIL Open Font
+License 1.1, bundled from the @fontsource/departure-mono package; the licence
+is in the font's own metadata.
