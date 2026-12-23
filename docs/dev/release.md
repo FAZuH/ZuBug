@@ -20,8 +20,11 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
 4. builds the web frontend and the release `zb` binary from that commit;
 5. pushes only the tag, publishes the GitHub Release with the
    `zb-linux-x86_64` asset, and builds and pushes the gated Docker image
-   `ghcr.io/fazuh/zubug-serve:<version>` after checking the tag matches the
-   Cargo version at the tagged commit;
+   `ghcr.io/fazuh/zubug-serve:<version>`, with
+   `ghcr.io/fazuh/zubug-board:<version>` and
+   `ghcr.io/fazuh/zubug-proxy:<version>`, after checking the tag matches the
+   Cargo version at the tagged commit. A new package on GHCR starts private:
+   make it public once, by hand, after its first release;
 6. pushes a `chore/release-vX.Y.Z` branch and opens a PR back to `main` as
    `github-actions[bot]`;
 7. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.

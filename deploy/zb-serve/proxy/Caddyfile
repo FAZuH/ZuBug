@@ -1,0 +1,58 @@
+# The proxy of compose.yaml: /board/ goes to the board once `zb serve`
+# has let the caller in, everything else goes to `zb serve`.
+{
+	admin off
+	auto_https off
+	persist_config off
+	# Caddy logs the request with an error: keep headers and queries out.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri regexp \?.*$ ""
+				resp_headers delete
+			}
+		}
+	}
+}
+
+:{$PROXY_PORT} {
+	route {
+		# Before anything asks: a role comes only from the auth check.
+		request_header -x-zubug-role
+
+		# Without this the web app would answer /board with its own page.
+		@bare path /board
+		redir @bare /board/{?query} 308
+
+		@board path /board/*
+		handle @board {
+			forward_auth {$ZB_UPSTREAM} {
+				# The trailing ? drops the caller's query, which forward_auth would otherwise send on.
+				uri /api/auth/check?
+				copy_headers x-zubug-role
+
+				# A browser opening a page without a login goes to the web app, which shows it.
+				@denied status 401
+				handle_response @denied {
+					@page {
+						method GET
+						header Accept *text/html*
+					}
+					redir @page / 302
+					copy_response
+				}
+			}
+			reverse_proxy unix//run/board/board.sock {
+				# The board never sees the ZuBug cookie or token.
+				header_up -Authorization
+				header_up -Cookie
+			}
+		}
+
+		handle {
+			reverse_proxy {$ZB_UPSTREAM}
+		}
+	}
+}

@@ -44,6 +44,10 @@ jobs:
       zb_sha256: ${{ steps.gate.outputs.zb_sha256 }}
       asset_name: ${{ steps.smoke.outputs.asset_name }}
       asset_sha256: ${{ steps.smoke.outputs.asset_sha256 }}
+      board_image: ${{ steps.board.outputs.image }}
+      board_digest: ${{ steps.push.outputs.board_digest }}
+      proxy_image: ${{ steps.board.outputs.proxy_image }}
+      proxy_digest: ${{ steps.push.outputs.proxy_digest }}
     steps:
       - name: Checkout tagged commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -232,6 +236,24 @@ jobs:
           PYEOF
           echo "smoke passed"
 
+      # The compose test runs on the three images that are about to be pushed.
+      - name: Build board and proxy images and test all three
+        id: board
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/fazuh/zubug-board:$VERSION"
+          docker build --platform linux/amd64 -t "$IMAGE" deploy/zb-serve/board
+          docker tag "ghcr.io/fazuh/zubug-serve:$VERSION" "zb-serve:$VERSION"
+          docker tag "$IMAGE" "zb-board:$VERSION"
+          PROXY_IMAGE="ghcr.io/fazuh/zubug-proxy:$VERSION"
+          docker build --platform linux/amd64 -t "$PROXY_IMAGE" deploy/zb-serve/proxy
+          docker tag "$PROXY_IMAGE" "zb-proxy:$VERSION"
+          ZB_SERVE_IMAGE_TAG="$VERSION" deploy/zb-serve/test-compose-up.sh
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "proxy_image=$PROXY_IMAGE" >> "$GITHUB_OUTPUT"
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -243,6 +265,8 @@ jobs:
         id: push
         env:
           IMAGE: ${{ steps.verify.outputs.image }}
+          BOARD_IMAGE: ${{ steps.board.outputs.image }}
+          PROXY_IMAGE: ${{ steps.board.outputs.proxy_image }}
         run: |
           set -euo pipefail
           docker push "$IMAGE"
@@ -253,6 +277,22 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "pushed $IMAGE digest=$DIGEST"
+          docker push "$BOARD_IMAGE"
+          BOARD_DIGEST="$(docker buildx imagetools inspect "$BOARD_IMAGE" --format '{{.Manifest.Digest}}')"
+          if ! [[ "$BOARD_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest: '$BOARD_DIGEST'"
+            exit 1
+          fi
+          echo "board_digest=$BOARD_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "pushed $BOARD_IMAGE digest=$BOARD_DIGEST"
+          docker push "$PROXY_IMAGE"
+          PROXY_DIGEST="$(docker buildx imagetools inspect "$PROXY_IMAGE" --format '{{.Manifest.Digest}}')"
+          if ! [[ "$PROXY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected image digest: '$PROXY_DIGEST'"
+            exit 1
+          fi
+          echo "proxy_digest=$PROXY_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "pushed $PROXY_IMAGE digest=$PROXY_DIGEST"
 
       - name: Job summary
         env:
@@ -262,6 +302,10 @@ jobs:
           ZB_SHA256: ${{ steps.gate.outputs.zb_sha256 }}
           ASSET_NAME: ${{ steps.smoke.outputs.asset_name }}
           ASSET_SHA256: ${{ steps.smoke.outputs.asset_sha256 }}
+          BOARD_IMAGE: ${{ steps.board.outputs.image }}
+          BOARD_DIGEST: ${{ steps.push.outputs.board_digest }}
+          PROXY_IMAGE: ${{ steps.board.outputs.proxy_image }}
+          PROXY_DIGEST: ${{ steps.push.outputs.proxy_digest }}
         run: |
           {
             echo "## Release Docker image"
@@ -271,4 +315,8 @@ jobs:
             echo "- Digest: \`$DIGEST\`"
             echo "- zb sha256: \`$ZB_SHA256\`"
             echo "- Served asset: \`$ASSET_NAME\` sha256 \`$ASSET_SHA256\`"
+            echo "- Board image: \`$BOARD_IMAGE\`"
+            echo "- Board digest: \`$BOARD_DIGEST\`"
+            echo "- Proxy image: \`$PROXY_IMAGE\`"
+            echo "- Proxy digest: \`$PROXY_DIGEST\`"
           } >> "$GITHUB_STEP_SUMMARY"

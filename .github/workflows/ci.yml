@@ -350,3 +350,9 @@ jobs:
           print("proxy probe: initialize ok, ping ok, tools/list = 24")
           PYEOF
           echo "smoke passed"
+      - name: Build board image
+        run: docker build -t zb-board:ci deploy/zb-serve/board
+      - name: Build proxy image
+        run: docker build -t zb-proxy:ci deploy/zb-serve/proxy
+      - name: Compose up test
+        run: ZB_SERVE_IMAGE_TAG=ci deploy/zb-serve/test-compose-up.sh

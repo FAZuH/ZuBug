@@ -105,13 +105,27 @@ volumes = svc.get("volumes") or []
 assert len(volumes) == 1 and volumes[0].get("target") == expected_target, (
     f"{mode}: unexpected volumes {volumes!r}"
 )
-ports = svc.get("ports") or []
+assert "ports" not in svc, f"{mode}: zb-serve publishes a port {svc['ports']!r}"
+board = cfg["services"]["board"]
+proxy = cfg["services"]["proxy"]
+assert "ports" not in board, f"{mode}: board publishes a port {board['ports']!r}"
+ports = proxy.get("ports") or []
 assert len(ports) == 1, f"{mode}: unexpected ports {ports!r}"
 port = ports[0]
 host_ip, published, target = expected_port
 assert port.get("host_ip") == host_ip, f"{mode}: unexpected host_ip {port!r}"
 assert str(port.get("published")) == published, f"{mode}: unexpected published {port!r}"
 assert port.get("target") == target, f"{mode}: unexpected target {port!r}"
+assert proxy["environment"] == {
+    "PROXY_PORT": published,
+    "ZB_UPSTREAM": f"zb-serve:{published}",
+}, f"{mode}: unexpected proxy environment {proxy['environment']!r}"
+assert board.get("network_mode") == "none", f"{mode}: board has a network {board!r}"
+socket = [(name, v) for name, one in cfg["services"].items() for v in one["volumes"] if v["source"] == "board-socket"]
+assert sorted(name for name, _ in socket) == ["board", "proxy"], f"{mode}: who mounts the board socket {socket!r}"
+for name, one in cfg["services"].items():
+    assert one.get("healthcheck", {}).get("test"), f"{mode}: {name} has no health check"
+assert "/host/" not in json.dumps(cfg["services"]), f"{mode}: host value leaked"
 PY
 }
 

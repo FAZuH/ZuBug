@@ -23,10 +23,6 @@ services:
       ZUBUG_SERVE_TOKEN_FILE: ${ZB_SERVE_TOKEN_FILE:-}
       ZUBUG_SERVE_BIND: ${ZB_SERVE_CONTAINER_BIND:-0.0.0.0}
       ZUBUG_SERVE_PORT: ${ZB_SERVE_PORT:-7700}
-    ports:
-      # Publish only on the host (bridge) address the ingress proxies to;
-      # replace the loopback default with that address at deployment.
-      - "${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}:${ZB_SERVE_PORT:-7700}"
     volumes:
       # The named volume follows ZB_SERVE_DATA so the data root relocates with it.
       - data:${ZB_SERVE_DATA:-/data}
@@ -54,5 +50,71 @@ services:
       retries: 3
       start_period: 10s
 
+  # The board at /board/. It has no network at all: it trusts the role the proxy
+  # sends, and only the proxy shares its socket.
+  board:
+    build:
+      context: ./board
+    image: zb-board:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - board-data:/data
+      - board-socket:/run/board
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("http")
+            .get({ socketPath: "/run/board/board.sock", path: "/healthz" }, (r) => process.exit(r.statusCode === 200 ? 0 : 1))
+            .on("error", () => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The only published port. /board/ goes to the board, everything else to zb-serve.
+  proxy:
+    build:
+      context: ./proxy
+    image: zb-proxy:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /config:uid=10001,gid=10001
+      - /data:uid=10001,gid=10001
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PROXY_PORT: ${ZB_SERVE_PORT:-7700}
+      ZB_UPSTREAM: zb-serve:${ZB_SERVE_PORT:-7700}
+    ports:
+      # Publish only on the host (bridge) address the ingress proxies to;
+      # replace the loopback default with that address at deployment.
+      - "${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}:${ZB_SERVE_PORT:-7700}"
+    volumes:
+      - board-socket:/run/board:ro
+    depends_on:
+      - zb-serve
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$${PROXY_PORT}/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 volumes:
   data:
+  board-data:
+  board-socket:

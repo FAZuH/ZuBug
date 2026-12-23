@@ -1094,7 +1094,7 @@ session server-side.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It
-answers who may in, and as what. The first matching line decides:
+says whether the caller is let in, and as what. The first matching line decides:
 
 | The request has | Answer |
 | --- | --- |
@@ -1113,6 +1113,10 @@ If you run the proxy:
 - Remove any `X-ZuBug-Role` header sent by the client before you ask.
 - Pass the caller's `Host` and `Origin` on unchanged. Otherwise requests from
   the web app's own pages get `403`.
+
+The compose file in `deploy/zb-serve/` runs such a proxy, with the Agent Board
+at `/board/`. See `deploy/zb-serve/README.md`. A TLS proxy in front of it must
+keep the original `Host`.
 
 State-changing `/api/*` posts additionally require
 a present `Origin` header to match `Host` (`403` otherwise); no CORS
