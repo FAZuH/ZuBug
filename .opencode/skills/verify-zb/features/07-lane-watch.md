@@ -19,7 +19,7 @@
 
 ## Driving it with scripts/control-zb
 
-Preconditions: the baseline run from `README.md` plus the `acme` seed from feature 02:
+Preconditions: the baseline run from `features/README.md` plus the `acme` seed from feature 02:
 
 ```bash
 RUN=$(scripts/control-zb new-run)
