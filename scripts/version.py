@@ -282,12 +282,34 @@ def _tracked_files(root: Path) -> list[str]:
     return [part.decode("utf-8") for part in result.stdout.split(b"\0") if part]
 
 
+def _version_file_allowlist(root: Path) -> set[str]:
+    path = root / ".github" / "version-files"
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    allowed: set[str] = set()
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        candidate = Path(line)
+        if candidate.is_absolute():
+            continue
+        normalized = os.path.normpath(line).replace(os.sep, "/")
+        if normalized == ".." or normalized.startswith("../"):
+            continue
+        allowed.add(normalized)
+    return allowed
+
+
 def literal_errors(root: Path, version: str) -> list[str]:
     pattern = re.compile(r"(?<![0-9.])" + re.escape(version) + r"(?![0-9]|\.[0-9])")
     errors: list[str] = []
+    allowed = set(ALLOWLIST) | {"manifest.json"} | _version_file_allowlist(root)
     for rel in _tracked_files(root):
         normalized = rel.replace(os.sep, "/")
-        if normalized in ALLOWLIST or normalized.startswith(".scratch/"):
+        if normalized in allowed or normalized.startswith(".scratch/"):
             continue
         path = root / rel
         if not path.is_file():
@@ -719,6 +741,16 @@ def _self_test_cases() -> None:
         _git(root, "add", "README.md")
         result = _run_cli(root, "check")
         _expect(result.returncode == 0, f"boundary match falsely flagged: {result.stderr.strip()}")
+
+        _write(root / ".github/version-files", "listed.md\nmanifest.json\n")
+        _write(root / "listed.md", f"version {old} # x-release-version\n")
+        _write(root / "manifest.json", f'{{"version": "{old}"}}\n')
+        _git(root, "add", ".github/version-files", "listed.md", "manifest.json")
+        result = _run_cli(root, "check")
+        _expect(
+            result.returncode == 0,
+            f"version-files and manifest literals should be allowed: {result.stderr.strip()}",
+        )
 
         # External dependency lock move red.
         root = tmp_root / "external"
