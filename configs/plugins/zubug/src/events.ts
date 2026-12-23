@@ -157,7 +157,8 @@ function controlNotice(payload: Record<string, unknown>, seq: number): Notice | 
   const description = `ZuBug control: ${action}`
   const metadata = { source: "zubug", kind: "control", seq, action }
   if (action === "message") {
-    const message = nonEmptyText(payload.message)
+    // The server stores a web message as `text`; older events used `message`.
+    const message = nonEmptyText(payload.text) ?? nonEmptyText(payload.message)
     if (!message) return undefined
     return { text: fence({ event: "control", action }, [message]), description, metadata }
   }
