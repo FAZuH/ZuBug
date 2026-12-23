@@ -1100,7 +1100,9 @@ value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
-64 concurrent connections (`503` beyond), 15 s SSE keepalive, and
+64 concurrent requests and 128 concurrent SSE streams (`503` beyond each;
+streams have their own budget so they cannot starve requests), 15 s SSE
+keepalive, and
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.

@@ -13,6 +13,9 @@ use crate::httpd;
 use crate::util::*;
 
 const MAX_CONNECTIONS: usize = 64;
+/// Long-lived SSE streams have their own budget, so open streams can never
+/// take the connection slots short requests need (web app, API, MCP posts).
+const MAX_STREAMS: usize = 128;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Total budget for reading one request head and body, so a slow-drip client
 /// cannot pin a connection by staying under the per-read timeout forever.
@@ -122,6 +125,7 @@ struct ServerState {
     root: Option<String>,
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
+    streams: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
     /// Version-accepted MCP session ids issued at initialize; in-memory only.
     mcp_sessions: Arc<Mutex<HashSet<String>>>,
@@ -255,6 +259,29 @@ impl Drop for ConnectionSlot {
     }
 }
 
+/// Budget for an open SSE stream, held for as long as the stream lives.
+/// Separate from `ConnectionSlot` so a stream never competes with short
+/// requests for their capacity.
+struct StreamSlot {
+    streams: Arc<AtomicUsize>,
+}
+
+impl StreamSlot {
+    fn acquire(streams: Arc<AtomicUsize>) -> Option<Self> {
+        if streams.fetch_add(1, Ordering::SeqCst) + 1 > MAX_STREAMS {
+            streams.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(StreamSlot { streams })
+    }
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        self.streams.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn run(
     store: &crate::store::Store,
     bind: IpAddr,
@@ -316,6 +343,7 @@ fn run(
         auth: auth_db,
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
+        streams: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
         mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
     });
@@ -325,6 +353,23 @@ fn run(
         let stop = state.stop.clone();
         std::thread::spawn(move || watch_events(&root, bus, stop))
     };
+    serve_loop(listener, state.clone());
+    eprintln!("zb serve: shutting down");
+    state.stop.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (state.conns.load(Ordering::SeqCst) > 0 || state.streams.load(Ordering::SeqCst) > 0)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = watcher.join();
+    Ok(0)
+}
+
+/// Accepts connections until `state.stop` or a signal stops the process.
+/// Each accepted connection runs on its own thread while it holds a
+/// connection slot.
+fn serve_loop(listener: TcpListener, state: Arc<ServerState>) {
     while !state.stop.load(Ordering::SeqCst) && !SIGNAL_STOP.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _peer)) => {
@@ -335,10 +380,7 @@ fn run(
                     continue;
                 };
                 let state = state.clone();
-                std::thread::spawn(move || {
-                    let _slot = slot;
-                    handle_connection(stream, state);
-                });
+                std::thread::spawn(move || handle_connection(stream, state, slot));
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(25));
@@ -346,18 +388,9 @@ fn run(
             Err(_) => std::thread::sleep(Duration::from_millis(25)),
         }
     }
-    eprintln!("zb serve: shutting down");
-    state.stop.store(true, Ordering::SeqCst);
-    drop(listener);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while state.conns.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let _ = watcher.join();
-    Ok(0)
 }
 
-fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
+fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: ConnectionSlot) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
     let mut writer = stream;
@@ -415,7 +448,18 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
         }
         match (request.method.as_str(), request.path()) {
             ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-            ("GET", "/mcp") => handle_sse(&mut writer, &request, &state),
+            ("GET", "/mcp") => match StreamSlot::acquire(state.streams.clone()) {
+                Some(_stream_slot) => {
+                    // The stream lives on the stream budget from here, so
+                    // give the request slot back: open streams must not
+                    // starve the web app, the API, or MCP posts.
+                    drop(slot);
+                    handle_sse(&mut writer, &request, &state);
+                }
+                None => {
+                    let _ = httpd::write_response(&mut writer, &httpd::Response::empty(503));
+                }
+            },
             ("DELETE", "/mcp") => {
                 let terminated = valid_mcp_session(&state, &request).map(|session| {
                     state
@@ -844,6 +888,35 @@ fn handle_sse(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
 }
 
+/// True when the peer has closed or reset the connection. The check never
+/// blocks; SSE clients send nothing after the request, so any readable bytes
+/// are drained and the stream is treated as alive.
+fn peer_closed(stream: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut buf = [0u8; 64];
+    let read = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            libc::MSG_DONTWAIT,
+        )
+    };
+    match read {
+        0 => true,
+        n if n > 0 => false,
+        _ => {
+            let error = std::io::Error::last_os_error();
+            !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::Interrupted
+                    | std::io::ErrorKind::TimedOut
+            )
+        }
+    }
+}
+
 fn stream_sse(
     stream: &mut TcpStream,
     receiver: mpsc::Receiver<(u64, String)>,
@@ -861,7 +934,9 @@ fn stream_sse(
     let _ = stream.flush();
     let mut last_write = Instant::now();
     loop {
-        if stop.load(Ordering::SeqCst) {
+        // A closed peer is noticed here instead of on the next keepalive
+        // write, which can take a keepalive interval plus TCP retries.
+        if stop.load(Ordering::SeqCst) || peer_closed(stream) {
             return;
         }
         match receiver.recv_timeout(SSE_TICK) {
@@ -1371,6 +1446,7 @@ mod tests {
             auth: crate::webauth::AuthDb::open(&root).unwrap(),
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         });
@@ -1437,4 +1513,183 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn test_dir(name: &str) -> PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/serve-streams")
+            .join(format!("{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn stream_test_state(root: &Path) -> Arc<ServerState> {
+        crate::store::Store::new(root.to_path_buf()).init().unwrap();
+        Arc::new(ServerState {
+            executor: Arc::new(NoopExecutor),
+            token_hash: Arc::new(RwLock::new(auth::hash_token("stream-token"))),
+            token_reset_lock: Mutex::new(()),
+            token_path: root.join("serve-token"),
+            root: Some(root.display().to_string()),
+            web: Arc::new(crate::web::WebState::new(
+                root.to_path_buf(),
+                Arc::new(NoopExecutor),
+            )),
+            auth: crate::webauth::AuthDb::open(root).unwrap(),
+            stop: Arc::new(AtomicBool::new(false)),
+            conns: Arc::new(AtomicUsize::new(0)),
+            streams: Arc::new(AtomicUsize::new(0)),
+            events: Arc::new(Mutex::new(EventBus::default())),
+            mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
+        })
+    }
+
+    fn read_response_head(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(1) => head.push(byte[0]),
+                other => panic!("connection closed before a response head: {other:?}"),
+            }
+        }
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
+    fn open_stream(addr: SocketAddr, token: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let head = read_response_head(&mut stream);
+        assert!(head.starts_with("HTTP/1.1 200"), "stream refused: {head}");
+        stream
+    }
+
+    fn send_request(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn post_json(addr: SocketAddr, path: &str, body: &str) -> String {
+        send_request(
+            addr,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    }
+
+    #[test]
+    fn stream_budget_is_separate_from_the_connection_budget() {
+        let streams = Arc::new(AtomicUsize::new(0));
+        let conns = Arc::new(AtomicUsize::new(0));
+        let held_streams: Vec<StreamSlot> = (0..MAX_STREAMS)
+            .map(|_| StreamSlot::acquire(streams.clone()).expect("stream slot"))
+            .collect();
+        assert!(
+            StreamSlot::acquire(streams.clone()).is_none(),
+            "stream budget is bounded"
+        );
+        // A full stream budget leaves the whole request budget free.
+        let held_conns: Vec<ConnectionSlot> = (0..MAX_CONNECTIONS)
+            .map(|_| ConnectionSlot::acquire(conns.clone()).expect("connection slot"))
+            .collect();
+        assert!(
+            ConnectionSlot::acquire(conns.clone()).is_none(),
+            "connection budget is bounded"
+        );
+        drop(held_streams);
+        assert!(
+            StreamSlot::acquire(streams).is_some(),
+            "a closed stream returns its slot"
+        );
+        drop(held_conns);
+    }
+
+    #[test]
+    fn streams_do_not_starve_short_requests() {
+        let root = test_dir("starve");
+        let state = stream_test_state(&root);
+        let probe = Arc::clone(&state);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || serve_loop(listener, state));
+
+        // More open event streams than the connection budget: each one used
+        // to hold a connection slot for as long as it lived.
+        let mut streams = Vec::new();
+        for _ in 0..(MAX_CONNECTIONS + 1) {
+            streams.push(open_stream(addr, "stream-token"));
+        }
+        assert_eq!(
+            probe.conns.load(Ordering::SeqCst),
+            0,
+            "open streams must not hold request slots"
+        );
+        assert_eq!(
+            probe.streams.load(Ordering::SeqCst),
+            MAX_CONNECTIONS + 1,
+            "every open stream holds a stream slot"
+        );
+
+        let health = send_request(addr, "GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(
+            health.starts_with("HTTP/1.1 200"),
+            "health starved: {health}"
+        );
+        let me = send_request(addr, "GET /api/auth/me HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(me.starts_with("HTTP/1.1 200"), "auth check starved: {me}");
+        let setup = post_json(
+            addr,
+            "/api/auth/setup",
+            "{\"password\":\"correct-horse-battery\"}",
+        );
+        assert!(setup.starts_with("HTTP/1.1 200"), "setup starved: {setup}");
+        let login = post_json(
+            addr,
+            "/api/auth/login",
+            "{\"password\":\"correct-horse-battery\"}",
+        );
+        assert!(login.starts_with("HTTP/1.1 200"), "login starved: {login}");
+        let initialize = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"capabilities": {"zb_api": crate::mcp::zb_api_capabilities()}},
+        })
+        .to_string();
+        let mcp = send_request(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer stream-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{initialize}",
+                initialize.len()
+            ),
+        );
+        assert!(mcp.starts_with("HTTP/1.1 200"), "mcp post starved: {mcp}");
+
+        // A stream that closed must hand its slot back at once, not when the
+        // next keepalive write fails (15 s, plus TCP retries).
+        drop(streams);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while probe.streams.load(Ordering::SeqCst) > 0 {
+            assert!(Instant::now() < deadline, "closed streams kept their slots");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        probe.stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
