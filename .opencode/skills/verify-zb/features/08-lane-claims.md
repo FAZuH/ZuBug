@@ -19,7 +19,7 @@ A hunt lane is claimed exclusively by one agent, split into independently claima
 
 ## Driving it with scripts/control-zb
 
-Preconditions: the baseline run from `README.md` plus the `acme` seed from feature 02:
+Preconditions: the baseline run from `features/README.md` plus the `acme` seed from feature 02:
 
 ```bash
 RUN=$(scripts/control-zb new-run)
@@ -88,7 +88,7 @@ printf 'poc bytes v1' >"$STORE/findings/hackerone/acme/cache-poison/POC.mp4"
 
 ## Gotchas
 
-- Lane ids in commands are `<hunt-component>/<kind>#<i>/<n>`, not `lane1/...`; the hunt component is the dated directory name from `zb path --hunt`.
+- Lane ids in commands are `<hunt>/<kind>#<i>/<n>`; a unique hunt slug such as `lane1` is canonicalized to the dated directory name from `zb path --hunt`, so `lane1/video` and `<dated>/video` name the same lane.
 - `lane open --parts N` prints one store-root-prefixed path per created lane (parent first). `--parts 1` collapses to a single non-part record (no parent/part split). A second open of the same kind is refused with `lane already exists` and creates nothing.
 - `materialize` and `submit` require the current claim nonce and a live lease; releasing the claim first makes the nonce stale.
 - Submit pins the recorded output hash, and it persists across new claims: a new claim clears only `result`/`progress`, never the recorded output hash, so a submit with different bytes stays refused even after reclaiming. Done parts are not claimable, so a completed part cannot be reopened to change its outputs either. Re-materializing after a submit also fails in this recipe, not as a general rule: `materialize` verifies input hashes, and it fails here because the submitted `FORM.md` (form v2) overwrote an input file, so the store file no longer matches the input manifest.
