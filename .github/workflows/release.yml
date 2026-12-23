@@ -1,81 +1,35 @@
-# Retry semantics: "Re-run failed jobs" reuses the published tag.
-# Re-run-all and workflow_dispatch on release are also safe: the release
-# job detects the existing remote tag for the Cargo version and skips the
-# branch/tag push, then the docker job rebuilds and re-pushes the mutable
-# GHCR tag. To release different code, bump Cargo.toml on main first.
 name: Release
 
 on:
-  push:
-    branches: [release]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump'
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
-  contents: read
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-  queue: max
+  contents: write
+  pull-requests: write
 
 jobs:
-  version:
-    name: Resolve version
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - name: Guard release ref
-        run: |
-          if [ "$GITHUB_REF" != "refs/heads/release" ]; then
-            echo "::error::release.yml must run on the release branch (got $GITHUB_REF)"
-            exit 1
-          fi
-
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Extract Cargo workspace version
-        id: version
-        run: |
-          set -euo pipefail
-          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::unexpected Cargo workspace version: '$VERSION'"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Cargo workspace version: $VERSION"
-
-  gate:
-    name: CI gate
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-
   release:
     name: Release
-    needs: [version]
-    permissions:
-      contents: write
+    if: ${{ github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/_release.yml
     with:
-      version: ${{ needs.version.outputs.version }}
-      binary-name: zb
-      platforms: linux
-      build-binaries: true
-      run-build: false
+      bump: ${{ inputs.bump }}
+      release-name: ${{ github.event.repository.name }}
     secrets: inherit
 
   docker:
     name: Push Docker Image
-    needs: [version, release, gate]
+    needs: [release]
     if: ${{ needs.release.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -106,15 +60,10 @@ jobs:
         id: verify
         env:
           TAG: ${{ needs.release.outputs.tag }}
-          EXPECTED_VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           TAG_VERSION="${TAG#v}"
           CARGO_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if [ "$TAG_VERSION" != "$EXPECTED_VERSION" ]; then
-            echo "::error::tag version $TAG_VERSION != Cargo workspace version at trigger $EXPECTED_VERSION"
-            exit 1
-          fi
           if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
             echo "::error::tag version $TAG_VERSION != Cargo workspace version at tagged commit $CARGO_VERSION"
             exit 1
