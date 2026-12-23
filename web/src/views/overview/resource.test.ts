@@ -64,4 +64,33 @@ describe("ResourceStore", () => {
     expect(store.getSnapshot()).toMatchObject({ data: "back", error: "" });
     stop();
   });
+
+  test("a request that never answers fails after 15 seconds and is cancelled", async () => {
+    const clock = fakeHost();
+    let signal: AbortSignal | undefined;
+    const store = new ResourceStore(clock.host, (s) => {
+      signal = s;
+      return new Promise<string>(() => {});
+    });
+    const stop = store.subscribe(() => {});
+
+    await clock.advance(15_000);
+
+    expect([store.getSnapshot().error, signal?.aborted]).toEqual(["No answer from the server for 15 seconds.", true]);
+    stop();
+  });
+
+  test("retry after a request without an answer asks again", async () => {
+    const clock = fakeHost();
+    let asked = 0;
+    const store = new ResourceStore(clock.host, () => (asked++ ? Promise.resolve("back") : new Promise<string>(() => {})));
+    const stop = store.subscribe(() => {});
+    await clock.advance(15_000);
+
+    void store.refresh();
+    await flush();
+
+    expect(store.getSnapshot()).toMatchObject({ data: "back", error: "" });
+    stop();
+  });
 });

@@ -403,6 +403,18 @@ export function alignSeries(series: unknown): Activity {
   };
 }
 
+/**
+ * How many events and hunts have a date, naming only a kind where some have
+ * none. Findings are left out: theirs is the submit date, and a finding that was
+ * never submitted is not missing one.
+ */
+export function datedNote(rows: ActivityRow[]): string {
+  const parts = rows.flatMap((r) =>
+    r.id !== "submitted" && r.dated < r.records ? [r.dated + " of " + plural(r.records, r.id.slice(0, -1), r.id)] : [],
+  );
+  return parts.length ? "Dated: " + parts.join(", ") + "." : "";
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "3 Dec", with the year when it is not the one of `today`. */
@@ -413,6 +425,16 @@ export function dayLabel(date: string, today: string): string {
 }
 
 // ------- what waits -------
+
+/**
+ * Findings in `state`: the server's count, which covers the whole store, else a
+ * count of the listed ones, which stop at the server's page limit. Null while
+ * neither is known.
+ */
+export function findingsInState(state: string, byState: Record<string, number> | null, list: Finding[] | null): number | null {
+  if (byState) return Number(byState[state]) || 0;
+  return list ? list.filter((f) => f.state === state).length : null;
+}
 
 export interface Waiting {
   ready: number;
