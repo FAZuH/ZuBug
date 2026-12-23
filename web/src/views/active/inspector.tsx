@@ -1,16 +1,17 @@
-// Placeholder for the inspector: enough to read a selection and to pause or
-// resume an agent.
-import { Bug } from "@/components/bug";
-import { LifeBar } from "@/components/life-bar";
+// The panel beside the chart: the roster, one agent, or one state.
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { PixelButton } from "@/components/pixel-button";
 import { PixelPanel } from "@/components/pixel-panel";
-import { Button } from "@/components/ui/button";
-import { AGENT_STATES, needsYou, type LiveAgent } from "@/lib/agent-machine";
-import { clock, plural, timeLeft } from "@/lib/format";
 import type { HistorySnapshot } from "@/lib/history";
 import type { LiveSnapshot } from "@/lib/live";
 import type { AgentControl } from "@/lib/use-agent-control";
-import { useNow } from "@/lib/use-now";
 
+import { useDeviceNudge } from "./chart-crisp";
+import { AgentPanel } from "./chart-inspector-agent";
+import { Roster } from "./chart-inspector-roster";
+import { StatePanel } from "./chart-inspector-state";
+import { shownAgents } from "./chart-model";
 import type { Selection } from "./selection";
 
 export interface InspectorProps {
@@ -21,108 +22,91 @@ export interface InspectorProps {
   control: AgentControl;
 }
 
-function AgentCard({ agent, control, now }: { agent: LiveAgent; control: AgentControl; now: number }) {
-  const action = agent.state === "paused" ? "resume" : "pause";
-  return (
-    <div className="flex flex-col gap-3">
-      <Bug name={agent.name} state={agent.state} scale={6} />
-      <h2 className="font-pixel text-[22px] leading-[28px] [overflow-wrap:anywhere]">{agent.name}</h2>
-      <p className="text-sm text-muted-foreground">
-        {AGENT_STATES[agent.state].label}, {AGENT_STATES[agent.state].means}.
-      </p>
-      {!agent.reports && (
-        <p className="text-sm">
-          This agent sends no heartbeat. It is shown here because it holds a claim
-          {agent.work[0]?.leaseEndsAt ? " that is valid until " + clock(agent.work[0].leaseEndsAt) : ""}.
-        </p>
-      )}
-      {agent.reports && !agent.broken && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="w-fit"
-          disabled={control.pending}
-          onClick={() => void control.run(agent.name, action)}
-        >
-          {action === "pause" ? "Pause" : "Resume"}
-        </Button>
-      )}
-      <ul className="flex flex-col gap-2">
-        {agent.work.map((w) => (
-          <li key={w.id} className="text-sm [overflow-wrap:anywhere]">
-            {w.title}
-            {w.leaseEndsAt !== null && (
-              <span className="flex items-center gap-2 text-muted-foreground">
-                <LifeBar endsAt={w.leaseEndsAt} expiring={w.expiring} now={now} />
-                {timeLeft(w.leaseEndsAt - now)} left
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
+export function Inspector({ live, history, selection, onSelect, control }: InspectorProps) {
+  const agents = useMemo(() => live.agents && shownAgents(live.agents), [live.agents]);
+  const [openedAt] = useState(() => Date.now());
+  const panel = useRef<HTMLElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const inside = useRef(false);
+  const last = useRef<Selection>(selection);
+  const mode = selection === null ? "" : selection.kind + ":" + (selection.kind === "agent" ? selection.name : selection.id);
+  const pick = (name: string) => onSelect({ kind: "agent", name });
 
-export function Inspector({ live, selection, onSelect, control }: InspectorProps) {
-  const now = useNow();
+  const nudge = useDeviceNudge(panel, "parent");
+
+  // A new mode starts at the top, and the focus does not fall off the page.
+  useLayoutEffect(() => {
+    const el = panel.current;
+    const from = last.current;
+    last.current = selection;
+    if (!el) return;
+    if (scroller.current) scroller.current.scrollTop = 0;
+    if (!inside.current || el.contains(document.activeElement)) return;
+    const row =
+      selection === null && from?.kind === "agent"
+        ? [...el.querySelectorAll<HTMLElement>("[data-row]")].find((r) => r.dataset.row === from.name)
+        : null;
+    (row ?? el.querySelector<HTMLElement>("[data-back]") ?? el).focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
+  const agent = selection?.kind === "agent" ? agents?.find((a) => a.name === selection.name) : undefined;
+
   let body;
-  if (selection?.kind === "agent") {
-    const agent = live.agents?.find((a) => a.name === selection.name);
-    body = agent ? (
-      <AgentCard agent={agent} control={control} now={now} />
-    ) : (
-      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-        {live.agents ? "No agent named " + selection.name + "." : "Loading agents."}
+  if (!agents) {
+    body = (
+      <p className="text-[13px] text-muted-foreground">
+        {live.agentsError ? "No agents to show until the server answers." : "Loading agents."}
       </p>
+    );
+  } else if (selection?.kind === "agent") {
+    body = agent ? (
+      <AgentPanel key={agent.name} agent={agent} live={live} history={history} control={control} />
+    ) : (
+      <p className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">No agent named {selection.name}.</p>
     );
   } else if (selection?.kind === "state") {
-    const state = AGENT_STATES[selection.id];
-    const here = (live.agents ?? []).filter((a) => a.state === selection.id).length;
+    body = <StatePanel key={selection.id} id={selection.id} agents={agents} onSelect={pick} />;
+  } else if (agents.length === 0) {
     body = (
       <div className="flex flex-col gap-2">
-        <h2 className="font-pixel text-[22px] leading-[28px]">{state.label}</h2>
-        <p className="text-sm text-muted-foreground">
-          {plural(here, "agent", "agents")} {here === 1 ? "is" : "are"} here: {state.means}.
+        <h2 className="font-pixel text-[22px] leading-[28px]">No agents yet</h2>
+        <p className="text-[13px] leading-[18px] text-muted-foreground">
+          No agent has reported yet. An agent shows up here after its first heartbeat.
         </p>
       </div>
     );
-  } else if (live.agents?.length === 0) {
-    body = (
-      <p className="text-sm text-muted-foreground">
-        No agent has reported yet. An agent shows up here after its first heartbeat.
-      </p>
-    );
   } else {
-    const items = needsYou(live.agents, live.work, now);
-    body = (
-      <div className="flex flex-col gap-2">
-        {items.length > 0 && <h2 className="font-pixel text-[22px] leading-[28px]">Needs you</h2>}
-        <ul className="flex flex-col gap-2 text-sm [overflow-wrap:anywhere]">
-          {items.slice(0, 8).map((item) => (
-            <li key={item.kind + item.work.id}>
-              {item.kind === "blocked" ? (
-                <>Blocked: {item.work.title}</>
-              ) : item.kind === "lease-ended" ? (
-                <>{item.work.lapsed!.agent}: lease ran out on {item.work.title}</>
-              ) : (
-                <button type="button" className="text-left underline-offset-2 hover:underline" onClick={() => onSelect({ kind: "agent", name: item.agent.name })}>
-                  {item.agent.name}: {item.kind === "lease-ending" ? "lease ends soon on " : "offline, holds "}
-                  {item.work.title}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-        {items.length > 8 && <p className="font-pixel text-[11px] text-muted-foreground">+{items.length - 8} more</p>}
-        <p className="text-sm text-muted-foreground">Select an agent or a state.</p>
-      </div>
-    );
+    body = <Roster live={live} agents={agents} openedAt={openedAt} onSelect={pick} />;
   }
+
   return (
-    <PixelPanel as="section" aria-label="Inspector" className="min-h-full p-4">
-      {body}
+    <PixelPanel
+      as="section"
+      ref={panel}
+      tabIndex={-1}
+      aria-label="Inspector"
+      // Under the chart it keeps a height, so a shorter mode does not pull the page up.
+      // With no agents at all there is no other mode to keep the height for.
+      className={
+        "@container flex flex-col py-2 outline-none @min-[1080px]/page:h-full @min-[1080px]/page:min-h-0" +
+        (agents?.length === 0 && !selection ? "" : " min-h-[520px]")
+      }
+      style={nudge}
+      onFocus={() => (inside.current = true)}
+      onBlur={(e) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) inside.current = false;
+      }}
+    >
+      {/* The frame stands still; beside the chart what is in it scrolls. */}
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 px-4 py-2 @min-[1080px]/page:overflow-y-auto">
+        {selection && (
+          <PixelButton data-back="" icon="arrow-left" className="min-h-8 shrink-0 self-start" onClick={() => onSelect(null)}>
+            All agents
+          </PixelButton>
+        )}
+        {body}
+      </div>
     </PixelPanel>
   );
 }

@@ -8,7 +8,6 @@ import { useHistory } from "@/lib/history";
 import { applyPresence, refreshLive, useFastLive, useLive } from "@/lib/live";
 import { updateSearch } from "@/lib/router";
 import { useAgentControl } from "@/lib/use-agent-control";
-import { cn } from "@/lib/utils";
 
 import { ClaimTimeline } from "./claim-timeline";
 import { Inspector } from "./inspector";
@@ -43,7 +42,7 @@ export function ActiveView({ search }: { search: string }) {
   const since = (at: number) => (at > 0 ? "Showing data from " + clock(at) + "." : "Try again in a moment.");
 
   return (
-    <div className="@container flex flex-col gap-6">
+    <div className="@container/page flex flex-col gap-6">
       <PageHeader
         title="Active"
         sentence={live.agents === null && live.agentsError ? "" : statusSentence(live.agents, live.work)}
@@ -60,19 +59,15 @@ export function ActiveView({ search }: { search: string }) {
           <p>{live.workAt ? since(live.workAt) : "Agents that hold work may show as Busy or Idle."}</p>
         </ErrorAlert>
       )}
-      {(control.notice || control.error) && (
-        <p
-          role={control.error ? "alert" : "status"}
-          className={cn("text-sm [overflow-wrap:anywhere]", control.error ? "text-destructive" : "text-muted-foreground")}
-        >
-          {control.error || control.notice}
-        </p>
-      )}
-      <div className="grid grid-cols-1 gap-4 @min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
+      {/* The buttons show errors beside themselves; this only tells screen readers. */}
+      <p role="status" className="sr-only">
+        {control.notice}
+      </p>
+      <div className="grid grid-cols-1 gap-4 @min-[1080px]/page:grid-cols-[minmax(0,1fr)_340px]">
         <StateChart live={live} history={history} selection={selection} onSelect={onSelect} control={control} />
         {/* Side by side the inspector takes the chart's height and scrolls inside. */}
         <div className="relative min-w-0">
-          <div className="@min-[1080px]:absolute @min-[1080px]:inset-0 @min-[1080px]:overflow-y-auto">
+          <div className="@min-[1080px]/page:absolute @min-[1080px]/page:inset-0">
             <Inspector live={live} history={history} selection={selection} onSelect={onSelect} control={control} />
           </div>
         </div>
