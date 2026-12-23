@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto"
 import { errorMessage, nameOf, type Message } from "../../lib/board.js"
 import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
-import type { Front, FrontSession, Snapshot } from "./front.js"
-import { fence, IDLE_BEFORE_LEAVE_MS, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
+import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
+import { fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
 import { claimedBy, epochOf, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 
 export interface CheckContext {
@@ -25,20 +25,29 @@ function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: 
   if (!front.snapshot || front.served.has(sessionID)) {
     front.served.clear()
     const at = now()
-    front.snapshot = listTasks(watcher().client, as, undefined).then((tasks) => ({ at, tasks }))
+    front.snapshot = listTasks(watcher().client, as, undefined).then((tasks) => {
+      // Only tasks still left stay suspects.
+      const left = new Set(tasks.filter(ranOut).map(leftKey))
+      for (const key of front.suspects) if (!left.has(key)) front.suspects.delete(key)
+      return { at, tasks }
+    })
     front.snapshot.catch(() => (front.snapshot = undefined))
   }
   front.served.add(sessionID)
   return front.snapshot
 }
 
-function claimWarnings({ now }: CheckContext, entry: SessionState): MoreNotice[] {
+const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claimed-at")}`
+
+function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState): MoreNotice[] {
+  const paused = pausedNames().has(front.sessions[sessionID]!.name)
   return entry.claims.flatMap((claim) => {
     const left = Date.parse(claim.until) - now()
     if (claim.lapsed || left <= 0 || left >= Math.min(WARN_BEFORE_MS, (claim.lease * 1000) / 3)) return []
     // A renewal changes `until`, so the new end is warned again.
     const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
-    return [{ key, ...wording.claimEnding(claim), metadata: { threadID: claim.task, warning: true } }]
+    const said = paused ? pausedClaimEnding(claim) : wording.claimEnding(claim)
+    return [{ key, ...said, metadata: { threadID: claim.task, warning: true } }]
   })
 }
 
@@ -46,7 +55,7 @@ function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Messag
   return tasks.flatMap((task) => {
     if (!ranOut(task) || nameOf(task.task!.by) !== session.name || label(task, "claimed-by") === session.name) return []
     const holder = claimedBy(task)
-    const key = `left:${task.id}:${label(task, "claimed-at")}`
+    const key = leftKey(task)
     if (!front.suspects.has(key)) {
       front.suspects.add(key)
       return []
@@ -145,7 +154,7 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
     await save()
     for (const notice of held) await context.deliver(sessionID, notice).catch(log)
   }
-  const warnings = claimWarnings(context, entry)
+  const warnings = claimWarnings(context, sessionID, entry)
   try {
     const taken = await snapshot(context, sessionID, session.name)
     const notices = [

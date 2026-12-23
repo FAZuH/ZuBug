@@ -36,7 +36,6 @@ export interface Front {
   users: number
   sessions: Record<string, FrontSession>
   loaded?: Promise<void>
-  joining: Map<string, Promise<unknown>>
   /** One hunt never changes its program. */
   hunts: Map<string, { id: string; program: string }>
   snapshot?: Promise<Snapshot>
@@ -86,7 +85,6 @@ export async function openFront(url: string, storage: Storage | undefined, now: 
   const front: Front = (realm[Symbol.for(key)] ??= {
     users: 0,
     sessions: {},
-    joining: new Map(),
     hunts: new Map(),
     served: new Set(),
     suspects: new Set(),

@@ -4,6 +4,7 @@ import { RUN_EVENTS, systemClock, type Clock, type Host, type Notification } fro
 import type { SessionState } from "../../lib/state.js"
 import { RUNTIME_VERSION, startWatcher, type Watcher } from "../../lib/watcher.js"
 import { discoverConnection } from "../config.js"
+import { MAX_WAKES } from "../events.js"
 import { machineName } from "../identity.js"
 import { asRecord } from "../json.js"
 import { McpClient, type FetchLike } from "../mcp.js"
@@ -12,7 +13,7 @@ import { moreNotices, type CheckContext } from "./checks.js"
 import { openFront, pausedNames, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
 import { boardName } from "./names.js"
-import { isRunOut, MAX_WAKES, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
+import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
 import { addTools } from "./tools.js"
 
 /** Test seams, under the plugin option `_board`. */
@@ -38,12 +39,20 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const connect = () => discoverConnection({ projectDir: options.projectDir, env: process.env })
   const serverURL = connect().url
   if (!serverURL) return undefined
-  const { origin } = new URL(serverURL)
+  const originOf = (address: string): string => {
+    try {
+      return new URL(address).origin
+    } catch {
+      // Without the address, which may hold a password.
+      throw new Error("the server URL cannot be parsed")
+    }
+  }
+  const origin = originOf(serverURL)
   const url = `${origin}/board/api`
   // The address is fixed for this run, so a token is only good while it is the same server's.
   const token = (): string | undefined => {
     const now = connect()
-    if (!now.url || new URL(now.url).origin !== origin)
+    if (!now.url || originOf(now.url) !== origin)
       throw new Error("The ZuBug server address changed since the start: restart OpenCode to use the board.")
     return now.token
   }
@@ -184,6 +193,9 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     nameOf: async (sessionID) => (await create(sessionID)).name,
     avatars: false,
     moreNotices: (sessionID, entry) => moreNotices(checks, sessionID, entry),
+  }).catch((error: unknown) => {
+    close()
+    throw error
   })
 
   /** The session's entry in the watcher, under its name, also after it left. */
@@ -204,11 +216,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   }
 
   const lookup = async (reference: string): Promise<{ id: string; program: string }> => {
+    // Refuses a changed address before the new server is asked anything.
+    const secret = token()
     const cached = front.hunts.get(reference)
     if (cached) return cached
-    const { url: endpoint, token } = connect()
+    const { url: endpoint } = connect()
     // The presence client is limited to its toolset, which has no `get_record`.
-    const zb = new McpClient(endpoint!, token, options.mcpFetch)
+    const zb = new McpClient(endpoint!, secret, options.mcpFetch)
     const record = asRecord(await zb.callTool("get_record", { kind: "hunt", ref: reference }))
     const { id, date, program } = record ?? {}
     if (typeof id !== "string" || typeof program !== "string") throw new Error(`zb gave no hunt for ${reference}`)
@@ -219,7 +233,11 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     return hunt
   }
 
-  await addTools(ctx, {
+  const stop = (): void => {
+    watcher.stop()
+    close()
+  }
+  const registration = await addTools(ctx, {
     watcher,
     front,
     save,
@@ -230,10 +248,16 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     hooks,
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
+  }).catch((error: unknown) => {
+    stop()
+    throw error
   })
   watcher.start()
 
   return {
+    registration,
+    /** The name the session has on the board, once it has one. */
+    known: (sessionID: string): string | undefined => front.sessions[sessionID]?.name,
     name: async (sessionID: string): Promise<string> => (await create(sessionID)).name,
     prompted(sessionID: string): void {
       const session = front.sessions[sessionID]
@@ -246,9 +270,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       if (session) session.lastRun = now()
     },
-    stop(): void {
-      watcher.stop()
-      close()
-    },
+    stop,
   }
 }

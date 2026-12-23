@@ -153,7 +153,8 @@ is `ZB_AGENT_ID`, else the session's agent), and gets five tools for hunt work:
 The board is `/board/api` on the server of `ZUBUG_SERVER_URL`, with the same
 token. After the server address changes, the board tools need an OpenCode
 restart. Notices wake a session at most 10 times between two prompts. While paused
-a session may read, renew and release, and gets no notice but the claim warning.
+a session may read, renew and release (not `wake` or `follow`), and gets no
+notice but the claim warning.
 
 `lib/` is a copy of `plugins/opencode-agent-board/lib/` in FAZuH/agent, pinned in
 `lib.json`. Never edit it here: change it there, then run

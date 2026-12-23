@@ -4,7 +4,7 @@ import { flatten, readable, titleOf, when } from "../../lib/notices.js"
 import type { SessionState } from "../../lib/state.js"
 import { postMessage } from "../../lib/tasks.js"
 import type { Watcher } from "../../lib/watcher.js"
-import type { PluginContextLike } from "../server.js"
+import type { PluginContextLike, RegistrationLike } from "../server.js"
 import { act, claim } from "./actions.js"
 import { waitedFor } from "./checks.js"
 import { channelOf, create } from "./create.js"
@@ -56,7 +56,7 @@ const post = (message: Message): string => {
   return `#${message.id} ${sender}, ${when(message.createdAt)}:\n${body}`
 }
 
-export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, "thread">): Promise<void> {
+export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, "thread">): Promise<RegistrationLike> {
   const { watcher, front, save, join, lookup, machine } = given
   const { client } = watcher
 
@@ -212,7 +212,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     },
   })
 
-  await ctx.tool.transform((editor) => {
+  return ctx.tool.transform((editor) => {
     for (const definition of [
       tool(
         "zboard_task",

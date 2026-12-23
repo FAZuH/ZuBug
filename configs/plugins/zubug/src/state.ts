@@ -11,6 +11,8 @@ export interface AgentEventsState {
   wakes: number
   // Bounded ring of injected event seqs: a redelivery is never injected twice.
   notified: number[]
+  // An old name whose sessions took this one: polled until nothing is queued.
+  movedTo?: string
 }
 
 export interface SessionState {
@@ -40,6 +42,7 @@ function parseEventsState(record: Record<string, unknown>): AgentEventsState {
           .filter((seq): seq is number => seq !== undefined)
           .slice(-MAX_NOTIFIED)
       : [],
+    ...(typeof record.movedTo === "string" && record.movedTo ? { movedTo: record.movedTo } : {}),
   }
 }
 

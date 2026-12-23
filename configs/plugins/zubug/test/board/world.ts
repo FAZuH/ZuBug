@@ -115,6 +115,8 @@ export interface AgentOptions {
   skew?: { ms: number }
   storage?: HarnessOptions["storage"]
   project?: string
+  failingTransform?: number
+  sessionGetFails?: boolean
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -132,6 +134,8 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     sessions,
     storage: options.storage,
     events: options.events,
+    failingTransform: options.failingTransform,
+    sessionGetFails: options.sessionGetFails,
     env: { ZUBUG_BOARD: "1", HOSTNAME: "box-a", ...options.env },
     options: {
       _board: { pollMs: 20, retryMs: 0, now: () => Date.now() + (options.skew?.ms ?? 0) },

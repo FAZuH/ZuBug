@@ -5,7 +5,6 @@ export const SOURCE = "zubug"
 export const LABEL = "ZuBug board"
 export const TAG = "zubug-board"
 export const CHANNELS = "hunts/"
-export const MAX_WAKES = 10
 export const WARN_BEFORE_MS = 20 * 60_000
 export const DEFAULT_LEASE = 3600
 export const IDLE_BEFORE_LEAVE_MS = 60 * 60_000
@@ -47,3 +46,9 @@ export const wording: Wording = {
     text: `Your claim on task #${claim.task} ran out, so another agent may take it. Still on it? Claim it again with zboard_task({"action":"claim","id":"${claim.task}"}), or finish it: the plugin saves your result if nobody had it in between.`,
   }),
 }
+
+/** A paused agent may not block or finish, so the warning offers neither. */
+export const pausedClaimEnding: Wording["claimEnding"] = (claim) => ({
+  description: `Claim on #${claim.task} is about to end`,
+  text: `You hold task #${claim.task} until ${when(claim.until)}. You are paused: renew or release it with zboard_task. After that another agent may take it.`,
+})

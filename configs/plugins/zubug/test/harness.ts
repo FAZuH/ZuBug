@@ -129,6 +129,8 @@ export interface HarnessOptions {
   // A host without the execute.before tool hook: setup must still succeed and
   // presence/event polling must keep working with the gate off.
   toolHookMissing?: boolean
+  // Which tool.transform call rejects, counted from 1.
+  failingTransform?: number
   // What session.get answers beside the location: agent and parentID by id.
   sessions?: Map<string, { agent?: string; parentID?: string }>
 }
@@ -136,6 +138,7 @@ export interface HarnessOptions {
 export async function setupPlugin(options: HarnessOptions = {}) {
   isolateEnv({
     ZB_AGENT_ID: undefined,
+    ZUBUG_BOARD: undefined,
     ZUBUG_SERVER_URL: undefined,
     ZUBUG_TOKEN: undefined,
     ZUBUG_TOKEN_FILE: undefined,
@@ -148,6 +151,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const toolHooks = new Map<string, (event: ExecuteBeforeEventLike) => Promise<void> | void>()
   const tools = new Map<string, ToolInfoLike>()
   const disposed: string[] = []
+  let transforms = 0
   // Every call that would wake or prompt the session; the heartbeat must add none.
   const sessionCalls: string[] = []
   // Each accepted synthetic injection, in order, plus a way to make the next
@@ -182,6 +186,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     },
     tool: {
       transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
+        if (++transforms === options.failingTransform) throw new Error("transform rejected")
         transform({ add: (tool) => void tools.set(tool.name, tool) })
         return { dispose: async () => void disposed.push("tool") }
       },

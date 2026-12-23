@@ -1455,7 +1455,10 @@ threads, a claim that is about to end (20 minutes, or a third of a shorter
 lease) or ran out, a task it made whose claim ran out, and new ready tasks of
 a kind it waits for. A stopped subagent's notices go to the session that
 started it. At most 10 wake a session between two prompts. A paused agent is
-woken only by the claim warning, and may read, renew and release. A session
+woken only by the claim warning, and may read, renew and release (not `wake`
+or `follow`). A board that cannot start is logged and stays off. A session
+saved under an older name takes its board name, with its wake budget and
+pause; events queued for the old name are still delivered. A session
 with no claim, no open task of its own and no wait is no longer polled after
 an hour without a run (a subagent: once it stops).
 
