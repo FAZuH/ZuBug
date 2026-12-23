@@ -7,7 +7,7 @@ import { PixelPanel } from "@/components/pixel-panel";
 import { SectionHeader } from "@/components/page-header";
 import { snap, useDevicePixelRatio } from "@/lib/device-pixels";
 import { plural } from "@/lib/format";
-import { WINDOW_DAYS, alignSeries, dayLabel, type Activity, type ActivityRow, type SeriesId } from "@/lib/overview";
+import { WINDOW_DAYS, alignSeries, datedNote, dayLabel, type Activity, type ActivityRow, type SeriesId } from "@/lib/overview";
 import { useWidth } from "@/lib/use-width";
 
 const NAMES: Record<SeriesId, { label: string; one: string; many: string }> = {
@@ -218,6 +218,7 @@ export function ActivitySection({ series, missing }: { series: unknown; missing:
   const activity = useMemo(() => alignSeries(series), [series]);
   const [table, setTable] = useState(false);
   const empty = activity.dates.length === 0;
+  const undated = datedNote(activity.rows);
   return (
     <section aria-labelledby="ov-activity" className="flex min-w-0 flex-col gap-3">
       <SectionHeader id="ov-activity" title="Activity" summary="Last 30 days">
@@ -229,7 +230,7 @@ export function ActivitySection({ series, missing }: { series: unknown; missing:
         {empty ? (
           <div className="flex h-full min-h-[212px] items-end border-b border-dashed border-zinc-700 pb-2">
             <p className="text-sm text-muted-foreground">
-              {missing === "loading" ? "Loading activity." : missing ? "Activity is not available." : "Nothing has happened yet."}
+              {missing === "loading" ? "Loading activity." : missing ? "Activity is not available." : undated || "Nothing has happened yet."}
             </p>
           </div>
         ) : table ? (
@@ -237,6 +238,7 @@ export function ActivitySection({ series, missing }: { series: unknown; missing:
         ) : (
           <Plot activity={activity} />
         )}
+        {!empty && undated && <p className="mt-2 font-pixel text-[11px] leading-[14px] text-muted-foreground">{undated}</p>}
       </PixelPanel>
     </section>
   );

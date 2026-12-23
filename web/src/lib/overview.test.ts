@@ -5,6 +5,8 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import {
   SEVERITIES,
   alignSeries,
+  datedNote,
+  findingsInState,
   boardColumns,
   columnWidths,
   dayLabel,
@@ -391,6 +393,27 @@ describe("alignSeries", () => {
   );
 });
 
+describe("datedNote", () => {
+  const rows = (events: [number, number], hunts: [number, number], submitted: [number, number]) =>
+    alignSeries({
+      events_per_day: { dated: events[0], total_records: events[1], points: [] },
+      hunts_per_day: { dated: hunts[0], total_records: hunts[1], points: [] },
+      findings_submitted_per_day: { dated: submitted[0], total_records: submitted[1], points: [] },
+    }).rows;
+
+  test("names only the kinds that have records without a date", () => {
+    expect(datedNote(rows([40, 61], [0, 1], [3, 3]))).toBe("Dated: 40 of 61 events, 0 of 1 hunt.");
+  });
+
+  test("says nothing about findings that were never submitted", () => {
+    expect(datedNote(rows([61, 61], [3, 3], [2, 9]))).toBe("");
+  });
+
+  test("says nothing when every record has a date", () => {
+    expect(datedNote(rows([61, 61], [3, 3], [0, 0]))).toBe("");
+  });
+});
+
 describe("dayLabel", () => {
   test.each([
     ["2026-12-03", "2026-12-24", "3 Dec"],
@@ -430,5 +453,28 @@ describe("waitingItems", () => {
 
   test("says so when nothing waits", () => {
     expect(summarySentence(nothing)).toBe("Nothing is waiting for you.");
+  });
+});
+
+describe("findingsInState", () => {
+  const listed = parseFindings({
+    total: 7000,
+    findings: [{ platform: "acme", handle: "shop", slug: "slow-export", title: "Slow export", state: "reportable" }],
+  }).findings;
+
+  test("takes the server's count, which the capped list cannot reach", () => {
+    expect(findingsInState("reportable", { reportable: 12 }, listed)).toBe(12);
+  });
+
+  test("a state the server does not name has no findings", () => {
+    expect(findingsInState("blocked", { reportable: 12 }, listed)).toBe(0);
+  });
+
+  test("counts the list when the overview is missing", () => {
+    expect(findingsInState("reportable", null, listed)).toBe(1);
+  });
+
+  test("is unknown while neither has answered", () => {
+    expect(findingsInState("reportable", null, null)).toBeNull();
   });
 });

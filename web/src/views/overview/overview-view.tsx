@@ -5,6 +5,7 @@ import { useCallback } from "react";
 import type { AnyObj } from "@/lib/api";
 import { clock } from "@/lib/format";
 import { refreshLive } from "@/lib/live";
+import { findingsInState } from "@/lib/overview";
 
 import { ActivitySection } from "./activity";
 import { findingsStore, overviewStore, useResource } from "./data";
@@ -29,11 +30,9 @@ export function OverviewView() {
   const data = overview.data;
   const list = findings.data?.findings ?? null;
   const byState = data ? (obj(data.findings_by_state) as Record<string, number>) : null;
-  const inState = (state: string) =>
-    list ? list.filter((f) => f.state === state).length : byState ? Number(byState[state]) || 0 : null;
   const counts: FindingCounts = {
-    ready: inState("reportable"),
-    blockedFindings: inState("blocked"),
+    ready: findingsInState("reportable", byState, list),
+    blockedFindings: findingsInState("blocked", byState, list),
     blockedHunts: data ? Number(obj(data.hunts_by_state).blocked) || 0 : null,
   };
   const loaded = [overview.at, findings.at].filter((at) => at > 0);
