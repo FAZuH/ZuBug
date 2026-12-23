@@ -95,6 +95,10 @@ expect "wrong token" 401 "$(status -H 'Authorization: Bearer wrong' "$BASE/board
 expect "foreign origin" 403 "$(agent_status agent-a -H 'Origin: http://elsewhere.example' "$BASE/board/api/tasks")"
 expect "page with login" 200 "$(status -b "$WORK/cookies" -H 'Accept: text/html' "$BASE/board/")"
 expect "page with the token" 403 "$(agent_status agent-a "$BASE/board/")"
+# The page is empty without its script, which it loads from under /board/.
+expect "script without login" 401 "$(status "$BASE/board/app.js")"
+expect "script with login" "200 text/javascript; charset=utf-8" "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' --max-time 20 -b "$WORK/cookies" "$BASE/board/app.js" || true)"
+expect "script with the token" 403 "$(agent_status agent-a "$BASE/board/app.js")"
 expect "bare /board" "308 $BASE/board/" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/board")"
 
 # Agents hand over work; manage holds in hunts/ only and nothing a caller sends widens it.
