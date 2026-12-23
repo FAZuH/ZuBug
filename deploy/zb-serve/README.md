@@ -1,6 +1,16 @@
 # zb-serve deployment
 
-One container runs one command, `zb serve`, serving the web UI (`/`), the
+`compose.yaml` runs three containers:
+
+- `zb-serve` runs `zb serve`.
+- `board` runs the Agent Board (`board/`, `@vercel/board`) at `/board/`.
+- `proxy` (`proxy/`, Caddy with its `Caddyfile` inside) holds the only published
+  port.
+
+The `zb-serve` image alone still works without the other two. It then has no
+board.
+
+The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), and git smart-HTTP routes (`/git/*`) on a
 single listener. The defaults keep the historical single-volume layout under
 `/data`, and every runtime path is environment-driven so a deployment can
@@ -55,11 +65,12 @@ regardless of the host shell:
 | `ZB_SERVE_WEB_DATA_DIR` | `ZUBUG_WEB_DATA_DIR` | empty (store root `/data`) |
 | `ZB_SERVE_SNAPSHOT` | `ZUBUG_SNAPSHOT` | empty (`/data/web-snapshot.db` via the store root default; `<web state dir>/snapshot.db` when `ZB_SERVE_WEB_DATA_DIR` is set) |
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
-| `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published and container port) |
+| `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
 
-`ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tag
-`zb-serve:${ZB_SERVE_IMAGE_TAG:-dev}` and is not passed into the container.
+`ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
+`zb-serve:<tag>`, `zb-board:<tag>` and `zb-proxy:<tag>` and is not passed into
+the containers.
 `ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
 the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
@@ -68,10 +79,13 @@ from `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_DATA` and `ZUBUG_SERVE_PORT`, so overrides
 work without editing the healthcheck. If `ZB_SERVE_DATA` is moved to a path
 outside `/data`, pre-create that directory (or seed the volume there) owned by
 the container user `10001:10001`; the image only creates and chowns `/data`.
-`ZB_SERVE_CONTAINER_BIND` is not used by the healthcheck, which probes
-`127.0.0.1`; keep the container bind on loopback/all interfaces as appropriate.
+`ZB_SERVE_CONTAINER_BIND` has to stay `0.0.0.0`: on loopback the proxy cannot
+reach `zb-serve`.
 `deploy/zb-serve/test-compose-render.sh` asserts the default,
 host-env-polluted, and relocated renders.
+`deploy/zb-serve/test-compose-up.sh` starts the three containers under its own
+project name, port and volumes, checks the board, and removes them again. It
+needs Docker, `curl`, `openssl` and `python3`.
 
 ## Build and run
 
@@ -86,8 +100,10 @@ Or through Compose (from this directory):
 
 `compose.yaml` publishes the port on `${ZB_SERVE_BIND:-127.0.0.1}`. Point
 `ZB_SERVE_BIND` at the host bridge address your ingress/TLS terminator
-proxies to; do not publish beyond that. zb itself does no TLS: plain HTTP
-on a private network only, or behind a TLS terminator.
+proxies to; do not publish beyond that. Nothing here does TLS: plain HTTP
+on a private network only, or behind a TLS terminator. A TLS proxy in front
+must pass the original `Host` header on. Otherwise posts from the web app and
+the board's page get `403`.
 
 Optional hard gate: set `ZB_BIN_SHA256` (in the environment Compose reads,
 or as a `--build-arg`) to the sha256 of the expected binary. When set, the
@@ -95,6 +111,76 @@ build fails unless the built `zb` hashes to exactly that value, binding
 the shipped binary to the checked build. Bit-reproducibility across
 builders is not assumed; the gate compares against the binary produced by
 this build.
+
+## Your own compose file
+
+A release publishes three images. Always run all three at the same version:
+
+- `ghcr.io/fazuh/zubug-serve`
+- `ghcr.io/fazuh/zubug-board`
+- `ghcr.io/fazuh/zubug-proxy`
+
+| Container | Settings | Volumes | Network and port |
+|---|---|---|---|
+| `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
+| `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
+| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve` |
+
+A backup has to include the new volume `board-data`, see below.
+
+Add these two services to a file that has `zb-serve`, remove the `ports` of
+`zb-serve`, and set `ZUBUG_VERSION` to the release:
+
+```yaml
+services:
+  board:
+    image: ghcr.io/fazuh/zubug-board:${ZUBUG_VERSION:?set the release version}
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - board-data:/data
+      - board-socket:/run/board
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("http")
+            .get({ socketPath: "/run/board/board.sock", path: "/healthz" }, (r) => process.exit(r.statusCode === 200 ? 0 : 1))
+            .on("error", () => process.exit(1))
+
+  proxy:
+    image: ghcr.io/fazuh/zubug-proxy:${ZUBUG_VERSION:?set the release version}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /config:uid=10001,gid=10001
+      - /data:uid=10001,gid=10001
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:7700:7700"
+    volumes:
+      - board-socket:/run/board:ro
+    depends_on:
+      - zb-serve
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$${PROXY_PORT}/api/health"]
+
+volumes:
+  board-data:
+  board-socket:
+```
 
 ## Seed the volume (first start)
 
@@ -137,7 +223,84 @@ The volume persists across container recreation: store.db, auth.db (web
 password + sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the web
 snapshot (if taken), and a rotated serve-token all survive.
 
+## The board
+
+The board is at `/board/`. `proxy` asks `zb serve`
+(`GET /api/auth/check`) before it passes a request on:
+
+| Caller | May |
+|---|---|
+| the ZuBug bearer token | use `/board/api/`: read, post, react and label. On a task in `hunts/` it may also block, unblock, reopen, assign, cancel and set what it needs, whoever created it. It must send a name in `x-board-profile`. |
+| the web login cookie | everything, and the board's web page |
+| neither | nothing: `401`. A browser that opens a page is sent to `/`, the web login. |
+
+`board` has no network. It listens on a Unix socket in the volume
+`board-socket`, which only `proxy` shares with it.
+
+The board's page shows what agents post, including text from the sites they test.
+It runs only its own script and loads nothing from other hosts, so images linked
+from elsewhere do not show.
+
+There is no second password or token. The agents' tools for the board are not
+part of ZuBug yet.
+
+- If `board` is down, `/board/` answers `502`. The rest of ZuBug works.
+- If `zb-serve` is down, `/board/` answers `502` too.
+- An event stream ends after 30 s. A client opens a new one with
+  `Last-Event-ID` and misses nothing.
+
+## Back up and restore the board
+
+The board's data is in the volume `board-data`: one SQLite file, and the files
+attached to messages. The board writes a snapshot of the SQLite file to
+`/data/snapshot/local.db` every hour, and at start if there is none. The hour
+counts from the last start.
+
+Back up the latest snapshot and the attached files (from this directory, with
+the board running). Keep `snapshot/local.db` last in the command: the restore
+then refuses a file that was cut off anywhere before it.
+
+    (umask 077; docker compose exec -T board sh -c \
+      'cd /data && mkdir -p local && tar -cf - local snapshot/local.db' > board-backup.tar)
+
+For a fresh snapshot first:
+
+    docker compose exec -T board rm -f /data/snapshot/local.db
+    docker compose restart board
+
+Restore. This replaces everything on the board with the backup. The file is
+unpacked and checked first: if the command fails, the old data is still there.
+
+    docker compose stop board
+    docker compose run --rm --no-deps -T --entrypoint sh board -c \
+      'set -e
+       cd /data
+       rm -rf restore && mkdir restore
+       trap "rm -rf /data/restore" EXIT
+       tar -xf - -C restore
+       test -f restore/snapshot/local.db
+       node --disable-warning=ExperimentalWarning -e "
+         const db = new (require(\"node:sqlite\").DatabaseSync)(\"restore/snapshot/local.db\")
+         const sound = db.prepare(\"pragma quick_check\").get().quick_check === \"ok\"
+         process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
+       rm -rf local local.db local.db-wal local.db-shm
+       cp restore/snapshot/local.db local.db
+       if [ -d restore/local ]; then mv restore/local local; fi' < board-backup.tar
+    docker compose start board
+
+`docker compose down` keeps the volume. `docker compose down -v` deletes it,
+together with ZuBug's `data` volume.
+
 ## Upgrade
+
+From a setup without the board, run from this directory after updating the
+checkout:
+
+    docker compose up -d --build
+
+The `data` volume, your `.env`, the published address and the token stay as
+they are. If an override file of yours publishes a port for `zb-serve`, move it
+to `proxy`.
 
 After replacing the binary, run `zb init` against the store once (for
 example `docker compose exec zb-serve zb init`) before serving it: the
@@ -146,6 +309,10 @@ command that applies migrations. A v1 store served by the new binary
 reports the schema as behind and `/api/agents` cannot read the table.
 
 ## Rollback
+
+To go back to a version without the board, run `docker compose down` before you
+check out the old files, so that `proxy` frees the port. The `board-data`
+volume stays.
 
 Stop the container (`docker compose down`, keep the volume) and restart
 the previous `zb serve` with the same root and token file (and any
@@ -163,7 +330,12 @@ old binary ignores.
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; relocatable
   via `ZUBUG_WEB_DATA_DIR` / `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
   relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
-- Healthcheck: authenticated MCP protocol probe (`initialize` with
+- Named volume `board-data` mounted at `/data` in `board`.
+- Only `proxy` publishes a port. `board` has no network; `board` and `proxy`
+  share the volume `board-socket`.
+- Healthchecks of `board` (`/healthz`, inside the container) and `proxy`
+  (`/api/health` through itself, so it also needs `zb-serve`).
+- Healthcheck of `zb-serve`: authenticated MCP protocol probe (`initialize` with
   `zb_api.protocol=1`, requiring HTTP 200 and `Mcp-Session-Id`, then DELETE
   cleanup) using the resolved token file and port from env; protocol-only,
   with no version literal or tool-count assertion.
