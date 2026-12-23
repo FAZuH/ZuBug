@@ -2168,3 +2168,238 @@ fn api_hunts_and_events_multi_filters_and_sorts() {
 
     server.shutdown();
 }
+
+// ---- auth check for a reverse proxy ----
+
+fn auth_check_at(port: u16, path: &str, headers: &[(&str, &str)]) -> HttpResponse {
+    let resp = http_request(port, "GET", path, headers, None);
+    assert_eq!(resp.header("cache-control"), Some("no-store"));
+    assert_eq!(resp.header("set-cookie"), None);
+    resp
+}
+
+fn auth_check(port: u16, headers: &[(&str, &str)]) -> HttpResponse {
+    auth_check_at(port, "/api/auth/check", headers)
+}
+
+#[test]
+fn auth_check_names_a_bearer_caller_agent() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let auth = format!("Bearer {TOKEN}");
+
+    let resp = auth_check(server.port, &[("Authorization", &auth)]);
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(resp.header("x-zubug-role"), Some("agent"));
+}
+
+#[test]
+fn auth_check_names_a_session_caller_operator() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let resp = auth_check(server.port, &[("Cookie", &cookie)]);
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(resp.header("x-zubug-role"), Some("operator"));
+}
+
+#[test]
+fn auth_check_refuses_a_wrong_bearer_token_despite_a_valid_cookie() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let gated = get(server.port, "/api/stats", None);
+
+    let resp = auth_check(
+        server.port,
+        &[
+            ("Authorization", "Bearer not-the-token"),
+            ("Cookie", &cookie),
+        ],
+    );
+
+    assert_eq!(resp.status, 401, "{}", resp.text());
+    assert_eq!(resp.text(), gated.text());
+    assert_eq!(resp.header("x-zubug-role"), None);
+}
+
+#[test]
+fn auth_check_refuses_callers_without_credentials() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    setup_session(server.port);
+    let gated = get(server.port, "/api/stats", None);
+
+    let anonymous = auth_check(server.port, &[]);
+    let other_scheme = auth_check(server.port, &[("Authorization", "Basic emI6emI=")]);
+    let dead_cookie = auth_check(server.port, &[("Cookie", "zb_session=bogus")]);
+
+    assert_eq!(anonymous.status, 401, "{}", anonymous.text());
+    assert_eq!(anonymous.text(), gated.text());
+    assert_eq!(other_scheme.status, 401, "{}", other_scheme.text());
+    assert_eq!(dead_cookie.status, 401, "{}", dead_cookie.text());
+}
+
+#[test]
+fn auth_check_falls_back_to_the_cookie_past_another_authorization_scheme() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let resp = auth_check(
+        server.port,
+        &[("Authorization", "Basic emI6emI="), ("Cookie", &cookie)],
+    );
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(resp.header("x-zubug-role"), Some("operator"));
+}
+
+#[test]
+fn auth_check_refuses_a_foreign_or_null_origin_before_any_credential() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let auth = format!("Bearer {TOKEN}");
+    let evil = "http://evil.example:9999";
+    let refused_post = http_request(
+        server.port,
+        "POST",
+        "/api/auth/login",
+        &[("Origin", evil)],
+        None,
+    );
+
+    let with_token = auth_check(server.port, &[("Origin", evil), ("Authorization", &auth)]);
+    let with_cookie = auth_check(server.port, &[("Origin", evil), ("Cookie", &cookie)]);
+    let null = auth_check(server.port, &[("Origin", "null"), ("Cookie", &cookie)]);
+
+    assert_eq!(with_token.status, 403, "{}", with_token.text());
+    assert_eq!(with_token.text(), refused_post.text());
+    assert_eq!(with_token.header("x-zubug-role"), None);
+    assert_eq!(with_cookie.status, 403, "{}", with_cookie.text());
+    assert_eq!(null.status, 403, "{}", null.text());
+}
+
+#[test]
+fn auth_check_accepts_the_own_origin() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let origin = format!("http://127.0.0.1:{}", server.port);
+
+    let resp = auth_check(server.port, &[("Origin", &origin), ("Cookie", &cookie)]);
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(resp.header("x-zubug-role"), Some("operator"));
+}
+
+#[test]
+fn auth_check_ignores_a_client_sent_role_header() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let auth = format!("Bearer {TOKEN}");
+
+    let agent = auth_check(
+        server.port,
+        &[("X-ZuBug-Role", "operator"), ("Authorization", &auth)],
+    );
+    let anonymous = auth_check(server.port, &[("X-ZuBug-Role", "operator")]);
+
+    assert_eq!(agent.header("x-zubug-role"), Some("agent"));
+    assert_eq!(anonymous.status, 401, "{}", anonymous.text());
+    assert_eq!(anonymous.header("x-zubug-role"), None);
+}
+
+#[test]
+fn auth_check_ignores_the_query_string() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let auth = format!("Bearer {TOKEN}");
+
+    let resp = auth_check_at(
+        server.port,
+        "/api/auth/check?role=operator&next=%2Fboard%2F",
+        &[("Authorization", &auth)],
+    );
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(resp.header("x-zubug-role"), Some("agent"));
+}
+
+#[test]
+fn auth_check_refuses_a_logged_out_session() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let logout = post_json(server.port, "/api/auth/logout", Some(&cookie), &json!({}));
+    assert_eq!(logout.status, 200, "{}", logout.text());
+
+    let resp = auth_check(server.port, &[("Cookie", &cookie)]);
+
+    assert_eq!(resp.status, 401, "{}", resp.text());
+}
+
+#[test]
+fn auth_check_leaves_sessions_and_events_unchanged() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+    let auth_db = rusqlite::Connection::open(t.root.join("auth.db")).unwrap();
+    let sessions = || -> (i64, i64) {
+        auth_db
+            .query_row(
+                "SELECT COUNT(*), MAX(expires_at) FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    let sessions_before = sessions();
+    let events_before = count_rows(&t, "SELECT COUNT(*) FROM events");
+    std::thread::sleep(Duration::from_millis(1100));
+
+    let resp = auth_check(server.port, &[("Cookie", &cookie)]);
+
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    assert_eq!(resp.text(), "");
+    assert_eq!(sessions(), sessions_before);
+    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM events"), events_before);
+}
+
+#[test]
+fn auth_check_is_get_only_like_the_other_read_routes() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let cookie = setup_session(server.port);
+
+    let anonymous = post_json(server.port, "/api/auth/check", None, &json!({}));
+    let check = post_json(server.port, "/api/auth/check", Some(&cookie), &json!({}));
+    let stats = post_json(server.port, "/api/stats", Some(&cookie), &json!({}));
+
+    assert_eq!(anonymous.status, 401, "{}", anonymous.text());
+    assert_eq!(check.status, 405, "{}", check.text());
+    assert_eq!(check.status, stats.status);
+    assert_eq!(check.header("allow"), Some("GET"));
+    assert_eq!(check.header("x-zubug-role"), None);
+}
