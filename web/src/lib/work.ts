@@ -24,6 +24,8 @@ export interface WorkItem {
   reason: "" | "parked" | "lease ended";
   /** Set only while the claim is live. */
   holder: { agent: string; machine: string } | null;
+  /** Who held the claim that ran out, and when it did (epoch ms). */
+  lapsed: { agent: string; at: number | null } | null;
   /** Epoch ms, counted from the fetch time. */
   leaseEndsAt: number | null;
   expiring: boolean;
@@ -41,7 +43,8 @@ export interface ClaimSpan {
   start: number | null;
   /** null: still held. */
   end: number | null;
-  outcome: "done" | "blocked" | "open" | "unknown";
+  /** "lapsed": the lease ran out. */
+  outcome: "done" | "blocked" | "open" | "lapsed" | "unknown";
   note: string;
 }
 
@@ -81,7 +84,7 @@ function noteOf(row: AnyObj): string {
 function classify(
   display: string,
   available: unknown,
-  lapsed: boolean,
+  over: boolean,
 ): { state: WorkState; reason: WorkItem["reason"] } {
   switch (display) {
     case "done":
@@ -93,7 +96,7 @@ function classify(
       return { state: "canceled", reason: "" };
     case "claimed":
     case "working":
-      return lapsed || available === true
+      return over || available === true
         ? { state: "ready", reason: "lease ended" }
         : { state: "claimed", reason: "" };
     case "expired":
@@ -118,9 +121,9 @@ export function workFromLanes(rows: unknown, fetchedAt: number): WorkItem[] {
     const display = str(row.display_state) || str(row.state);
     if (display === "split") continue;
     const seconds = num(row.expires_in_seconds);
-    const lapsed = seconds !== null && seconds <= 0;
-    const { state, reason } = classify(display, row.available, lapsed);
-    const live = (state === "claimed" || state === "other") && !lapsed;
+    const over = seconds !== null && seconds <= 0;
+    const { state, reason } = classify(display, row.available, over);
+    const live = (state === "claimed" || state === "other") && !over;
     const claim = obj(row.claim);
     const agent = str(claim?.agent) || str(row.agent);
     const parsed = parseWorkId(id);
@@ -135,6 +138,10 @@ export function workFromLanes(rows: unknown, fetchedAt: number): WorkItem[] {
       state,
       reason,
       holder: live && agent.trim() ? { agent, machine: str(claim?.machine ?? row.machine) } : null,
+      lapsed:
+        reason === "lease ended" && agent.trim()
+          ? { agent, at: over ? fetchedAt + seconds * 1000 : null }
+          : null,
       leaseEndsAt: live && seconds !== null ? fetchedAt + seconds * 1000 : null,
       expiring: live && row.expiring === true,
       priority: priority === "high" || priority === "low" ? priority : "normal",
@@ -148,6 +155,15 @@ export function workFromLanes(rows: unknown, fetchedAt: number): WorkItem[] {
 /** True while the claim on this item still holds at `now`. */
 export function claimLive(item: WorkItem, now: number): boolean {
   return item.holder !== null && (item.leaseEndsAt === null || item.leaseEndsAt > now);
+}
+
+/** Who holds what, as one string to compare two work lists with. */
+export function holders(work: WorkItem[]): string {
+  return work
+    .filter((w) => w.holder)
+    .map((w) => w.id + "\n" + w.holder!.agent)
+    .sort()
+    .join("\n");
 }
 
 /**
@@ -164,6 +180,7 @@ export function expireWork(work: WorkItem[], now: number): WorkItem[] {
       state: item.state === "claimed" ? "ready" : item.state,
       reason: "lease ended",
       holder: null,
+      lapsed: item.holder ? { agent: item.holder.agent, at: item.leaseEndsAt } : null,
       leaseEndsAt: null,
       expiring: false,
     };
@@ -221,8 +238,8 @@ function span(event: LaneEvent, start: number | null): ClaimSpan {
 
 /**
  * Pairs claims with their results. Plain releases and ended leases are not
- * logged, so a claim with no result ends at its expiry or at the next claim
- * of the same work, unless `work` says the agent still holds it.
+ * logged: `work` says which claims are still held and which ran out, any other
+ * claim without a result ends at its expiry or at the next claim of the work.
  */
 export function claimHistory(events: unknown, work: WorkItem[], now: number): ClaimSpan[] {
   const ordered = (Array.isArray(events) ? events : [])
@@ -273,15 +290,22 @@ export function claimHistory(events: unknown, work: WorkItem[], now: number): Cl
   }
 
   const held = new Map<string, string>();
+  const lapsed = new Map<string, WorkItem>();
   for (const item of work) {
     if (claimLive(item, now)) held.set(item.id, item.holder!.agent);
+    if (item.lapsed) lapsed.set(item.id, item);
   }
   for (const [lane, claim] of open) {
+    const ran = lapsed.get(lane)?.lapsed;
     if (held.get(lane) === claim.span.agent) {
       held.delete(lane);
       out.push(claim.span);
     } else {
       unknownEnd(claim, now);
+      if (ran?.agent !== claim.span.agent) continue;
+      claim.span.outcome = "lapsed";
+      // Renewals are not logged: the row knows the end better than the event.
+      if (ran.at !== null) claim.span.end = Math.max(claim.span.start ?? 0, ran.at);
     }
   }
   // Held, but the claim is older than the loaded events.
@@ -290,6 +314,13 @@ export function claimHistory(events: unknown, work: WorkItem[], now: number): Cl
     if (agent === undefined) continue;
     held.delete(item.id);
     out.push({ agent, workId: item.id, kind: item.kind, hunt: item.hunt, start: null, end: null, outcome: "open", note: "" });
+  }
+  // Ran out, and the claim is older than the loaded events.
+  const claimed = new Set(ordered.filter((e) => e.event === "lane_claimed").map((e) => e.lane + "\n" + e.agent));
+  for (const item of lapsed.values()) {
+    const { agent, at } = item.lapsed!;
+    if (claimed.has(item.id + "\n" + agent)) continue;
+    out.push({ agent, workId: item.id, kind: item.kind, hunt: item.hunt, start: null, end: at ?? now, outcome: "lapsed", note: "" });
   }
   return out.sort((a, b) => (a.start ?? a.end ?? 0) - (b.start ?? b.end ?? 0));
 }

@@ -104,6 +104,8 @@ export function Inspector({ live, selection, onSelect, control }: InspectorProps
             <li key={item.kind + item.work.id}>
               {item.kind === "blocked" ? (
                 <>Blocked: {item.work.title}</>
+              ) : item.kind === "lease-ended" ? (
+                <>{item.work.lapsed!.agent}: lease ran out on {item.work.title}</>
               ) : (
                 <button type="button" className="text-left underline-offset-2 hover:underline" onClick={() => onSelect({ kind: "agent", name: item.agent.name })}>
                   {item.agent.name}: {item.kind === "lease-ending" ? "lease ends soon on " : "offline, holds "}

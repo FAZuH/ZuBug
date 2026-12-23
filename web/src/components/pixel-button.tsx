@@ -5,6 +5,9 @@ import type { AgentStateId } from "@/lib/agent-machine";
 import { snap, useDevicePixelRatio } from "@/lib/device-pixels";
 import { cn } from "@/lib/utils";
 
+// 9 device px beside 13px text is too small at 125%: 12 draws 18 there.
+const ICON = 12;
+
 export interface PixelButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: IconName;
   /** Tint fill and border with this state's colour. */
@@ -38,7 +41,7 @@ export const PixelButton = forwardRef<HTMLButtonElement, PixelButtonProps>(funct
       onClick={busy ? (e) => e.preventDefault() : onClick}
       {...rest}
     >
-      {busy ? <PixelIcon name="clock" /> : icon && <PixelIcon name={icon} />}
+      {busy ? <PixelIcon name="clock" size={ICON} /> : icon && <PixelIcon name={icon} size={ICON} />}
       {children}
     </button>
   );

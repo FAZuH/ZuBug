@@ -6,13 +6,15 @@ import type { AgentStateId } from "./agent-machine";
 import { getJSON, type AnyObj } from "./api";
 import { liveStore, type LiveSnapshot } from "./live";
 import { Job, PollStore, browserHost, type PollHost } from "./poller";
-import { claimHistory, type ClaimSpan, type WorkItem } from "./work";
+import { claimHistory, holders, type ClaimSpan, type WorkItem } from "./work";
 
 export interface HistorySnapshot {
   spans: ClaimSpan[] | null;
   error: string;
   /** Time of the last successful fetch, 0 before the first. */
   at: number;
+  /** Every claim since this time is loaded; 0: everything the server has. */
+  from: number;
 }
 
 export interface HistoryDeps extends PollHost {
@@ -23,14 +25,6 @@ export interface HistoryDeps extends PollHost {
 const EVERY_MS = 30_000;
 const SOON_MS = 1_000;
 const CLAIMING: ReadonlySet<AgentStateId | null> = new Set<AgentStateId>(["working", "holding"]);
-
-function holders(work: WorkItem[]): string {
-  return work
-    .filter((w) => w.holder)
-    .map((w) => w.id + "\n" + w.holder!.agent)
-    .sort()
-    .join("\n");
-}
 
 export class HistoryStore extends PollStore<HistorySnapshot> {
   private readonly job: Job;
@@ -43,7 +37,7 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   private seenMove = 0;
 
   constructor(private readonly deps: HistoryDeps) {
-    super(deps, { spans: null, error: "", at: 0 });
+    super(deps, { spans: null, error: "", at: 0, from: 0 });
     this.job = new Job(deps, () => this.load());
   }
 
@@ -104,7 +98,7 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
       const body = (await this.deps.fetchEvents()) as AnyObj | null;
       if (!Array.isArray(body?.events)) throw new Error("unexpected response: no events list");
       this.events = body.events;
-      this.publish({ spans: this.spans(), error: "", at: this.host.now() });
+      this.publish({ spans: this.spans(), error: "", at: this.host.now(), from: 0 });
     } catch (e) {
       this.publish({ ...this.snapshot, error: e instanceof Error ? e.message : String(e) });
     }
@@ -117,7 +111,8 @@ export const historyStore = new HistoryStore({
   live: liveStore,
 });
 
-export function useHistory(): HistorySnapshot {
+/** Claims of the last day, or of the last week. */
+export function useHistory(_days: 1 | 7 = 1): HistorySnapshot {
   return useSyncExternalStore(historyStore.subscribe, historyStore.getSnapshot);
 }
 

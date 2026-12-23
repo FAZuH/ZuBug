@@ -42,6 +42,18 @@ describe("workFromLanes", () => {
     expect([item.holder, item.leaseEndsAt]).toEqual([null, null]);
   });
 
+  // The server keeps the last holder on a row whose claim ran out.
+  test.each([
+    ["an expired row", { display_state: "expired", claim, expires_in_seconds: -6 }, { agent: "hunter-3f2a", at: FETCHED - 6000 }],
+    ["a claimed row with no time left", { display_state: "claimed", claim, expires_in_seconds: 0 }, { agent: "hunter-3f2a", at: FETCHED }],
+    ["an expired row without a time", { display_state: "expired", claim }, { agent: "hunter-3f2a", at: null }],
+    ["an expired row that names nobody", { display_state: "expired", claim: {}, expires_in_seconds: -6 }, null],
+    ["a live claim", { display_state: "claimed", available: false, claim, expires_in_seconds: 60 }, null],
+    ["finished work", { display_state: "done", claim, expires_in_seconds: -6 }, null],
+  ])("who held the claim that ran out: %s", (_name, over, lapsed) => {
+    expect(one(over).lapsed).toEqual(lapsed);
+  });
+
   test("split parents are dropped and their parts kept", () => {
     const items = workFromLanes([row({ display_state: "split" }), row({ lane: "2026-12-01-wave-01/poc#1/2" })], FETCHED);
     expect(items.map((i) => [i.hunt, i.kind, i.part])).toEqual([["2026-12-01-wave-01", "poc", "1/2"]]);
@@ -76,6 +88,7 @@ describe("expireWork", () => {
   test("turns an ended lease back into ready work", () => {
     const [item] = expireWork(held, FETCHED + 60_000);
     expect([item.state, item.reason, item.holder]).toEqual(["ready", "lease ended", null]);
+    expect(item.lapsed).toEqual({ agent: "hunter-3f2a", at: FETCHED + 60_000 });
   });
 });
 
@@ -146,6 +159,39 @@ describe("claimHistory", () => {
 
   test("held work with no loaded claim event is an open span without a start", () => {
     expect(brief([], held("a"))).toEqual([{ agent: "a", start: null, end: null, outcome: "open" }]);
+  });
+
+  const lapsed = (agent: string, secondsLeft?: number): WorkItem[] =>
+    workFromLanes([row({ display_state: "expired", claim: { agent }, expires_in_seconds: secondsLeft })], NOW);
+
+  // Renewals are not logged, so the row knows the end better than the claim event.
+  test("a claim that ran out ends when the row says", () => {
+    expect(brief([event("lane_claimed", 500, "a")], lapsed("a", -10 * 60))).toEqual([{ agent: "a", start: 500, end: 10, outcome: "lapsed" }]);
+  });
+
+  test("only the last claim of the work ran out", () => {
+    const events = [event("lane_claimed", 500, "a"), event("lane_done", 450, "a"), event("lane_claimed", 300, "a")];
+    expect(brief(events, lapsed("a", -60)).map((s) => s.outcome)).toEqual(["done", "lapsed"]);
+  });
+
+  test("another agent's open claim is not the one that ran out", () => {
+    expect(brief([event("lane_claimed", 50, "b")], lapsed("a", -60)).map((s) => [s.agent, s.outcome])).toEqual([
+      ["b", "unknown"],
+      ["a", "lapsed"],
+    ]);
+  });
+
+  test("a claim older than the loaded events ran out: a span without a start", () => {
+    expect(brief([], lapsed("a", -10 * 60))).toEqual([{ agent: "a", start: null, end: 10, outcome: "lapsed" }]);
+  });
+
+  test("an earlier holder's later-overtaken claim is not listed twice", () => {
+    const events = [event("lane_claimed", 90, "a"), event("lane_claimed", 30, "b")];
+    expect(brief(events, lapsed("a", -60 * 60)).map((s) => s.agent)).toEqual(["a", "b"]);
+  });
+
+  test("a lapse without a time ends as before, but says lapsed", () => {
+    expect(brief([event("lane_claimed", 500, "a")], lapsed("a"))).toEqual([{ agent: "a", start: 500, end: 380, outcome: "lapsed" }]);
   });
 
   test("junk is ignored", () => {

@@ -1,7 +1,7 @@
 // Placeholder for the timeline: the claims of the last 24 hours as a list.
 import { SectionHeader } from "@/components/page-header";
 import { clock } from "@/lib/format";
-import type { HistorySnapshot } from "@/lib/history";
+import { useHistory } from "@/lib/history";
 import type { LiveSnapshot } from "@/lib/live";
 import { useNow } from "@/lib/use-now";
 
@@ -9,7 +9,7 @@ import type { Selection } from "./selection";
 
 export interface ClaimTimelineProps {
   live: LiveSnapshot;
-  history: HistorySnapshot;
+  search: string;
   selection: Selection;
   onSelect: (selection: Selection) => void;
 }
@@ -17,7 +17,8 @@ export interface ClaimTimelineProps {
 const DAY_MS = 24 * 3_600_000;
 const SHOWN = 8;
 
-export function ClaimTimeline({ history, onSelect }: ClaimTimelineProps) {
+export function ClaimTimeline({ onSelect }: ClaimTimelineProps) {
+  const history = useHistory();
   const now = useNow(60_000);
   const recent = (history.spans ?? []).filter((s) => s.end === null || s.end >= now - DAY_MS).reverse();
   return (
@@ -46,7 +47,7 @@ export function ClaimTimeline({ history, onSelect }: ClaimTimelineProps) {
               <span>{span.kind}</span>
               <span className="text-muted-foreground">
                 {span.start === null ? "earlier" : clock(span.start)} to {span.end === null ? "now" : clock(span.end)},{" "}
-                {span.outcome === "open" ? "still held" : span.outcome === "unknown" ? "end not logged" : span.outcome}
+                {span.outcome === "open" ? "still held" : span.outcome === "unknown" ? "end not logged" : span.outcome === "lapsed" ? "lease ran out" : span.outcome}
               </span>
             </li>
           ))}

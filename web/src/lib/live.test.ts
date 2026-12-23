@@ -11,11 +11,23 @@ function setup(state = "busy") {
     lanes: [] as Record<string, unknown>[],
     fail: { agents: "", lanes: "" },
     calls: { agents: 0, lanes: 0 },
+    /** true: answers of this kind wait until `release`. */
+    hold: { agents: false, lanes: false },
   };
+  const waiting = { agents: [] as (() => void)[], lanes: [] as (() => void)[] };
+  const release = async (kind: "agents" | "lanes") => {
+    server.hold[kind] = false;
+    for (const send of waiting[kind].splice(0)) send();
+    await flush();
+  };
+  // Like a server: the answer shows the world as it was when asked.
   const answer = async (kind: "agents" | "lanes") => {
     server.calls[kind]++;
-    if (server.fail[kind]) throw new Error(server.fail[kind]);
-    return { [kind]: structuredClone(server[kind]) };
+    const body = { [kind]: structuredClone(server[kind]) };
+    const failure = server.fail[kind];
+    if (server.hold[kind]) await new Promise<void>((send) => waiting[kind].push(send));
+    if (failure) throw new Error(failure);
+    return body;
   };
   const store = new LiveStore({ ...clock.host, fetchAgents: () => answer("agents"), fetchWork: () => answer("lanes") });
   const snap = () => store.getSnapshot();
@@ -29,7 +41,23 @@ function setup(state = "busy") {
     await flush();
   };
   const moves = () => snap().moves.map((m) => [m.from, m.to]);
-  return { clock, server, store, snap, listen, poll, moves };
+  // The page polls agents every 5 s and work every 10 s; these ask one side only.
+  const agentsAlone = async (change: () => void) => {
+    const stop = store.fast();
+    change();
+    await clock.advance(5_000);
+    return stop;
+  };
+  const workAlone = async (change: () => void) => {
+    // An early extra agents request at 7 s puts its next ones off the work's beat.
+    await clock.advance(7_000);
+    store.fast()();
+    await flush();
+    await clock.advance(52_500);
+    change();
+    await clock.advance(500);
+  };
+  return { clock, server, store, snap, listen, poll, moves, release, agentsAlone, workAlone };
 }
 
 const held = (seconds = 3600) => [{ lane: "h/poc", display_state: "claimed", available: false, claim: { agent: "a", machine: "m" }, expires_in_seconds: seconds }];
@@ -221,5 +249,212 @@ describe("applyPresence", () => {
     const before = t.snap();
     t.store.applyPresence("ghost", { state: "paused" });
     expect(t.snap()).toBe(before);
+  });
+});
+
+// Agents and work are asked at different times. A change seen on one side is
+// shown together with the other side's answer, so no state is invented.
+describe("one true picture", () => {
+  const finishAndStop = (t: ReturnType<typeof setup>) => () => {
+    t.server.agents = [{ agent: "a", state: "idle" }];
+    t.server.lanes = [];
+  };
+  const startAndClaim = (t: ReturnType<typeof setup>) => () => {
+    t.server.agents = [{ agent: "a", state: "busy" }];
+    t.server.lanes = held();
+  };
+
+  test.each(["agentsAlone", "workAlone"] as const)("finish and stop at once is one move (%s sees it first)", async (first) => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    await t[first](finishAndStop(t));
+    await t.clock.advance(60_000);
+    expect(t.moves()).toEqual([["working", "idle"]]);
+  });
+
+  test.each(["agentsAlone", "workAlone"] as const)("start and claim at once is one move (%s sees it first)", async (first) => {
+    const t = setup("idle");
+    await t.listen();
+    await t[first](startAndClaim(t));
+    await t.clock.advance(60_000);
+    expect(t.moves()).toEqual([["idle", "working"]]);
+  });
+
+  test("only stops and still holds: working to holding", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    await t.agentsAlone(() => (t.server.agents = [{ agent: "a", state: "idle" }]));
+    expect(t.moves()).toEqual([["working", "holding"]]);
+  });
+
+  test("only finishes: working to busy", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    await t.workAlone(() => (t.server.lanes = []));
+    expect(t.moves()).toEqual([["working", "busy"]]);
+  });
+
+  test("a change asks the other side once, at once", async () => {
+    const t = setup("idle");
+    await t.listen();
+    await t.agentsAlone(startAndClaim(t));
+    expect(t.server.calls).toEqual({ agents: 2, lanes: 2 });
+  });
+
+  test("the other side fails: the move is made and the error is set", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    await t.agentsAlone(() => {
+      t.server.agents = [{ agent: "a", state: "idle" }];
+      t.server.fail.lanes = "upstream unavailable";
+    });
+    expect([t.moves(), t.snap().workError]).toEqual([[["working", "holding"]], "upstream unavailable"]);
+  });
+
+  test("the other side never answers: the move comes with the next answer of the first", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    await t.agentsAlone(() => {
+      t.server.agents = [{ agent: "a", state: "idle" }];
+      t.server.hold.lanes = true;
+    });
+    expect(t.moves(), "held back while the work is on its way").toEqual([]);
+    await t.clock.advance(5_000);
+    expect(t.moves(), "shown with the next agents answer").toEqual([["working", "holding"]]);
+  });
+
+  test("a change on both sides during refresh resolves it with one move", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    finishAndStop(t)();
+    await t.store.refresh();
+    expect(t.moves()).toEqual([["working", "idle"]]);
+  });
+
+  test("refresh resolves only when the newer data is shown", async () => {
+    const t = setup("idle");
+    await t.listen();
+    t.server.hold.lanes = true;
+    await t.clock.advance(60_000);
+    await t.clock.advance(1_000);
+    startAndClaim(t)();
+    t.server.hold.lanes = false;
+    let shown: string | undefined;
+    void t.store.refresh().then(() => (shown = t.snap().agents?.[0].state));
+    await flush();
+    expect(shown, "the work request from before the refresh is still out").toBeUndefined();
+    await t.release("lanes");
+    expect([shown, t.moves()]).toEqual(["working", [["idle", "working"]]]);
+  });
+
+  test("refresh also waits for a question asked after its own", async () => {
+    const t = setup("idle");
+    await t.listen();
+    t.server.hold.agents = true;
+    await t.clock.advance(30_000);
+    await t.clock.advance(1_000);
+    let shown: string | undefined;
+    // Agents are still out, so their fresh request starts after the work's.
+    void t.store.refresh().then(() => (shown = t.snap().agents?.[0].state));
+    await flush();
+    await t.clock.advance(1_000);
+    startAndClaim(t)();
+    t.server.hold.lanes = true;
+    await t.release("agents");
+    expect(shown, "the work is being asked once more").toBeUndefined();
+    await t.release("lanes");
+    expect([shown, t.moves()]).toEqual(["working", [["idle", "working"]]]);
+  });
+
+  test("an answer newer than the first side's is checked against a new one from it", async () => {
+    const t = setup("busy");
+    await t.listen();
+    t.server.hold.agents = true;
+    // The agent stops, and the question is still on its way when it starts
+    // again and claims work.
+    await t.agentsAlone(() => (t.server.agents = [{ agent: "a", state: "idle" }]));
+    await t.clock.advance(1_000);
+    startAndClaim(t)();
+    await t.release("agents");
+    expect([t.moves(), t.server.calls]).toEqual([[["busy", "working"]], { agents: 3, lanes: 2 }]);
+  });
+
+  test("a server that never stops changing is still shown, without a request storm", async () => {
+    const clock = fakeHost();
+    let agentsCalls = 0;
+    let workCalls = 0;
+    const store = new LiveStore({
+      ...clock.host,
+      fetchAgents: async () => ({ agents: [{ agent: "a", state: ++agentsCalls % 2 ? "idle" : "busy" }] }),
+      fetchWork: async () => ({ lanes: ++workCalls % 2 ? [] : held() }),
+    });
+    store.subscribe(() => {});
+    store.fast();
+    await clock.advance(60_000);
+    expect(store.getSnapshot().moves.length).toBeGreaterThanOrEqual(10);
+    expect(agentsCalls + workCalls).toBeLessThanOrEqual(40);
+  });
+
+  test("nothing is asked for an answer that arrives while hidden", async () => {
+    const t = setup("idle");
+    await t.listen();
+    t.server.hold.agents = true;
+    await t.agentsAlone(startAndClaim(t));
+    await t.clock.show(false);
+    await t.release("agents");
+    expect([t.server.calls.lanes, t.moves()]).toEqual([1, []]);
+    await t.clock.show(true);
+    expect(t.moves()).toEqual([["idle", "working"]]);
+  });
+});
+
+describe("one true picture after a hidden tab", () => {
+  test("what was asked before hiding is not waited for, both are asked again", async () => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    t.server.hold.lanes = true;
+    await t.clock.advance(60_000);
+    await t.clock.advance(1_000);
+    // Agents answer first; the newer work request is only queued when the tab hides.
+    t.server.agents = [{ agent: "a", state: "idle" }];
+    t.server.lanes = [];
+    void t.store.refresh();
+    await flush();
+    await t.clock.show(false);
+    await t.release("lanes");
+    t.server.hold.lanes = true;
+    await t.clock.show(true);
+    expect(t.moves(), "the fresh work is still on its way").toEqual([]);
+    await t.release("lanes");
+    expect(t.moves()).toEqual([["working", "idle"]]);
+  });
+});
+
+describe("why a move happened", () => {
+  test.each([
+    ["the lease ran out", "expired", true],
+    ["the work was finished", "done", false],
+  ])("%s", async (_name, state, leaseEnded) => {
+    const t = setup("busy");
+    t.server.lanes = held();
+    await t.listen();
+    t.server.lanes = [{ lane: "h/poc", display_state: state, claim: { agent: "a" }, expires_in_seconds: -1 }];
+    await t.poll();
+    expect(t.snap().moves.map((m) => [m.from, m.to, m.leaseEnded])).toEqual([["working", "busy", leaseEnded]]);
+  });
+
+  test("a lease that runs out between polls says so", async () => {
+    const t = setup("idle");
+    t.server.lanes = held(10);
+    await t.listen();
+    await t.clock.advance(10_000);
+    expect(t.snap().moves.map((m) => [m.from, m.to, m.leaseEnded])).toEqual([["holding", "idle", true]]);
   });
 });

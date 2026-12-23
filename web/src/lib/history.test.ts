@@ -96,7 +96,7 @@ describe("HistoryStore", () => {
   ] as const)("a move %s -> %s: %i fetches", async (from, to, calls) => {
     const t = setup();
     await t.listen();
-    t.live.set({ moves: [{ id: 1, agent: "a", from, to, at: 0 }] });
+    t.live.set({ moves: [{ id: 1, agent: "a", from, to, at: 0, leaseEnded: false }] });
     await t.clock.advance(1_000);
     expect(t.server.calls).toBe(calls);
   });

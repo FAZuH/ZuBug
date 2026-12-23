@@ -46,6 +46,8 @@ export interface AgentMove {
   from: AgentStateId | null;
   to: AgentStateId;
   at: number;
+  /** A claim of this agent ran out in this change: it did not finish. */
+  leaseEnded: boolean;
 }
 
 export type TransitionId =
@@ -94,7 +96,7 @@ export const TRANSITIONS: readonly Transition[] = [
   edge("start", "idle", "busy", "starts", "agent", "Starts running"),
   edge("stop", "busy", "idle", "stops", "agent", "Stops running"),
   edge("claim", "busy", "working", "claims work", "agent", "Claims work and starts on it"),
-  edge("finish", "working", "busy", "finishes", "agent", "Finishes its work and is free again"),
+  edge("finish", "working", "busy", "finishes", "agent", "Finishes its work or gives it back, or the lease ends"),
   edge("stop-claimed", "working", "holding", "stops", "agent", "Stops running but keeps its work"),
   edge("start-claimed", "holding", "working", "starts", "agent", "Starts again on the work it holds"),
   edge("expire", "holding", "idle", "lease ends", "clock", "The lease ends and others can claim the work"),
@@ -197,13 +199,25 @@ export function nextMoves(agent: LiveAgent): NextMove[] {
   return [...LOOP[agent.state].map(([id]) => move(id)), move(PAUSE_EDGE[agent.state]), move("lost")];
 }
 
-/** State changes between two derivations; agents that vanished make no move. */
-export function movesBetween(before: LiveAgent[], after: LiveAgent[], at: number): Omit<AgentMove, "id">[] {
-  const was = new Map(before.map((a) => [a.name, a.state]));
+/**
+ * State changes between two derivations; agents that vanished make no move.
+ * `work` is the list `after` comes from.
+ */
+export function movesBetween(
+  before: LiveAgent[],
+  after: LiveAgent[],
+  at: number,
+  work: WorkItem[] | null,
+): Omit<AgentMove, "id">[] {
+  const was = new Map(before.map((a) => [a.name, a]));
+  const ranOut = new Set((work ?? []).filter((w) => w.lapsed).map((w) => w.id + "\n" + w.lapsed!.agent));
   const out: Omit<AgentMove, "id">[] = [];
   for (const agent of after) {
-    const from = was.get(agent.name) ?? null;
-    if (from !== agent.state) out.push({ agent: agent.name, from, to: agent.state, at });
+    const old = was.get(agent.name);
+    const from = old?.state ?? null;
+    if (from === agent.state) continue;
+    const leaseEnded = old?.work.some((w) => ranOut.has(w.id + "\n" + agent.name)) ?? false;
+    out.push({ agent: agent.name, from, to: agent.state, at, leaseEnded });
   }
   return out;
 }
@@ -319,9 +333,13 @@ export function statusSentence(agents: LiveAgent[] | null, work: WorkItem[] | nu
 export type NeedsYou =
   | { kind: "offline-holding"; agent: LiveAgent; work: WorkItem }
   | { kind: "lease-ending"; agent: LiveAgent; work: WorkItem }
+  /** `agent` held it; null when the list does not know that agent. */
+  | { kind: "lease-ended"; agent: LiveAgent | null; work: WorkItem }
   | { kind: "blocked"; work: WorkItem };
 
 const ENDING_SOON_MS = 15 * 60_000;
+/** Older leftovers stay in the work list and must not cry for ever. */
+const ENDED_RECENTLY_MS = 24 * 3_600_000;
 
 /**
  * What the operator should look at. Each held item appears once: under
@@ -331,7 +349,8 @@ export function needsYou(agents: LiveAgent[] | null, work: WorkItem[] | null, no
   const offline: NeedsYou[] = [];
   const ending: Extract<NeedsYou, { kind: "lease-ending" }>[] = [];
   for (const agent of agents ?? []) {
-    // Running agents renew their own claims.
+    // Running agents are left out: they were warned and can renew. If they do
+    // not, the claim shows up under "lease-ended".
     if (agent.state !== "offline" && agent.state !== "holding" && agent.state !== "paused") continue;
     for (const item of agent.work) {
       if (!claimLive(item, now)) continue;
@@ -343,8 +362,14 @@ export function needsYou(agents: LiveAgent[] | null, work: WorkItem[] | null, no
     }
   }
   ending.sort((a, b) => a.work.leaseEndsAt! - b.work.leaseEndsAt!);
+  const byName = new Map((agents ?? []).map((a) => [a.name, a]));
+  const ended: NeedsYou[] = (work ?? [])
+    .filter((w) => w.lapsed && (w.lapsed.at === null || now - w.lapsed.at <= ENDED_RECENTLY_MS))
+    // Newest first, an unknown time last.
+    .sort((a, b) => (b.lapsed!.at ?? 0) - (a.lapsed!.at ?? 0))
+    .map((w) => ({ kind: "lease-ended", agent: byName.get(w.lapsed!.agent) ?? null, work: w }));
   const blocked: NeedsYou[] = (work ?? [])
     .filter((w) => w.state === "blocked")
     .map((w) => ({ kind: "blocked", work: w }));
-  return [...offline, ...ending, ...blocked];
+  return [...offline, ...ending, ...ended, ...blocked];
 }

@@ -200,9 +200,9 @@ describe("movesBetween", () => {
   const at = (...rows: [string, string][]): LiveAgent[] => deriveAgents(rows.map(([n, s]) => presence(n, s)), [], NOW);
 
   test("reports a change and a newcomer, not the unchanged or the vanished", () => {
-    expect(movesBetween(at(["a", "idle"], ["b", "busy"], ["gone", "busy"]), at(["a", "busy"], ["b", "busy"], ["new", "idle"]), NOW)).toEqual([
-      { agent: "a", from: "idle", to: "busy", at: NOW },
-      { agent: "new", from: null, to: "idle", at: NOW },
+    expect(movesBetween(at(["a", "idle"], ["b", "busy"], ["gone", "busy"]), at(["a", "busy"], ["b", "busy"], ["new", "idle"]), NOW, [])).toEqual([
+      { agent: "a", from: "idle", to: "busy", at: NOW, leaseEnded: false },
+      { agent: "new", from: null, to: "idle", at: NOW, leaseEnded: false },
     ]);
   });
 });
@@ -251,5 +251,43 @@ describe("needsYou", () => {
 
   test("is empty before anything is loaded", () => {
     expect(needsYou(null, null, NOW)).toEqual([]);
+  });
+});
+
+describe("needsYou: claims that ran out", () => {
+  const HOUR = 3600;
+  const ran = (lane: string, agent: string, secondsAgo?: number) => ({
+    lane,
+    display_state: "expired",
+    claim: { agent },
+    expires_in_seconds: secondsAgo === undefined ? undefined : -secondsAgo,
+  });
+  const work = workFromLanes(
+    [
+      ran("h/old", "a", 25 * HOUR),
+      ran("h/hour", "a", HOUR),
+      ran("h/timeless", "nobody-known"),
+      ran("h/minute", "a", 60),
+      ran("h/day", "a", 24 * HOUR),
+      { lane: "h/blocked", display_state: "blocked" },
+    ],
+    NOW,
+  );
+  const agents = deriveAgents([{ agent: "a", state: "busy" }], work, NOW);
+
+  // Older than a day stays in the work list only; an unknown time is shown.
+  test("newest first, the last 24 hours, before blocked work", () => {
+    expect(needsYou(agents, work, NOW).map((n) => [n.kind, n.work.id])).toEqual([
+      ["lease-ended", "h/minute"],
+      ["lease-ended", "h/hour"],
+      ["lease-ended", "h/day"],
+      ["lease-ended", "h/timeless"],
+      ["blocked", "h/blocked"],
+    ]);
+  });
+
+  test("names the agent when the list knows it, else null", () => {
+    const items = needsYou(agents, work, NOW).filter((n) => n.kind === "lease-ended");
+    expect(items.map((n) => n.agent?.name ?? null)).toEqual(["a", "a", "a", null]);
   });
 });

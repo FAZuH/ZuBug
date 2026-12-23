@@ -77,7 +77,7 @@ export function ActiveView({ search }: { search: string }) {
           </div>
         </div>
       </div>
-      <ClaimTimeline live={live} history={history} selection={selection} onSelect={onSelect} />
+      <ClaimTimeline live={live} search={search} selection={selection} onSelect={onSelect} />
       <WorkList live={live} search={search} onSelect={onSelect} />
     </div>
   );
