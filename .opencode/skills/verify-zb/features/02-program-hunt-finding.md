@@ -35,7 +35,7 @@ Preconditions:
 - **Read the program back.** Run `scripts/control-zb zb "$RUN" -- program show acme`. Exit code `0`; JSON shows platform `hackerone`, handle `acme`, state `open`, `offers_bounties: true`, and a `scope` row with asset `api.acme.com` and `bounty: true`.
 - **Read hunt and finding back.** Run `scripts/control-zb zb "$RUN" -- hunt show lane1` and `scripts/control-zb zb "$RUN" -- finding show cache-poison`. Exit code `0` each; the hunt names program `hackerone/acme` (full form, not the bare `acme` input) and asset `api.acme.com`, and the finding names program `hackerone/acme`, title `Cache poisoning` and hunt `<YYYY-MM-DD>-lane1` (the dated directory form, e.g. `2026-12-13-lane1` on a 2026-12-13 run, not the bare `lane1` input).
 - **Paths resolve.** Run `scripts/control-zb zb "$RUN" -- path --program acme`, `scripts/control-zb zb "$RUN" -- path --hunt lane1` and `scripts/control-zb zb "$RUN" -- path --finding cache-poison`. Exit code `0` each; each prints a directory under `<run>/instance/store`.
-- **Doctor still clean.** Run `scripts/control-zb zb "$RUN" -- doctor --json`. Exit code `0`; `errors` is `[]`. Warnings about the missing `policy.md` and the unrecorded payout band are expected on this seed.
+- **Doctor still clean.** Run `scripts/control-zb zb "$RUN" -- doctor --json`. Exit code `0`; `errors` is `[]`. Expected warnings on this seed are `no workspace configured` (this store has no workspace pointer), the missing `policy.md` and the unrecorded payout band.
 - **Proof.** The `zb-NNN.log` evidence files show every seed command with exit code `0`, plus the read-back commands and their JSON.
 
 ### Stubbed policy fetch (never live network)

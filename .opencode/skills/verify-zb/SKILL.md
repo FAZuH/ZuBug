@@ -257,7 +257,7 @@ throughout). `--help` prints the same list.
   save the transcript to `evidence/`, assert 24 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
-  a run-local 0600 token, assert 401s, initialize, 24 tools, a `path`
+  a run-local 0600 token, assert 401s, initialize, 24 tools, a `get_path`
   call, one SSE lane event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
