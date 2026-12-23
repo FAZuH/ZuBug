@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import zubugMark from "./assets/zubug-mark.svg";
 import type { FormEvent } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -65,69 +64,37 @@ import {
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
-
-const UNAUTH_EVENT = "zb-unauthenticated";
-
-function notifyUnauthenticated() {
-  window.dispatchEvent(new Event(UNAUTH_EVENT));
-}
-
-async function postJSON(path: string, body?: unknown): Promise<{ status: number; data: AnyObj }> {
-  const r = await fetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (r.status === 401) notifyUnauthenticated();
-  let data: AnyObj = {};
-  try {
-    data = (await r.json()) as AnyObj;
-  } catch {
-    // Empty or non-JSON body: callers only read optional fields.
-  }
-  return { status: r.status, data };
-}
-
-type AnyObj = Record<string, unknown>;
-
-function isAbortError(e: unknown): boolean {
-  return (e as { name?: string } | null)?.name === "AbortError";
-}
-
-async function getJSON(path: string, signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch(path, { signal, credentials: "same-origin" });
-  if (r.status === 401) notifyUnauthenticated();
-  if (!r.ok) throw new Error(r.status + " " + path + ": " + (await r.text()));
-  return (await r.json()) as AnyObj;
-}
-
-// Lanes errors: surface the API's {error} message, not the raw envelope.
-async function getLanes(signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch("/api/lanes", { signal, credentials: "same-origin" });
-  if (r.status === 401) notifyUnauthenticated();
-  if (!r.ok) {
-    let msg = r.status + " /api/lanes";
-    try {
-      const body = (await r.json()) as AnyObj;
-      if (typeof body.error === "string" && body.error) msg = body.error;
-    } catch {
-      msg += ": " + r.statusText;
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as AnyObj;
-}
-
-function s(v: unknown): string {
-  if (v == null) return "";
-  if (typeof v === "object") return JSON.stringify(v);
-  return String(v);
-}
-
-function enc(v: string): string {
-  return encodeURIComponent(v);
-}
+import {
+  ActiveIcon,
+  AgentsIcon,
+  BoardIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  EventsIcon,
+  FindingsIcon,
+  HuntsIcon,
+  OverviewIcon,
+  ProgramsIcon,
+  SettingsIcon,
+  type IconProps,
+} from "@/components/icons";
+import {
+  EYEBROW_CLASS,
+  ErrorAlert,
+  Eyebrow,
+  LoadingRows,
+  RefreshButton,
+  SeverityBadge,
+  ViewTitle,
+  findingHref,
+  findingStateClass,
+  huntDate,
+  huntSlug,
+  huntStateClass,
+  huntStateDot,
+} from "@/components/shared";
+import { UNAUTH_EVENT, enc, getJSON, getLanes, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
 
 function pageOf(search: string): number {
   const raw = parseInt(new URLSearchParams(search).get("page") ?? "1", 10);
@@ -201,202 +168,6 @@ function usePageClamp(page: number, total: number | null) {
   return totalPages;
 }
 
-// ------- tiny inline icons (hand-written, lucide-style strokes) -------
-
-type IconProps = ComponentProps<"svg">;
-
-function svgBase(props: IconProps) {
-  return {
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.75,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true,
-    ...props,
-  };
-}
-
-function BoardIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <rect x="3" y="3" width="7" height="9" rx="1" />
-      <rect x="14" y="3" width="7" height="5" rx="1" />
-      <rect x="14" y="12" width="7" height="9" rx="1" />
-      <rect x="3" y="16" width="7" height="5" rx="1" />
-    </svg>
-  );
-}
-
-function ProgramsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="5" />
-      <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
-function FindingsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10" />
-      <circle cx="12" cy="10" r="2.5" />
-    </svg>
-  );
-}
-
-function HuntsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="7" />
-      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-    </svg>
-  );
-}
-
-function ChevronLeftIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m15 18-6-6 6-6" />
-    </svg>
-  );
-}
-
-function ChevronRightIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m9 18 6-6-6-6" />
-    </svg>
-  );
-}
-
-function AlertIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
-      <path d="M12 9v4" />
-      <path d="M12 17h.01" />
-    </svg>
-  );
-}
-
-function CheckIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-
-function RefreshIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-      <path d="M21 3v5h-5" />
-    </svg>
-  );
-}
-
-function SettingsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h0a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h0a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v0a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
-    </svg>
-  );
-}
-
-function OverviewIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1Z" />
-    </svg>
-  );
-}
-
-function ActiveIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-    </svg>
-  );
-}
-
-function AgentsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <rect x="3" y="8" width="18" height="12" rx="2" />
-      <path d="M12 8V4" />
-      <path d="M8 14h.01M16 14h.01" />
-      <path d="M9 20v-2M15 20v-2" />
-    </svg>
-  );
-}
-
-function EventsIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props)}>
-      <path d="M8 6h13M8 12h13M8 18h13" />
-      <path d="M3 6h.01M3 12h.01M3 18h.01" />
-    </svg>
-  );
-}
-
-// ------- shared bits -------
-
-const EYEBROW_CLASS =
-  "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground";
-
-function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn(EYEBROW_CLASS, className)}>{children}</div>;
-}
-
-function ViewTitle({ children }: { children: ReactNode }) {
-  return (
-    <h1
-      tabIndex={-1}
-      data-view-title
-      className="mt-1 text-2xl font-semibold tracking-tight outline-none"
-    >
-      {children}
-    </h1>
-  );
-}
-
-function ErrorAlert({
-  title,
-  children,
-  onRetry,
-}: {
-  title: string;
-  children?: ReactNode;
-  onRetry: () => void;
-}) {
-  return (
-    <Alert variant="destructive">
-      <AlertIcon />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>
-        {children}
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-function RefreshButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
-  return (
-    <Button type="button" variant="outline" size="sm" onClick={onClick} disabled={disabled}>
-      <RefreshIcon className="size-3.5" /> Refresh
-    </Button>
-  );
-}
-
 function Pager({
   page,
   totalPages,
@@ -440,55 +211,6 @@ function setPage(page: number) {
   });
 }
 
-function sevBadgeClass(bucket: string): string {
-  switch (bucket) {
-    case "critical":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    case "high":
-      return "border-orange-500/40 bg-orange-500/15 text-orange-300";
-    case "medium":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
-    case "low":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "info":
-      return "border-zinc-500/40 bg-zinc-500/15 text-zinc-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-muted-foreground";
-  }
-}
-
-function SeverityBadge({ label, bucket, score, vector }: { label: string; bucket: string; score?: string; vector?: string }) {
-  const display = score ? label + " · " + score : label;
-  return (
-    <Badge
-      variant="outline"
-      title={vector || label}
-      className={cn("max-w-44 font-mono text-[11px] whitespace-nowrap", sevBadgeClass(bucket))}
-    >
-      <span className="sr-only">severity {bucket}: {display}</span>
-      <span aria-hidden="true" className="min-w-0 truncate">{display}</span>
-    </Badge>
-  );
-}
-
-function findingStateClass(state: string): string {
-  switch (state) {
-    case "reportable":
-    case "submitted":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    case "verified":
-    case "poc_verified":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "provisional":
-    case "poc":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
-    case "blocked":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
-  }
-}
-
 function programStateClass(state: string): string {
   switch (state) {
     case "open":
@@ -497,38 +219,6 @@ function programStateClass(state: string): string {
       return "border-amber-500/40 bg-amber-500/15 text-amber-300";
     case "ineligible":
       return "border-red-500/40 bg-red-500/15 text-red-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
-  }
-}
-
-function huntStateDot(state: string): string {
-  switch (state) {
-    case "open":
-      return "bg-emerald-400";
-    case "blocked":
-      return "bg-red-400";
-    case "closed-positive":
-      return "bg-sky-400";
-    case "closed-duplicate":
-      return "bg-amber-400";
-    case "closed-negative":
-      return "bg-zinc-500";
-    default:
-      return "bg-zinc-400";
-  }
-}
-
-function huntStateClass(state: string): string {
-  switch (state) {
-    case "open":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    case "blocked":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    case "closed-positive":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "closed-duplicate":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
     default:
       return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
   }
@@ -574,16 +264,6 @@ function BackLink({ to, children }: { to: string; children: ReactNode }) {
     >
       <ChevronLeftIcon className="size-3.5" /> {children}
     </Link>
-  );
-}
-
-function LoadingRows({ count = 5 }: { count?: number }) {
-  return (
-    <div className="flex flex-col gap-2">
-      {Array.from({ length: count }, (_, i) => (
-        <Skeleton key={i} className="h-11 w-full" />
-      ))}
-    </div>
   );
 }
 
@@ -1278,22 +958,6 @@ function normalizedOf(f: AnyObj): AnyObj {
   return n && typeof n === "object" ? (n as AnyObj) : {};
 }
 
-function findingHref(f: AnyObj): { to: string; state?: Record<string, unknown> } {
-  const slug = s(f.slug);
-  const id = s(f.id);
-  if (slug) {
-    return {
-      to: `/findings/${enc(s(f.platform))}/${enc(s(f.handle))}/${enc(slug)}`,
-      state: id ? { findingId: id } : undefined,
-    };
-  }
-  // No slug to route by: carry the id in the slug slot and fetch by id.
-  return {
-    to: `/findings/${enc(s(f.platform))}/${enc(s(f.handle))}/${enc(id)}`,
-    state: { findingId: id, viaById: true },
-  };
-}
-
 function FindingsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
   const stateP = multiValues(params, "state");
@@ -1785,19 +1449,6 @@ function FindingDetailView({
 }
 
 // ------- Hunts -------
-
-function huntSlug(h: AnyObj): string {
-  const id = s(h.id);
-  if (id) return id;
-  return s(h.name).replace(/^\d{4}-\d{2}-\d{2}-/, "");
-}
-
-function huntDate(h: AnyObj): string {
-  const d = s(h.date);
-  if (d) return d;
-  const m = s(h.name).match(/^(\d{4}-\d{2}-\d{2})-/);
-  return m ? m[1] : "";
-}
 
 function HuntsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
