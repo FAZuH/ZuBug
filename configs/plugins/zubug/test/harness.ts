@@ -129,6 +129,8 @@ export interface HarnessOptions {
   // A host without the execute.before tool hook: setup must still succeed and
   // presence/event polling must keep working with the gate off.
   toolHookMissing?: boolean
+  // What session.get answers beside the location: agent and parentID by id.
+  sessions?: Map<string, { agent?: string; parentID?: string }>
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -158,9 +160,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     storage,
     event: { subscribe: events.subscribe },
     session: {
-      get: async () => {
+      get: async (input?: { sessionID: string }) => {
         if (options.sessionGetFails) throw new Error("session unavailable")
-        return { data: { location: { directory: options.sessionDirectory ?? "/work/repo" } } }
+        const facts = options.sessions?.get(input?.sessionID ?? "")
+        return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },
       hook: async (name: string, callback: (event: { sessionID: string }) => Promise<void> | void) => {
         handlers.set(name, callback)
@@ -261,47 +264,46 @@ export interface FakeEvents {
   returns: () => number
 }
 
-// A pushable event stream: the plugin's follow loop awaits next(), and a test
-// emits session events into it. Closing it (the plugin's cleanup calls
-// return()) ends the loop.
+// A pushable event stream: a follow loop awaits next(), and a test emits session
+// events into every subscription. Closing one (cleanup calls return()) ends its loop.
 export function fakeEvents(): FakeEvents {
-  const queue: RecordedEvent[] = []
-  let resolve: ((result: IteratorResult<RecordedEvent>) => void) | undefined
-  let closed = false
+  const subscriptions: Array<(event: RecordedEvent) => void> = []
   let returned = 0
-  const iterable: AsyncIterable<RecordedEvent> = {
-    [Symbol.asyncIterator]() {
-      return {
-        next: () => {
-          if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false })
-          if (closed) return Promise.resolve({ value: undefined, done: true })
-          return new Promise((next) => {
-            resolve = next
-          })
-        },
-        return: async () => {
-          returned += 1
-          closed = true
-          resolve?.({ value: undefined, done: true })
-          resolve = undefined
-          return { value: undefined, done: true }
-        },
-      }
-    },
-  }
-  return {
-    subscribe: () => iterable,
-    returns: () => returned,
-    emit: (type, sessionID) => {
+  const subscribe = (): AsyncIterable<RecordedEvent> => {
+    const queue: RecordedEvent[] = []
+    let resolve: ((result: IteratorResult<RecordedEvent>) => void) | undefined
+    let closed = false
+    subscriptions.push((event) => {
       if (closed) return
-      const event = { type, data: { sessionID } }
       if (resolve) {
         const next = resolve
         resolve = undefined
         next({ value: event, done: false })
-      } else {
-        queue.push(event)
-      }
+      } else queue.push(event)
+    })
+    const iterator: AsyncIterator<RecordedEvent> = {
+      next: () => {
+        if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false })
+        if (closed) return Promise.resolve({ value: undefined, done: true })
+        return new Promise((next) => {
+          resolve = next
+        })
+      },
+      return: async () => {
+        returned += 1
+        closed = true
+        resolve?.({ value: undefined, done: true })
+        resolve = undefined
+        return { value: undefined, done: true }
+      },
+    }
+    return { [Symbol.asyncIterator]: () => iterator }
+  }
+  return {
+    subscribe,
+    returns: () => returned,
+    emit: (type, sessionID) => {
+      for (const push of subscriptions) push({ type, data: { sessionID } })
     },
   }
 }

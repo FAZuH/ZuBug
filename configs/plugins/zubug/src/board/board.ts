@@ -1,0 +1,254 @@
+// The board front layer: lib's watcher with ZuBug's settings, host and routing.
+import { errorMessage, type InboxItem } from "../../lib/board.js"
+import { RUN_EVENTS, systemClock, type Clock, type Host, type Notification } from "../../lib/host.js"
+import type { SessionState } from "../../lib/state.js"
+import { RUNTIME_VERSION, startWatcher, type Watcher } from "../../lib/watcher.js"
+import { discoverConnection } from "../config.js"
+import { machineName } from "../identity.js"
+import { asRecord } from "../json.js"
+import { McpClient, type FetchLike } from "../mcp.js"
+import type { PluginContextLike } from "../server.js"
+import { moreNotices, type CheckContext } from "./checks.js"
+import { openFront, pausedNames, type FrontSession } from "./front.js"
+import { createClaimHooks } from "./late.js"
+import { boardName } from "./names.js"
+import { isRunOut, MAX_WAKES, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
+import { addTools } from "./tools.js"
+
+/** Test seams, under the plugin option `_board`. */
+export interface BoardSeams {
+  pollMs?: number
+  retryMs?: number
+  now?: () => number
+}
+
+export interface BoardOptions {
+  projectDir: string
+  /** Gives the session its presence identity under its board name. */
+  bind: (sessionID: string) => Promise<unknown>
+  seams?: BoardSeams
+  mcpFetch?: FetchLike
+  log: (error: unknown) => void
+}
+
+export type Board = NonNullable<Awaited<ReturnType<typeof startBoard>>>
+
+/** `undefined` without a server: no tools and no requests. */
+export async function startBoard(ctx: PluginContextLike, options: BoardOptions) {
+  const connect = () => discoverConnection({ projectDir: options.projectDir, env: process.env })
+  const serverURL = connect().url
+  if (!serverURL) return undefined
+  const { origin } = new URL(serverURL)
+  const url = `${origin}/board/api`
+  // The address is fixed for this run, so a token is only good while it is the same server's.
+  const token = (): string | undefined => {
+    const now = connect()
+    if (!now.url || new URL(now.url).origin !== origin)
+      throw new Error("The ZuBug server address changed since the start: restart OpenCode to use the board.")
+    return now.token
+  }
+  const seams = options.seams ?? {}
+  const clock: Clock = seams.now ? { ...systemClock, now: seams.now } : systemClock
+  const now = () => clock.now()
+  const machine = machineName()
+  const { front, save, close } = await openFront(url, ctx.storage, now)
+  let watcher: Watcher
+
+  const sessionFacts = async (sessionID: string) => {
+    let answer: unknown
+    try {
+      answer = await ctx.session.get({ sessionID })
+    } catch (error) {
+      if (/not found/i.test(errorMessage(error))) return null
+      throw error
+    }
+    const info = asRecord(asRecord(answer)?.data ?? answer)
+    if (!info) return null
+    return {
+      agent: typeof info.agent === "string" ? info.agent : undefined,
+      parentID: typeof info.parentID === "string" && info.parentID ? info.parentID : undefined,
+    }
+  }
+
+  const create = async (sessionID: string): Promise<FrontSession> => {
+    const known = front.sessions[sessionID]
+    if (known) return known
+    const facts = await sessionFacts(sessionID)
+    return (front.sessions[sessionID] ??= {
+      name: boardName(process.env, facts?.agent, sessionID),
+      ...(facts?.parentID ? { parent: facts.parentID } : {}),
+      wakes: 0,
+      lastRun: now(),
+      waits: [],
+      announced: [],
+      held: [],
+      stash: [],
+    })
+  }
+
+  // A stopped subagent cannot be woken: its notice goes to whoever started it.
+  const route = async (sessionID: string): Promise<string> => {
+    let target = sessionID
+    while (!watcher.isBusy(target)) {
+      const parent = front.sessions[target]?.parent ?? (await sessionFacts(target).catch(() => null))?.parentID
+      if (!parent) break
+      target = parent
+    }
+    return target
+  }
+
+  /** Whether the session a notice would end up in already has that reply in its own inbox. */
+  const reached = async (session: FrontSession | undefined, target: string, metadata: Notification["metadata"]) => {
+    const { threadID, messageID: reply, peer } = metadata
+    // Only board news: the plugin's own notices about a thread have no sender.
+    if (!session || !watcher.sessions[target] || typeof peer !== "string" || reply === threadID) return false
+    const { items } = await watcher.client.get<{ items: InboxItem[] }>(session.name, "/me/inbox", { limit: 100 })
+    return items.some((item) => item.thread === threadID && Number(item.last.id) >= Number(reply))
+  }
+
+  const paused = async (sessionID: string): Promise<boolean> => {
+    const session = front.sessions[await route(sessionID)]
+    return session !== undefined && pausedNames().has(session.name)
+  }
+
+  const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
+    const source = front.sessions[sessionID]
+    const target = await route(sessionID)
+    const session = front.sessions[target]
+    const warning = notification.metadata.warning === true
+    // News a parent wrote itself, seen through its stopped subagent's inbox.
+    if (target !== sessionID && notification.metadata.peer === session?.name) return
+    if (target !== sessionID && (await reached(session, target, notification.metadata).catch(() => false))) return
+    if (source && !warning && session && pausedNames().has(session.name)) {
+      source.held.push(notification)
+      await save()
+      return
+    }
+    // Not busy means `route` went up to a main session.
+    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (session?.wakes ?? 0) < MAX_WAKES
+    await ctx.session.synthetic({
+      sessionID: target,
+      description: notification.description,
+      text:
+        target === sessionID || !source
+          ? notification.text
+          : `For your subagent ${source.name}, which has stopped:\n${notification.text}`,
+      metadata: notification.metadata,
+      resume,
+    })
+    if (resume) {
+      // A parent that never used the board still has a budget.
+      ;(await create(target)).wakes += 1
+      await save()
+    }
+  }
+
+  const checks: CheckContext = {
+    front,
+    save,
+    watcher: () => watcher,
+    now,
+    machine,
+    paused,
+    deliver,
+    log: options.log,
+  }
+
+  const hooks = createClaimHooks({ client: () => watcher.client, machine, now })
+  const host: Host = {
+    storage: ctx.storage,
+    notify: (notification) => deliver(notification.sessionID, notification),
+    session: sessionFacts,
+    runs: () => ctx.event.subscribe({ types: [...RUN_EVENTS] }) as never,
+    clock,
+    fetch: (target, init) => fetch(target, init),
+  }
+  watcher = await startWatcher(host, {
+    runtimeKey: `zubug.board.runtime.v${RUNTIME_VERSION}:${url}`,
+    storageKey: `zubug.board.v1:${url}`,
+    board: { url, token },
+    source: SOURCE,
+    wording,
+    newName: () => {
+      throw new Error("every ZuBug session has a fixed name")
+    },
+    introChannel: null,
+    colourFor: () => "blue",
+    // The whole rule is in `deliver`, which also knows the session it ends up in.
+    mayWake: () => true,
+    pollIntervalMs: seams.pollMs ?? POLL_INTERVAL_MS,
+    retryMs: seams.retryMs ?? RETRY_MS,
+    taskHooks: hooks.taskHooks,
+    // The warning comes from `moreNotices`: lib takes one lead time for every lease.
+    claimWarningMs: 0,
+    nameOf: async (sessionID) => (await create(sessionID)).name,
+    avatars: false,
+    moreNotices: (sessionID, entry) => moreNotices(checks, sessionID, entry),
+  })
+
+  /** The session's entry in the watcher, under its name, also after it left. */
+  const join = async (sessionID: string): Promise<{ session: FrontSession; entry: SessionState }> => {
+    const session = await create(sessionID)
+    session.lastRun = now()
+    await options.bind(sessionID)
+    const entry =
+      watcher.sessions[sessionID] ??
+      (await watcher.register(sessionID, async () => ({ channel: "hunts", intro: "", rewrite: false })))
+    if (session.stash.length > 0) {
+      entry.claims.push(...session.stash.filter((old) => !entry.claims.some((claim) => claim.task === old.task)))
+      session.stash = []
+      await watcher.save()
+    }
+    await save()
+    return { session, entry }
+  }
+
+  const lookup = async (reference: string): Promise<{ id: string; program: string }> => {
+    const cached = front.hunts.get(reference)
+    if (cached) return cached
+    const { url: endpoint, token } = connect()
+    // The presence client is limited to its toolset, which has no `get_record`.
+    const zb = new McpClient(endpoint!, token, options.mcpFetch)
+    const record = asRecord(await zb.callTool("get_record", { kind: "hunt", ref: reference }))
+    const { id, date, program } = record ?? {}
+    if (typeof id !== "string" || typeof program !== "string") throw new Error(`zb gave no hunt for ${reference}`)
+    // The hunt's id is its directory, `<date>-<slug>`; the record splits the two.
+    const hunt = { id: typeof date === "string" && !id.startsWith(`${date}-`) ? `${date}-${id}` : id, program }
+    front.hunts.set(reference, hunt)
+    front.hunts.set(hunt.id, hunt)
+    return hunt
+  }
+
+  await addTools(ctx, {
+    watcher,
+    front,
+    save,
+    join,
+    lookup,
+    now,
+    machine,
+    hooks,
+    // To cut it out of errors, so this one never throws.
+    token: () => connect().token,
+  })
+  watcher.start()
+
+  return {
+    name: async (sessionID: string): Promise<string> => (await create(sessionID)).name,
+    prompted(sessionID: string): void {
+      const session = front.sessions[sessionID]
+      if (!session) return
+      session.wakes = 0
+      session.lastRun = now()
+      void save()
+    },
+    ran(sessionID: string): void {
+      const session = front.sessions[sessionID]
+      if (session) session.lastRun = now()
+    },
+    stop(): void {
+      watcher.stop()
+      close()
+    },
+  }
+}

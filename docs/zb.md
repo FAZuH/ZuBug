@@ -1407,7 +1407,8 @@ per session and persisted, so a restart keeps it even if the environment
 changes. Presence reports name the machine from `HOSTNAME` when set,
 otherwise the kernel host name (the same order the `zb` CLI uses). The only
 plugin options are private test seams (`_mcpFetch`, `_log`, `_events`)
-that the test harness sets; production passes none.
+that the test harness sets (and `_board` for the board tests); production
+passes none.
 
 A hunter workspace example ships with the package under
 `configs/plugins/zubug/examples/hunter/`.
@@ -1438,6 +1439,29 @@ memory. Presence state is runtime only and is not persisted.
   (`env`, `plugin.json` or `config.env`) and whether a token is configured
   (the token file only ever sources the token). The token itself is never
   shown.
+
+With `ZUBUG_BOARD=1` it also has `zboard_task`, `zboard_tasks`, `zboard_post`,
+`zboard_read` and `zboard_inbox` (next section).
+
+### Plugin board tools and notices
+
+Off unless `ZUBUG_BOARD=1` is set and a server is configured; off means no
+request to `/board/` and names as above. On, a session is called
+`<role>-<8 hex of sha256(session id)>` on the board, in presence, events and
+pause; the role is `ZB_AGENT_ID`, else the session's agent, else `agent`.
+The five tools work on the hunt channels of the board at `/board/api` of the
+configured server, with the plugin's token. Notices tell a session about its
+threads, a claim that is about to end (20 minutes, or a third of a shorter
+lease) or ran out, a task it made whose claim ran out, and new ready tasks of
+a kind it waits for. A stopped subagent's notices go to the session that
+started it. At most 10 wake a session between two prompts. A paused agent is
+woken only by the claim warning, and may read, renew and release. A session
+with no claim, no open task of its own and no wait is no longer polled after
+an hour without a run (a subagent: once it stops).
+
+The client, watcher and task actions are `lib/`, a copy of the Agent Board
+plugin's folder pinned in `lib.json`: `python3 scripts/board-lib.py check`
+compares it, `update <commit>` replaces it.
 
 ### Plugin presence heartbeat
 

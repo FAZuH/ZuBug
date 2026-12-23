@@ -1,4 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
+import { startBoard, type Board, type BoardSeams } from "./board/board.js"
+import { pausedNames } from "./board/front.js"
 import { discoverConnection } from "./config.js"
 import {
   EVENT_PAGE_LIMIT,
@@ -48,6 +50,7 @@ export interface ToolInfoLike {
   name: string
   description: string
   input: Record<string, unknown>
+  options?: { codemode?: boolean }
   execute(input: unknown, context: ToolContextLike): Promise<ToolResultLike>
 }
 
@@ -146,6 +149,16 @@ type _ToolContextIsSubset = Assert<RealToolContext extends ToolContextLike ? tru
 type _ToolResultIsValid = Assert<ToolResultLike extends RealToolResult ? true : false>
 
 export const TOOL_ID = "zubug_whoami"
+// The board tools and notices stay off until the agent definitions use them.
+export const ENV_BOARD = "ZUBUG_BOARD"
+const BOARD_READ_TOOLS: ReadonlySet<string> = new Set(["zboard_tasks", "zboard_read", "zboard_inbox"])
+
+// While paused an agent may read the board, and renew or release its claim.
+function allowedOnBoard(tool: string, input: unknown): boolean {
+  if (BOARD_READ_TOOLS.has(tool)) return true
+  const action = asRecord(input)?.action
+  return tool === "zboard_task" && (action === "renew" || action === "release")
+}
 
 // Hard gate allowlist (#230). The host names an MCP tool
 // `zb-<server id>_<tool>` in a tool call and `zb-<server id>.<tool>` in Code
@@ -282,15 +295,26 @@ const server = {
       return ctx.location?.directory ?? process.cwd()
     }
 
+    let board: Board | undefined
+    // With the board on, a session has one name for presence, events, pause and tasks.
+    const rename = async (sessionID: string, entry: SessionState): Promise<SessionState> => {
+      const name = await board!.name(sessionID)
+      if (entry.agent !== name) {
+        entry.agent = name
+        state.agents[name] ??= { cursor: null, wakes: 0, notified: [] }
+        await persist()
+      }
+      return entry
+    }
     const binding = new Map<string, Promise<SessionState>>()
     const bind = (sessionID: string): Promise<SessionState> => {
       const existing = state.sessions[sessionID]
-      if (existing) return Promise.resolve(existing)
+      if (existing) return board ? rename(sessionID, existing) : Promise.resolve(existing)
       const pending = binding.get(sessionID)
       if (pending) return pending
       const promise = (async (): Promise<SessionState> => {
         const entry: SessionState = {
-          agent: resolveAgentName(process.env, sessionID),
+          agent: board ? await board.name(sessionID) : resolveAgentName(process.env, sessionID),
           project: canonicalProject(await sessionDirectory(sessionID)),
           last_active: Date.now(),
         }
@@ -363,6 +387,7 @@ const server = {
       await ctx.session.hook("prompt", async (event) => {
         const entry = await bind(event.sessionID)
         entry.last_active = Date.now()
+        board?.prompted(event.sessionID)
         // A user prompt re-arms the agent's wake budget; the cursor survives it.
         const eventsState = state.agents[entry.agent]
         if (eventsState && eventsState.wakes !== 0) {
@@ -413,6 +438,7 @@ const server = {
           const event = next.value
           const sessionID = event.data?.sessionID
           if (typeof sessionID !== "string") continue
+          board?.ran(sessionID)
           if (event.type === "session.execution.started") updatePresence(sessionID, "busy")
           else if (IDLE_EVENTS.has(event.type as PresenceEventType)) updatePresence(sessionID, "idle")
         }
@@ -478,9 +504,11 @@ const server = {
     const applyControl = (agent: string, action: ControlAction): void => {
       if (action === "pause") {
         pausedAgents.add(agent)
+        pausedNames().add(agent)
         heartbeat.setState(agent, "paused")
       } else if (action === "resume") {
         pausedAgents.delete(agent)
+        pausedNames().delete(agent)
         heartbeat.setState(agent, "idle")
       }
     }
@@ -567,7 +595,11 @@ const server = {
       }
       // A pause lives only while its agent has a session: a pruned agent that
       // rebinds later starts unpaused (fail open), never stale-gated.
-      for (const agent of pausedAgents) if (!agents.has(agent)) pausedAgents.delete(agent)
+      for (const agent of pausedAgents)
+        if (!agents.has(agent)) {
+          pausedAgents.delete(agent)
+          pausedNames().delete(agent)
+        }
       if (pruned) await persist()
     }
 
@@ -608,6 +640,7 @@ const server = {
           const entry = state.sessions[event.sessionID]
           if (!entry || !pausedAgents.has(entry.agent)) return
           if (allowedWhilePaused(event.tool)) return
+          if (board && allowedOnBoard(event.tool, event.input)) return
           throw new Error(
             `ZuBug: ${event.tool} did not run: the agent is paused by the operator. ` +
               "Read-only and status tools stay available. Resume from the ZuBug web panel to continue.",
@@ -657,7 +690,18 @@ const server = {
       }),
     )
 
+    if (process.env[ENV_BOARD] === "1") {
+      board = await startBoard(ctx, {
+        projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
+        bind,
+        seams: ctx.options?._board as BoardSeams | undefined,
+        mcpFetch: fetchImpl,
+        log,
+      })
+    }
+
     return async () => {
+      board?.stop()
       stopped = true
       if (pollTimer !== undefined) clearTimeout(pollTimer)
       heartbeat.stop()
