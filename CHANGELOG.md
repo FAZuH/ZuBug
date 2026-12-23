@@ -226,3 +226,5 @@ server and agent definitions must be updated together.
 * **zb:** serialize MCP token resets; add tear pass 2-3 route/session/race tests ([d218ad9](https://github.com/FAZuH/ZuBug/commit/d218ad9fd5568868af4ad56126d0637325812f37))
 * **zb:** validate records before mutation ([22a7236](https://github.com/FAZuH/ZuBug/commit/22a7236a160e7888c2cc00e8e5bb8bbea72ea8ab))
 
+
+<!-- generated-only CI fast-path main test -->
