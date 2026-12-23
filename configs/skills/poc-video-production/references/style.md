@@ -44,8 +44,8 @@ one finding; it never loosens one.
   pre-written marker merely echoes is not proof of execution.
 - Name the job and the payload. Do not claim arbitrary code execution when
   the video shows a defined job running.
-- Neutral names only: `job-001`, `marker.txt`, `lab`. No internal ID, lane
-  name, hostname, home path, private IP, session ID or credential.
+- Neutral names only: `job-001`, `marker.txt`, `lab`. No internal ID, task
+  number, agent name, hostname, home path, private IP, session ID or credential.
 
 ## Frame 0
 

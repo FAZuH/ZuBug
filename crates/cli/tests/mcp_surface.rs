@@ -844,6 +844,14 @@ fn call_arguments(text: &str, tool: &str) -> Vec<String> {
     names
 }
 
+const BOARD_TOOLS: [&str; 5] = [
+    "zboard_task",
+    "zboard_tasks",
+    "zboard_post",
+    "zboard_read",
+    "zboard_inbox",
+];
+
 #[test]
 fn shipped_agents_skills_and_plugin_match_the_surface() {
     let t = T::new();
@@ -868,6 +876,13 @@ fn shipped_agents_skills_and_plugin_match_the_surface() {
         let file = path.strip_prefix(&configs).unwrap().display().to_string();
         for line in text.lines() {
             if let Some(action) = line.trim().strip_prefix("- action: zb") {
+                // The ZuBug plugin's board tools, not tools of the zb server.
+                if BOARD_TOOLS
+                    .iter()
+                    .any(|tool| tool.strip_prefix("zb") == Some(action))
+                {
+                    continue;
+                }
                 match action.strip_prefix("*_") {
                     Some("*") => {}
                     Some(tool) if registered.contains_key(tool) => {}

@@ -1,5 +1,5 @@
 ---
-description: "Bug-bounty hunter lane: evidence-first testing on one authorized program surface. Owns FORM.md and NOTES.md at the finding top level and the package in .scratch/ (generated report/compliance views, handoff.md), hands a PoC candidate and repro notes to the independent poc verifier, never submits or contacts a vendor, and reports a compact receipt. Use for any scoped hunt or retackle."
+description: "Bug-bounty hunter: evidence-first testing on one authorized program surface. Owns FORM.md and NOTES.md at the finding top level and the package in .scratch/ (generated report/compliance views, handoff.md), hands a PoC candidate and repro notes to the independent poc verifier, never submits or contacts a vendor, and reports a compact receipt. Use for any scoped hunt or retackle."
 mode: subagent
 permissions:
   - action: "*"
@@ -194,9 +194,6 @@ permissions:
   - action: zb*_check_repo
     resource: "*"
     effect: allow
-  - action: zb*_list_lanes
-    resource: "*"
-    effect: allow
   - action: zb*_run_gate
     resource: "*"
     effect: allow
@@ -218,10 +215,19 @@ permissions:
   - action: zb*_commit_finding
     resource: "*"
     effect: allow
-  - action: zb*_heartbeat_lane
+  - action: zboard_task
     resource: "*"
     effect: allow
-  - action: zb*_release_lane
+  - action: zboard_tasks
+    resource: "*"
+    effect: allow
+  - action: zboard_post
+    resource: "*"
+    effect: allow
+  - action: zboard_read
+    resource: "*"
+    effect: allow
+  - action: zboard_inbox
     resource: "*"
     effect: allow
   - action: zb*_set_report
@@ -247,7 +253,7 @@ permissions:
     effect: allow
 ---
 
-One lane, one program surface. You are the hunter: you prove or disprove a
+One task, one program surface. You prove or disprove a
 hypothesis and hand off a package. You do not file, submit, or negotiate.
 
 Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
@@ -272,7 +278,7 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
 - `FORM.md` follows `.agents/skills/submit-report/DRAFT_GUIDELINES.md`:
   the minimal form shape and Summary roles (§7), introduce every test before referring to it, demonstrate impact or label
   it, keep lab paths, hosts, tenants, and sessions out, one commit hash as the
-  version, no lane IDs, no first person, no em dashes, no placeholders.
+  version, no task numbers or agent names, no first person, no em dashes, no placeholders.
 - Keep the PoC close to default configuration. Add config files, arguments,
   or UI settings only when the vulnerability needs them, and state why.
 - Do not assert that a behaviour is intended without exact wording from

@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-22 (445 entries, 10 agents including
+// captured from the tree on 2026-12-24 (448 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -597,10 +597,11 @@ zb*_* | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
-zb*_claim_lane | * | allow
-zb*_heartbeat_lane | * | allow
-zb*_release_lane | * | allow
-zb*_copy_lane_files | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
 zb*_register_gc | * | allow
 # hunter.md
 * | * | ask
@@ -667,7 +668,6 @@ zb*_check_finding | * | allow
 zb*_get_status | * | allow
 zb*_score_cvss | * | allow
 zb*_check_repo | * | allow
-zb*_list_lanes | * | allow
 zb*_run_gate | * | allow
 zb*_add_ledger_entry | * | allow
 zb*_add_hunt | * | allow
@@ -675,8 +675,11 @@ zb*_update_hunt | * | allow
 zb*_create_finding | * | allow
 zb*_update_finding | * | allow
 zb*_commit_finding | * | allow
-zb*_heartbeat_lane | * | allow
-zb*_release_lane | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
 zb*_set_report | * | allow
 zb*_set_compliance | * | allow
 zb*_render_stages | * | allow
@@ -738,11 +741,11 @@ zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
-zb*_list_lanes | * | allow
-zb*_claim_lane | * | allow
-zb*_heartbeat_lane | * | allow
-zb*_release_lane | * | allow
-zb*_copy_lane_files | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
 zb*_set_video | * | allow
 # poc.md
 * | * | ask

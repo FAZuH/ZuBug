@@ -178,5 +178,5 @@ hand.
 ## Return
 
 `PASS` or `REWORK` with the numbered defect list. `REWORK` goes back to
-`poc-video` as one brief with every defect; two rework attempts per lane,
+`poc-video` as one brief with every defect; two rework attempts per hunt,
 round `03` with `REWORK` is the cap.

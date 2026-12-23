@@ -3,9 +3,9 @@ name: zubug-workflow
 description: >-
   Orchestrator workflow for a ZuBug hunt: pipeline and stage owners, routing,
   rework caps, receipts and templates, state machines, and the pre-review
-  evidence gate. Use when orchestrating a hunt, routing lanes, reading a
+  evidence gate. Use when orchestrating a hunt, routing tasks, reading a
   receipt, handling rework, or resuming work.
-  Triggers: orchestrate a hunt, route lanes, wave preflight, dead lane,
+  Triggers: orchestrate a hunt, route tasks, wave preflight, dead subagent,
   no-text death, checkpoint, pipeline, rework, receipts, finding states,
   resume a hunt.
 ---
@@ -31,14 +31,10 @@ runs it; it records the event), the scout novelty verdict is `new` or
 missing). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
-contact), batched per the delegation rule. A lane needing vendor
-signup/login requests any captcha solve up front at lane start, batched
+contact), batched per the delegation rule. A hunt needing vendor
+signup/login requests any captcha solve up front, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.
-
-A lane is a hunt: one hunt record under `hunts/<YYYY-MM-DD>-<slug>/` (the
-record is a row in `store.db`; the directory holds its artifacts). The
-agents say lane; the store and the zb records say hunt; they are the same record.
 
 | Stage | Owner | Produces |
 |---|---|---|
@@ -79,13 +75,13 @@ folder); nothing finding-related is created in the ZuBug repo's scratch or
 anywhere outside the finding. The human reviewer opens only `FORM.md`,
 `NOTES.md` and `POC.mp4`.
 
-Keep parallel lanes disk-light through the zb gc tools, never by hand. The
+Keep parallel tasks disk-light through the zb gc tools, never by hand. The
 orchestrator owns cleanup: no agent deletes store paths with `rm`, an
 editor or `git` (the one deletion exception is @zubug-data: `gc`
 and `zb video record`'s raw rule). At a stage finish the orchestrator runs
 `plan_gc(finding: <finding>)` (or `plan_gc(hunt: <hunt>)`) scoped
-to the lane; candidates become deletable only at a terminal transition
-plus retention (see Recording stage state). Nine lanes once filled
+to that record; candidates become deletable only at a terminal transition
+plus retention (see Recording stage state). Nine parallel hunts once filled
 `/home` to 100% mid-run.
 
 ### Finding history
@@ -137,15 +133,17 @@ record mirror exists.
 - Never sleep, poll or wait for a background job in the same turn.
 - Every handoff is `.scratch/handoff.md` from the template: a context packet
   for a fresh agent, with the content list the template names. No word limit.
+  For another machine, post that content in the task thread.
+- A hunter or video job starts from a task (@zubug-data "Work board").
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
   quotes the literal `run_gate` output it relied on, never fields
   copied from the program record: the shared `.gate` record is overwritten by
-  other lanes within a minute, so only the check output at receipt time is
+  other agents within a minute, so only the check output at receipt time is
   stable evidence.
 - Batch gate requests into one user prompt with approval packets, not one
   interrupt at a time.
-- `scout` runs first, before any hunter lane. The orchestrator takes GateTest
+- `scout` runs first, before any hunter. The orchestrator takes GateTest
   from its receipt.
 - `environment` is one session reused for the whole bounty: address it by
   `sessionID`, never spawn a second one.
@@ -156,43 +154,39 @@ record mirror exists.
 
 ## Waves
 
-A wave is a batch of lanes launched together. The free tier has a hard usage
-limit and kills every lane of an over-subscribed wave at once (`Free usage
+A wave is a batch of hunters launched together. The free tier has a hard usage
+limit and kills every agent of an over-subscribed wave at once (`Free usage
 limit reached`), so launch deliberately:
 
-- **Preflight.** Before a wave: count live lanes
-  (`list_lanes(state: "claimed")` and `list_lanes(state: "working")`, every
-  `next_offset` page, leaving out `display_state: "expired"`) against the caps
-  (3 vendors, 10 hunting lanes per vendor across both machines), read `get_status()` for blocked items, and
+- **Preflight.** Before a wave: count claimed tasks (`zboard_tasks`,
+  `state: "claimed"`; the program record names the vendor) against the caps
+  (3 vendors, 10 hunting tasks per vendor across both machines), read
+  `get_status()` for blocked items, and
   check the previous wave's outcome. A wave that ended in a quota error is
-  not relaunched until the user says quota is back: park its lanes and
+  not relaunched until the user says quota is back: release its tasks and
   report. The last wave's outcome is the only capacity signal; when it is
   unknown, start small.
-- **Graduated launch.** Start 3 lanes, wait for one receipt, then expand. On
-  the first quota error stop launching immediately: release every lane that
-  has not started as `parked` with the error in the note, leave running
+- **Graduated launch.** Start 3 hunters, wait for one receipt, then expand. On
+  the first quota error stop launching immediately: release, with the error in
+  the note, every claimed task whose hunter did not get going, leave running
   ones alone, and report the count. Never retry-loop a wave.
-- **Capacity is a user-visible fact.** When lanes die for quota, say so
-  (`parked: N lanes, free-tier limit`) instead of silently refilling.
+- **Capacity is a user-visible fact.** When agents die for quota, say so
+  (`released: N tasks, free-tier limit`) instead of silently refilling.
 
 ## Multi-machine load
 
-Every machine claims from the one shared board; there is no central
-scheduler, so balancing is a claim-time policy:
+There is no central scheduler, so balancing happens when tasks are created and
+claimed:
 
-- Before launching or claiming, read `get_lane_stats(view: "load")` (`zb lane load`): live
-  claims per machine, split into working and claimed, plus expired. Prefer
-  the machine with fewer live lanes and never push one past its cap (the
-  hunt shape's lane caps, and one heavy video/GPU lane per machine).
-- Affinity: a lane whose inputs or program already live on a machine
-  should be claimed there - no re-download, same cache.
-- Fairness: leases rebalance. An expired claim is claimable anywhere;
-  never steal a live claim, and release a lane you cannot work as
-  `parked` with a note instead of letting its lease run out.
-- Live load is `get_lane_stats(view: "load")`; `zb lane stats --group-by machine` is the
-  historical distribution for the same machines.
+- A machine's load is its claimed tasks (label `machine`; `zboard_tasks` counts
+  them). Prefer the machine with fewer and never push one past its cap (the
+  hunt shape's task caps, and one heavy video/GPU task per machine).
+- Affinity: a task whose inputs or program already live on a machine
+  belongs there - no re-download, same cache.
+- Fairness: never steal a live claim, and release a task you cannot work
+  with a note instead of letting its claim run out.
 
-## Repo-based lanes
+## Repo-based hunts
 
 Before a hunter is spawned on a repository, run
 `check_repo(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`
@@ -202,37 +196,38 @@ Before a hunter is spawned on a repository, run
   public and live. Spawn.
 - `ineligible` - the printed blockers name the cause (archived scope row or
   repo, `excluded_assets`, `submission: false`, private/disabled/missing
-  repo). Do not spawn the lane.
+  repo). Do not spawn the hunter.
 - `unknown` - no scope row matches (program scope may be product-level) or
   GitHub was unreachable. Read the printed policy mentions and decide from
   the user's rules; never treat unknown as eligible.
 
 The poc verifier is not the place to discover that a repo is archived or out
-of scope - it burns the whole lane.
+of scope - it burns the whole hunt.
 
 ## Session health
 
-A lane that completes without text and without artifacts is dead, never a
+A subagent that completes without text and without artifacts is dead, never a
 success:
 
 - A receipt carries `STATE`, one line, and evidence paths. No text means no
-  receipt: never record stage state from it, and never count it as a
-  finished lane.
-- Release its lane `blocked` with the note `no-text death (attempt N)` and
-  retry once in a fresh session with the same handoff (read it with
-  `get_record(kind: "lane", ref: <lane>)` or from `lanes/<hunt>/<kind>/handoff.md`). A second
-  no-text death parks the lane and goes to the user.
-- An expired lease is handled the same way: `list_lanes` shows `expired`;
-  re-claim or park it, never leave it counted as running.
+  receipt: never record stage state from it, and never count its work as
+  finished.
+- The session that started it releases its task at once with the note
+  `no-text death (attempt N)` and retries once in a fresh session with the same
+  handoff. After a second death, block the task with that note and tell the
+  user.
+- A claim that ran out sends the task's creator a notice. Release the task if
+  its agent is dead; leave it if the agent still works, as it can finish late.
+  Never count it as running.
 
 ## Checkpointing
 
-A dead lane must lose at most one step:
+A dead agent must lose at most one step:
 
 - After every completed step, append one line to `.scratch/progress.md`
-  (`<step> -> <artifact>; next: <step>`). A lane that holds a card also sends
-  `heartbeat_lane(phase: <stage>, note: <step>)`.
-- Resume a retried lane from `progress.md` and the artifacts it names, not
+  (`<step> -> <artifact>; next: <step>`). An agent that holds a task also renews
+  it, with the step as the note.
+- Resume a retried hunt from `progress.md` and the artifacts it names, not
   from the old session's context.
 
 ## Video feedback from the user
@@ -249,7 +244,7 @@ A dead lane must lose at most one step:
 
 ## Rework caps
 
-- Two rework attempts per lane. A third failure closes or blocks the hunt and
+- Two rework attempts per hunt. A third failure closes or blocks the hunt and
   goes to the user.
 - Critic rounds are `.scratch/critic/<round>/CRITIQUE.md`, `01`, `02`, `03`,
   never overwritten. Round `03` with `REWORK` is the cap.
@@ -265,7 +260,7 @@ Installed path: `.agents/skills/zubug-workflow/templates/`.
 
 | Template | Filled by |
 |---|---|
-| `handoff.md` | every lane |
+| `handoff.md` | every agent |
 | `approval-packet.md` | every gate request |
 | `poc-receipt.md` | generated by `set_poc` (pointer stub) |
 | `video-receipt.md` | generated by `set_video` (pointer stub) |

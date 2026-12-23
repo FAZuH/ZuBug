@@ -161,19 +161,19 @@ permissions:
   - action: zb*_check_finding
     resource: "*"
     effect: allow
-  - action: zb*_list_lanes
+  - action: zboard_task
     resource: "*"
     effect: allow
-  - action: zb*_claim_lane
+  - action: zboard_tasks
     resource: "*"
     effect: allow
-  - action: zb*_heartbeat_lane
+  - action: zboard_post
     resource: "*"
     effect: allow
-  - action: zb*_release_lane
+  - action: zboard_read
     resource: "*"
     effect: allow
-  - action: zb*_copy_lane_files
+  - action: zboard_inbox
     resource: "*"
     effect: allow
   - action: zb*_set_video

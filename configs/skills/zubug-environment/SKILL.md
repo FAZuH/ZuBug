@@ -71,7 +71,7 @@ environment session.
   chars of the SHA-256 of the normalized remote URL (scheme/host case and
   trailing slash/`.git` ignored). Register through `register_gc` on
   clone, fetch and worktree create; never edit `registry.json` directly.
-  Hunter and poc lanes never clone fresh copies; they use the registered
+  Hunter and poc agents never clone fresh copies; they use the registered
   worktree path from the environment receipt.
 - Never write to `/tmp`.
 
