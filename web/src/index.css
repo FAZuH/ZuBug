@@ -3,6 +3,15 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Departure Mono (OFL 1.1). Sharp only at 11, 22, 33 and 44 px. */
+@font-face {
+  font-family: "Departure Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../node_modules/@fontsource/departure-mono/files/departure-mono-latin-400-normal.woff2") format("woff2");
+}
+
 :root,
 .dark {
   --radius: 0.5rem;
@@ -29,6 +38,21 @@
   --chart-3: #38bdf8;
   --chart-4: #fb923c;
   --chart-5: #ef4444;
+  /* Agent states. Cool = fine; warm means "look here". */
+  --state-idle: #34d399;
+  --state-busy: #22d3ee;
+  --state-working: #60a5fa;
+  --state-holding: #a78bfa;
+  --state-paused: #fbbf24;
+  --state-offline: #71717a;
+  /* Finding severity. */
+  --sev-critical: #ef4444;
+  --sev-high: #fb923c;
+  --sev-medium: #fcd34d;
+  --sev-low: #38bdf8;
+  --sev-info: #a1a1aa;
+  --sev-unknown: #71717a;
+  --font-pixel: "Departure Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 @theme inline {
@@ -61,6 +85,19 @@
   --color-chart-5: var(--chart-5);
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-pixel: var(--font-pixel);
+  --color-state-idle: var(--state-idle);
+  --color-state-busy: var(--state-busy);
+  --color-state-working: var(--state-working);
+  --color-state-holding: var(--state-holding);
+  --color-state-paused: var(--state-paused);
+  --color-state-offline: var(--state-offline);
+  --color-sev-critical: var(--sev-critical);
+  --color-sev-high: var(--sev-high);
+  --color-sev-medium: var(--sev-medium);
+  --color-sev-low: var(--sev-low);
+  --color-sev-info: var(--sev-info);
+  --color-sev-unknown: var(--sev-unknown);
 }
 
 @layer base {
@@ -111,11 +148,138 @@
     }
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .flow-diagram *,
-  .flow-diagram *::before,
-  .flow-diagram *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+@layer components {
+  /* The pixel font has one weight: never let the browser fake another. */
+  .font-pixel {
+    font-synthesis: none;
+  }
+
+  /* Stair-stepped corners, two steps of --panel-step. ::before is the 1px
+     border, ::after the fill; the element itself is not clipped, so its focus
+     ring shows. */
+  .pixel-panel {
+    position: relative;
+    isolation: isolate;
+  }
+  .pixel-panel::before,
+  .pixel-panel::after {
+    --s: var(--panel-step, 4px);
+    --d: calc(var(--s) * 2);
+    content: "";
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    clip-path: polygon(
+      var(--d) 0, calc(100% - var(--d)) 0, calc(100% - var(--d)) var(--s), calc(100% - var(--s)) var(--s),
+      calc(100% - var(--s)) var(--d), 100% var(--d), 100% calc(100% - var(--d)),
+      calc(100% - var(--s)) calc(100% - var(--d)), calc(100% - var(--s)) calc(100% - var(--s)),
+      calc(100% - var(--d)) calc(100% - var(--s)), calc(100% - var(--d)) 100%, var(--d) 100%,
+      var(--d) calc(100% - var(--s)), var(--s) calc(100% - var(--s)), var(--s) calc(100% - var(--d)),
+      0 calc(100% - var(--d)), 0 var(--d), var(--s) var(--d), var(--s) var(--s), var(--d) var(--s)
+    );
+  }
+  .pixel-panel::before {
+    inset: 0;
+    background: var(--panel-border, #27272a);
+  }
+  .pixel-panel::after {
+    inset: 1px;
+    background: var(--panel-fill, #0f0f12);
+  }
+  .pixel-panel:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .pixel-tooltip {
+    --panel-fill: #1f1f23;
+    --panel-border: #71717a;
+    max-width: min(300px, calc(100vw - 16px));
+  }
+
+  /* Buttons of the kit: 2px steps, one look on the page, panels and tints.
+     :where() keeps hover and press weightless, so the later rules win. */
+  .pixel-button {
+    --panel-fill: #1f1f23;
+    --panel-border: #52525b;
+    color: var(--foreground);
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .pixel-button[data-tint] {
+    --panel-fill: color-mix(in oklab, var(--btn-tint) 16%, #18181b);
+    --panel-border: color-mix(in oklab, var(--btn-tint) 70%, #27272a);
+  }
+  .pixel-button:where(:enabled:not([aria-busy="true"])):hover {
+    --panel-fill: #2e2e33;
+    --panel-border: #a1a1aa;
+  }
+  .pixel-button[data-tint]:where(:enabled:not([aria-busy="true"])):hover {
+    --panel-fill: color-mix(in oklab, var(--btn-tint) 28%, #18181b);
+    --panel-border: var(--btn-tint);
+  }
+  .pixel-toggle[aria-pressed="true"] {
+    --panel-fill: #3f3f46;
+    --panel-border: #fafafa;
+  }
+  .pixel-toggle[aria-pressed="true"]:where(:enabled:not([aria-busy="true"])):hover {
+    --panel-fill: #52525b;
+    --panel-border: #fafafa;
+  }
+  .pixel-toggle[aria-pressed="true"]::after {
+    inset: 2px;
+  }
+  .pixel-button:where(:enabled:not([aria-busy="true"])):active {
+    --panel-fill: #101013;
+  }
+  .pixel-button:disabled {
+    --panel-fill: #101013;
+    --panel-border: #27272a;
+    color: #85858e;
+    cursor: default;
+  }
+  .pixel-toggle[aria-pressed="true"]:disabled {
+    --panel-border: #a1a1aa;
+  }
+  .pixel-button[aria-busy="true"] {
+    cursor: progress;
+  }
+
+  /* Bug sprites: two leg frames of 320ms, and a rare antenna twitch. With
+     reduced motion the first frame stays. */
+  .bug-legs-b {
+    visibility: hidden;
+  }
+  .bug-walk .bug-legs-a {
+    animation: bug-step 640ms step-end var(--bug-step-delay, 0ms) infinite;
+  }
+  .bug-walk .bug-legs-b {
+    animation: bug-step 640ms step-end calc(var(--bug-step-delay, 0ms) - 320ms) infinite;
+  }
+  .bug-twitch .bug-antennae {
+    animation: bug-twitch 11s step-end var(--bug-twitch-delay, 0ms) infinite;
+  }
+}
+
+@keyframes bug-step {
+  0% {
+    visibility: visible;
+  }
+  50%,
+  100% {
+    visibility: hidden;
+  }
+}
+@keyframes bug-twitch {
+  0%,
+  96%,
+  98%,
+  100% {
+    transform: none;
+  }
+  95%,
+  97% {
+    transform: translateY(1px);
   }
 }
