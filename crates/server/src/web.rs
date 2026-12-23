@@ -3051,6 +3051,7 @@ pub fn dispatch_api(
             | ["api", "events"]
             | ["api", "values"]
             | ["api", "health"]
+            | ["api", "auth", "check"]
             | ["api", "programs", _, _]
             | ["api", "findings", "by-id", _]
             | ["api", "findings", _, _, _]

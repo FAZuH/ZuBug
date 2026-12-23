@@ -521,6 +521,25 @@ fn session_valid(state: &ServerState, request: &httpd::Request) -> bool {
     }
 }
 
+/// The answer a reverse proxy asks for before it passes a request on.
+/// `write_response` adds `Cache-Control: no-store`.
+fn auth_check(state: &ServerState, request: &httpd::Request) -> httpd::Response {
+    if !origin_matches_host(request) {
+        return crate::web::err_response(403, "forbidden");
+    }
+    let role = match request.bearer_token() {
+        Some(token) => {
+            let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
+            auth::token_matches(&token_hash, Some(token)).then_some("agent")
+        }
+        None => session_valid(state, request).then_some("operator"),
+    };
+    match role {
+        Some(role) => httpd::Response::empty(200).with_header("X-ZuBug-Role", role),
+        None => crate::web::err_response(401, "unauthorized"),
+    }
+}
+
 fn json_body_password(request: &httpd::Request) -> Option<String> {
     let value: Value = serde_json::from_slice(&request.body).ok()?;
     value.get("password")?.as_str().map(|s| s.to_string())
@@ -581,6 +600,10 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
             }
         };
         let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "GET" && path == "/api/auth/check" {
+        let _ = httpd::write_response(stream, &auth_check(state, request));
         return;
     }
     // State-changing API posts: a present Origin must match the Host.

@@ -1090,7 +1090,31 @@ reports `{authenticated, credential_exists, needs_setup}`;
 thereafter) and sets the session cookie (`zb_session`, HttpOnly,
 SameSite=Lax, Path=/, 7 days); `POST /api/auth/login` verifies the
 password (generic `401` on failure); `POST /api/auth/logout` deletes the
-session server-side. State-changing `/api/*` posts additionally require
+session server-side.
+
+`GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
+caller's headers, before it passes a request on to another service. It
+answers who may in, and as what. The first matching line decides:
+
+| The request has | Answer |
+| --- | --- |
+| an `Origin` header that is not the own host (`null` included) | `403` |
+| a valid bearer token | `200`, empty body, `X-ZuBug-Role: agent` |
+| a wrong bearer token, even with a valid cookie | `401` |
+| a valid `zb_session` cookie | `200`, empty body, `X-ZuBug-Role: operator` |
+| anything else | `401` |
+
+It needs no session to be called. It creates and extends no session and sets
+no cookie. Every answer is `Cache-Control: no-store`.
+
+If you run the proxy:
+
+- Trust only this answer for the role.
+- Remove any `X-ZuBug-Role` header sent by the client before you ask.
+- Pass the caller's `Host` and `Origin` on unchanged. Otherwise requests from
+  the web app's own pages get `403`.
+
+State-changing `/api/*` posts additionally require
 a present `Origin` header to match `Host` (`403` otherwise); no CORS
 headers are emitted. `POST /api/settings/mcp-token` (session required)
 generates a new MCP bearer token, writes it atomically to the configured
