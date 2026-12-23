@@ -7,12 +7,16 @@
 // fails, or past the next answer of the side that is waiting. Two rare gaps
 // stay: a change while both requests are on their way, and a second open page,
 // because the server repeats its last answer for work for up to 3 s.
+//
+// The clock alone does not say that a lease ran out, it may have been renewed
+// just before: at its end the server is asked, the claim stands until the
+// answer is there, and only when that request fails the clock decides.
 import { useEffect, useSyncExternalStore } from "react";
 
 import { deriveAgents, movesBetween, type AgentMove, type LiveAgent } from "./agent-machine";
 import { applyPresenceOverrides, type PresenceOverride } from "./agents";
 import { getJSON, getLanes, type AnyObj } from "./api";
-import { Job, PollStore, browserHost, type PollHost } from "./poller";
+import { Job, PollStore, browserHost, withTimeLimit, type PollHost } from "./poller";
 import { expireWork, holders, workFromLanes, type WorkItem } from "./work";
 
 export type { AgentMove, LiveAgent } from "./agent-machine";
@@ -30,12 +34,18 @@ export interface LiveSnapshot {
 }
 
 export interface LiveDeps extends PollHost {
-  fetchAgents(): Promise<unknown>;
-  fetchWork(): Promise<unknown>;
+  fetchAgents(signal: AbortSignal): Promise<unknown>;
+  fetchWork(signal: AbortSignal): Promise<unknown>;
 }
 
 const PACE = { fast: { agents: 5_000, work: 10_000 }, slow: { agents: 30_000, work: 60_000 } };
 const MOVE_LIMIT = 50;
+const LIMIT_MS = 15_000;
+/**
+ * An answer to "has this lease ended?" that leaves less than this may be the
+ * server's 3 s old one, or rounding: asking again at that end would loop.
+ */
+const REPEAT_MS = 5_000;
 
 const EMPTY: LiveSnapshot = {
   agents: null,
@@ -46,6 +56,11 @@ const EMPTY: LiveSnapshot = {
   workAt: 0,
   moves: [],
 };
+
+/** A claim whose end by the clock is at or before `time`. */
+function endsBy(item: WorkItem, time: number): boolean {
+  return item.leaseEndsAt !== null && item.leaseEndsAt <= time;
+}
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -95,6 +110,9 @@ export class LiveStore extends PollStore<LiveSnapshot> {
   private derived: AnyObj[] | null = null;
   private overrides: PresenceOverride[] = [];
   private nextLeaseEnd = Infinity;
+  /** When the latest request for work was made, and the latest failed one. */
+  private workAsked = -Infinity;
+  private workFailed = -Infinity;
   private fastCount = 0;
   private moveId = 0;
 
@@ -154,25 +172,52 @@ export class LiveStore extends PollStore<LiveSnapshot> {
 
   private async load(side: Side): Promise<void> {
     const askedAt = (this.out[side] = this.host.now());
+    if (side === "work") this.workAsked = askedAt;
     try {
+      const request = side === "agents" ? this.deps.fetchAgents : this.deps.fetchWork;
+      const body = await withTimeLimit(this.host, LIMIT_MS, request);
       if (side === "agents") {
-        const list = listOf(await this.deps.fetchAgents(), "agents");
+        const list = listOf(body, "agents");
         const data = list.filter((r): r is AnyObj => r !== null && typeof r === "object");
         this.agentsAnswer = { data, askedAt, at: this.host.now() };
       } else {
-        const list = listOf(await this.deps.fetchWork(), "lanes");
+        const list = listOf(body, "lanes");
         const at = this.host.now();
-        this.workAnswer = { data: workFromLanes(list, at), askedAt, at };
+        this.workAnswer = { data: this.readWork(list, askedAt, at), askedAt, at };
       }
     } catch (e) {
       delete this.out[side];
       this.errors[side] = message(e);
-      this.show();
+      if (side === "work") this.workFailed = askedAt;
+      // A claim that the clock ends now moves its agent, failing picture or not.
+      this.show(side === "work" && !!this.work?.some((w) => endsBy(w, this.host.now())));
       return;
     }
     delete this.out[side];
     this.errors[side] = "";
     this.answered(side);
+  }
+
+  private readWork(rows: unknown, askedAt: number, at: number): WorkItem[] {
+    const asked = new Set(this.workAnswer?.data.filter((w) => endsBy(w, askedAt)).map((w) => w.id));
+    // Asked about its end and still claimed: from here on the server says when.
+    return workFromLanes(rows, at).map((w) =>
+      asked.has(w.id) && endsBy(w, at + REPEAT_MS) ? { ...w, leaseEndsAt: null } : w,
+    );
+  }
+
+  /** The list as far as the clock may change it: see the head of this file. */
+  private onClock(work: WorkItem[], now: number): WorkItem[] {
+    if (!work.some((w) => endsBy(w, now))) return work;
+    return work.map((w) => {
+      if (!endsBy(w, now)) return w;
+      return endsBy(w, this.workFailed) ? expireWork([w], now)[0] : { ...w, leaseEndsAt: null };
+    });
+  }
+
+  private askAboutEnds(now: number): void {
+    if (!this.listening || !this.host.visible()) return;
+    if (this.work?.some((w) => endsBy(w, now) && !endsBy(w, this.workAsked))) void this.jobs.work.rerun();
   }
 
   /** Show the new answer, or first ask the other side. */
@@ -198,7 +243,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
       return states(applyPresenceOverrides(this.agentsAnswer!.data, this.overrides).agents) !== states(this.rows);
     }
     if (!this.work) return false;
-    return holders(this.workAnswer!.data) !== holders(expireWork(this.work, this.host.now()));
+    return holders(this.workAnswer!.data) !== holders(this.onClock(this.work, this.host.now()));
   }
 
   /** A side that never answered has nothing to disagree with. */
@@ -216,7 +261,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
     if (!this.comingFor(side)) void this.jobs[OTHER[side]].rerun();
   }
 
-  private show(): void {
+  private show(clockDecides = false): void {
     if (this.agentsAnswer) {
       const applied = applyPresenceOverrides(this.agentsAnswer.data, this.overrides);
       this.rows = applied.agents;
@@ -228,7 +273,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
       workError: this.errors.work,
       agentsAt: this.agentsAnswer?.at ?? 0,
       workAt: this.workAnswer?.at ?? 0,
-    });
+    }, clockDecides);
     this.settled();
   }
 
@@ -239,30 +284,35 @@ export class LiveStore extends PollStore<LiveSnapshot> {
     for (const done of this.refreshed.splice(0)) done();
   }
 
-  private derive(patch: Partial<LiveSnapshot>): void {
+  private derive(patch: Partial<LiveSnapshot>, clockDecides = false): void {
     const now = this.host.now();
     const prev = this.snapshot;
-    const work = this.work && expireWork(this.work, now);
+    this.askAboutEnds(now);
+    const work = this.work && this.onClock(this.work, now);
     const agents = this.rows && deriveAgents(this.rows, work, now);
     let moves = prev.moves;
     if (this.derived && prev.agents && agents) {
       // A claim picture that is failing or just came back must not make anyone
       // walk, so then only changes in presence count.
-      const workSteady = prev.work !== null && !prev.workError && !patch.workError;
+      const workSteady = prev.work !== null && !prev.workError && (!patch.workError || clockDecides);
       const before = workSteady ? prev.agents : deriveAgents(this.derived, work, now);
       const made = movesBetween(before, agents, now, work).map((m) => ({ ...m, id: ++this.moveId }));
       if (made.length) moves = [...moves, ...made].slice(-MOVE_LIMIT);
     }
     this.derived = this.rows;
-    this.nextLeaseEnd = Math.min(Infinity, ...(work ?? []).map((w) => w.leaseEndsAt ?? Infinity));
+    // The ends already reached are asked about or decided.
+    this.nextLeaseEnd = Math.min(
+      Infinity,
+      ...(this.work ?? []).map((w) => (w.leaseEndsAt !== null && w.leaseEndsAt > now ? w.leaseEndsAt : Infinity)),
+    );
     this.publish({ ...prev, ...patch, agents, work, moves });
   }
 }
 
 export const liveStore = new LiveStore({
   ...browserHost,
-  fetchAgents: () => getJSON("/api/agents"),
-  fetchWork: () => getLanes(),
+  fetchAgents: (signal) => getJSON("/api/agents", signal),
+  fetchWork: (signal) => getLanes(signal),
 });
 
 export function useLive(): LiveSnapshot {

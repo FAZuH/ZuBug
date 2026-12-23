@@ -13,6 +13,7 @@ function setup(state = "busy") {
     calls: { agents: 0, lanes: 0 },
     /** true: answers of this kind wait until `release`. */
     hold: { agents: false, lanes: false },
+    signals: { agents: [] as AbortSignal[], lanes: [] as AbortSignal[] },
   };
   const waiting = { agents: [] as (() => void)[], lanes: [] as (() => void)[] };
   const release = async (kind: "agents" | "lanes") => {
@@ -21,7 +22,8 @@ function setup(state = "busy") {
     await flush();
   };
   // Like a server: the answer shows the world as it was when asked.
-  const answer = async (kind: "agents" | "lanes") => {
+  const answer = async (kind: "agents" | "lanes", signal: AbortSignal) => {
+    server.signals[kind].push(signal);
     server.calls[kind]++;
     const body = { [kind]: structuredClone(server[kind]) };
     const failure = server.fail[kind];
@@ -29,7 +31,7 @@ function setup(state = "busy") {
     if (failure) throw new Error(failure);
     return body;
   };
-  const store = new LiveStore({ ...clock.host, fetchAgents: () => answer("agents"), fetchWork: () => answer("lanes") });
+  const store = new LiveStore({ ...clock.host, fetchAgents: (signal) => answer("agents", signal), fetchWork: (signal) => answer("lanes", signal) });
   const snap = () => store.getSnapshot();
   const listen = async () => {
     const stop = store.subscribe(() => {});
@@ -61,6 +63,8 @@ function setup(state = "busy") {
 }
 
 const held = (seconds = 3600) => [{ lane: "h/poc", display_state: "claimed", available: false, claim: { agent: "a", machine: "m" }, expires_in_seconds: seconds }];
+
+const ranOut = () => [{ lane: "h/poc", display_state: "expired", available: true, claim: { agent: "a", machine: "m" }, expires_in_seconds: -1 }];
 
 describe("fetching", () => {
   test("one failing side keeps the other", async () => {
@@ -100,7 +104,7 @@ describe("fetching", () => {
     const store = new LiveStore({ ...clock.host, fetchAgents: slow, fetchWork: async () => ({ lanes: [] }) });
     store.subscribe(() => {});
     store.fast();
-    await clock.advance(120_000);
+    await clock.advance(14_000);
     void store.refresh();
     void store.refresh();
     expect(calls).toBe(1);
@@ -215,8 +219,9 @@ describe("moves", () => {
     const t = setup("idle");
     t.server.lanes = held(10);
     await t.listen();
+    t.server.lanes = ranOut();
     await t.clock.advance(10_000);
-    expect([t.moves(), t.snap().work?.[0].state, t.server.calls.lanes]).toEqual([[["holding", "idle"]], "ready", 1]);
+    expect([t.moves(), t.snap().work?.[0].state, t.server.calls.lanes]).toEqual([[["holding", "idle"]], "ready", 2]);
   });
 
   test("ids rise and only the last 50 are kept", async () => {
@@ -454,7 +459,147 @@ describe("why a move happened", () => {
     const t = setup("idle");
     t.server.lanes = held(10);
     await t.listen();
+    t.server.lanes = ranOut();
     await t.clock.advance(10_000);
     expect(t.snap().moves.map((m) => [m.from, m.to, m.leaseEnded])).toEqual([["holding", "idle", true]]);
+  });
+});
+
+describe("a lease that reaches its end", () => {
+  // An idle agent holding work whose lease ends 10 s after the first load.
+  const holding = async () => {
+    const t = setup("idle");
+    t.server.lanes = held(10);
+    await t.listen();
+    await t.clock.advance(9_500);
+    return t;
+  };
+  const made = (t: ReturnType<typeof setup>) => t.snap().moves.map((m) => [m.from, m.to, m.leaseEnded]);
+
+  test("renewed in the last second: no move and nothing ran out", async () => {
+    const t = await holding();
+    t.server.lanes = held(3600);
+    await t.clock.advance(5_000);
+    expect([made(t), t.snap().work?.[0].lapsed, t.snap().agents?.[0].state, t.server.calls.lanes]).toEqual([[], null, "holding", 2]);
+  });
+
+  test("really ended: one move that says so", async () => {
+    const t = await holding();
+    t.server.lanes = ranOut();
+    await t.clock.advance(5_000);
+    expect([made(t), t.snap().work?.[0].lapsed?.agent, t.server.calls.lanes]).toEqual([[["holding", "idle", true]], "a", 2]);
+  });
+
+  test("a renewed lease is asked about again at its new end", async () => {
+    const t = await holding();
+    t.server.lanes = held(20);
+    await t.clock.advance(5_000);
+    t.server.lanes = ranOut();
+    await t.clock.advance(16_000);
+    expect([t.server.calls.lanes, t.snap().work?.[0].lapsed?.agent]).toEqual([3, "a"]);
+  });
+
+  test("the agent stopped as the lease ran out: no state in between", async () => {
+    const t = setup("busy");
+    t.server.lanes = held(10);
+    await t.listen();
+    await t.clock.advance(9_500);
+    t.server.agents = [{ agent: "a", state: "idle" }];
+    t.server.lanes = ranOut();
+    await t.clock.advance(5_000);
+    expect(made(t)).toEqual([["working", "idle", true]]);
+  });
+
+  test("a hidden tab does not ask, coming back does", async () => {
+    const t = setup("idle");
+    t.server.lanes = held(10);
+    await t.listen();
+    await t.clock.advance(9_000);
+    // An agents request is out when the tab is hidden; its answer comes after the end.
+    t.server.hold.agents = true;
+    t.store.fast();
+    await t.clock.show(false);
+    await t.clock.advance(2_000);
+    await t.release("agents");
+    expect(t.server.calls.lanes).toBe(1);
+    await t.clock.show(true);
+    expect(t.server.calls.lanes).toBe(2);
+  });
+
+  test("until the answer is there the claim stands, with no end", async () => {
+    const t = await holding();
+    t.server.hold.lanes = true;
+    await t.clock.advance(5_000);
+    expect([made(t), t.snap().agents?.[0].state, t.snap().work?.[0].holder?.agent, t.snap().work?.[0].leaseEndsAt]).toEqual([[], "holding", "a", null]);
+  });
+
+  test("an agents answer in that moment does not end it either", async () => {
+    const t = await holding();
+    t.server.hold.lanes = true;
+    t.store.fast();
+    await t.clock.advance(10_000);
+    expect([made(t), t.snap().agents?.[0].state]).toEqual([[], "holding"]);
+  });
+
+  test("the request fails: the clock decides", async () => {
+    const t = await holding();
+    t.server.fail.lanes = "upstream unavailable";
+    await t.clock.advance(5_000);
+    expect([made(t), t.snap().work?.[0].state, t.snap().workError]).toEqual([[["holding", "idle", true]], "ready", "upstream unavailable"]);
+  });
+
+  test("the request runs into the time limit: the clock decides", async () => {
+    const t = await holding();
+    t.server.hold.lanes = true;
+    await t.clock.advance(16_000);
+    expect([made(t), t.snap().workError]).toEqual([[["holding", "idle", true]], "No answer from the server for 15 seconds."]);
+  });
+
+  test.each([1, 0.4])("the server keeps saying %d s are left: asked once, no loop", async (left) => {
+    const t = await holding();
+    t.server.lanes = held(left);
+    await t.clock.advance(30_000);
+    expect([t.server.calls.lanes, made(t), t.snap().agents?.[0].state]).toEqual([2, [], "holding"]);
+  });
+
+  test("ten leases that end together: one request", async () => {
+    const t = setup("idle");
+    t.server.lanes = Array.from({ length: 10 }, (_, i) => ({ ...held(10)[0], lane: "h/poc-" + i }));
+    await t.listen();
+    t.server.lanes = t.server.lanes.map((row) => ({ ...row, display_state: "expired", available: true, expires_in_seconds: -1 }));
+    await t.clock.advance(30_000);
+    expect([t.server.calls.lanes, t.snap().work?.filter((w) => w.lapsed).length]).toEqual([2, 10]);
+  });
+});
+
+describe("a request that never answers", () => {
+  test.each(["agents", "lanes"] as const)("for %s is cancelled after 15 s, keeps the data and says so", async (kind) => {
+    const t = setup();
+    await t.listen();
+    const error = () => (kind === "agents" ? t.snap().agentsError : t.snap().workError);
+    t.server.hold[kind] = true;
+    void t.store.refresh();
+    await t.clock.advance(14_500);
+    expect([error(), t.server.signals[kind][1].aborted]).toEqual(["", false]);
+    await t.clock.advance(500);
+    expect([error(), t.server.signals[kind][1].aborted, t.snap().agents?.length]).toEqual(["No answer from the server for 15 seconds.", true, 1]);
+  });
+
+  test("the next poll asks again", async () => {
+    const t = setup();
+    await t.listen();
+    t.server.hold.agents = true;
+    void t.store.refresh();
+    await t.clock.advance(16_000);
+    t.server.hold.agents = false;
+    await t.clock.advance(30_000);
+    expect([t.server.calls.agents, t.snap().agentsError]).toEqual([3, ""]);
+  });
+
+  test("an answer in time leaves no timer behind", async () => {
+    const t = setup();
+    const stop = await t.listen();
+    stop();
+    expect(t.clock.timers()).toBe(0);
   });
 });

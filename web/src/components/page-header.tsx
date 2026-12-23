@@ -1,7 +1,8 @@
 // The headers of /active and /overview: the page's and each section's.
 import type { ReactNode } from "react";
 
-import { RefreshButton, ViewTitle } from "@/components/shared";
+import { PixelButton } from "@/components/pixel-button";
+import { ViewTitle } from "@/components/shared";
 import { updatedLabel } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
 
@@ -29,7 +30,9 @@ export function PageHeader({ title, sentence, updatedAt, onRefresh }: PageHeader
       </div>
       <div className="ml-auto flex items-center gap-3">
         {updatedAt > 0 && <Updated at={updatedAt} />}
-        <RefreshButton onClick={onRefresh} />
+        <PixelButton icon="refresh" onClick={onRefresh}>
+          Refresh
+        </PixelButton>
       </div>
     </div>
   );

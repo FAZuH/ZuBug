@@ -26,6 +26,24 @@ export const browserHost: PollHost = {
 
 const TICK_MS = 500;
 
+/**
+ * One request with a time limit: after `ms` without an answer it is cancelled
+ * and fails, so that a dead connection cannot block its job for good.
+ */
+export function withTimeLimit<T>(host: PollHost, ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const startedAt = host.now();
+  return new Promise<T>((resolve, reject) => {
+    const stop = host.every(TICK_MS, () => {
+      if (host.now() - startedAt < ms) return;
+      stop();
+      reject(new Error("No answer from the server for " + ms / 1000 + " seconds."));
+      abort.abort();
+    });
+    request(abort.signal).then(resolve, reject).finally(stop);
+  });
+}
+
 /** One kind of request. `task` handles its own errors and never rejects. */
 export class Job {
   private startedAt = -Infinity;

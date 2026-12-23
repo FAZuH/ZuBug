@@ -1,11 +1,14 @@
 // One shared poller for claim history, read by the chart, the inspector and
 // the timeline. It polls only while one of them is mounted.
-import { useSyncExternalStore } from "react";
+//
+// The server has no "since", so the events are loaded once, as far back as the
+// widest need, and after that only the newest ones, merged in by `seq`.
+import { useEffect, useSyncExternalStore } from "react";
 
 import type { AgentStateId } from "./agent-machine";
 import { getJSON, type AnyObj } from "./api";
 import { liveStore, type LiveSnapshot } from "./live";
-import { Job, PollStore, browserHost, type PollHost } from "./poller";
+import { Job, PollStore, browserHost, withTimeLimit, type PollHost } from "./poller";
 import { claimHistory, holders, type ClaimSpan, type WorkItem } from "./work";
 
 export interface HistorySnapshot {
@@ -18,17 +21,40 @@ export interface HistorySnapshot {
 }
 
 export interface HistoryDeps extends PollHost {
-  fetchEvents(): Promise<unknown>;
+  /** The newest `limit` claim events, newest first. */
+  fetchEvents(limit: number, signal: AbortSignal): Promise<unknown>;
   live: { subscribe(listener: () => void): () => void; getSnapshot(): LiveSnapshot };
 }
 
 const EVERY_MS = 30_000;
 const SOON_MS = 1_000;
+const LIMIT_MS = 30_000;
+const DAY_MS = 24 * 3_600_000;
+/** How much the first load asks for, by days; the last is all that is kept. */
+const DAY_EVENTS = 1_000;
+const MOST_EVENTS = 5_000;
+const NEW_EVENTS = 100;
 const CLAIMING: ReadonlySet<AgentStateId | null> = new Set<AgentStateId>(["working", "holding"]);
+
+function seqOf(event: unknown): number | null {
+  const seq = (event as AnyObj | null)?.seq;
+  return typeof seq === "number" ? seq : null;
+}
+
+/** Time of the last of a list that is newest first. */
+function oldestOf(events: unknown[]): number {
+  return Date.parse(String((events[events.length - 1] as AnyObj | null)?.ts)) || 0;
+}
 
 export class HistoryStore extends PollStore<HistorySnapshot> {
   private readonly job: Job;
   private events: unknown[] | null = null;
+  /** Every event since this time is in `events`; 0: the server has no more. */
+  private from = 0;
+  /** The limit of the last load from scratch. */
+  private depth = 0;
+  /** One entry for each mounted need. */
+  private readonly needs = new Set<{ days: 1 | 7 }>();
   private reloadAt = Infinity;
   private unsubscribeLive: (() => void) | null = null;
   private work: WorkItem[] | null = null;
@@ -39,6 +65,16 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   constructor(private readonly deps: HistoryDeps) {
     super(deps, { spans: null, error: "", at: 0, from: 0 });
     this.job = new Job(deps, () => this.load());
+  }
+
+  /** Keep the last `days` loaded until the returned function is called. */
+  reach(days: 1 | 7): () => void {
+    const need = { days };
+    this.needs.add(need);
+    if (this.events && this.tooShort() && this.listening && this.host.visible()) void this.job.run();
+    return () => {
+      this.needs.delete(need);
+    };
   }
 
   protected start(): void {
@@ -93,26 +129,79 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
     return claimHistory(this.events, work ?? [], this.host.now());
   }
 
+  private wantedDays(): number {
+    return [...this.needs].some((n) => n.days === 7) ? 7 : 1;
+  }
+
+  /** The days wanted are not all there, and asking for more can help. */
+  private tooShort(): boolean {
+    return this.depth < MOST_EVENTS && this.from > this.host.now() - this.wantedDays() * DAY_MS;
+  }
+
   private async load(): Promise<void> {
     try {
-      const body = (await this.deps.fetchEvents()) as AnyObj | null;
-      if (!Array.isArray(body?.events)) throw new Error("unexpected response: no events list");
-      this.events = body.events;
-      this.publish({ spans: this.spans(), error: "", at: this.host.now(), from: 0 });
+      const limit = this.wantedDays() === 7 ? MOST_EVENTS : DAY_EVENTS;
+      if (!this.events) await this.loadAll(limit);
+      else if (this.tooShort()) await this.loadAll(MOST_EVENTS);
+      else if (!(await this.loadNew())) await this.loadAll(limit);
+      // A busy day, or a wider need that came up while we were waiting.
+      if (this.tooShort()) await this.loadAll(MOST_EVENTS);
     } catch (e) {
       this.publish({ ...this.snapshot, error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  private async fetch(limit: number): Promise<unknown[]> {
+    const body = await withTimeLimit(this.host, LIMIT_MS, (signal) => this.deps.fetchEvents(limit, signal));
+    const events = (body as AnyObj | null)?.events;
+    if (!Array.isArray(events)) throw new Error("unexpected response: no events list");
+    return events;
+  }
+
+  private async loadAll(limit: number): Promise<void> {
+    const events = await this.fetch(limit);
+    this.depth = limit;
+    this.keep(events, events.length < limit ? 0 : oldestOf(events));
+  }
+
+  /** Merge the newest events in; false when only a load from scratch will do. */
+  private async loadNew(): Promise<boolean> {
+    const loaded = this.events!;
+    const known = new Set(loaded.map(seqOf));
+    if (known.has(null)) return false;
+    const newest = await this.fetch(NEW_EVENTS);
+    if (newest.some((e) => seqOf(e) === null)) return false;
+    const fresh = newest.filter((e) => !known.has(seqOf(e)));
+    // A full answer of unknown events: there may be more in between.
+    if (fresh.length >= NEW_EVENTS) return false;
+    if (!fresh.length) {
+      this.publish({ ...this.snapshot, error: "", at: this.host.now() });
+      return true;
+    }
+    const all = [...fresh, ...loaded].sort((a, b) => seqOf(b)! - seqOf(a)!);
+    const kept = all.slice(0, MOST_EVENTS);
+    this.keep(kept, kept.length < all.length ? oldestOf(kept) : this.from);
+    return true;
+  }
+
+  private keep(events: unknown[], from: number): void {
+    this.events = events;
+    this.from = from;
+    this.publish({ spans: this.spans(), error: "", at: this.host.now(), from });
   }
 }
 
 export const historyStore = new HistoryStore({
   ...browserHost,
-  fetchEvents: () => getJSON("/api/events?event=lane_claimed&event=lane_done&event=lane_blocked&limit=5000"),
+  fetchEvents: (limit, signal) =>
+    getJSON("/api/events?event=lane_claimed&event=lane_done&event=lane_blocked&limit=" + limit, signal),
   live: liveStore,
 });
 
 /** Claims of the last day, or of the last week. */
-export function useHistory(_days: 1 | 7 = 1): HistorySnapshot {
+export function useHistory(days: 1 | 7 = 1): HistorySnapshot {
+  // Before the subscription below, so that the first load already reaches far enough.
+  useEffect(() => historyStore.reach(days), [days]);
   return useSyncExternalStore(historyStore.subscribe, historyStore.getSnapshot);
 }
 
