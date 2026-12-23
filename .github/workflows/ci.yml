@@ -2,11 +2,13 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -16,8 +18,62 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  changes:
+    name: Detect Release Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      generated_only: ${{ steps.detect.outputs.generated_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect generated-only change
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_PR: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
+            echo "generated_only=false" >> "$GITHUB_OUTPUT"
+            echo "event $EVENT: running full CI"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            BASE="$BASE_PR"
+          else
+            BASE="$BEFORE"
+          fi
+          trusted="$(mktemp -d)"
+          if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null \
+            || ! git show "$BASE:.github/scripts/release-changes.cjs" > "$trusted/release-changes.cjs" 2>/dev/null \
+            || ! git show "$BASE:.github/scripts/version-files.cjs" > "$trusted/version-files.cjs" 2>/dev/null; then
+            echo "generated_only=false" >> "$GITHUB_OUTPUT"
+            echo "trusted helper not available at $BASE: running full CI"
+            exit 0
+          fi
+          detect() {
+            if [ "$EVENT" = "pull_request" ]; then
+              node "$trusted/release-changes.cjs" --root "$GITHUB_WORKSPACE" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT"
+            else
+              node "$trusted/release-changes.cjs" --root "$GITHUB_WORKSPACE" --base "$BASE" --head "$HEAD" --direct --github-output "$GITHUB_OUTPUT"
+            fi
+          }
+          if ! detect; then
+            echo "generated_only=false" >> "$GITHUB_OUTPUT"
+            echo "release-changes failed: running full CI"
+            exit 0
+          fi
+
   version-guard:
     name: version guard
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,16 +88,18 @@ jobs:
         run: python3 scripts/version.py --self-test
       - name: Version literal and lock guard
         env:
-          # Only PRs use a base for the lock diff. The release gate
-          # (workflow_call from release.yml) passes an empty base: a manual
-          # main->release update legitimately carries external lock changes
-          # plus a version bump, which the base guard would reject.
+          # PRs and pushes to main use a base for the lock diff. The release
+          # gate (workflow_call from release.yml) passes an empty base: the
+          # pre-release commit's invariants still run, while the manual
+          # dispatch is not compared with an earlier main ref.
           # Literal and lock invariants still run on every ref.
-          BASE: ${{ github.event.pull_request.base.sha || '' }}
+          BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
         run: python3 scripts/version.py check --base "$BASE"
 
   cargo-test:
     name: cargo test
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,6 +122,8 @@ jobs:
 
   tear-model:
     name: tear model
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -118,6 +178,8 @@ jobs:
 
   web:
     name: web build+test
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -146,6 +208,8 @@ jobs:
 
   docker:
     name: docker build+smoke
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
