@@ -2664,10 +2664,22 @@ error.
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "--vector VECTOR [--version VERSION]", ""),
+                leaf_help(
+                    &cmd_path,
+                    "(VECTOR | --vector VECTOR) [--version VERSION]",
+                    "",
+                ),
             )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            let vector = req_opt(&parsed, "vector")?;
+            check_pos_count(&parsed, 0, Some(1), &["vector"])?;
+            let vector = match parsed.pos.first() {
+                Some(_) if parsed.get("vector").is_some() => {
+                    return Err(ParseErr::Error(
+                        "argument VECTOR: not allowed with argument --vector".to_string(),
+                    ));
+                }
+                Some(vector) => vector.clone(),
+                None => req_opt(&parsed, "vector")?,
+            };
             zb(cmd_cvss(vector, parsed.get("version")))
         }
         ("config", "show") => {
