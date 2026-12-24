@@ -28,8 +28,8 @@ export interface ProgramContext {
   log: (error: unknown) => void
 }
 
-/** Reviewers stay out, so their verdict stays their own. */
-export const involved = (session: FrontSession): boolean => !session.name.startsWith("review-desk-")
+/** Reviewers stay out, so their verdict stays their own. An agent not yet known stays out too. */
+export const involved = (session: FrontSession): boolean => session.agent !== undefined && session.agent !== "review-desk"
 
 export type Programs = ReturnType<typeof createPrograms>
 
@@ -119,7 +119,11 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
     const mine = `+${session.name}]`
     let messages = [item.last]
     if (item.unread > 1 && item.reasons?.includes("mention")) {
-      const thread = await client().get<{ message: Message; replies: Message[] }>(session.name, `/messages/${item.thread}`, { limit: 30 })
+      const thread = await client()
+        .get<{ message: Message; replies: Message[] }>(session.name, `/messages/${item.thread}`, { limit: 30 })
+        .catch((error: unknown) => void log(new Error(`program channel: ${errorMessage(error)}`)))
+      // It says there is a mention: better a wake too many than one lost.
+      if (!thread) return true
       messages = [thread.message, ...thread.replies].filter((one) => Number(one.id) >= Number(item.unreadFrom ?? item.last.id))
     }
     const fresh = messages.filter((one) => one.text.includes(mine) && !session.mentions.includes(one.id))
@@ -147,6 +151,7 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
 
   return {
     sync,
+    held,
 
     /** Runs a task action. No poll joins meanwhile, so its answer is what carries the last posts. */
     async during<T>(as: string, action: () => Promise<T>): Promise<T> {
@@ -240,7 +245,8 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
 
     /** Posts to a program channel, only for a session that holds a task of it. */
     async require(session: FrontSession, entry: SessionState, channel: string): Promise<void> {
-      const { channels } = await sync(session, entry)
+      // Not `sync`: a failing follow or unfollow must not refuse a holder's post.
+      const channels = await held(session, entry)
       if (!channels.has(channel))
         throw new Error("You can post only to the channel of a program you hold a task of. Claim one of its tasks first.")
     },
@@ -253,19 +259,23 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
     },
 
     /** The task, when this session or its subagent holds it, to be told about after the action. */
-    async holding(sessionID: string, entry: SessionState, id: string): Promise<Message | undefined> {
+    async holding(sessionID: string, entry: SessionState, id: string, action: string): Promise<Message | undefined> {
       const child = Object.entries(front.sessions).filter(([other]) => {
         for (let parent = front.sessions[other]?.parent; parent; parent = front.sessions[parent]?.parent)
           if (parent === sessionID) return true
         return false
       })
       const claims = [entry.claims, ...child.flatMap(([other, one]) => [watcher().sessions[other]?.claims ?? [], one.stash])]
-      if (!claims.flat().some((claim) => claim.task === id)) return undefined
+      const claim = claims.flat().find((one) => one.task === id)
+      if (!claim) return undefined
+      // A release after the lease ran out ends nothing this session holds.
+      const release = action === "release"
+      if (release && (claim.lapsed || Date.parse(claim.until) <= now())) return undefined
       const task = await readTask(client(), entry.name, id)
       const holder = holderOf(task)
       const names = [entry.name, ...child.map(([, one]) => one.name)]
-      // A claim that ran out has no holder, and the name on the task says whose it was.
-      return names.includes(holder ?? nameOf(label(task, "claimed-by") ?? "")) ? task : undefined
+      // A late complete or block claims again; until then only the name on the task says whose it was.
+      return names.includes(holder ?? (release ? "" : nameOf(label(task, "claimed-by") ?? ""))) ? task : undefined
     },
 
     /** `#12 (kind)`, the only facts of a task an automatic post carries. */

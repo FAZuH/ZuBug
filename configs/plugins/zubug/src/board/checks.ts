@@ -20,6 +20,8 @@ export interface CheckContext {
   deliver: (sessionID: string, held: FrontSession["held"][number]) => Promise<void>
   log: (error: unknown) => void
   programs: Programs
+  /** Saves which agent the session is. */
+  identify: (sessionID: string, session: FrontSession) => Promise<void>
 }
 
 // Once per round for the whole process, not once per session.
@@ -164,13 +166,18 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
       ...leftTasks(context, session, taken.tasks),
       ...(await kindNotices(context, session, taken.tasks)),
     ]
-    // Last: it empties its queue, which an error after it would lose.
-    notices.push(
-      ...(await context.programs.notices(session, entry, taken.tasks, {
-        stopped: session.parent !== undefined && !watcher().isBusy(sessionID),
-        paused: () => context.paused(sessionID),
-      })),
-    )
+    // A failure here must not drop the others: `announced` already names them.
+    try {
+      if (session.agent === undefined) await context.identify(sessionID, session)
+      notices.push(
+        ...(await context.programs.notices(session, entry, taken.tasks, {
+          stopped: session.parent !== undefined && !watcher().isBusy(sessionID),
+          paused: () => context.paused(sessionID),
+        })),
+      )
+    } catch (error) {
+      log(new Error(`program channel: ${errorMessage(error)}`))
+    }
     if (notices.length === 0 && (await leaveIfIdle(context, sessionID, entry, taken))) return []
     return notices
   } catch (error) {

@@ -94,12 +94,16 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   const tellProgram = async (session: FrontSession, entry: SessionState, action: string, id: string, before?: Message): Promise<string> => {
     const { programs } = given
     try {
-      const { posts } = await programs.sync(session, entry)
+      // Joining or leaving may fail; the post about the task still goes out, and a poll tries again.
+      const { posts } = await programs.sync(session, entry).catch((error: unknown) => {
+        given.log(new Error(`program channel: ${explain(error)}`))
+        return { posts: [] }
+      })
       const task = id && action === "claim" ? await readTask(client, entry.name, id) : before
       const program = task && label(task, "program")
       if (!task || !program) return programs.catchUpText(posts)
       const channel = programChannel(program)
-      if (action === "claim" && session.following.includes(channel))
+      if (action === "claim" && involved(session))
         await programs.announce(entry.name, channel, `${programs.taskName(task)} taken.`)
       if (TOLD[action] && involved(session) && (await readTask(client, entry.name, id)).task?.state === STATE_AFTER[action])
         await programs.announce(entry.name, channel, `${programs.taskName(task)} ${TOLD[action]}.`)
@@ -115,7 +119,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (!ACTIONS.includes(action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`)
     const before =
       TOLD[action]
-        ? await given.programs.holding(sessionID, entry, messageID(input.id)).catch(() => undefined)
+        ? await given.programs.holding(sessionID, entry, messageID(input.id), action).catch(() => undefined)
         : undefined
     const answer =
       action === "create"
@@ -229,7 +233,16 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       limit: wholeNumber(input, "limit", 1, 100),
       after: after === undefined ? undefined : messageID(after),
     })
-    return { content, title: `ZuBug #${id}` }
+    // Only a note: a failed look must not cost the read.
+    const quiet =
+      input.follow === true &&
+      (await readTask(client, entry.name, id).then((message) => message.channel.startsWith(PROGRAMS), () => false))
+    return {
+      content: quiet
+        ? `${content}\nReplies in a program channel's thread wake nobody, and reach you only while you hold a task of that program. A mention still wakes.`
+        : content,
+      title: `ZuBug #${id}`,
+    }
   }
 
   const tool = (name: string, description: string, properties: Record<string, unknown>, needed: string[] = []) => ({
@@ -307,7 +320,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
           id: ID,
           limit: { type: "integer", description: "Newest replies to show. Default 30" },
           after: { type: "string", description: "Only replies after this number" },
-          follow: { type: "boolean", description: "true: be woken by later replies; false: no longer" },
+          follow: { type: "boolean", description: "true: be woken by later replies, except in a program's channel; false: no longer" },
         },
         ["id"],
       ),

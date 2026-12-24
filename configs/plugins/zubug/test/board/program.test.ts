@@ -173,6 +173,17 @@ describe("program channel", () => {
     expect(plugin.told("ses_b").filter((one) => one.resume)).toHaveLength(1)
   })
 
+  test("following a program thread promises no wake", async () => {
+    const { plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+
+    const answer = await plugin.call("ses_a", "zboard_read", { id: thread, follow: true })
+
+    expect(answer).toContain("wake nobody")
+    expect(JSON.stringify(plugin.tools.get("zboard_read")!.input)).toContain("except in a program's channel")
+  })
+
   test("news for a stopped subagent is dropped, not sent to its parent", async () => {
     const { proxy, plugin } = await world({ sessions: new Map([["ses_child", { agent: "hunter", parentID: "ses_parent" }]]) })
     await plugin.nameOf("ses_parent")
@@ -205,6 +216,81 @@ describe("program channel", () => {
   })
 })
 
+describe("a failing program channel", () => {
+  test("does not lose the wake for a ready task", async () => {
+    const { proxy, plugin } = await world()
+    const id = await holder(plugin, "ses_b", "b")
+    await plugin.call("ses_b", "zboard_tasks", { kind: "report", wake: true })
+    proxy.mode.failing = /POST .*\/me\/inbox\/unfollow/
+
+    await plugin.task("ses_b", { action: "complete", id, note: "done" })
+    await plugin.create("ses_maker", { kind: "report" })
+
+    expect((await plugin.notice("ses_b", /new ready task/)).resume).toBe(true)
+  })
+
+  test("does not stop the done post", async () => {
+    const { board, proxy, plugin } = await world()
+    const id = await holder(plugin, "ses_b", "b")
+    proxy.mode.failing = /POST .*\/me\/inbox\/unfollow/
+
+    await plugin.task("ses_b", { action: "complete", id, note: "done" })
+
+    expect(await posts(board)).toContain(`Automatic: task #${id} (poc-video) done.`)
+  })
+
+  test("does not stop a claim, a post or a finding post", async () => {
+    const { board, proxy, plugin } = await world()
+    proxy.mode.failing = /POST .*\/me\/inbox\/follow$/
+    const id = await holder(plugin, "ses_b", "b")
+
+    await say(plugin, "ses_b", "written anyway")
+    await plugin.executeAfter({ sessionID: "ses_b", tool: "zb_create_finding", input: { path: `${PROGRAM}/slug` }, status: "completed" })
+
+    expect(await posts(board)).toEqual([`Automatic: task #${id} (poc-video) taken.`, "written anyway", "Automatic: a finding was filed."])
+  })
+
+  test("does not hold back a mention", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    const b = await plugin.nameOf("ses_b")
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await got(plugin, "ses_b", /start/)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    proxy.mode.before = (_method, path, profile) => (profile === b && path === "/me/inbox/events" ? gate : Promise.resolve())
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "look here", to: [b] })
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "and then this" })
+    // The read of the thread, which finds the mention behind the latest reply.
+    proxy.mode.failing = new RegExp(`GET .*/messages/${thread}$`)
+    release()
+
+    await until("a wake", () => plugin.told("ses_b").find((one) => one.resume))
+  })
+})
+
+describe("review-desk", () => {
+  const sessions = () => new Map([["ses_desk", { agent: "review-desk" }]])
+
+  test("stays out under ZB_AGENT_ID, also after a restart", async () => {
+    const board = await startBoard()
+    const proxy = startProxy(board)
+    const storage = memoryStorage()
+    const options = { storage, sessions: sessions(), env: { ZB_AGENT_ID: "hunter" } }
+    const before = await startPlugin(proxy, options)
+    await holder(before, "ses_desk", "a")
+    const name = await before.nameOf("ses_desk")
+    expect(await followed(board, name)).not.toContain(CHANNEL)
+    await before.stop()
+
+    const after = await startPlugin(proxy, { ...options, project: before.project })
+    await rounds(after, proxy, "ses_desk")
+
+    expect(await followed(board, name)).not.toContain(CHANNEL)
+  })
+})
+
 describe("automatic posts", () => {
   test.each([
     ["complete", "done"],
@@ -218,6 +304,18 @@ describe("automatic posts", () => {
     await plugin.task("ses_b", { action, id, note: "SECRET-NOTE" })
 
     expect(await posts(board)).toEqual([`Automatic: task #${id} (poc-video) taken.`, `Automatic: task #${id} (poc-video) ${word}.`])
+  })
+
+  test("a release after the lease ran out posts nothing", async () => {
+    const skew = { ms: 0 }
+    const { board, plugin } = await world({ skew })
+    const id = await plugin.create("ses_maker")
+    await plugin.task("ses_b", { action: "claim", id, lease: 600 })
+
+    skew.ms = 11 * MINUTE
+    await plugin.task("ses_b", { action: "release", id, note: "too late" })
+
+    expect(await posts(board)).toEqual([`Automatic: task #${id} (poc-video) taken.`])
   })
 
   test("a task the parent ends for its subagent is posted as done", async () => {

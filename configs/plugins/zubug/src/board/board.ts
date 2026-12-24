@@ -87,6 +87,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     const facts = await sessionFacts(sessionID)
     return (front.sessions[sessionID] ??= {
       name: boardName(process.env, facts?.agent, sessionID),
+      ...(facts ? { agent: facts.agent ?? "" } : {}),
       ...(facts?.parentID ? { parent: facts.parentID } : {}),
       wakes: 0,
       lastRun: now(),
@@ -96,6 +97,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       stash: [],
       ...programState(),
     })
+  }
+
+  const identify = async (sessionID: string, session: FrontSession): Promise<void> => {
+    const facts = await sessionFacts(sessionID)
+    if (!facts) return
+    session.agent = facts.agent ?? ""
+    await save()
   }
 
   // A stopped subagent cannot be woken: its notice goes to whoever started it.
@@ -170,6 +178,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const programs = createPrograms({ front, save, watcher: () => watcher, now, log: options.log })
   const checks: CheckContext = {
     programs,
+    identify,
     front,
     save,
     watcher: () => watcher,
@@ -226,6 +235,8 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const join = async (sessionID: string): Promise<{ session: FrontSession; entry: SessionState }> => {
     const session = await create(sessionID)
     session.lastRun = now()
+    // A session can be switched to another agent. A failed lookup keeps the last answer.
+    await identify(sessionID, session).catch(options.log)
     await options.bind(sessionID)
     const entry =
       watcher.sessions[sessionID] ??
@@ -288,7 +299,8 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     if (!session || !entry || !platform || !handle || !slug) return
     const channel = programChannel(`${platform}/${handle}`)
     try {
-      if ((await programs.sync(session, entry)).channels.has(channel)) await programs.announce(entry.name, channel, "a finding was filed.")
+      // Not `sync`: a failing follow must not cost the post.
+      if ((await programs.held(session, entry)).has(channel)) await programs.announce(entry.name, channel, "a finding was filed.")
     } catch (error) {
       options.log(new Error(`program post failed: ${errorMessage(error)}`))
     }

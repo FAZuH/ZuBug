@@ -21,6 +21,8 @@ export interface ProgramPost {
 
 export interface FrontSession {
   name: string
+  /** The session's agent, "" for none; absent until it was looked up. The name may not say. */
+  agent?: string
   parent?: string
   /** Wakes since the last prompt. */
   wakes: number
@@ -103,6 +105,7 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
     if (now - lastRun > KEEP_MS && waits.length === 0) continue
     sessions[sessionID] = {
       name: entry.name,
+      ...(typeof entry.agent === "string" ? { agent: entry.agent } : {}),
       ...(typeof entry.parent === "string" ? { parent: entry.parent } : {}),
       wakes: 0,
       lastRun,
