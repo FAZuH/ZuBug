@@ -238,6 +238,78 @@ fn test_finding_new_asset_flag_conflicts_with_hunt_asset() {
     assert!(err.contains("conflicts with hunt asset"), "{}", err);
 }
 
+fn wildcard_hunt(t: &T) {
+    t.init();
+    t.program("hackerone/org-alpha", &[]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "scope=[{\"asset\":\"https://github.com/Org-Alpha/*\",\"bounty\":true,\"excluded_assets\":[\"https://github.com/org-alpha/excluded\"]},{\"asset\":\"https://github.com/Org-Alpha/unpaid\",\"bounty\":false}]",
+    ]);
+    t.zb_ok(&[
+        "hunt",
+        "add",
+        "lane1",
+        "--program",
+        "org-alpha",
+        "--asset",
+        "https://github.com/Org-Alpha/*",
+    ]);
+}
+
+fn finding_new_on_wildcard_hunt(t: &T, asset: &str) -> (i32, String, String) {
+    t.run(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/x",
+        "--title",
+        "X",
+        "--hunt",
+        "lane1",
+        "--asset",
+        asset,
+    ])
+}
+
+#[test]
+fn test_finding_new_accepts_repo_covered_by_wildcard_hunt_asset() {
+    let t = T::new();
+    wildcard_hunt(&t);
+    let (code, _out, err) = finding_new_on_wildcard_hunt(&t, "https://github.com/org-alpha/sample");
+    assert_eq!(code, 0, "{}", err);
+    let record = t.read_json(&t.root.join("findings/hackerone/org-alpha/x"));
+    assert_eq!(record["asset"], "https://github.com/org-alpha/sample");
+}
+
+#[test]
+fn test_finding_new_refuses_repo_outside_wildcard_hunt_asset() {
+    let t = T::new();
+    wildcard_hunt(&t);
+    let (code, _out, err) = finding_new_on_wildcard_hunt(&t, "https://github.com/other/sample");
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicts with hunt asset"), "{}", err);
+}
+
+#[test]
+fn test_finding_new_refuses_excluded_repo_under_wildcard_hunt_asset() {
+    let t = T::new();
+    wildcard_hunt(&t);
+    let (code, _out, err) =
+        finding_new_on_wildcard_hunt(&t, "https://github.com/org-alpha/excluded");
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicts with hunt asset"), "{}", err);
+}
+
+#[test]
+fn test_finding_new_refuses_repo_with_its_own_row_under_wildcard_hunt_asset() {
+    let t = T::new();
+    wildcard_hunt(&t);
+    let (code, _out, err) = finding_new_on_wildcard_hunt(&t, "https://github.com/org-alpha/unpaid");
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicts with hunt asset"), "{}", err);
+}
+
 #[test]
 fn test_finding_legacy_finding_without_asset_still_validates() {
     let t = T::new();

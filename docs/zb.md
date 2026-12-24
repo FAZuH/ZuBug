@@ -386,6 +386,10 @@ take the policy text from the brief instead of the engagement-page shell.
 Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
 
+`finding new --hunt` takes the hunt's asset. An `--asset` that differs is
+refused, unless the hunt asset is a wildcard scope row and `gate check` would
+pass the given asset on that row.
+
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
@@ -794,11 +798,15 @@ Transport is stdio for this command (Streamable HTTP is available from
 zb serve, see HTTP endpoint below): one compact JSON-RPC 2.0 message per
 line on stdout, flushed per response. Nothing non-MCP ever goes to stdout
 (logs go to stderr), and the server exits 0 on stdin EOF. It answers protocol version
-`2025-11-25` to every `initialize` (capabilities `tools`, `resources` and
+`2025-11-25` to every accepted `initialize` (capabilities `tools`, `resources` and
 `zb_api`), plus `ping`, `tools/list`, `tools/call`, `resources/list`,
 `resources/templates/list` and `resources/read`; notifications
-(`notifications/initialized`, unknown ones too) get no response, and requests
-may arrive in any order. Each tool call runs
+(`notifications/initialized`, unknown ones too) get no response. Other requests
+sent before an accepted `initialize` get `-32602`. Over stdio a client need not
+declare `zb_api`, so OpenCode and other generic MCP clients connect directly; a
+declared `zb_api` outside the supported protocol range is still rejected.
+HTTP (`zb serve`) requires `zb_api`; a generic client reaches it through
+`zb mcp proxy`. Each tool call runs
 the real `zb` CLI as a child process and returns its output as the text
 content (stderr warnings follow in a second block headed `[stderr]`), so
 execution cannot drift; a unit test pins the operations behind the tools,
@@ -1856,11 +1864,14 @@ fetch — otherwise set `archived: true` rows manually or use
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested as `github.com/owner/repo`, then as the org-level
+it is tested as `github.com/owner/repo` and `https://github.com/owner/repo`
+with the gate's matching, the most specific match of either form deciding
+(two rows that tie both apply), then as the org-level
 `github.com/owner` (an org scope row authorizes its repos). Exit 0
-`eligible` (a scope row covers it and, online, GitHub reports it public
-and live), 1 `ineligible` (archived scope row or repo, `excluded_assets`,
-`submission: false`, or a private/disabled/missing repo), 2 `unknown`
+`eligible` (a scope row with `bounty: true` covers it and, online, GitHub
+reports it public and live), 1 `ineligible` (archived scope row or repo,
+`excluded_assets`, `submission: false`, a row without `bounty: true`, or a
+private/disabled/missing repo), 2 `unknown`
 (no scope row matches, or GitHub was unreachable - read the printed policy
 mentions, never treat it as eligible). The GitHub call is
 `https://api.github.com/repos/<owner>/<repo>`; `GITHUB_TOKEN` or
@@ -2540,6 +2551,17 @@ with the same id already exists, `install.sh` refuses before changing
 anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
+
+Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
+plugin path does not change between releases, but its target does, and a
+running OpenCode keeps the old resolution: it drops the `zubug` plugin
+without logging, and `opencode reload` does not bring it back. A restart
+interrupts running sessions, so wait for them to finish, then run
+`opencode service restart` for the background service, restart any other
+OpenCode server yourself, then check that `zubug` is listed by
+`opencode api get "/api/plugin?location%5Bdirectory%5D=<workspace>"` (the list
+can be empty for a few seconds after a start). `install.sh` prints this
+reminder when it replaces an existing release.
 
 Every workspace gets the full pipeline: all agents, commands, plugins and
 skills from `configs/` are linked. `zb init` reconciles the managed links with

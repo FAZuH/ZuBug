@@ -134,10 +134,25 @@ pub fn zb_api_capabilities() -> Value {
     })
 }
 
-fn client_zb_api(params: Option<&Value>) -> (u32, String) {
-    let api = params
+/// The transport a message arrived on, which decides whether a client may
+/// leave `zb_api` out of `initialize`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// The client spawned this server, so a generic MCP client that declares
+    /// no `zb_api` is served.
+    Stdio,
+    /// The client reached a running server and must declare `zb_api`.
+    Http,
+}
+
+fn declared_zb_api(params: Option<&Value>) -> Option<&Value> {
+    params
         .and_then(|p| p.get("capabilities"))
-        .and_then(|c| c.get("zb_api"));
+        .and_then(|c| c.get("zb_api"))
+}
+
+fn client_zb_api(params: Option<&Value>) -> (u32, String) {
+    let api = declared_zb_api(params);
     let protocol = api
         .and_then(|a| a.get("protocol"))
         .and_then(|v| v.as_u64())
@@ -151,7 +166,10 @@ fn client_zb_api(params: Option<&Value>) -> (u32, String) {
     (protocol, api_version)
 }
 
-fn check_client_zb_api(params: Option<&Value>) -> Result<(), String> {
+fn check_client_zb_api(params: Option<&Value>, transport: Transport) -> Result<(), String> {
+    if transport == Transport::Stdio && declared_zb_api(params).is_none() {
+        return Ok(());
+    }
     let (protocol, api) = client_zb_api(params);
     if (zb_core::MIN_SUPPORTED_PROTOCOL..=zb_core::MAX_SUPPORTED_PROTOCOL).contains(&protocol) {
         return Ok(());
@@ -318,6 +336,7 @@ pub fn handle_value(
     root: Option<&str>,
     executor: &dyn ToolExecutor,
     scope: &Scope,
+    transport: Transport,
 ) -> Option<Value> {
     let Some(obj) = value.as_object() else {
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
@@ -337,7 +356,7 @@ pub fn handle_value(
         return Some(error_response(Value::Null, -32600, "Invalid Request"));
     };
     match method {
-        "initialize" => match check_client_zb_api(obj.get("params")) {
+        "initialize" => match check_client_zb_api(obj.get("params"), transport) {
             Ok(()) => Some(result_response(
                 id,
                 json!({"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}, "resources": {}, "zb_api": zb_api_capabilities()}, "serverInfo": {"name": "zb", "version": zb_core::API_VERSION}, "instructions": tools::instructions(scope)}),
@@ -371,7 +390,7 @@ fn handle_line(
 ) -> Option<Value> {
     match serde_json::from_str::<Value>(line) {
         Err(_) => Some(error_response(Value::Null, -32700, "Parse error")),
-        Ok(value) => handle_value(value, root, executor, scope),
+        Ok(value) => handle_value(value, root, executor, scope, Transport::Stdio),
     }
 }
 
@@ -513,19 +532,23 @@ mod tests {
         Scope::new(Some("all"), false).unwrap()
     }
 
-    fn init_with(params: Value) -> Value {
+    fn init_over(transport: Transport, params: Value) -> Value {
         handle_value(
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}),
             None,
             &StubExecutor,
             &scope(),
+            transport,
         )
         .expect("initialize response")
     }
 
     #[test]
     fn initialize_matching_zb_api_succeeds() {
-        let resp = init_with(json!({"capabilities": {"zb_api": zb_api_capabilities()}}));
+        let resp = init_over(
+            Transport::Http,
+            json!({"capabilities": {"zb_api": zb_api_capabilities()}}),
+        );
         assert!(resp.get("error").is_none(), "{}", resp);
         assert_eq!(
             resp["result"]["serverInfo"]["version"],
@@ -556,8 +579,8 @@ mod tests {
     }
 
     #[test]
-    fn initialize_absent_zb_api_is_rejected_as_protocol_zero() {
-        let resp = init_with(json!({}));
+    fn http_initialize_absent_zb_api_is_rejected_as_protocol_zero() {
+        let resp = init_over(Transport::Http, json!({}));
         let msg = resp["error"]["message"].as_str().expect("error message");
         assert!(msg.contains("client protocol 0"), "{}", msg);
         assert!(msg.contains("server protocol 1"), "{}", msg);
@@ -570,8 +593,34 @@ mod tests {
     }
 
     #[test]
+    fn stdio_initialize_absent_zb_api_succeeds() {
+        let resp = init_over(Transport::Stdio, json!({"capabilities": {"roots": {}}}));
+        assert_eq!(
+            resp["result"]["serverInfo"]["name"],
+            json!("zb"),
+            "{}",
+            resp
+        );
+    }
+
+    #[test]
+    fn stdio_initialize_malformed_zb_api_is_rejected() {
+        let malformed = [json!(null), json!({}), json!("1"), json!({"protocol": "1"})];
+        for zb_api in malformed {
+            let resp = init_over(
+                Transport::Stdio,
+                json!({"capabilities": {"zb_api": zb_api}}),
+            );
+            assert_eq!(resp["error"]["code"], json!(-32602), "{zb_api}: {resp}");
+        }
+    }
+
+    #[test]
     fn initialize_protocol_zero_is_rejected() {
-        let resp = init_with(json!({"capabilities": {"zb_api": {"protocol": 0, "api": "0.1.0"}}}));
+        let resp = init_over(
+            Transport::Stdio,
+            json!({"capabilities": {"zb_api": {"protocol": 0, "api": "0.1.0"}}}),
+        );
         let msg = resp["error"]["message"].as_str().expect("error message");
         assert!(msg.contains("client protocol 0"), "{}", msg);
         assert!(msg.contains("api 0.1.0"), "{}", msg);
@@ -580,7 +629,10 @@ mod tests {
 
     #[test]
     fn initialize_protocol_99_is_rejected() {
-        let resp = init_with(json!({"capabilities": {"zb_api": {"protocol": 99, "api": "9.9.9"}}}));
+        let resp = init_over(
+            Transport::Stdio,
+            json!({"capabilities": {"zb_api": {"protocol": 99, "api": "9.9.9"}}}),
+        );
         let msg = resp["error"]["message"].as_str().expect("error message");
         assert!(msg.contains("client protocol 99"), "{}", msg);
         assert!(msg.contains("api 9.9.9"), "{}", msg);
@@ -646,7 +698,7 @@ mod tests {
     #[test]
     fn stdio_rejected_initialize_poisons_until_successful_retry() {
         let responses = run_stdio(&[
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 99}}}}).to_string(),
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).to_string(),
             matching_init_line(3),
             json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}).to_string(),
@@ -655,7 +707,7 @@ mod tests {
         let rejected = responses[0]["error"]["message"]
             .as_str()
             .expect("mismatch message");
-        assert!(rejected.contains("client protocol 0"), "{}", rejected);
+        assert!(rejected.contains("client protocol 99"), "{}", rejected);
         assert_eq!(
             responses[1]["error"]["code"],
             json!(-32602),
@@ -695,6 +747,7 @@ mod tests {
             None,
             executor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("tool response");
         response["result"].clone()
@@ -707,6 +760,7 @@ mod tests {
             None,
             &StubExecutor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("resources/list response");
         assert!(list.get("error").is_none(), "{}", list);
@@ -725,6 +779,7 @@ mod tests {
             None,
             &StubExecutor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("resources/templates/list response");
         assert_eq!(
@@ -739,6 +794,7 @@ mod tests {
             None,
             &StubExecutor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("resources/read response");
         assert!(read.get("error").is_none(), "{}", read);
@@ -758,6 +814,7 @@ mod tests {
             None,
             &StubExecutor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("unknown resource response");
         assert_eq!(unknown["error"]["code"], json!(-32002), "{}", unknown);
@@ -768,6 +825,7 @@ mod tests {
                 None,
                 &StubExecutor,
                 &scope(),
+                Transport::Stdio,
             )
             .expect("malformed params response");
             assert_eq!(
@@ -793,6 +851,7 @@ mod tests {
             None,
             &StubExecutor,
             &scope(),
+            Transport::Stdio,
         )
         .expect("unknown method response");
         assert_eq!(method["error"]["code"], json!(-32601), "{}", method);

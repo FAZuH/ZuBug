@@ -84,10 +84,13 @@ Wire fields:
 
 Behaviour:
 
-- Server: a client `zb_api` that is absent (read as protocol `0`) or
-  outside `[min, max]` is rejected at `initialize` with a JSON-RPC error
-  naming the client protocol+api, the server protocol+api, and the
-  required range. Initialize is a dispatch precondition on both
+- Server: a client `zb_api` that is outside `[min, max]`, or present but
+  unreadable (read as protocol `0`), is rejected at `initialize` with a
+  JSON-RPC error naming the client protocol+api, the server protocol+api,
+  and the required range. An `initialize` with no `zb_api` at all is
+  rejected the same way over HTTP and accepted on stdio, where the client
+  spawned this server itself and may be a generic MCP client such as
+  OpenCode. Initialize is a dispatch precondition on both
   transports: no non-notification request dispatches before a
   successful (version-accepted) initialize in that session. On stdio a
   failed initialize poisons the session until a successful retry
@@ -120,13 +123,14 @@ Compatibility matrix:
 | Client | Server | Result |
 | --- | --- | --- |
 | protocol 1 (this build) | protocol 1 | compatible |
-| pre-versioning build (no `zb_api`, read as 0) | protocol 1 | rejected explicitly, both directions; must upgrade |
+| pre-versioning build (no `zb_api`, read as 0) over HTTP | protocol 1 | rejected explicitly, both directions; must upgrade |
 | protocol outside `[1, 1]` | protocol 1 | rejected explicitly; must upgrade |
-| generic non-zb MCP client | protocol 1 | unsupported by design |
+| generic non-zb MCP client on stdio (`zb mcp`) | protocol 1 | compatible |
+| generic non-zb MCP client over HTTP | protocol 1 | unsupported by design; connect through `zb mcp proxy` |
 
 Pre-versioning builds are the workspace builds before this handshake
-landed; they report no `zb_api` and are therefore rejected rather than
-silently served.
+landed; they report no `zb_api` and are therefore rejected over HTTP
+rather than silently served.
 
 Rollout order (server first, so no live client is stranded):
 

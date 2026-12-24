@@ -1043,26 +1043,39 @@ pub fn cmd_repo_check(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    // The gate compares asset strings literally, so a row written as a URL
+    // only matches the URL form of the repo. The most specific match of
+    // either form decides; a tie between two rows applies both.
+    let forms = [asset.clone(), format!("https://{}", asset)];
+    let mut hits: Vec<(&Value, &str, &str)> = forms
+        .iter()
+        .filter_map(|form| {
+            let (row, how) = crate::price::match_scope_row(&rows, form);
+            row.map(|row| (row, how, form.as_str()))
+        })
+        .collect();
+    let rank = |how: &str| ["exact", "wildcard", "org"].iter().position(|h| *h == how);
+    if let Some(best) = hits.iter().filter_map(|hit| rank(hit.1)).min() {
+        hits.retain(|hit| rank(hit.1) == Some(best));
+    }
+    hits.dedup_by(|a, b| std::ptr::eq(a.0, b.0));
     // An org-level scope row (github.com/owner) authorizes its repos, so
     // fall back to it when the full repo asset matches nothing.
     let owner_asset = format!("github.com/{}", owner.to_lowercase());
-    let (matched, how, matched_asset) = match crate::price::match_scope_row(&rows, &asset) {
-        (Some(row), how) => (Some(row), how, asset.clone()),
-        (None, _) => match crate::price::match_scope_row(&rows, &owner_asset) {
-            (Some(row), how) => (Some(row), how, owner_asset.clone()),
-            (None, how) => (None, how, asset.clone()),
-        },
-    };
+    if hits.is_empty() {
+        if let (Some(row), how) = crate::price::match_scope_row(&rows, &owner_asset) {
+            hits.push((row, how, owner_asset.as_str()));
+        }
+    }
+    let tested_assets = [forms[0].as_str(), forms[1].as_str(), owner_asset.as_str()];
     let mut blockers: Vec<String> = vec![];
     let mut notes: Vec<String> = vec![];
-    let mut row_asset = Value::Null;
-    let mut matched_any = false;
     // match_scope_row skips archived rows, so an exact archived row for the
     // tested asset is checked separately: it still means ineligible.
-    for tested in [&asset, &owner_asset] {
+    for tested in tested_assets {
         for row in &rows {
             let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            if crate::price::row_is_archived(row) && name.trim().to_lowercase() == *tested {
+            if crate::price::row_is_archived(row) && name.trim().to_lowercase() == tested {
                 let blocker = format!("scope row {} is archived", name);
                 if !blockers.contains(&blocker) {
                     blockers.push(blocker);
@@ -1070,17 +1083,14 @@ pub fn cmd_repo_check(
             }
         }
     }
-    if let Some(row) = matched {
-        matched_any = true;
-        row_asset = row.get("asset").cloned().unwrap_or(Value::Null);
-        let name = row_asset.as_str().unwrap_or("");
+    for (row, how, _) in &hits {
+        let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
         notes.push(format!("scope row {} matched ({})", name, how));
-        for tested in [&asset, &owner_asset] {
-            if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, tested) {
-                if !blockers.contains(&reason) {
-                    blockers.push(reason);
-                }
-            }
+        if let Some(reason) = tested_assets
+            .iter()
+            .find_map(|tested| crate::price::scope_row_exclusion(row, &rows, tested))
+        {
+            blockers.push(reason);
         }
         if row.get("submission").and_then(|v| v.as_bool()) == Some(false) {
             blockers.push(format!(
@@ -1088,12 +1098,25 @@ pub fn cmd_repo_check(
                 name
             ));
         }
-    } else {
-        notes.push(format!(
-            "no scope row matches {} or {} (program scope may be product-level)",
-            asset, owner_asset
-        ));
+        if row.get("bounty") != Some(&Value::Bool(true)) {
+            blockers.push(format!("scope row {} does not have bounty true", name));
+        }
     }
+    let matched_any = !hits.is_empty();
+    let (row_asset, how, matched_asset) = match hits.first() {
+        Some((row, how, tested)) => (
+            row.get("asset").cloned().unwrap_or(Value::Null),
+            *how,
+            *tested,
+        ),
+        None => {
+            notes.push(format!(
+                "no scope row matches {} or {} (program scope may be product-level)",
+                asset, owner_asset
+            ));
+            (Value::Null, "none", asset.as_str())
+        }
+    };
     let mut github_ok = false;
     if offline {
         notes.push("github check skipped (--offline)".to_string());

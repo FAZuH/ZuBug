@@ -840,7 +840,13 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
         }
     };
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::handle_value(value, state.root.as_deref(), &*state.executor, &scope)
+        crate::mcp::handle_value(
+            value,
+            state.root.as_deref(),
+            &*state.executor,
+            &scope,
+            crate::mcp::Transport::Http,
+        )
     }));
     match dispatched {
         Ok(Some(response_value)) => {
