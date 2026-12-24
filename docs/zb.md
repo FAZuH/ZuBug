@@ -1332,7 +1332,7 @@ Three behaviors deserve a second look:
 
 A connection's toolsets bound what exists; restrict further where the client
 enforces agent permissions: for ZuBug agents, the `permissions:` frontmatter
-in `configs/agents/*.md`. An agent gets the zb tools its lane needs and
+in `configs/agents/*.md`. An agent gets the zb tools its role needs and
 nothing else: each file starts its zb block with a `zb*_*` deny, then allows
 single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
 OpenCode matches a rule against `<server>_<tool>`, so rules are written
@@ -1356,15 +1356,17 @@ permissions:
 Shell rules stay only where the MCP surface cannot go: CLI-only leaves
 (`gc sweep`, `video record`, ...) and pipelines whose point is the pipe
 (`| jq`, `| rg`, redirects, command substitution). A read-only agent
-(scout, video-review) has no zb shell allow beyond those, and a capture lane
+(scout, video-review) has no zb shell allow beyond those, and a capture agent
 keeps just the `zb video record|frames|scan|fillcheck` rules. The shell
 denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
-close the CLI path, and the `zb*_*` deny closes every MCP tool the lane does
-not allow, so neither entry point widens the lane.
+close the CLI path, and the `zb*_*` deny closes every MCP tool the agent does
+not allow, so neither entry point widens what it may do.
 
-The `zboard_*` tools come from the OpenCode plugin, not from the zb server, so
-`zb*_*` does not close them. An agent file that must not use them denies each by
-name (`review-desk.md`).
+The `zboard_*` tools come from the OpenCode plugin, not from the zb server, but
+`zb*_*` matches their names too (`*` stands for any text, here `oard`). So an
+agent with that deny has none of them unless a later rule allows them by name,
+as `hunter`, `environment` and `poc-video` do. An agent file without the deny
+that must not use them denies each by name (`review-desk.md`).
 
 ## OpenCode plugin (zubug)
 

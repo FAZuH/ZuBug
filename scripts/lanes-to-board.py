@@ -679,21 +679,29 @@ def ended(server: Server) -> int:
         print(f"zb could not read these lanes; check them by hand:\n{server.clean(warnings)}")
     open_now = {l["lane"] for l in lanes if l["state"] not in FINISHED}
     moved = {moved_to(l): l["lane"] for l in lanes if moved_to(l)}
-    still_open, closed, only_board, new = [], [], [], []
+    # Lanes a run claimed and did not get to close.
+    held = {l["lane"]: l for l in lanes if l["state"] not in FINISHED and (l.get("claim") or {}).get("agent") == NAME}
+    held_keys = {key_of(lane): name for name, lane in held.items()}
+    still_open, closed, half_moved, only_board, new = [], [], [], [], []
     for message in tasks:
         labels = message.get("labels", {})
-        lane = moved.get(str(message["id"])) or f"{labels.get('hunt')}/{labels.get('kind')}"
-        from_lane = is_ours(message) or str(message["id"]) in moved
+        by_key = held_keys.get(labels.get("key"))
+        lane = moved.get(str(message["id"])) or by_key or f"{labels.get('hunt')}/{labels.get('kind')}"
+        from_lane = is_ours(message) or str(message["id"]) in moved or by_key is not None
         if message["task"]["state"] in ENDED:
             if from_lane:
                 (still_open if lane in open_now else closed).append(message)
         elif not from_lane:
             new.append(message)
+        elif lane in held:
+            half_moved.append(message)
         elif lane not in open_now:
             only_board.append(message)
     for found, heading in (
         (still_open, "ended task(s) came from a lane that is still open. Close these lanes by hand."),
         (closed, "ended task(s) came from a lane this script closed. Once the copy of lanes/ is back, close these by hand."),
+        (half_moved, "open task(s) came from a lane the script still holds: a run stopped half way. "
+                     "Put the copy of lanes/ back, or finish with --apply."),
         (only_board, "open task(s) came from a lane this script closed: that work is only on the board. "
                      "Put the copy of lanes/ back and carry over what was added since."),
         (new, "open task(s) were made on the board and have no lane. Open one for each by hand."),

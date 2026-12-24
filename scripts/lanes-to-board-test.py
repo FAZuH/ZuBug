@@ -36,6 +36,7 @@ class Fake:
         self.writes = []
         self.ttls = []
         self.refuse_claim = set()
+        self.refuse_release = set()
 
     def lane(self, kind, state="open", requires=(), parent=None, **more):
         name = lane_id(kind)
@@ -84,6 +85,8 @@ class Fake:
             card["expires_in_seconds"] = 100
             return {"nonce": "n"}
         if name == "release_lane":
+            if card["lane"] in self.refuse_release:
+                raise ValueError("release refused")
             card.update(state=args["outcome"], claim=None,
                         result={"outcome": args["outcome"], "note": args["note"]})
         return {}
@@ -302,6 +305,21 @@ class SwitchTest(unittest.TestCase):
         self.assertNotIn("recon result", closed)
         self.assertIn("recon result", rest)
         self.assertIn("0 open task(s) came from a lane", out)
+
+    def test_ended_names_a_lane_the_script_still_holds(self):
+        self.fake.lane("recon")
+        # A task somebody else made for the lane, found by its key.
+        self.fake.add_task("poc", labels={"hunt": HUNT, "kind": "poc", "key": f"{HUNT}/poc"})
+        self.fake.lane("poc")
+        self.fake.refuse_release.update({lane_id("recon"), lane_id("poc")})
+        self.script("--apply", code=1)
+        out = self.script("--ended")
+        held = out.split("open task(s) came from a lane the script still holds", 1)
+        self.assertEqual(len(held), 2, out)
+        self.assertIn("recon\tready\tmade-up recon", held[1].split("open task(s)")[0])
+        self.assertIn("poc\tready\tmade-up poc", held[1].split("open task(s)")[0])
+        self.assertTrue(held[0].endswith("\n2 "), out)
+        self.assertIn("0 open task(s) were made on the board", out)
 
     def test_ended_knows_a_task_somebody_else_made_for_a_moved_lane(self):
         task = self.fake.add_task("recon")
