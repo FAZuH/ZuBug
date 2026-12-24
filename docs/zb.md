@@ -1406,6 +1406,25 @@ trimmed: a missing, unreadable or blank file means no token, and an
 explicitly named token file never falls back to the default one. It is a
 secret: keep it mode `0600` and gitignored.
 
+Without these settings, `zb`'s own setup counts, so a machine that already
+runs `zb mcp proxy` needs no extra file:
+
+- **Server:** the `zb mcp proxy --url ...` entry that `zb mcp connect --http`
+  writes to `<project>/.opencode/opencode.json` (`mcp.servers.zb-<hash>`). It
+  counts only if no token or token file is set and a login is saved for it.
+  Entries that name two servers, or a disabled entry, count for nothing.
+- **Token:** the login of `zb auth login` for exactly the server's scheme, host
+  and port, read from where `zb` keeps it (`ZUBUG_CONFIG_DIR`, else
+  `XDG_CONFIG_HOME/zubug`, else `~/.config/zubug`, file `credentials.json`,
+  mode 0600). Also used for an explicit server URL with no token setting.
+
+A saved login never chooses the server. Anything missing or unreadable means
+unconfigured, as before. Requests with a token do not follow redirects, and a saved login ignores
+`HTTP_PROXY`, as `zb` does.
+
+**This turns on more than the board:** presence, pause, agent control and
+events start on such a machine too.
+
 With a server configured, a session is called
 `<role>-<8 hex of sha256(session id)>` on the board, in presence, events and
 pause; the role is `ZB_AGENT_ID`, else the session's agent, else `agent`.
@@ -1443,9 +1462,8 @@ memory. Presence state is runtime only and is not persisted.
 ### Plugin tools
 
 - `zubug_whoami` - the session's agent, project, server URL with its source
-  (`env`, `plugin.json` or `config.env`) and whether a token is configured
-  (the token file only ever sources the token). The token itself is never
-  shown.
+  (`env`, `plugin.json`, `config.env` or `zb proxy entry`) and whether a token
+  is configured, with where it came from. The token itself is never shown.
 
 With a server configured it also has `zboard_task`, `zboard_tasks`,
 `zboard_post`, `zboard_read` and `zboard_inbox` (next section).

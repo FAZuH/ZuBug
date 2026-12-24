@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import { asRecord } from "./json.js"
+import { proxyServer, savedLogin } from "./zb-login.js"
 
 // Connection configuration, highest precedence first:
 //   config dir: ZUBUG_PROJECT_CONFIG_DIR env > <project>/.opencode/zubug
@@ -9,6 +10,11 @@ import { asRecord } from "./json.js"
 //   token file: ZUBUG_TOKEN_FILE env > plugin.json tokenFile > config.env ZUBUG_TOKEN_FILE
 //               > <plugin project config dir>/token
 // Project files live in the project config dir, default <project>/.opencode/zubug/.
+// Without any of these, zb's own setup counts (zb-login.ts):
+//   server URL: the workspace's `zb mcp proxy` entry, only if no token is set
+//               above and there is a saved login for it
+//   token:      the `zb auth login` saved for exactly the server's origin, only
+//               if no token or token file is set above
 // There is no default server: unconfigured means "not configured", never a
 // baked-in host.
 export const ENV_URL = "ZUBUG_SERVER_URL"
@@ -20,7 +26,14 @@ export const PLUGIN_JSON = "plugin.json"
 export const CONFIG_ENV = "config.env"
 export const DEFAULT_TOKEN_FILE = "token"
 
-export type ConfigSource = "env" | "plugin.json" | "config.env" | "token file" | "default token file"
+export type ConfigSource =
+  | "env"
+  | "plugin.json"
+  | "config.env"
+  | "token file"
+  | "default token file"
+  | "zb proxy entry"
+  | "zb login"
 
 export interface ConnectionConfig {
   url?: string
@@ -123,6 +136,24 @@ export function discoverConnection(input: DiscoveryInput): ConnectionConfig {
   const explicitTokenFile =
     clean(env[ENV_TOKEN_FILE]) ?? clean(pluginJson?.tokenFile) ?? clean(configEnv.get(ENV_TOKEN_FILE))
 
+  const defaultTokenFile = join(dir, DEFAULT_TOKEN_FILE)
+  // A token somebody set, even as a file that cannot be read, is never mixed
+  // with what zb knows.
+  const ownToken = directToken.value !== undefined || explicitTokenFile !== undefined || existsSync(defaultTokenFile)
+
+  if (url.value === undefined && !ownToken) {
+    const server = proxyServer(input.projectDir)
+    const login = server && savedLogin(server.origin, env, input.projectDir)
+    if (!server || !login) return {}
+    return {
+      url: server.url,
+      urlSource: "zb proxy entry",
+      token: login.token,
+      tokenSource: "zb login",
+      tokenFile: login.file,
+    }
+  }
+
   const config: ConnectionConfig = {}
   if (url.value !== undefined && url.source !== undefined) {
     config.url = url.value
@@ -133,7 +164,16 @@ export function discoverConnection(input: DiscoveryInput): ConnectionConfig {
     config.tokenSource = directToken.source
     return config
   }
-  const tokenFile = explicitTokenFile ?? join(dir, DEFAULT_TOKEN_FILE)
+  if (!ownToken) {
+    const login = savedLogin(url.value!, env, input.projectDir)
+    if (login) {
+      config.token = login.token
+      config.tokenSource = "zb login"
+      config.tokenFile = login.file
+    }
+    return config
+  }
+  const tokenFile = explicitTokenFile ?? defaultTokenFile
   const token = readTokenFile(tokenFile)
   if (token !== undefined) {
     config.token = token

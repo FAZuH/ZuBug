@@ -8,6 +8,9 @@ export interface FetchInitLike {
   headers: Record<string, string>
   body: string
   signal?: AbortSignal
+  redirect?: "error"
+  /** Bun: `false` ignores HTTP_PROXY. */
+  proxy?: false
 }
 
 export interface FetchResponseLike {
@@ -79,6 +82,8 @@ export class McpClient {
     private readonly token?: string,
     fetchImpl?: FetchLike,
     private readonly timeoutMs: number = RPC_TIMEOUT_MS,
+    /** Connect straight to the server, whatever HTTP_PROXY says. */
+    private readonly direct: boolean = false,
   ) {
     this.fetchImpl =
       fetchImpl ?? ((input, init) => fetch(input, init as RequestInit) as unknown as Promise<FetchResponseLike>)
@@ -127,6 +132,9 @@ export class McpClient {
     const response = await this.fetchImpl(this.url, {
       method: "POST",
       headers,
+      // The token is for this server only.
+      redirect: "error",
+      ...(this.direct ? { proxy: false as const } : {}),
       signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(this.timeoutMs) : undefined,
       body: JSON.stringify({
         jsonrpc: "2.0",
