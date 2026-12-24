@@ -216,6 +216,70 @@ describe("program channel", () => {
   })
 })
 
+// A model may call several tools in one step, and they run at once.
+describe("calls made in one step", () => {
+  const slow = (proxy: Proxy, pattern: RegExp) => {
+    let first = true
+    proxy.mode.before = async (method, path) => {
+      if (!first || !pattern.test(`${method} ${path}`)) return
+      first = false
+      await Bun.sleep(200)
+    }
+  }
+
+  test("a post waits for the claim before it", async () => {
+    const { proxy, plugin } = await world()
+    const id = await plugin.create("ses_maker")
+    slow(proxy, /POST \/tasks\/\d+\/claim/)
+
+    const [, posted] = await Promise.all([plugin.task("ses_b", { action: "claim", id }), say(plugin, "ses_b", "right away")])
+
+    expect(posted).toContain("Posted #")
+  })
+
+  test("a release waits for the post before it", async () => {
+    const { proxy, plugin } = await world()
+    const id = await holder(plugin, "ses_b", "b")
+    slow(proxy, new RegExp(`GET /messages/${id}$`))
+
+    const [posted] = await Promise.all([say(plugin, "ses_b", "last words"), plugin.task("ses_b", { action: "release", id, note: "done here" })])
+
+    expect(posted).toContain("Posted #")
+  })
+
+  test.each(["release", "block", "complete"])("a post after %s is refused", async (action) => {
+    const { proxy, plugin } = await world()
+    const id = await holder(plugin, "ses_b", "b")
+    slow(proxy, new RegExp(`POST /tasks/${id}/${action}`))
+
+    const [, posted] = await Promise.allSettled([plugin.task("ses_b", { action, id, note: "enough" }), say(plugin, "ses_b", "too late")])
+
+    expect(posted.status).toBe("rejected")
+  })
+
+  test("a failed action does not stop the post after it", async () => {
+    const { plugin } = await world()
+    await holder(plugin, "ses_b", "b")
+
+    const [failed, posted] = await Promise.allSettled([plugin.task("ses_b", { action: "complete", id: "999", note: "no" }), say(plugin, "ses_b", "still here")])
+
+    expect([failed.status, posted.status]).toEqual(["rejected", "fulfilled"])
+  })
+
+  test("a finding filed beside the claim is posted", async () => {
+    const { board, proxy, plugin } = await world()
+    const id = await plugin.create("ses_maker")
+    slow(proxy, /POST \/tasks\/\d+\/claim/)
+
+    await Promise.all([
+      plugin.task("ses_b", { action: "claim", id }),
+      plugin.executeAfter({ sessionID: "ses_b", tool: "zb_create_finding", input: { path: `${PROGRAM}/slug` }, status: "completed" }),
+    ])
+
+    expect(await posts(board)).toContain("Automatic: a finding was filed.")
+  })
+})
+
 describe("a failing program channel", () => {
   test("does not lose the wake for a ready task", async () => {
     const { proxy, plugin } = await world()

@@ -73,6 +73,8 @@ export interface Front {
   acting: Map<string, number>
   /** The last channel sync of a name, so that two never overlap. */
   syncs: Map<string, Promise<unknown>>
+  /** By session id, the last task action or post: a model may call several in one step. */
+  turns: Map<string, Promise<unknown>>
 }
 
 /** Agents the operator paused, by name, across every instance in the process. */
@@ -138,11 +140,13 @@ export async function openFront(url: string, storage: Storage | undefined, now: 
     idle: new Map(),
     acting: new Map(),
     syncs: new Map(),
+    turns: new Map(),
   })
   front.users++
   // A hot reload keeps the object an older version made.
   front.acting ??= new Map()
   front.syncs ??= new Map()
+  front.turns ??= new Map()
   for (const session of Object.values(front.sessions)) Object.assign(session, { ...programState(), ...session })
   await (front.loaded ??= (async () => {
     try {
