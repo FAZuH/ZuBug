@@ -1,3 +1,12 @@
+## [0.6.1](https://github.com/FAZuH/ZuBug/compare/v0.6.0...v0.6.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **ci:** retry docker pushes in the release workflow ([fc521d3](https://github.com/FAZuH/ZuBug/commit/fc521d35d9c3b71bb8406f87bcd362931a3c6aca))
+* **scripts:** skip npm lock files in the version literal check ([df636e6](https://github.com/FAZuH/ZuBug/commit/df636e6d28b8f98185e21fa9e12166e1b84f70c7))
+* **web:** keep the kind filter to one row ([d72be3a](https://github.com/FAZuH/ZuBug/commit/d72be3ad7969f95397e9de5c003f6ec1066c142c))
+
 ## [0.6.0](https://github.com/FAZuH/ZuBug/compare/v0.5.1...v0.6.0) (2026-12-24)
 
 
