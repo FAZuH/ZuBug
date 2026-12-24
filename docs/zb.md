@@ -1913,7 +1913,10 @@ fetch — otherwise set `archived: true` rows manually or use
 `excluded_assets`.
 
 An asset-bound `gate check` also asks GitHub whether the tested repository
-is archived, with the same call as `program repo-check` (below). An archived
+is archived, with the same call as `program repo-check` (below). The lookup
+also reads the hosts `www.github.com` and `github.com:443`; scope rows still
+match the asset as written. It runs before the program record is read, so a
+change made while it waits is kept and judged. An archived
 repository is always listed in `warnings` (`warning:` lines in text output,
 and on the `gate_check` event). It also BLOCKs when a covering row has
 `exclude_archived: true`, with or without an `archived: true` scope row.
