@@ -72,7 +72,8 @@ shared /srv/lab
 setup victim cd /srv/lab
 setup attacker cd /srv/lab
 run victim ./service --listen 0.0.0.0:8080 &
-run victim hostname -I | tee addr.txt
+# <target-address>: the target's address only, never a list of the host's.
+run victim echo '<target-address>' | tee addr.txt
 run attacker echo '=== CASE 1: read a file the service can read ==='
 run attacker curl -s "http://$(cut -d' ' -f1 addr.txt):8080/import" \
   -d 'url=file:///srv/lab/marker.txt' | jq .
@@ -131,9 +132,12 @@ Free disk and memory, the tools (`zb video record` lists any missing), a font th
 All of this happens after recording stops; none of it is a planned
 on-camera step. The results are recorded in `CAPTURE-NOTES.md`.
 
-`zb video record` stops the panes and the display it started. Then stop the
+`zb video record` stops the panes and the display it started. Then run
+`docker ps -a --filter 'name=^/?<container>$'` and check that it lists the
+test container, so an empty result later is not a wrong name. Stop the
 service and the container, and ask the environment session (through the
 orchestrator) to remove the role accounts and the shared directory. Check
-with `pgrep -x Xvfb`, `pgrep -x xterm`, `docker ps -a`, `ss -ltn`,
-`id attacker`, `id victim` and `ls -ld <shared>`, and record the results in
-`CAPTURE-NOTES.md`. `pgrep -af <pattern>` matches its own shell.
+with `pgrep -x Xvfb`, `pgrep -x xterm`, the same filtered `docker ps -a`,
+`ss -ltun 'sport = :<port>'`, `id attacker`, `id victim` and `ls -ld <shared>`,
+and record the results in `CAPTURE-NOTES.md`. `pgrep -af <pattern>` matches
+its own shell.
