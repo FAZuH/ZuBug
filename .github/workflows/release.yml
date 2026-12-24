@@ -231,8 +231,8 @@ jobs:
           assert init is not None, "no initialize result through proxy"
           assert have_ping and ping == {}, f"ping result {ping!r}"
           count = len(tools) if isinstance(tools, list) else None
-          assert count == 24, f"tools/list count {count!r}"
-          print("proxy probe: initialize ok, ping ok, tools/list = 24")
+          assert count == 25, f"tools/list count {count!r}"
+          print("proxy probe: initialize ok, ping ok, tools/list = 25")
           PYEOF
           echo "smoke passed"
 

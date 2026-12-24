@@ -263,6 +263,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["finding set f state=draft", "finding attach f n=/p"],
         ),
         (
+            "attach_file",
+            json!({"ref": "f", "files": ["/p", "/q"]}),
+            vec!["finding attach f /p /q --own-files"],
+        ),
+        (
             "commit_finding",
             json!({"ref": "f", "kind": "form"}),
             vec!["finding git-init f", "finding commit f --kind form"],
@@ -575,6 +580,11 @@ fn arguments_of_another_mode_never_reach_the_backend() {
         ("update_hunt", json!({"ref": "h"})),
         ("update_finding", json!({"ref": "f"})),
         (
+            "attach_file",
+            json!({"ref": "f", "files": ["/p"], "set": ["state=draft"]}),
+        ),
+        ("attach_file", json!({"ref": "f", "files": ["--root"]})),
+        (
             "claim_lane",
             json!({"agent": "a", "lane": "l", "kind": "recon"}),
         ),
@@ -637,13 +647,13 @@ fn missing_required_arguments_are_a_tool_error() {
 #[test]
 fn the_default_set_is_small_and_toolsets_are_exact() {
     let default = listed(&Scope::default());
-    assert_eq!(default.len(), 24, "{:?}", default);
+    assert_eq!(default.len(), 25, "{:?}", default);
     assert!(!default.contains(&"report_presence".to_string()));
     let presence = listed(&Scope::from_query("toolsets=presence").unwrap());
     assert_eq!(presence, ["report_presence", "poll_events"]);
     let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
-    assert_eq!(two.len(), 26);
-    assert_eq!(listed(&all()).len(), 53);
+    assert_eq!(two.len(), 27);
+    assert_eq!(listed(&all()).len(), 54);
 }
 
 #[test]
@@ -736,6 +746,7 @@ fn every_tool_is_named_described_and_annotated() {
         assert!(
             [
                 "add",
+                "attach",
                 "check",
                 "claim",
                 "commit",

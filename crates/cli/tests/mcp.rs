@@ -137,7 +137,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 24, "default tool set");
+    assert_eq!(tools.len(), 25, "default tool set");
     let instructions = init["instructions"].as_str().expect("instructions");
     assert!(instructions.contains("search_records"), "{}", instructions);
     assert_eq!(responses[2]["result"], json!({}), "ping result");
@@ -193,7 +193,7 @@ fn mcp_stdio_serves_a_generic_client_after_its_discover_probe() {
     );
     assert_eq!(
         responses[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(24),
+        Some(25),
         "{}",
         responses[2]
     );
@@ -946,7 +946,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 53);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 54);
     writeln!(
         stdin,
         "{}",
@@ -1064,6 +1064,53 @@ fn mcp_finding_attach_call_idempotent() {
         std::fs::read_link(&link).unwrap(),
         std::path::PathBuf::from("../.scratch/evidence/run.txt")
     );
+}
+
+#[test]
+fn mcp_attach_file_links_only_the_findings_own_files() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    let directory = t.root.join("findings/hackerone/acme/x");
+    let own = directory.join(".scratch/video/final.mp4");
+    t.write_text(&own, "take\n");
+    let outside = t.tmp.join("elsewhere.txt");
+    t.write_text(&outside, "not this finding's\n");
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "attach_file", "arguments": {"ref": "x", "files": [own.display().to_string()]}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "attach_file", "arguments": {"ref": "x", "files": [outside.display().to_string()]}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(true),
+        "{}",
+        responses[1]
+    );
+    assert!(directory
+        .join("attachments/final.mp4")
+        .symlink_metadata()
+        .is_ok());
+    assert!(directory
+        .join("attachments/elsewhere.txt")
+        .symlink_metadata()
+        .is_err());
 }
 
 #[test]

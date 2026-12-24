@@ -530,6 +530,11 @@ fn update_finding(a: &Args) -> Result<Plan, String> {
     Ok(Plan::new(calls, Out::Auto))
 }
 
+fn attach_file(a: &Args) -> Result<Plan, String> {
+    let args = take(a, &["ref", "files"]);
+    Ok(run("finding_attach", with(args, "ownFiles", json!(true))))
+}
+
 fn commit_finding(a: &Args) -> Result<Plan, String> {
     let mut init = call("finding_git_init", take(a, &["ref"]));
     init.quiet = true;
@@ -758,6 +763,8 @@ static TOOLS: &[Tool] = &[
         |a| Ok(run("finding_new", a.clone()))),
     tool("update_finding", Core, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
         &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths")], update_finding),
+    tool("attach_file", Core, WRITE_SAME, "Link files that are already inside the finding directory into its attachments/. Changes no finding field.",
+        &[s("ref").req(), l("files").req().about("absolute paths on the server")], attach_file),
     tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
         &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
     tool("open_lane", Core, WRITE, "Create a claimable lane under a hunt. parts splits it; input and output name store files that copy_lane_files moves.",

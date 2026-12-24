@@ -1296,13 +1296,19 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("finding", "attach") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["own-files"],
+                multis: &[],
+            };
             let parsed = parse_leaf(
                 &sub_rest,
-                EMPTY_SPEC,
+                spec,
                 leaf_help(
                     &cmd_path,
-                    "ref file [file ...]",
-                    "link files into attachments/ as relative symlinks\n",
+                    "[--own-files] ref file [file ...]",
+                    "link files into attachments/ as relative symlinks\n\
+                     --own-files refuses a file that resolves outside the finding directory\n",
                 ),
             )?;
             check_pos_count(&parsed, 2, None, &["ref", "file"])?;
@@ -1314,6 +1320,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 FindingParams {
                     reference: Some(reference),
                     files,
+                    own_files: parsed.flag("own-files"),
                     ..Default::default()
                 },
             ))
