@@ -1,0 +1,171 @@
+// What the plugin looks at in each round of lib's watcher: claims about to end,
+// left tasks, waited-for kinds, held notices, and who need not be watched.
+import { randomUUID } from "node:crypto"
+import { errorMessage, nameOf, type Message } from "../../lib/board.js"
+import type { SessionState } from "../../lib/state.js"
+import type { MoreNotice, Watcher } from "../../lib/watcher.js"
+import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
+import { fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
+import { claimedBy, epochOf, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+
+export interface CheckContext {
+  front: Front
+  save: () => Promise<void>
+  watcher: () => Watcher
+  now: () => number
+  machine: string
+  /** Whether a notice of this session would reach a paused agent. */
+  paused: (sessionID: string) => Promise<boolean>
+  deliver: (sessionID: string, held: FrontSession["held"][number]) => Promise<void>
+  log: (error: unknown) => void
+}
+
+// Once per round for the whole process, not once per session.
+function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: string): Promise<Snapshot> {
+  if (!front.snapshot || front.served.has(sessionID)) {
+    front.served.clear()
+    const at = now()
+    front.snapshot = listTasks(watcher().client, as, undefined).then((tasks) => {
+      // Only tasks still left stay suspects.
+      const left = new Set(tasks.filter(ranOut).map(leftKey))
+      for (const key of front.suspects) if (!left.has(key)) front.suspects.delete(key)
+      return { at, tasks }
+    })
+    front.snapshot.catch(() => (front.snapshot = undefined))
+  }
+  front.served.add(sessionID)
+  return front.snapshot
+}
+
+const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claimed-at")}`
+
+function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState): MoreNotice[] {
+  const paused = pausedNames().has(front.sessions[sessionID]!.name)
+  return entry.claims.flatMap((claim) => {
+    const left = Date.parse(claim.until) - now()
+    if (claim.lapsed || left <= 0 || left >= Math.min(WARN_BEFORE_MS, (claim.lease * 1000) / 3)) return []
+    // A renewal changes `until`, so the new end is warned again.
+    const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
+    const said = paused ? pausedClaimEnding(claim) : wording.claimEnding(claim)
+    return [{ key, ...said, metadata: { threadID: claim.task, warning: true } }]
+  })
+}
+
+function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Message[]): MoreNotice[] {
+  return tasks.flatMap((task) => {
+    if (!ranOut(task) || nameOf(task.task!.by) !== session.name || label(task, "claimed-by") === session.name) return []
+    const holder = claimedBy(task)
+    const key = leftKey(task)
+    if (!front.suspects.has(key)) {
+      front.suspects.add(key)
+      return []
+    }
+    return [
+      {
+        key,
+        description: `The claim on #${task.id} ran out`,
+        text: [
+          `A task you created was left: ${holder}'s claim ran out.`,
+          fence(`#${task.id}: ${titleLine(task)}`),
+          `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
+          UNTRUSTED,
+        ].join("\n"),
+        metadata: { threadID: task.id },
+      },
+    ]
+  })
+}
+
+/** The ready tasks a waiting session is meant to hear about, as `<id>:<epoch>` keys. */
+export function waitedFor(session: FrontSession, tasks: Message[], machine: string): Array<{ key: string; task: Message }> {
+  return tasks
+    .filter((task) =>
+      session.waits.some(
+        (wait) => label(task, "kind") === wait.kind && (wait.hunt === undefined || label(task, "hunt") === wait.hunt),
+      ),
+    )
+    .filter((task) => takeable(task, session.name, machine))
+    .map((task) => ({ key: `${task.id}:${epochOf(task)}`, task }))
+}
+
+async function kindNotices(context: CheckContext, session: FrontSession, tasks: Message[]): Promise<MoreNotice[]> {
+  if (session.waits.length === 0) return []
+  const ready = waitedFor(session, tasks, context.machine)
+  const fresh = ready.filter(({ key }) => !session.announced.includes(key))
+  const announced = ready.map(({ key }) => key)
+  if (announced.join() !== session.announced.join()) {
+    session.announced = announced
+    await context.save()
+  }
+  if (fresh.length === 0) return []
+  return [
+    {
+      // `announced` decides what is news: a task blocked and unblocked keeps its epoch.
+      key: `kind:${randomUUID()}`,
+      description: `${fresh.length} new ready task${fresh.length === 1 ? "" : "s"}`,
+      text: [
+        "New ready tasks of a kind you asked for:",
+        fence(fresh.map(({ task }) => `#${task.id} ${label(task, "hunt")} ${label(task, "kind")}: ${titleLine(task)}`).join("\n")),
+        `Take one with zboard_task({"action":"claim","id":"<number>"}).`,
+        UNTRUSTED,
+      ].join("\n"),
+      metadata: {},
+    },
+  ]
+}
+
+const holdsNothing = (session: FrontSession, entry: SessionState, tasks: Message[]): boolean =>
+  entry.claims.every((claim) => claim.lapsed) &&
+  session.waits.length === 0 &&
+  session.held.length === 0 &&
+  !tasks.some(
+    (task) => nameOf(task.task!.by) === session.name || (task.task!.for !== null && nameOf(task.task!.for) === session.name),
+  )
+
+/** True when the session left the watcher. */
+async function leaveIfIdle(context: CheckContext, sessionID: string, entry: SessionState, taken: Snapshot): Promise<boolean> {
+  const { front, watcher, now } = context
+  const session = front.sessions[sessionID]!
+  const stopped =
+    !watcher().isBusy(sessionID) && (session.parent !== undefined || now() - session.lastRun >= IDLE_BEFORE_LEAVE_MS)
+  // A list read before the session last acted may miss what it did.
+  if (!stopped || taken.at <= session.lastRun || !holdsNothing(session, entry, taken.tasks)) {
+    front.idle.delete(sessionID)
+    return false
+  }
+  // Two rounds, so that the inbox is read once more after the last task ended.
+  const rounds = (front.idle.get(sessionID) ?? 0) + 1
+  front.idle.set(sessionID, rounds)
+  if (rounds < 2) return false
+  front.idle.delete(sessionID)
+  session.stash = entry.claims
+  await context.save()
+  await watcher().leave(sessionID)
+  return true
+}
+
+export async function moreNotices(context: CheckContext, sessionID: string, entry: SessionState): Promise<MoreNotice[]> {
+  const { front, save, watcher, log } = context
+  const session = front.sessions[sessionID]
+  if (!session) return []
+  if (watcher().isBusy(sessionID)) session.lastRun = context.now()
+  if (session.held.length > 0 && !(await context.paused(sessionID))) {
+    const held = session.held.splice(0)
+    await save()
+    for (const notice of held) await context.deliver(sessionID, notice).catch(log)
+  }
+  const warnings = claimWarnings(context, sessionID, entry)
+  try {
+    const taken = await snapshot(context, sessionID, session.name)
+    const notices = [
+      ...warnings,
+      ...leftTasks(context, session, taken.tasks),
+      ...(await kindNotices(context, session, taken.tasks)),
+    ]
+    if (notices.length === 0 && (await leaveIfIdle(context, sessionID, entry, taken))) return []
+    return notices
+  } catch (error) {
+    log(new Error(`board check failed: ${errorMessage(error)}`))
+    return warnings
+  }
+}

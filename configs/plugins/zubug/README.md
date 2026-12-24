@@ -138,9 +138,32 @@ no state can wedge a session. `stop` stays notice-only.
 - `zubug_whoami` - shows the session's agent, project, server URL with its
   source, and whether a token is configured. The token is never shown.
 
+## Board
+
+Off unless `ZUBUG_BOARD=1` is set and a server is configured. Then a session is
+called `<role>-<8 hex of its session id>` on the board and in presence (the role
+is `ZB_AGENT_ID`, else the session's agent), and gets five tools for hunt work:
+
+- `zboard_task` - create, claim, renew, release, complete, fail, block; unblock,
+  reopen, assign, cancel.
+- `zboard_tasks` - list tasks; `wake: true` with a `kind` wakes the session for
+  new ready ones.
+- `zboard_post`, `zboard_read`, `zboard_inbox` - threads.
+
+The board is `/board/api` on the server of `ZUBUG_SERVER_URL`, with the same
+token. After the server address changes, the board tools need an OpenCode
+restart. Notices wake a session at most 10 times between two prompts. While paused
+a session may read, renew and release (not `wake` or `follow`), and gets no
+notice but the claim warning.
+
+`lib/` is a copy of `plugins/opencode-agent-board/lib/` in FAZuH/agent, pinned in
+`lib.json`. Never edit it here: change it there, then run
+`python3 scripts/board-lib.py update <commit>`. CI runs `board-lib.py check`.
+
 ## Tests
 
-`bun test` in this directory (CI runs it in the `web` job).
+`bun test` in this directory (CI runs it in the `web` job). `test/board/` runs
+the board server of `deploy/zb-serve/board/`: run `npm ci` there first.
 `test/harness.ts` is the fake OpenCode context plus the fake ZuBug MCP
 endpoint: hooks are callable, `synthetic` records injections, and the MCP
 transport answers the handshake and any tool a test registers, so nothing

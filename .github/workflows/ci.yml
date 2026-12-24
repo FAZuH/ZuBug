@@ -195,6 +195,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.3"
+      - name: Board lib matches its pinned commit
+        working-directory: .
+        run: python3 scripts/board-lib.py check
+      # The plugin's board tests run server.mjs as it ships, so its packages go
+      # beside it. Nothing is installed under configs/: all of it ships.
+      - name: Install board server dependencies
+        working-directory: deploy/zb-serve/board
+        run: npm ci
       # The ZuBug plugin has no dependencies: bun alone runs its suites.
       - name: ZuBug plugin tests
         working-directory: configs/plugins/zubug

@@ -1,9 +1,12 @@
 import type { Plugin } from "@opencode/plugin"
+import { startBoard, type Board, type BoardSeams } from "./board/board.js"
+import { pausedNames } from "./board/front.js"
 import { discoverConnection } from "./config.js"
 import {
   EVENT_PAGE_LIMIT,
   EVENT_POLL_INTERVAL_MS,
   EVENT_POLL_MAX_BACKOFF_MS,
+  MAX_NOTIFIED,
   MAX_WAKES,
   parseEventPage,
   processEventPage,
@@ -48,6 +51,7 @@ export interface ToolInfoLike {
   name: string
   description: string
   input: Record<string, unknown>
+  options?: { codemode?: boolean }
   execute(input: unknown, context: ToolContextLike): Promise<ToolResultLike>
 }
 
@@ -146,6 +150,19 @@ type _ToolContextIsSubset = Assert<RealToolContext extends ToolContextLike ? tru
 type _ToolResultIsValid = Assert<ToolResultLike extends RealToolResult ? true : false>
 
 export const TOOL_ID = "zubug_whoami"
+// The board tools and notices stay off until the agent definitions use them.
+export const ENV_BOARD = "ZUBUG_BOARD"
+const BOARD_READ_TOOLS: ReadonlySet<string> = new Set(["zboard_tasks", "zboard_read", "zboard_inbox"])
+// Their arguments that write: a wait for a kind, and following a thread.
+const BOARD_WRITE_ARGS = ["wake", "follow"]
+
+// While paused an agent may read the board, and renew or release its claim.
+function allowedOnBoard(tool: string, input: unknown): boolean {
+  const args = asRecord(input)
+  if (BOARD_READ_TOOLS.has(tool)) return BOARD_WRITE_ARGS.every((name) => args?.[name] === undefined)
+  const action = args?.action
+  return tool === "zboard_task" && (action === "renew" || action === "release")
+}
 
 // Hard gate allowlist (#230). The host names an MCP tool
 // `zb-<server id>_<tool>` in a tool call and `zb-<server id>.<tool>` in Code
@@ -282,15 +299,63 @@ const server = {
       return ctx.location?.directory ?? process.cwd()
     }
 
+    let board: Board | undefined
+    // The hard gate's state: agents paused by the operator, updated by the
+    // control notice handler. It is independent of heartbeat tracking and
+    // runtime only - a restart starts unpaused (fail open), and resume removes
+    // the agent, so no persisted state can wedge a session.
+    const pausedAgents = new Set<string>()
+    // With the board on, a session has one name for presence, events, pause and tasks.
+    const rename = async (sessionID: string, entry: SessionState): Promise<SessionState> => {
+      let name: string
+      try {
+        name = await board!.name(sessionID)
+      } catch (error) {
+        // The old name keeps working; the next use tries again.
+        log(error)
+        return entry
+      }
+      const old = entry.agent
+      if (old === name) return entry
+      entry.agent = name
+      const mine = (state.agents[name] ??= { cursor: null, wakes: 0, notified: [] })
+      heartbeat.forget(old, sessionID)
+      if (pausedAgents.has(old)) {
+        pausedAgents.add(name)
+        pausedNames().add(name)
+      }
+      // While other sessions use the old name, what belongs to it stays theirs.
+      if (!Object.values(state.sessions).some((other) => other.agent === old)) {
+        pausedAgents.delete(old)
+        pausedNames().delete(old)
+        const left = state.agents[old]
+        if (left) {
+          mine.wakes = Math.max(mine.wakes, left.wakes)
+          mine.notified = [...new Set([...left.notified, ...mine.notified])].slice(-MAX_NOTIFIED)
+          left.movedTo = name
+        }
+      }
+      await persist()
+      return entry
+    }
+    // A new session has no old name to fall back on but the configured one.
+    const nameFor = async (sessionID: string): Promise<string> => {
+      try {
+        if (board) return await board.name(sessionID)
+      } catch (error) {
+        log(error)
+      }
+      return resolveAgentName(process.env, sessionID)
+    }
     const binding = new Map<string, Promise<SessionState>>()
     const bind = (sessionID: string): Promise<SessionState> => {
       const existing = state.sessions[sessionID]
-      if (existing) return Promise.resolve(existing)
+      if (existing) return board && board.known(sessionID) !== existing.agent ? rename(sessionID, existing) : Promise.resolve(existing)
       const pending = binding.get(sessionID)
       if (pending) return pending
       const promise = (async (): Promise<SessionState> => {
         const entry: SessionState = {
-          agent: resolveAgentName(process.env, sessionID),
+          agent: await nameFor(sessionID),
           project: canonicalProject(await sessionDirectory(sessionID)),
           last_active: Date.now(),
         }
@@ -354,7 +419,14 @@ const server = {
       const entry = state.sessions[sessionID]
       if (!entry) return
       entry.last_active = Date.now()
-      heartbeat.activity(entry.agent, sessionID, activity)
+      const beat = (): void => {
+        heartbeat.activity(entry.agent, sessionID, activity)
+        // A new name may be paused before the heartbeat knows it.
+        if (pausedAgents.has(entry.agent)) heartbeat.setState(entry.agent, "paused")
+      }
+      // Never under a name the board is about to replace.
+      if (board && board.known(sessionID) !== entry.agent) void bind(sessionID).then(beat).catch(log)
+      else beat()
     }
 
     const registrations: RegistrationLike[] = []
@@ -363,12 +435,15 @@ const server = {
       await ctx.session.hook("prompt", async (event) => {
         const entry = await bind(event.sessionID)
         entry.last_active = Date.now()
+        board?.prompted(event.sessionID)
         // A user prompt re-arms the agent's wake budget; the cursor survives it.
-        const eventsState = state.agents[entry.agent]
-        if (eventsState && eventsState.wakes !== 0) {
+        let rearmed = false
+        for (const [agent, eventsState] of Object.entries(state.agents)) {
+          if ((agent !== entry.agent && eventsState.movedTo !== entry.agent) || eventsState.wakes === 0) continue
           eventsState.wakes = 0
-          await persist()
+          rearmed = true
         }
+        if (rearmed) await persist()
         updatePresence(event.sessionID, "busy")
       }),
     )
@@ -413,6 +488,7 @@ const server = {
           const event = next.value
           const sessionID = event.data?.sessionID
           if (typeof sessionID !== "string") continue
+          board?.ran(sessionID)
           if (event.type === "session.execution.started") updatePresence(sessionID, "busy")
           else if (IDLE_EVENTS.has(event.type as PresenceEventType)) updatePresence(sessionID, "idle")
         }
@@ -465,12 +541,6 @@ const server = {
       throw lastError ?? new Error("no session to inject into")
     }
 
-    // The hard gate's state: agents paused by the operator, updated by the
-    // control notice handler. It is independent of heartbeat tracking and
-    // runtime only - a restart starts unpaused (fail open), and resume removes
-    // the agent, so no persisted state can wedge a session.
-    const pausedAgents = new Set<string>()
-
     // pause/resume are the only controls that change plugin state: pause wins
     // over a busy aggregate, resume clears it and the sessions decide again.
     // pausedAgents is the gate's authority; heartbeat.setState is presence
@@ -478,9 +548,11 @@ const server = {
     const applyControl = (agent: string, action: ControlAction): void => {
       if (action === "pause") {
         pausedAgents.add(agent)
+        pausedNames().add(agent)
         heartbeat.setState(agent, "paused")
       } else if (action === "resume") {
         pausedAgents.delete(agent)
+        pausedNames().delete(agent)
         heartbeat.setState(agent, "idle")
       }
     }
@@ -490,7 +562,10 @@ const server = {
 
     // Returns whether the injection failed (the page is retried with backoff).
     const pollAgent = async (agent: string, eventsState: AgentEventsState): Promise<boolean> => {
-      const target = sessionsOf(agent)[0]
+      // What is queued for an old name goes to the sessions that left it.
+      const moved = sessionsOf(agent).length === 0 ? eventsState.movedTo : undefined
+      const owner = moved ?? agent
+      const target = sessionsOf(owner)[0]
       if (!target) return false
       const entry = target[1]
       const discovered = discoverConnection({ projectDir: entry.project, env: process.env })
@@ -520,8 +595,8 @@ const server = {
       const result = await processEventPage({
         state: eventsState,
         page,
-        inject: (notice) => injectNotice(agent, notice),
-        onControl: (action) => applyControl(agent, action),
+        inject: (notice) => injectNotice(owner, notice),
+        onControl: (action) => applyControl(owner, action),
         onProgress: persist,
         log,
         // An assignment waits while the agent's aggregation says a turn is
@@ -530,7 +605,7 @@ const server = {
         // Controls exist for a busy agent and are never deferred.
         defer: (notice) => {
           if (notice.metadata.kind !== "assignment") return false
-          const state = heartbeat.stateOf(agent)
+          const state = heartbeat.stateOf(owner)
           return state === "busy" || state === "paused"
         },
       })
@@ -546,6 +621,10 @@ const server = {
         eventsState.cursor = result.handled
         await persist()
       }
+      if (moved && page.events.length === 0) {
+        delete state.agents[agent]
+        await persist()
+      }
       return result.failed
     }
 
@@ -559,15 +638,19 @@ const server = {
         }
       }
       const agents = new Set(Object.values(state.sessions).map((entry) => entry.agent))
-      for (const agent of Object.keys(state.agents)) {
-        if (!agents.has(agent)) {
+      for (const [agent, { movedTo }] of Object.entries(state.agents)) {
+        if (!agents.has(agent) && !(movedTo && agents.has(movedTo))) {
           delete state.agents[agent]
           pruned = true
         }
       }
       // A pause lives only while its agent has a session: a pruned agent that
       // rebinds later starts unpaused (fail open), never stale-gated.
-      for (const agent of pausedAgents) if (!agents.has(agent)) pausedAgents.delete(agent)
+      for (const agent of pausedAgents)
+        if (!agents.has(agent)) {
+          pausedAgents.delete(agent)
+          pausedNames().delete(agent)
+        }
       if (pruned) await persist()
     }
 
@@ -608,6 +691,7 @@ const server = {
           const entry = state.sessions[event.sessionID]
           if (!entry || !pausedAgents.has(entry.agent)) return
           if (allowedWhilePaused(event.tool)) return
+          if (board && allowedOnBoard(event.tool, event.input)) return
           throw new Error(
             `ZuBug: ${event.tool} did not run: the agent is paused by the operator. ` +
               "Read-only and status tools stay available. Resume from the ZuBug web panel to continue.",
@@ -657,7 +741,24 @@ const server = {
       }),
     )
 
+    if (process.env[ENV_BOARD] === "1") {
+      try {
+        board = await startBoard(ctx, {
+          projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
+          bind,
+          seams: ctx.options?._board as BoardSeams | undefined,
+          mcpFetch: fetchImpl,
+          log,
+        })
+        if (board) registrations.push(board.registration)
+      } catch (error) {
+        // The board is an extra: presence, events and the pause gate stay.
+        log(new Error(`board is off: ${error instanceof Error ? error.message : String(error)}`))
+      }
+    }
+
     return async () => {
+      board?.stop()
       stopped = true
       if (pollTimer !== undefined) clearTimeout(pollTimer)
       heartbeat.stop()

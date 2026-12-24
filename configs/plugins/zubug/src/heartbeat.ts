@@ -32,6 +32,8 @@ export interface HeartbeatOptions {
 export interface Heartbeat {
   activity(agent: string, sessionID: string, activity: PresenceActivity): void
   setState(agent: string, state: PresenceState): void
+  // The session now counts for another agent.
+  forget(agent: string, sessionID: string): void
   stateOf(agent: string): PresenceState | undefined
   // The sessions contributing to an agent's state, owner first. Idle
   // non-owner sessions are pruned after each beat.
@@ -178,6 +180,20 @@ export function createHeartbeat(options: HeartbeatOptions): Heartbeat {
       const entry = agents.get(agent)
       if (!entry) return
       entry.paused = state === "paused"
+      refresh(agent)
+    },
+    forget(agent, sessionID) {
+      const entry = agents.get(agent)
+      if (!entry) return
+      entry.sessions.delete(sessionID)
+      if (entry.owner === sessionID) {
+        const next = entry.sessions.keys().next().value
+        if (next === undefined) {
+          agents.delete(agent)
+          return
+        }
+        entry.owner = next
+      }
       refresh(agent)
     },
     stateOf(agent) {
