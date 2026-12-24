@@ -185,7 +185,8 @@ attacker reads the response back from the object."
   key; the CVSS rationale goes to `NOTES.md`.
 - No test or evidence matrix. The evidence zip and the `# expected:` /
   `# actual:` lines carry it.
-- No video section. `POC.mp4` is an attachment.
+- No video section. `POC.mp4` is an attachment: `attachments/POC.mp4` is
+  required where the program allows attachments.
 - No duplicates paragraph. The duplicate search stays in the generated
   report view; the closest-match argument goes to `NOTES.md`.
 
@@ -201,6 +202,7 @@ attacker reads the response back from the object."
 - [ ] Every test is introduced before it is referenced.
 - [ ] Every impact sentence is demonstrated here or labeled.
 - [ ] Repro commands and their output are inline or attached.
+- [ ] `attachments/POC.mp4` is present, or the program forbids attachments.
 - [ ] No private paths, hosts, tenants, sessions, secrets, or personal email.
 - [ ] Target matches the scope; on Bugcrowd, VRT is the honest node.
 - [ ] One vulnerability; within the platform length.

@@ -577,7 +577,11 @@ pub(crate) static OPS: &[Op] = &[
     op(
         "finding_attach",
         &["finding", "attach"],
-        &[str_pos("ref", true), kv_field("files", true)],
+        &[
+            str_pos("ref", true),
+            kv_field("files", true),
+            bool_flag("ownFiles", "--own-files"),
+        ],
         false,
     ),
     op(

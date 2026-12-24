@@ -361,6 +361,12 @@ fn every_tool_and_mode_works_end_to_end() {
         "update_finding",
         json!({"ref": "leak", "attach": [proof.to_str().unwrap()]}),
     );
+    let own = dir.join(".scratch/evidence/own.txt");
+    t.write_text(&own, "own\n");
+    s.ok(
+        "attach_file",
+        json!({"ref": "leak", "files": [own.to_str().unwrap()]}),
+    );
     for verdict in [
         "finding",
         "rejected",

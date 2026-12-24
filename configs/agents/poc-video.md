@@ -179,6 +179,9 @@ permissions:
   - action: zb*_set_video
     resource: "*"
     effect: allow
+  - action: zb*_attach_file
+    resource: "*"
+    effect: allow
 ---
 
 You record the verified PoC. The `poc` verifier already returned `PASS`: you do
@@ -245,6 +248,19 @@ take line; fix the plan and record again.
 
 At the finding top level: `POC.mp4 -> .scratch/video/final.mp4`, a relative
 symlink.
+
+## Attach the video
+
+Once your take passes the checklist, attach it, unless the program's rules
+forbid attachments (`get_record(kind: "policy", ref: <program>)` and the
+program's `notes.md`):
+
+`attach_file(ref: <ref>, files: ["<finding dir>/POC.mp4"])`
+
+This is required where attachments are allowed. It makes
+`attachments/POC.mp4`, which follows later takes, so once is enough. It
+changes no finding state. If they are forbidden, or the call fails, say so in
+`CAPTURE-NOTES.md` and your return.
 
 Record the take with `set_video(ref: <ref>, durationS: <n>, frameCount: <n>)`
 after recording; it renders the receipt (`40_VIDEO_RECEIPT.md`). Capture-time

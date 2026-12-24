@@ -459,7 +459,10 @@ directory and links each file in as a relative symlink
 the symlink `POC.mp4` makes `attachments/POC.mp4`, pointing at its target.
 Re-running with the same files is a no-op; a basename already linked
 elsewhere, a duplicate basename, or a missing source file is an error before
-anything is created. The symlinks are gitignored.
+anything is created. The symlinks are gitignored. `--own-files` also refuses a
+file that resolves outside the finding directory; the MCP tool `attach_file`
+always passes it, so an agent that has `attach_file` and not `update_finding`
+can attach the finding's own files and change no field.
 
 `zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
 and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
@@ -1221,7 +1224,7 @@ matching `zb` leaves. `tools/list` carries every schema.
 
 | Toolset | Tools |
 |---|---|
-| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
+| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
 | `stages` | `set_report`, `set_compliance`, `set_poc`, `set_receipt`, `set_video`, `render_stages`, `package_evidence` |
 | `wiki` | `read_wiki`, `add_wiki_note` |
 | `ops` | `review_findings`, `get_finding_stats`, `get_lane_stats`, `record_notify`, `plan_gc`, `register_gc` |

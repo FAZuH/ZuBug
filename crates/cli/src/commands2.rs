@@ -189,6 +189,7 @@ pub struct FindingParams {
     pub asset: Option<String>,
     pub kv: Vec<String>,
     pub files: Vec<String>,
+    pub own_files: bool,
     pub program_filter: Option<String>,
     pub state_filter: Option<String>,
     pub as_json: bool,
@@ -1773,6 +1774,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         asset,
         kv,
         files,
+        own_files,
         program_filter,
         state_filter,
         as_json,
@@ -2165,6 +2167,12 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 if !resolved.is_file() {
                     return zb_err(format!(
                         "finding attach: source file not found: {}",
+                        path_text_str(item)
+                    ));
+                }
+                if own_files && !resolved.starts_with(resolve_path(&directory)) {
+                    return zb_err(format!(
+                        "finding attach: {} is outside the finding directory",
                         path_text_str(item)
                     ));
                 }
