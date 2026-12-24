@@ -110,7 +110,7 @@ fn team(state: &str, offers: bool, rows: &[Value]) -> String {
         "handle": "org-alpha",
         "submission_state": state,
         "offers_bounties": offers,
-        "structured_scopes": {"edges": edges}
+        "structured_scopes": {"pageInfo": {"hasNextPage": false}, "edges": edges}
     }}})
     .to_string()
 }
@@ -352,6 +352,83 @@ fn live_gate_stays_blocked_when_the_saved_record_blocks_and_live_is_unreadable()
     assert_eq!(code, 2, "{}", payload);
     assert_eq!(payload["result"], "BLOCKED");
     assert_eq!(texts(&payload["reasons"]).len(), 2, "{}", payload);
+}
+
+/// A team answer whose one row would pass, with `scopes` patched over it.
+fn team_with_scopes(patch: impl FnOnce(&mut Value)) -> String {
+    let mut answer: Value = serde_json::from_str(&team("open", true, &[row(REPO)])).unwrap();
+    patch(&mut answer["data"]["team"]["structured_scopes"]);
+    answer.to_string()
+}
+
+fn filler_rows(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|n| row(&format!("host{n}.example.com")))
+        .collect()
+}
+
+#[test]
+fn live_gate_does_not_pass_when_hackerone_has_more_pages() {
+    let answer = team_with_scopes(|scopes| scopes["pageInfo"]["hasNextPage"] = json!(true));
+
+    let reason = unreadable(Some((200, answer)));
+
+    assert_eq!(
+        reason,
+        "live scope not verified: the live scope may be truncated: HackerOne has more pages"
+    );
+}
+
+#[test]
+fn live_gate_does_not_pass_when_the_row_cap_is_hit() {
+    let mut rows = filler_rows(499);
+    rows.push(row(REPO));
+
+    let reason = unreadable(Some((200, team("open", true, &rows))));
+
+    assert_eq!(
+        reason,
+        "live scope not verified: the live scope may be truncated: 500 rows, the most one request returns"
+    );
+}
+
+#[test]
+fn live_gate_passes_just_under_the_row_cap() {
+    let mut rows = filler_rows(498);
+    rows.push(row(REPO));
+    let live = h1(saved_wildcard(), &rows);
+
+    let (code, payload) = live.gate(REPO);
+
+    assert_eq!(code, 0, "{}", payload);
+}
+
+#[test]
+fn live_gate_does_not_pass_when_the_answer_does_not_say_it_is_complete() {
+    let answer = team_with_scopes(|scopes| {
+        scopes.as_object_mut().unwrap().remove("pageInfo");
+    });
+
+    let reason = unreadable(Some((200, answer)));
+
+    assert!(reason.contains("may be truncated"), "{}", reason);
+}
+
+#[test]
+fn live_gate_does_not_pass_when_a_live_row_cannot_be_read() {
+    let answer = team_with_scopes(|scopes| {
+        scopes["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"node": {}}))
+    });
+
+    let reason = unreadable(Some((200, answer)));
+
+    assert_eq!(
+        reason,
+        "live scope not verified: the live scope may be truncated: 1 row(s) could not be read"
+    );
 }
 
 fn brief(live: &Live, targets: Value) {

@@ -719,9 +719,14 @@ pub fn apply_h1_team(record: &mut Value, team: &Value, fetched_at: Option<&str>)
     }
 }
 
+/// The most scope rows one team query returns.
+pub const H1_SCOPE_CAP: usize = 500;
+
 pub fn fetch_h1_team(handle: &str) -> Res<Value> {
-    let query_template = "query { team(handle: __HANDLE__) { handle name submission_state offers_bounties formatted_bounties_paid_last_90_days i_must_verify_identity_to_submit policy bounty_table { bounty_table_rows(first: 20) { edges { node { name use_range low low_minimum medium medium_minimum high high_minimum critical critical_minimum structured_scope { asset_identifier } } } } } structured_scopes(first: 500) { edges { node { asset_identifier asset_type eligible_for_bounty eligible_for_submission max_severity archived_at instruction bounty_table_rows(first: 5) { edges { node { name } } } } } } } }";
-    let query = query_template.replace("__HANDLE__", &serde_json::to_string(handle).unwrap());
+    let query_template = "query { team(handle: __HANDLE__) { handle name submission_state offers_bounties formatted_bounties_paid_last_90_days i_must_verify_identity_to_submit policy bounty_table { bounty_table_rows(first: 20) { edges { node { name use_range low low_minimum medium medium_minimum high high_minimum critical critical_minimum structured_scope { asset_identifier } } } } } structured_scopes(first: __CAP__) { pageInfo { hasNextPage } edges { node { asset_identifier asset_type eligible_for_bounty eligible_for_submission max_severity archived_at instruction bounty_table_rows(first: 5) { edges { node { name } } } } } } } }";
+    let query = query_template
+        .replace("__CAP__", &H1_SCOPE_CAP.to_string())
+        .replace("__HANDLE__", &serde_json::to_string(handle).unwrap());
     let mut body_map = Map::new();
     body_map.insert("query".to_string(), Value::String(query));
     let body = serde_json::to_string(&Value::Object(body_map))

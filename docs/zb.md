@@ -1873,7 +1873,10 @@ evidence: `status`, `source`, `fetched_at`, `tested_asset`, `match`,
 `covering_row`, `rows` and, when unverified, `check_by_hand`. The result is
 `BY_HAND` (exit 2, `gate.state` `by_hand`) when nothing else blocks and the
 live scope could not be judged: another platform, a failed or unparseable
-request, an empty scope, or a Bugcrowd brief with no target for the asset.
+request, an empty scope, a Bugcrowd brief with no target for the asset, or a
+HackerOne scope that may be truncated (more pages, the 500-row cap reached, no
+`pageInfo`, or a row that cannot be read). A truncated list judges no row;
+program state and `offers_bounties` still BLOCK.
 
 Scope-row exclusions apply to asset-bound `gate check` only (price
 resolution, the submission snapshot, and `check finding` ignore

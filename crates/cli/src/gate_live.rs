@@ -15,6 +15,25 @@ struct LiveScope {
     program_blockers: Vec<String>,
     /// The public Bugcrowd brief may list target groups instead of targets.
     from_brief: bool,
+    /// Why some rows may be missing; no verdict can rest on such a list.
+    incomplete: Option<String>,
+}
+
+/// Why HackerOne's answer, read as `parsed` rows, may not hold every row.
+fn h1_incomplete(team: &Value, parsed: usize) -> Option<String> {
+    let edges = team
+        .pointer("/structured_scopes/edges")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    match team.pointer("/structured_scopes/pageInfo/hasNextPage") {
+        Some(Value::Bool(true)) => Some("HackerOne has more pages".to_string()),
+        _ if edges >= H1_SCOPE_CAP => Some(format!("{edges} rows, the most one request returns")),
+        Some(Value::Bool(false)) if parsed < edges => {
+            Some(format!("{} row(s) could not be read", edges - parsed))
+        }
+        Some(Value::Bool(false)) => None,
+        _ => Some("HackerOne did not say the list is complete".to_string()),
+    }
 }
 
 pub struct LiveCheck {
@@ -56,9 +75,11 @@ fn fetch(platform: &str, handle: &str) -> Result<LiveScope, String> {
             if team.get("offers_bounties") == Some(&Value::Bool(false)) {
                 program_blockers.push("offers_bounties is false".to_string());
             }
+            let rows = map_scopes(team.get("structured_scopes"), &map_h1_payout_rows(&team));
             Ok(LiveScope {
                 source: format!("https://hackerone.com/{handle}"),
-                rows: map_scopes(team.get("structured_scopes"), &map_h1_payout_rows(&team)),
+                incomplete: h1_incomplete(&team, rows.len()),
+                rows,
                 program_blockers,
                 from_brief: false,
             })
@@ -70,6 +91,7 @@ fn fetch(platform: &str, handle: &str) -> Result<LiveScope, String> {
                 rows: fetched.scope_rows,
                 program_blockers: vec![],
                 from_brief,
+                incomplete: None,
             })
         }
         _ => Err(format!("zb cannot read live scope on {platform}")),
@@ -141,6 +163,8 @@ pub fn check(platform: &str, handle: &str, saved: &[Value], asset: &str) -> Live
             blockers = live.program_blockers;
             if live.rows.is_empty() {
                 unverified = Some("the live scope is empty".to_string());
+            } else if let Some(why) = live.incomplete {
+                unverified = Some(format!("the live scope may be truncated: {why}"));
             } else {
                 rows = with_saved_flags(live.rows, saved);
                 let hits = crate::price::scope_hits(&rows, asset);
