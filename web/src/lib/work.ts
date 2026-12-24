@@ -32,6 +32,8 @@ export interface WorkItem {
   priority: "high" | "normal" | "low";
   focus: string;
   note: string;
+  /** Lanes only: a claim on it is still running. */
+  claimRuns?: boolean;
   // Only board tasks have what follows.
   /** The address of the task's thread, "" if it has none. */
   thread?: string;
@@ -46,6 +48,10 @@ export interface WorkItem {
    * do. `end` null and not "open": the time is not known.
    */
   claim?: { agent: string; start: number | null; end: number | null; outcome: ClaimSpan["outcome"] } | null;
+  /** The lane `scripts/lanes-to-board.py` made this task from. */
+  movedFrom?: string;
+  /** The key of the lane's `<hunt>/<kind>` work that the task was made under. */
+  key?: string;
 }
 
 export interface ClaimSpan {
@@ -161,12 +167,18 @@ export function workFromLanes(rows: unknown, fetchedAt: number): WorkItem[] {
       priority: priority === "high" || priority === "low" ? priority : "normal",
       focus: str(row.focus),
       note: noteOf(row),
+      ...(claim || agent ? { claimRuns: !over } : {}),
     });
   }
   return out;
 }
 
 const PRINCIPAL = "zubug:user:hunt";
+/** The name `scripts/lanes-to-board.py` claims lanes and posts tasks under. */
+const SWITCH_AGENT = "switch";
+const SWITCH = PRINCIPAL + "+" + SWITCH_AGENT;
+/** The release note it closes a moved lane with, as `board_note` shows it. */
+const MOVED_NOTE = /^moved to board task #\d+$/;
 const EXPIRING_MS = 10 * 60_000;
 const HALF_CHARACTER = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const ENDED = new Map<string, "done" | "failed" | "canceled">([
@@ -269,6 +281,11 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
       thread: threadHref(str(message.channel), id),
       claim: null,
     };
+    const lane = str(labels.hunt) + "/" + str(labels.kind);
+    // The board says who made the task and only that one can edit its text; anyone can change labels.
+    if (task.by === SWITCH && str(message.text).split("\n").includes(`Moved from lane ${lane}.`)) item.movedFrom = lane;
+    const key = str(labels.key);
+    if (key === lane || key.startsWith(lane + "/")) item.key = key;
     const record = (agent: string, end: number | null, outcome: ClaimSpan["outcome"]) => {
       if (!agent) return;
       const start = claimedAt !== null && (end === null || claimedAt <= end) ? claimedAt : null;
@@ -331,6 +348,31 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
     }
     return item;
   });
+}
+
+/**
+ * The lanes and the board's tasks as one list, without the lanes that
+ * `scripts/lanes-to-board.py` moved. One it closed says so in its note. A
+ * blocked one it cannot close, so that is left out while its task is here: the
+ * one the script made, or the one with the lane's key, which it kept instead. A
+ * key that names a finding is not matched: the lanes do not say theirs.
+ */
+export function joinWork(lanes: WorkItem[], tasks: WorkItem[]): WorkItem[] {
+  const standIns = new Set<WorkItem>();
+  const kept = lanes.filter((lane) => {
+    if (lane.claimRuns) return true;
+    if ((lane.state === "done" || lane.state === "canceled") && MOVED_NOTE.test(lane.note)) return false;
+    if (lane.state !== "blocked") return true;
+    const key = lane.focus ? `${lane.id}/focus=${lane.focus}` : lane.id;
+    const found = tasks.filter((t) => t.movedFrom === lane.id || t.key === key);
+    for (const task of found) standIns.add(task);
+    return !found.length;
+  });
+  return [
+    ...kept,
+    // The script blocks its task without claiming it: the lane's events have that claim already.
+    ...tasks.map((t) => (standIns.has(t) && t.claim?.outcome === "blocked" && t.claim.start === null ? { ...t, claim: null } : t)),
+  ];
 }
 
 /** True while the claim on this item still holds at `now`. */
@@ -522,5 +564,8 @@ export function claimHistory(events: unknown, work: WorkItem[], now: number): Cl
     const span = recordedSpan(item, now);
     if (span) out.push(span);
   }
-  return out.sort((a, b) => (a.start ?? a.end ?? 0) - (b.start ?? b.end ?? 0));
+  // The script claims a lane only to close it, which is no agent's claim. One it
+  // still holds, or let run out, is a lane left half moved.
+  const drawn = out.filter((s) => s.agent !== SWITCH_AGENT || (s.outcome !== "done" && s.outcome !== "unknown"));
+  return drawn.sort((a, b) => (a.start ?? a.end ?? 0) - (b.start ?? b.end ?? 0));
 }

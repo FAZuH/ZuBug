@@ -165,7 +165,8 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
     [history.spans, live.agents, view],
   );
   const counts = useMemo(() => tally(rows), [rows]);
-  const programs = useMemo(() => new Map((live.work ?? []).map((w) => [w.id, w.program])), [live.work]);
+  // A lane moved to the board is not in the list, but its claims are still drawn.
+  const programs = useMemo(() => new Map((live.work ?? []).flatMap((w) => [[w.movedFrom ?? w.id, w.program], [w.id, w.program]])), [live.work]);
 
   const stacked = width > 0 && width < STACK_UNDER;
   const left = stacked ? 0 : LABEL_WIDTH;

@@ -21,7 +21,7 @@ import { applyPresenceOverrides, type PresenceOverride } from "./agents";
 import { getBoard, getJSON, getLanes, type AnyObj } from "./api";
 import { BoardSource, openWork, type BoardAnswer } from "./board";
 import { Job, PollStore, browserHost, withTimeLimit, type PollHost } from "./poller";
-import { expireWork, holders, workFromLanes, type WorkItem } from "./work";
+import { expireWork, holders, joinWork, workFromLanes, type WorkItem } from "./work";
 
 export type { AgentMove, LiveAgent } from "./agent-machine";
 
@@ -199,7 +199,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
         const at = this.host.now();
         const tasks = board && (await board);
         if (tasks) this.board = { boardError: tasks.error, boardAt: tasks.at };
-        this.workAnswer = { data: this.readWork([...workFromLanes(list, at), ...(tasks?.items ?? [])], askedAt, at), askedAt, at };
+        this.workAnswer = { data: this.readWork(joinWork(workFromLanes(list, at), tasks?.items ?? []), askedAt, at), askedAt, at };
       }
     } catch (e) {
       delete this.out[side];
