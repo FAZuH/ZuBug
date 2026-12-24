@@ -1290,9 +1290,9 @@ fn validate_poc_block(record: &Value, finding: &Map<String, Value>, block: &Valu
         let bad_path = path.starts_with('/') || path.split('/').any(|p| p == ".." || p.is_empty());
         if bad_path {
             return zb_err(format!(
-                "finding: {}.path must be a relative path without '..': {}",
+                "finding: {}.path must be relative to the finding directory, without '..': {}",
                 name,
-                mask_value_str(&path)
+                path_text_str(&path)
             ));
         }
         if seen_paths.iter().any(|p| p == &path) {

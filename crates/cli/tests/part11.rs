@@ -1167,3 +1167,26 @@ fn poc_receipt_headings_match_poc_view() {
         header
     );
 }
+
+#[test]
+fn poc_evidence_outside_the_finding_is_refused_naming_the_base_and_full_path() {
+    let t = T::new();
+    plant(&t, "x");
+    write_poc_files(&t);
+    let outside = t.tmp.join("evidence-outside-the-finding.log");
+    t.write_text(&outside, "HTTP/1.1 200 OK\n");
+    let mut owned = poc_set_args(&t);
+    owned.push("--evidence".to_string());
+    owned.push(outside.display().to_string());
+    let args: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    let (code, _out, err) = t.run(&args);
+    assert_eq!(code, 1, "{}", err);
+    assert!(
+        err.contains(&format!(
+            "poc.evidence[0].path must be relative to the finding directory, without '..': {}",
+            outside.display()
+        )),
+        "{}",
+        err
+    );
+}
