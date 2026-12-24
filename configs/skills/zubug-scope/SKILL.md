@@ -37,9 +37,10 @@ for that platform.
   only: an `excluded_assets` entry on the matched row matching it (or the
   repository or owner it sits under),
   or `exclude_archived: true` on the matched row (typically the
-  org/wildcard row) when the tested asset's own exact row is
-  `archived: true` or GitHub reports the repository archived. The exact
-  archived row supplies the archived fact only — alone it never
+  org/wildcard row) when the tested asset, or the repository a
+  tested path sits in, has a row with `archived: true` in any
+  form, or GitHub reports the repository archived. The archived
+  row supplies the archived fact only — alone it never
   blocks. A repository named in the
   catch-all row's `excluded_assets` stays excluded even when a
   better row covers it. Exclusion BLOCKs with the
@@ -80,6 +81,7 @@ For every scope decision, record:
   URL);
 - the date consulted;
 - the exact tested-asset string;
+- the covering row, as written;
 - the row's bounty value;
 - the row instruction, if any.
 

@@ -112,7 +112,8 @@ of one, never a pre-existing account.
 
 - These are front-matter keys in `FORM.md` (`target`, `weakness`, `cwe`,
   `severity`), never body sections.
-- Target label matches the scope string exactly.
+- `target` is the scope row that covers the tested asset (@zubug-scope), as the
+  program writes it.
 - VRT (Bugcrowd only): the narrowest honest node. A parent is allowed
   when no leaf fits; state the mismatch. Never pick a node to raise or lower
   the badge.
