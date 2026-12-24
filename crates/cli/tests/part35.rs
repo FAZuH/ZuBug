@@ -12,6 +12,15 @@ use serde_json::Value;
 
 /// A GitHub API stand-in that answers every request with one response.
 fn github_stub(status: &'static str, body: &'static str) -> String {
+    github_stub_doing(status, body, || {})
+}
+
+/// The same, running `meanwhile` while the request is still unanswered.
+fn github_stub_doing(
+    status: &'static str,
+    body: &'static str,
+    meanwhile: impl Fn() + Send + 'static,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -26,6 +35,7 @@ fn github_stub(status: &'static str, body: &'static str) -> String {
                     Ok(n) => request.extend_from_slice(&chunk[..n]),
                 }
             }
+            meanwhile();
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -300,4 +310,101 @@ fn gate_text_output_prints_the_warning() {
         "{}",
         out
     );
+}
+
+/// A GitHub stand-in for a live repository that changes the program, with
+/// `zb program set`, before it answers.
+fn changing_program(t: &T, changes: &[&str]) -> String {
+    let (root, home) = (t.root.clone(), t.home.clone());
+    let mut args = vec!["program", "set", "org-alpha"];
+    args.extend_from_slice(changes);
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    github_stub_doing("200 OK", r#"{"archived":false}"#, move || {
+        let mut command = std::process::Command::new(zb_bin());
+        command.arg("--root").arg(&root).args(&args);
+        isolate_zb_env(&mut command, &home);
+        assert!(command.status().unwrap().success());
+    })
+}
+
+#[test]
+fn gate_keeps_and_applies_an_exclusion_added_during_the_lookup() {
+    let t = T::new();
+    let directory = ready_program(&t, wildcard(false));
+    let scope =
+        json!([{"asset": "github.com/org-alpha/*", "bounty": true, "excluded_assets": [REPO]}]);
+    let api = changing_program(&t, &[&format!("scope={scope}")]);
+
+    let (code, payload) = gate(&t, &api, REPO);
+
+    assert_eq!(code, 2, "{}", payload);
+    let record = t.read_json(&directory.join("program.json"));
+    assert_eq!(record["scope"], scope);
+}
+
+#[test]
+fn gate_keeps_and_applies_a_rule_out_made_during_the_lookup() {
+    let t = T::new();
+    let directory = ready_program(&t, wildcard(false));
+    let api = changing_program(&t, &["state=ineligible", "--reason", "closed to us"]);
+
+    let (code, payload) = gate(&t, &api, REPO);
+
+    assert_eq!(code, 3, "{}", payload);
+    assert_eq!(payload["result"], "RULED_OUT");
+    let record = t.read_json(&directory.join("program.json"));
+    assert_eq!(record["state"], "ineligible");
+}
+
+#[test]
+fn gate_looks_up_the_www_and_port_spellings() {
+    let t = T::new();
+    ready_program(
+        &t,
+        json!([{"asset": "*", "bounty": true, "exclude_archived": true}]),
+    );
+    let api = archived_repo();
+
+    let codes = [
+        "www.github.com/org-alpha/sample",
+        "https://www.github.com/org-alpha/sample",
+        "github.com:443/org-alpha/sample",
+        "https://github.com:443/org-alpha/sample.git",
+    ]
+    .map(|asset| gate(&t, &api, asset).0);
+
+    assert_eq!(codes, [2, 2, 2, 2]);
+}
+
+#[test]
+fn a_dot_segment_is_not_an_owner_or_repository() {
+    let t = T::new();
+    ready_program(&t, json!([{"asset": "*", "bounty": true}]));
+    let api = archived_repo();
+
+    let warnings = [
+        "github.com/../user",
+        "github.com/org-alpha/..",
+        "github.com/./user",
+        "github.com/org-alpha/...git",
+    ]
+    .map(|asset| texts(&gate(&t, &api, asset).1["warnings"]));
+
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w[0].starts_with("archived state not checked: cannot read a repository")),
+        "{:?}",
+        warnings
+    );
+    let (code, _, err) = t.run(&[
+        "program",
+        "repo-check",
+        "org-alpha/..",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("invalid repository"), "{}", err);
 }
