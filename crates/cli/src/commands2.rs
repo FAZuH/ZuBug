@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::commands::program_ref_matches;
 use crate::git::git_line;
 use crate::net::*;
-use crate::secrets::refuse_secrets;
+use crate::secrets::{redact, refuse_secrets};
 use crate::store::*;
 use crate::util::*;
 
@@ -3241,6 +3241,84 @@ pub fn cmd_policy(store: &Store, sub: &str, program_ref: String, url: Option<Str
     Ok(0)
 }
 
+/// Shorter text than this is more likely a login or script-only page than a policy.
+const POLICY_TEXT_MIN_CHARS: usize = 200;
+
+fn policy_text_warning(text: &str, password_field: bool) -> Option<String> {
+    let chars = text.trim().chars().count();
+    if chars == 0 {
+        Some("the fetched policy text is empty".to_string())
+    } else if password_field {
+        Some("the fetched page has a password field; it may be a login page".to_string())
+    } else if chars < POLICY_TEXT_MIN_CHARS {
+        Some(format!(
+            "the fetched policy text is only {} characters; it may be a login or script-only page",
+            chars
+        ))
+    } else {
+        None
+    }
+}
+
+fn has_password_field(html: &str) -> bool {
+    let html = html.to_ascii_lowercase();
+    ["type=\"password\"", "type='password'", "type=password"]
+        .iter()
+        .any(|attribute| html.contains(attribute))
+}
+
+fn scope_rows_by_asset(record: &Value) -> BTreeMap<String, Vec<&serde_json::Map<String, Value>>> {
+    let mut rows: BTreeMap<String, Vec<&serde_json::Map<String, Value>>> = BTreeMap::new();
+    for row in obj_get(record, "scope")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_object())
+    {
+        let asset = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
+        rows.entry(asset.trim().to_string()).or_default().push(row);
+    }
+    rows
+}
+
+/// One line for each asset whose scope rows are gone or differ after a fetch.
+fn scope_changes(old: &Value, new: &Value) -> Vec<String> {
+    let new_rows = scope_rows_by_asset(new);
+    let mut lines = vec![];
+    for (asset, before) in scope_rows_by_asset(old) {
+        let Some(after) = new_rows.get(&asset) else {
+            lines.push(format!("scope row removed: {}", asset));
+            continue;
+        };
+        let keys: std::collections::BTreeSet<&String> = before
+            .iter()
+            .chain(after)
+            .flat_map(|row| row.keys())
+            .collect();
+        let values = |rows: &[&serde_json::Map<String, Value>], key: &str| {
+            let mut values: Vec<String> = rows
+                .iter()
+                .map(|row| row.get(key).map(compact_json).unwrap_or_default())
+                .collect();
+            values.sort();
+            values
+        };
+        let fields: Vec<&str> = keys
+            .into_iter()
+            .filter(|key| key.as_str() != "asset" && values(&before, key) != values(after, key))
+            .map(|key| key.as_str())
+            .collect();
+        if !fields.is_empty() {
+            lines.push(format!(
+                "scope row changed: {} ({})",
+                asset,
+                fields.join(", ")
+            ));
+        }
+    }
+    lines
+}
+
 fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<String>) -> Res<()> {
     let platform = get_str(&record, "platform").unwrap_or_default();
     let handle = get_str(&record, "handle").unwrap_or_default();
@@ -3252,6 +3330,12 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
     let result: Res<()> = (|| {
         let mut team: Option<Value> = None;
         let mut bugcrowd: Option<BugcrowdFetch> = None;
+        let mut password_field = false;
+        let mut fetch_page = |source: &str| -> Res<String> {
+            let html = http_get(source)?;
+            password_field = has_password_field(&html);
+            Ok(html_to_text(&html))
+        };
         let policy_text: String;
         if platform == "hackerone" && url.is_none() {
             let t = fetch_h1_team(&handle)?;
@@ -3297,14 +3381,14 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                     if source.is_empty() {
                         return zb_err("no policy URL: pass --url or set policy_url");
                     }
-                    policy_text = html_to_text(&http_get(&source)?);
+                    policy_text = fetch_page(&source)?;
                 }
             }
         } else {
             if source.is_empty() {
                 return zb_err("no policy URL: pass --url or set policy_url");
             }
-            policy_text = html_to_text(&http_get(&source)?);
+            policy_text = fetch_page(&source)?;
         }
         let sha = policy_text_sha256(&policy_text);
         let fetched_at = utc_now();
@@ -3323,6 +3407,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 ("sha256", Value::String(sha.clone())),
             ]),
         );
+        let before = record.clone();
         if let Some(t) = &team {
             apply_h1_team(&mut record, t, Some(&fetched_at));
         }
@@ -3354,6 +3439,13 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             reference,
             if changed { "changed" } else { "unchanged" }
         );
+        let text_warning = policy_text_warning(&policy_text, password_field);
+        for warning in text_warning
+            .into_iter()
+            .chain(scope_changes(&before, &record))
+        {
+            eprintln!("warning: {}", redact(&warning));
+        }
         Ok(())
     })();
     match result {
