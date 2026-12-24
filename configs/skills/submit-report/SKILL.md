@@ -132,7 +132,7 @@ submission:
 ## 5. Report back
 
 - Packet state: path, `FORM.md` hash, title and body lengths, target,
-  VRT (Bugcrowd only), attachment hashes, scan result, checklist result, and
+  weakness (VRT on Bugcrowd), attachment hashes, scan result, checklist result, and
   an explicit
   **"Submit was not clicked; the user performs the final submit."**
 - Compliance checklist path (`<finding>/.scratch/stages/10_HUNTER_COMPLIANCE.md`) and verdict

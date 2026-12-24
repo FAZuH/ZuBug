@@ -197,7 +197,7 @@ platform draft:
    - read once for dangling test references; list them;
    - one vulnerability; the description stands without the package.
 5. Write `DRAFT.md` in the finding's `.scratch/`. It carries the gate state,
-   the `FORM.md` hash, the field lengths, target, VRT (Bugcrowd only),
+   the `FORM.md` hash, the field lengths, target, weakness (VRT on Bugcrowd),
    attachment hashes, scan result, checklist result, the paste order, and
    deviations. It does not copy the form body.
 6. Record the receipt with `set_receipt(ref: <ref>, guidelineScore: "<passed>/<total>")`
