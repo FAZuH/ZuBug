@@ -15,28 +15,22 @@ async function world(options: Parameters<typeof startPlugin>[1] = {}) {
   return { board, proxy, plugin }
 }
 
-describe("off", () => {
-  test("without ZUBUG_BOARD there are no board tools, no board request and no new name", async () => {
-    // Arrange
-    const board = await startBoard()
-    const proxy = startProxy(board)
-    const plugin = await startPlugin(proxy, { env: { ZUBUG_BOARD: undefined } })
+describe("on and off", () => {
+  test("with a server configured the five tools are there, without any switch", async () => {
+    const plugin = await setupPlugin({ env: { ZUBUG_SERVER_URL: "http://127.0.0.1:1/mcp" } })
 
-    // Act
-    await plugin.prompt("ses_one")
-    const whoami = await plugin.callTool("zubug_whoami", "ses_one")
-    await Bun.sleep(100)
-
-    // Assert
-    expect([...plugin.tools.keys()]).toEqual(["zubug_whoami"])
-    expect(whoami.metadata!.agent).toBe(`opencode-${createHash("sha256").update("ses_one").digest("hex").slice(0, 8)}`)
-    expect(proxy.requests).toEqual([])
+    expect([...plugin.tools.keys()].sort()).toEqual([...BOARD_TOOLS, "zubug_whoami"].sort())
   })
 
   test("with no server configured the board tools are not there", async () => {
-    const plugin = await setupPlugin({ env: { ZUBUG_BOARD: "1" } })
+    const plugin = await setupPlugin()
+
+    await plugin.prompt("ses_one")
 
     expect([...plugin.tools.keys()]).toEqual(["zubug_whoami"])
+    expect((await plugin.callTool("zubug_whoami", "ses_one")).metadata!.agent).toBe(
+      `opencode-${createHash("sha256").update("ses_one").digest("hex").slice(0, 8)}`,
+    )
   })
 })
 

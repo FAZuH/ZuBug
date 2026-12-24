@@ -467,7 +467,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-24 (448 entries, 10 agents including
+// captured from the tree on 2026-12-24 (453 entries, 10 agents including
 // review-desk.md with no permissions block). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
@@ -844,6 +844,11 @@ shell | zb finding attach * | deny
 shell | zb ledger add * | deny
 shell | zb import * | deny
 # review-desk.md
+zboard_task | * | deny
+zboard_tasks | * | deny
+zboard_post | * | deny
+zboard_read | * | deny
+zboard_inbox | * | deny
 # scout.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow

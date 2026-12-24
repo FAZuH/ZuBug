@@ -1400,15 +1400,16 @@ trimmed: a missing, unreadable or blank file means no token, and an
 explicitly named token file never falls back to the default one. It is a
 secret: keep it mode `0600` and gitignored.
 
-`ZB_AGENT_ID` is the agent identity - the same agent id the `zb` CLI uses
-for lane claims - when set and non-empty; otherwise the plugin derives
-`opencode-<first 8 hex of sha256(session id)>`. The identity is bound once
-per session and persisted, so a restart keeps it even if the environment
-changes. Presence reports name the machine from `HOSTNAME` when set,
+With a server configured, a session is called
+`<role>-<8 hex of sha256(session id)>` on the board, in presence, events and
+pause; the role is `ZB_AGENT_ID`, else the session's agent, else `agent`.
+Without a server, or if the board cannot start, the name is `ZB_AGENT_ID`,
+else `opencode-<8 hex>`. The identity is bound once per session and persisted.
+Presence reports name the machine from `HOSTNAME` when set,
 otherwise the kernel host name (the same order the `zb` CLI uses). The only
 plugin options are private test seams (`_mcpFetch`, `_log`, `_events`)
-that the test harness sets (and `_board` for the board tests); production
-passes none.
+that the test harness sets (and `_board` for the board tests); production passes
+none.
 
 A hunter workspace example ships with the package under
 `configs/plugins/zubug/examples/hunter/`.
@@ -1440,16 +1441,14 @@ memory. Presence state is runtime only and is not persisted.
   (the token file only ever sources the token). The token itself is never
   shown.
 
-With `ZUBUG_BOARD=1` it also has `zboard_task`, `zboard_tasks`, `zboard_post`,
-`zboard_read` and `zboard_inbox` (next section).
+With a server configured it also has `zboard_task`, `zboard_tasks`,
+`zboard_post`, `zboard_read` and `zboard_inbox` (next section).
 
 ### Plugin board tools and notices
 
-Off unless `ZUBUG_BOARD=1` is set and a server is configured; off means no
-request to `/board/` and names as above. On, a session is called
-`<role>-<8 hex of sha256(session id)>` on the board, in presence, events and
-pause; the role is `ZB_AGENT_ID`, else the session's agent, else `agent`.
-The five tools work on the hunt channels of the board at `/board/api` of the
+With no server configured there are no board tools and no request to
+`/board/`. A server without a board answers each tool with what to do. The five
+tools work on the hunt channels of the board at `/board/api` of the
 configured server, with the plugin's token. Notices tell a session about its
 threads, a claim that is about to end (20 minutes, or a third of a shorter
 lease) or ran out, a task it made whose claim ran out, and new ready tasks of
@@ -1517,32 +1516,12 @@ Events over the budget stay unacked and are injected after the next prompt.
 The fence is `<zubug ...>...</zubug>`: a payload that contains a closing tag
 is escaped, and attribute values are flattened to one line.
 
-Claim expiry (`claim_expiring`; the time left comes from `lease_until` when
-present, else `expires_in_seconds`):
-
-```text
-<zubug event="claim_expiring" lane="hunt/video">
-Lane hunt/video: claim expires in 12 min.
-Renew with heartbeat_lane (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.
-</zubug>
-```
-
-Lane assignment (`assignment`; queued by a successful `zb lane claim`,
-including a reassignment after an expiry, and the time left comes from
-`lease_until`). It is deferred while the agent's aggregated presence is
-`busy`: it stays unacked and arrives on a later poll once the agent is idle,
-while control notices are never deferred (they exist for a busy agent):
-
-```text
-<zubug event="assignment" lane="hunt/video">
-Lane hunt/video assigned to you: claim expires in 12 min.
-Start with get_record kind=lane (zb lane show hunt/video); renew with heartbeat_lane (zb lane heartbeat hunt/video).
-</zubug>
-```
+Events about lanes (`claim_expiring`, `assignment` and a `focus_lane`
+control), which a server with lanes still queues, are acked without a notice.
+The board's notices take the place of the first two; `focus_lane` has none.
 
 Controls (`control` with `action`): `pause` and `resume` also change the
-presence state and drive the control gate below; `stop`, `message` and
-`focus_lane` are notice-only.
+presence state and drive the control gate below; `stop` and `message` are notice-only.
 
 ```text
 <zubug event="control" action="pause">
@@ -1565,12 +1544,6 @@ ZuBug control: stop. Stop working now and report where you stopped.
 ```text
 <zubug event="control" action="message">
 Re-check the WAF bypass before you submit.
-</zubug>
-```
-
-```text
-<zubug event="control" action="focus_lane" lane="hunt/video">
-ZuBug control: focus on lane hunt/video.
 </zubug>
 ```
 
@@ -1597,7 +1570,7 @@ ZuBug: bash did not run: the agent is paused by the operator. Read-only and stat
 
 `resume` lifts the gate immediately, and operator controls (pause, resume,
 stop) bypass the wake budget, so a resume is injected even when it is spent;
-messages, focus_lane and assignments keep it. The paused set is runtime only
+messages keep it. The paused set is runtime only
 and independent of the heartbeat (the heartbeat reports presence, it never
 decides a tool call): a plugin restart starts unpaused, an unbound session, a
 pruned agent or a non-paused agent is never gated (fail open), so no state can

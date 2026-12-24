@@ -17,7 +17,7 @@ export const MAX_WAKES = 10
 // covers a redelivery after a failed ack or a restart.
 export const MAX_NOTIFIED = 200
 
-export type ControlAction = "pause" | "resume" | "stop" | "message" | "focus_lane"
+export type ControlAction = "pause" | "resume" | "stop" | "message"
 
 export interface Notice {
   text: string
@@ -49,8 +49,6 @@ export interface ProcessResult {
   injected: number
   // An event was left unacked because the wake budget is spent.
   blocked: boolean
-  // An event was left unacked because the caller deferred it.
-  deferred: boolean
   // An injection rejected: its event stays for the next poll.
   failed: boolean
 }
@@ -85,52 +83,6 @@ function fence(attrs: Record<string, string>, lines: string[]): string {
   return [`<zubug${head}>`, ...lines.map(escapeNoticeText), "</zubug>"].join("\n")
 }
 
-// The lease deadline is the live value; expires_in_seconds is computed when
-// the event is enqueued and goes stale while it waits in the queue.
-function secondsLeft(payload: Record<string, unknown>, now: number): number | undefined {
-  const lease = payload.lease_until
-  if (typeof lease === "string") {
-    const at = Date.parse(lease)
-    if (Number.isFinite(at)) return Math.round((at - now) / 1000)
-  }
-  return finiteNumber(payload.expires_in_seconds)
-}
-
-export function timeLeftText(seconds: number | undefined): string {
-  if (seconds === undefined) return "claim expires soon"
-  if (seconds <= 0) return "claim has expired"
-  const minutes = Math.floor(seconds / 60)
-  return minutes >= 1 ? `claim expires in ${minutes} min` : "claim expires in under a minute"
-}
-
-function claimNotice(payload: Record<string, unknown>, seq: number, now: number): Notice | undefined {
-  const lane = nonEmptyText(payload.lane)
-  if (!lane) return undefined
-  return {
-    text: fence({ event: "claim_expiring", lane }, [
-      `Lane ${lane}: ${timeLeftText(secondsLeft(payload, now))}.`,
-      `Renew with heartbeat_lane (zb lane heartbeat ${lane}), or release it (zb lane release ${lane}) if you are done.`,
-    ]),
-    description: `ZuBug: claim expiring on ${lane}`,
-    metadata: { source: "zubug", kind: "claim_expiring", seq, lane },
-  }
-}
-
-// A lane was assigned to this agent (a claim won, or a reassignment after
-// expiry): wake it with the lane and the time left on the claim.
-function assignmentNotice(payload: Record<string, unknown>, seq: number, now: number): Notice | undefined {
-  const lane = nonEmptyText(payload.lane)
-  if (!lane) return undefined
-  return {
-    text: fence({ event: "assignment", lane }, [
-      `Lane ${lane} assigned to you: ${timeLeftText(secondsLeft(payload, now))}.`,
-      `Start with get_record kind=lane (zb lane show ${lane}); renew with heartbeat_lane (zb lane heartbeat ${lane}).`,
-    ]),
-    description: `ZuBug: lane assigned: ${lane}`,
-    metadata: { source: "zubug", kind: "assignment", seq, lane },
-  }
-}
-
 const CONTROL_LINES = {
   pause: "ZuBug control: pause. Do not start new work; finish or hand off the current step.",
   resume: "ZuBug control: resume. Continue your work.",
@@ -144,7 +96,6 @@ export function normalizeAction(value: unknown): ControlAction | undefined {
     case "resume":
     case "stop":
     case "message":
-    case "focus_lane":
       return action
     default:
       return undefined
@@ -162,30 +113,25 @@ function controlNotice(payload: Record<string, unknown>, seq: number): Notice | 
     if (!message) return undefined
     return { text: fence({ event: "control", action }, [message]), description, metadata }
   }
-  if (action === "focus_lane") {
-    const lane = nonEmptyText(payload.lane)
-    if (!lane) return undefined
-    return {
-      text: fence({ event: "control", action, lane }, [`ZuBug control: focus on lane ${lane}.`]),
-      description,
-      metadata,
-    }
-  }
   return { text: fence({ event: "control", action }, [CONTROL_LINES[action]]), description, metadata, control: action }
 }
 
-// One event to one notice, or undefined when the event is malformed (no seq,
-// no payload object, an unknown kind, a missing field for its kind).
-export function formatNotice(raw: unknown, now: number = Date.now()): Notice | undefined {
+/** An event about a lane, which gets no notice. */
+export function isLaneEvent(raw: unknown): boolean {
+  const record = asRecord(raw)
+  if (record?.kind === "claim_expiring" || record?.kind === "assignment") return true
+  const action = nonEmptyText(asRecord(record?.payload)?.action)?.toLowerCase().replaceAll("-", "_")
+  return record?.kind === "control" && action === "focus_lane"
+}
+
+// One control event to one notice, or undefined when the event is another kind
+// or malformed (no seq, no payload object, a missing field for its action).
+export function formatNotice(raw: unknown): Notice | undefined {
   const record = asRecord(raw)
   const seq = finiteNumber(record?.seq)
-  if (record === undefined || seq === undefined || seq < 0) return undefined
+  if (record === undefined || seq === undefined || seq < 0 || record.kind !== "control") return undefined
   const payload = asRecord(record.payload)
-  if (!payload) return undefined
-  if (record.kind === "claim_expiring") return claimNotice(payload, seq, now)
-  if (record.kind === "assignment") return assignmentNotice(payload, seq, now)
-  if (record.kind === "control") return controlNotice(payload, seq)
-  return undefined
+  return payload ? controlNotice(payload, seq) : undefined
 }
 
 export function parseEventPage(raw: unknown): EventPage | undefined {
@@ -208,13 +154,8 @@ export interface ProcessOptions {
   page: EventPage
   inject: (notice: Notice) => Promise<void>
   maxWakes?: number
-  now?: number
   // Called after a control notice was injected successfully.
   onControl?: (action: ControlAction) => void
-  // Called before injecting: true leaves this notice for a later poll (e.g.
-  // an assignment while the agent is busy). Later events still run, but the
-  // ack never passes the deferred one; it is retried on the next poll.
-  defer?: (notice: Notice) => boolean
   // Awaited after each event, so the dedupe ring and the budget are durable
   // before the ack.
   onProgress?: () => Promise<void>
@@ -224,26 +165,19 @@ export interface ProcessOptions {
 export async function processEventPage(options: ProcessOptions): Promise<ProcessResult> {
   const { state } = options
   const maxWakes = options.maxWakes ?? MAX_WAKES
-  const now = options.now ?? Date.now()
   const log = options.log ?? ((): void => {})
   const result: ProcessResult = {
     handled: state.cursor ?? 0,
     injected: 0,
     blocked: false,
-    deferred: false,
     failed: false,
   }
-  // The lowest seq left for a later poll: the ack floor never passes it, so
-  // the event is redelivered even when later events were handled.
-  let deferredAt: number | undefined
   // The lowest seq left for a spent wake budget. Operator controls still run
   // past it (a resume must never be starved), but the ack never passes it.
   let blockedAt: number | undefined
 
   const handle = (seq: number): void => {
-    let ceiling = seq
-    if (deferredAt !== undefined) ceiling = Math.min(ceiling, deferredAt - 1)
-    if (blockedAt !== undefined) ceiling = Math.min(ceiling, blockedAt - 1)
+    const ceiling = blockedAt === undefined ? seq : Math.min(seq, blockedAt - 1)
     if (ceiling > result.handled) result.handled = ceiling
   }
 
@@ -253,7 +187,12 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
       handle(seq)
       continue
     }
-    const notice = formatNotice(raw, now)
+    // A server that still has lanes queues these. Nothing here uses lanes.
+    if (isLaneEvent(raw)) {
+      if (seq !== undefined) handle(seq)
+      continue
+    }
+    const notice = formatNotice(raw)
     if (!notice) {
       log(`ignoring a malformed agent event${seq === undefined ? "" : ` (seq ${seq})`}`)
       // A malformed event with a seq is skipped permanently; one without a
@@ -261,14 +200,9 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
       if (seq !== undefined) handle(seq)
       continue
     }
-    if (options.defer?.(notice)) {
-      result.deferred = true
-      if (seq !== undefined) deferredAt = deferredAt === undefined ? seq : Math.min(deferredAt, seq)
-      continue
-    }
     // Operator controls (pause, resume, stop) are the escape hatch: a spent
     // wake budget must never starve a resume, or the gate they drive could
-    // stay closed forever. Messages, focus_lane and assignments keep the
+    // stay closed forever. Messages keep the
     // budget; a blocked event stays unacked and is scanned past, never acked.
     const operatorControl =
       notice.control === "pause" || notice.control === "resume" || notice.control === "stop"
@@ -295,7 +229,7 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
   // A fully scanned page is handled up to its last seq even when its tail was
   // malformed: every event in it was seen.
   const next = options.page.nextCursor
-  if (!result.blocked && !result.deferred && !result.failed && next !== undefined && next > result.handled) {
+  if (!result.blocked && !result.failed && next !== undefined && next > result.handled) {
     result.handled = next
   }
   return result

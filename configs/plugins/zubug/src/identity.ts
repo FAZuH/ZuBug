@@ -13,8 +13,8 @@ export function sessionAgentName(sessionID: string): string {
   return `${SESSION_PREFIX}${createHash("sha256").update(sessionID).digest("hex").slice(0, 8)}`
 }
 
-// ZB_AGENT_ID is the same agent id the zb CLI uses for lane claims; a blank
-// value falls back to the session-derived name.
+// ZB_AGENT_ID is the same agent id the zb CLI uses; a blank value falls back
+// to the session-derived name. With a board, `boardName` makes the name.
 export function resolveAgentName(env: Record<string, string | undefined>, sessionID: string): string {
   const configured = env[AGENT_ENV]?.trim()
   return configured ? configured : sessionAgentName(sessionID)

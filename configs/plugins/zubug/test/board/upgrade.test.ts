@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { cleanupAll, fakeAgentEvents, isolateEnv, memoryStorage, scratchRepo, setupPlugin, type FakeAgentEvents } from "../harness.ts"
+import { cleanupAll, fakeAgentEvents, memoryStorage, scratchRepo, setupPlugin, type FakeAgentEvents } from "../harness.ts"
 import { pausedNames } from "../../src/board/front.ts"
 import { STATE_KEY } from "../../src/state.ts"
 import { HUNT, startBoard, startPlugin, startProxy, until, type AgentOptions, type Proxy } from "./world.ts"
@@ -62,7 +62,7 @@ describe("a board that cannot start", () => {
   test("an unreadable server address leaves the board off and the rest working", async () => {
     const errors: string[] = []
     const plugin = await setupPlugin({
-      env: { ZUBUG_BOARD: "1", ZUBUG_SERVER_URL: "not a url" },
+      env: { ZUBUG_SERVER_URL: "not a url" },
       options: { _log: (error: unknown) => errors.push(String(error)) },
     })
 
@@ -192,14 +192,6 @@ describe("while paused", () => {
 })
 
 describe("tidying", () => {
-  test("ZUBUG_BOARD from the outer environment does not reach a plain harness", async () => {
-    isolateEnv({ ZUBUG_BOARD: "1" })
-
-    const plugin = await setupPlugin({ env: { ZUBUG_SERVER_URL: "http://127.0.0.1:1/mcp" } })
-
-    expect([...plugin.tools.keys()]).toEqual(["zubug_whoami"])
-  })
-
   test("a changed server address is refused before the new server is asked for a hunt", async () => {
     const { board, plugin } = await world()
     await plugin.call("ses_one", "zboard_tasks", {})
