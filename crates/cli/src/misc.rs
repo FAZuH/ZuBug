@@ -1043,53 +1043,30 @@ pub fn cmd_repo_check(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    // The gate compares asset strings literally, so a row written as a URL
-    // only matches the URL form of the repo. The most specific match of
-    // either form decides; a tie between two rows applies both.
-    let forms = [asset.clone(), format!("https://{}", asset)];
-    let mut hits: Vec<(&Value, &str, &str)> = forms
-        .iter()
-        .filter_map(|form| {
-            let (row, how) = crate::price::match_scope_row(&rows, form);
-            row.map(|row| (row, how, form.as_str()))
-        })
-        .collect();
-    let rank = |how: &str| ["exact", "wildcard", "org"].iter().position(|h| *h == how);
-    if let Some(best) = hits.iter().filter_map(|hit| rank(hit.1)).min() {
-        hits.retain(|hit| rank(hit.1) == Some(best));
-    }
-    hits.dedup_by(|a, b| std::ptr::eq(a.0, b.0));
-    // An org-level scope row (github.com/owner) authorizes its repos, so
-    // fall back to it when the full repo asset matches nothing.
+    // The gate's matcher, so both agree on which rows apply.
+    let hits = crate::price::scope_hits(&rows, &asset);
     let owner_asset = format!("github.com/{}", owner.to_lowercase());
-    if hits.is_empty() {
-        if let (Some(row), how) = crate::price::match_scope_row(&rows, &owner_asset) {
-            hits.push((row, how, owner_asset.as_str()));
-        }
-    }
-    let tested_assets = [forms[0].as_str(), forms[1].as_str(), owner_asset.as_str()];
     let mut blockers: Vec<String> = vec![];
     let mut notes: Vec<String> = vec![];
-    // match_scope_row skips archived rows, so an exact archived row for the
-    // tested asset is checked separately: it still means ineligible.
-    for tested in tested_assets {
-        for row in &rows {
+    // The matcher skips archived rows, so an archived row for the repository
+    // or its owner is checked separately: it still means ineligible.
+    for row in &rows {
+        if crate::price::row_is_archived(row)
+            && [&asset, &owner_asset]
+                .iter()
+                .any(|tested| crate::price::row_names(row, tested))
+        {
             let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            if crate::price::row_is_archived(row) && name.trim().to_lowercase() == tested {
-                let blocker = format!("scope row {} is archived", name);
-                if !blockers.contains(&blocker) {
-                    blockers.push(blocker);
-                }
+            let blocker = format!("scope row {} is archived", name);
+            if !blockers.contains(&blocker) {
+                blockers.push(blocker);
             }
         }
     }
-    for (row, how, _) in &hits {
+    for row in &hits.deciding {
         let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-        notes.push(format!("scope row {} matched ({})", name, how));
-        if let Some(reason) = tested_assets
-            .iter()
-            .find_map(|tested| crate::price::scope_row_exclusion(row, &rows, tested))
-        {
+        notes.push(format!("scope row {} matched ({})", name, hits.level));
+        if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, &asset) {
             blockers.push(reason);
         }
         if row.get("submission").and_then(|v| v.as_bool()) == Some(false) {
@@ -1102,21 +1079,25 @@ pub fn cmd_repo_check(
             blockers.push(format!("scope row {} does not have bounty true", name));
         }
     }
-    let matched_any = !hits.is_empty();
-    let (row_asset, how, matched_asset) = match hits.first() {
-        Some((row, how, tested)) => (
-            row.get("asset").cloned().unwrap_or(Value::Null),
-            *how,
-            *tested,
-        ),
-        None => {
-            notes.push(format!(
-                "no scope row matches {} or {} (program scope may be product-level)",
-                asset, owner_asset
-            ));
-            (Value::Null, "none", asset.as_str())
+    for row in &hits.shadowed {
+        if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, &asset) {
+            blockers.push(reason);
         }
-    };
+    }
+    let matched_any = !hits.deciding.is_empty();
+    let row_asset = hits
+        .deciding
+        .first()
+        .and_then(|row| row.get("asset"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let how = hits.level;
+    if !matched_any {
+        notes.push(format!(
+            "no scope row matches {} (program scope may be product-level)",
+            asset
+        ));
+    }
     let mut github_ok = false;
     if offline {
         notes.push("github check skipped (--offline)".to_string());
@@ -1218,7 +1199,7 @@ pub fn cmd_repo_check(
                 "scope row: {} ({}, tested {})",
                 row_asset.as_str().unwrap_or(""),
                 how,
-                matched_asset
+                asset
             );
         } else {
             println!("scope row: none");

@@ -58,49 +58,208 @@ pub fn row_is_archived(row: &Value) -> bool {
     row.get("archived") == Some(&Value::Bool(true))
 }
 
-/// Match one asset to scope rows. Precedence: exact asset, then a wildcard
-/// pattern (`*` glob, not the bare org row), then the org-level row (`*` or
-/// an empty asset). No fuzzy matches; the first live row at a level wins.
-/// Archived rows (archived: true) never match: they stay in the record
-/// only so gate exclusions can see that the asset is archived.
-pub fn match_scope_row<'a>(rows: &'a [Value], asset: &str) -> (Option<&'a Value>, &'static str) {
+/// The github.com owner or repository `asset` names, without the URL scheme,
+/// trailing slashes or a repository `.git`; None for every other asset. A
+/// pattern only loses its scheme: dropping a suffix would widen it. Input is
+/// lowercased.
+fn repo_key(asset: &str) -> Option<String> {
+    let rest = asset
+        .strip_prefix("https://")
+        .or_else(|| asset.strip_prefix("http://"))
+        .unwrap_or(asset);
+    let path = rest.strip_prefix("github.com/")?;
+    if path.contains('*') {
+        return Some(rest.to_string());
+    }
+    let path = path.trim_end_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    let path = match path.split_once('/') {
+        Some((_, repo)) if !repo.contains('/') && repo != ".git" => {
+            path.strip_suffix(".git").unwrap_or(path)
+        }
+        _ => path,
+    };
+    Some(format!("github.com/{path}"))
+}
+
+/// Every way to write `asset`: as given and, for a repository, with no scheme,
+/// `https://` and `http://`.
+fn spellings(asset: &str) -> Vec<String> {
+    let mut all = vec![asset.to_string()];
+    if let Some(key) = repo_key(asset) {
+        all.extend(["", "https://", "http://"].map(|scheme| format!("{scheme}{key}")));
+    }
+    all
+}
+
+/// Whether two lowercased asset strings are one asset.
+fn same_asset(a: &str, b: &str) -> bool {
+    a == b || repo_key(a).is_some_and(|key| repo_key(b) == Some(key))
+}
+
+/// Whether the lowercased `pattern` matches `asset`, however either is written.
+fn pattern_names(pattern: &str, asset: &str) -> bool {
+    let key = repo_key(pattern);
+    spellings(asset).iter().any(|written| {
+        asset_glob_match(pattern, written)
+            || key
+                .as_deref()
+                .is_some_and(|key| asset_glob_match(key, written))
+    })
+}
+
+/// The owner of a bare `github.com/<owner>` row, which covers the same
+/// repositories as `github.com/<owner>/*`.
+fn bare_owner(pattern: &str) -> Option<String> {
+    repo_key(pattern).filter(|key| !key.contains('*') && key.matches('/').count() == 1)
+}
+
+fn owner_row_covers(pattern: &str, asset: &str) -> bool {
+    bare_owner(pattern)
+        .zip(repo_key(asset))
+        .is_some_and(|(owner, key)| key.starts_with(&format!("{owner}/")))
+}
+
+/// Whether the row's asset is `asset`, however either is written.
+pub fn row_names(row: &Value, asset: &str) -> bool {
+    same_asset(&row_asset(row), &asset.trim().to_lowercase())
+}
+
+/// The scope rows that apply to one asset.
+pub struct ScopeHits<'a> {
+    /// The rows at the best level, the one to read a price from first. Each
+    /// must allow the asset.
+    pub deciding: Vec<&'a Value>,
+    /// Rows a better match overrides, whose exclusions still apply.
+    pub shadowed: Vec<&'a Value>,
+    /// `exact`, `wildcard`, `org` or `none`.
+    pub level: &'static str,
+}
+
+const LEVELS: [&str; 3] = ["exact", "wildcard", "org"];
+
+/// The one scope matcher. Precedence: exact asset, then a wildcard row (`*`
+/// glob, or a bare repository owner), then the catch-all row (`*` or an empty
+/// asset). No fuzzy matches. Repository rows may be written with or without a
+/// scheme, `.git` or a trailing slash: the first live row at a level wins per
+/// way of writing it, and the ways are then ranked together. Archived rows
+/// (archived: true) never match: they stay in the record only so gate
+/// exclusions can see that the asset is archived.
+pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
     let asset = asset.trim().to_lowercase();
+    let mut hits = ScopeHits {
+        deciding: vec![],
+        shadowed: vec![],
+        level: "none",
+    };
     if asset.is_empty() {
-        return (None, "none");
+        return hits;
     }
-    for row in rows {
-        if !row_is_archived(row) && row_asset(row) == asset {
-            return (Some(row), "exact");
+    let key = repo_key(&asset);
+    // The way a repository string is written: the parts that do not change what
+    // it names. A glob that is not a repository pattern is a way of its own, so
+    // it never hides a repository row.
+    let spelling = |text: &str| -> (String, String) {
+        if key.is_none() {
+            return Default::default();
+        }
+        repo_key(text)
+            .and_then(|k| {
+                text.split_once(k.as_str())
+                    .map(|(a, b)| (a.into(), b.into()))
+            })
+            .unwrap_or_else(|| (text.into(), String::new()))
+    };
+    let live = || rows.iter().filter(|row| !row_is_archived(row));
+    let catch_all = live().find(|row| matches!(row_asset(row).as_str(), "" | "*"));
+
+    // (level, is a bare owner cover, spelling, row)
+    let mut found: Vec<(usize, bool, (String, String), &Value)> = vec![];
+    for level in 0..2 {
+        for row in live() {
+            let pattern = row_asset(row);
+            let (matched, owner) = if level == 0 {
+                (same_asset(&pattern, &asset), false)
+            } else if pattern != "*" && pattern.contains('*') {
+                (pattern_names(&pattern, &asset), false)
+            } else {
+                (owner_row_covers(&pattern, &asset), true)
+            };
+            if !matched {
+                continue;
+            }
+            let written = spelling(&pattern);
+            let taken = found
+                .iter()
+                .any(|(l, o, w, _)| *w == written && (*l == 0 || *o == owner));
+            if !taken {
+                found.push((level, owner, written, row));
+            }
         }
     }
-    for row in rows {
-        if row_is_archived(row) {
-            continue;
+
+    let Some(best) = found.iter().map(|hit| hit.0).min() else {
+        if let Some(row) = catch_all {
+            hits.deciding.push(row);
+            hits.level = LEVELS[2];
         }
-        let pattern = row_asset(row);
-        if pattern.is_empty() || pattern == "*" || !pattern.contains('*') {
-            continue;
-        }
-        if asset_glob_match(&pattern, &asset) {
-            return (Some(row), "wildcard");
+        return hits;
+    };
+    // The catch-all row's exclusions name assets outright: no better match,
+    // in any form, lifts one off a repository.
+    if key.is_some() {
+        hits.shadowed.extend(catch_all);
+    }
+    let tested = spelling(&asset);
+    found.sort_by_key(|hit| (hit.2 != tested, hit.1));
+    for (level, _, _, row) in found {
+        if level == best {
+            hits.deciding.push(row);
+        } else {
+            hits.shadowed.push(row);
         }
     }
-    for row in rows {
-        if row_is_archived(row) {
-            continue;
-        }
-        let pattern = row_asset(row);
-        if pattern == "*" || pattern.is_empty() {
-            return (Some(row), "org");
+    hits.level = LEVELS[best];
+    hits
+}
+
+/// The row to read one asset's severity cap and payout tier from, and the
+/// level it matched at. See [`scope_hits`].
+pub fn match_scope_row<'a>(rows: &'a [Value], asset: &str) -> (Option<&'a Value>, &'static str) {
+    let hits = scope_hits(rows, asset);
+    (hits.deciding.first().copied(), hits.level)
+}
+
+/// The names an exclusion may use for `asset`: each way of writing it, and the
+/// repository and owner it sits under.
+fn excluded_names(asset: &str) -> Vec<String> {
+    let mut names = spellings(asset);
+    if let Some(key) = repo_key(asset) {
+        let parts: Vec<&str> = key.split('/').collect();
+        for depth in 2..parts.len().min(4) {
+            names.extend(spellings(&parts[..depth].join("/")));
         }
     }
-    (None, "none")
+    names
+}
+
+/// Whether `asset` is the archived row's asset or sits inside that repository.
+fn is_archived_as(row: &Value, asset: &str) -> bool {
+    let archived = row_asset(row);
+    let repository = repo_key(asset).and_then(|key| {
+        let parts: Vec<&str> = key.split('/').collect();
+        (parts.len() > 3).then(|| parts[..3].join("/"))
+    });
+    same_asset(&archived, asset) || repository.is_some_and(|r| same_asset(&archived, &r))
 }
 
 /// Why a selected scope row excludes the tested asset, or None when it does
 /// not. excluded_assets entries match like scope patterns (case-insensitive,
-/// '*' glob). The archived exclusion fires when the tested asset has an
-/// exact archived:true row in the same scope list. Legacy rows without
+/// '*' glob) against the asset and, for a repository, against the repository
+/// and owner it sits under. The archived exclusion fires when the tested
+/// asset has an archived:true row in the same scope list. Legacy rows without
 /// these fields never exclude.
 pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<String> {
     let tested = asset.trim().to_lowercase();
@@ -116,7 +275,11 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
                 continue;
             };
             let pattern = original.trim().to_lowercase();
-            if !pattern.is_empty() && asset_glob_match(&pattern, &tested) {
+            if !pattern.is_empty()
+                && excluded_names(&tested)
+                    .iter()
+                    .any(|name| pattern_names(&pattern, name))
+            {
                 return Some(format!(
                     "scope row '{}' excludes tested asset '{}' via excluded_assets entry '{}'",
                     row_asset_name, asset, original
@@ -127,7 +290,7 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
     if row.get("exclude_archived") == Some(&Value::Bool(true))
         && rows
             .iter()
-            .any(|r| row_is_archived(r) && row_asset(r) == tested)
+            .any(|r| row_is_archived(r) && is_archived_as(r, &tested))
     {
         return Some(format!(
             "scope row '{}' excludes archived tested asset '{}' via exclude_archived",
@@ -140,27 +303,45 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
 /// The scope half of `gate check`: the row that lets `asset` pass, or why
 /// the gate blocks it.
 pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, String> {
-    let Some(row) = match_scope_row(rows, asset).0 else {
+    let hits = scope_hits(rows, asset);
+    let Some(&row) = hits.deciding.first() else {
         return Err(format!("no scope row with asset '{}'", asset));
     };
-    if row.get("bounty") != Some(&Value::Bool(true)) {
+    if hits
+        .deciding
+        .iter()
+        .any(|r| r.get("bounty") != Some(&Value::Bool(true)))
+    {
         return Err(format!(
             "scope row for asset '{}' does not have bounty true",
             asset
         ));
     }
-    match scope_row_exclusion(row, rows, asset) {
+    match hits
+        .deciding
+        .iter()
+        .chain(&hits.shadowed)
+        .find_map(|r| scope_row_exclusion(r, rows, asset))
+    {
         Some(reason) => Err(reason),
         None => Ok(row),
     }
 }
 
-/// Whether a concrete `asset` may stand in for the wildcard scope asset
-/// `wildcard`: the gate passes it on that very row.
+/// Whether a concrete `asset` may stand in for the scope asset `wildcard`, a
+/// glob or a bare repository owner: the gate passes it on that very row.
 pub fn covered_by_wildcard(rows: &[Value], wildcard: &str, asset: &str) -> bool {
-    wildcard.contains('*')
-        && gate_scope_row(rows, asset)
-            .is_ok_and(|row| row_asset(row) == wildcard.trim().to_lowercase())
+    let wildcard = wildcard.trim().to_lowercase();
+    let tested = asset.trim().to_lowercase();
+    (wildcard.contains('*') || bare_owner(&wildcard).is_some())
+        && gate_scope_row(rows, asset).is_ok()
+        && scope_hits(rows, asset).deciding.iter().any(|row| {
+            let pattern = row_asset(row);
+            same_asset(&pattern, &wildcard)
+                || (owner_row_covers(&pattern, &tested)
+                    && bare_owner(&pattern)
+                        .is_some_and(|owner| same_asset(&format!("{owner}/*"), &wildcard)))
+        })
 }
 
 fn opt<'a>(v: &'a Value, key: &str) -> &'a Value {
@@ -411,4 +592,315 @@ pub fn resolve_price(store: &Store, finding: &Value) -> Value {
             Value::Array(warnings.into_iter().map(Value::String).collect()),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const SCHEMES: [&str; 3] = ["", "https://", "http://"];
+
+    fn rows(scope: Value) -> Vec<Value> {
+        scope.as_array().unwrap().clone()
+    }
+
+    fn passes(scope: &[Value], asset: &str) -> bool {
+        gate_scope_row(scope, asset).is_ok()
+    }
+
+    /// The tested assets the gate passes, so a failure names them.
+    fn passing<'a>(scope: &[Value], assets: &[&'a str]) -> Vec<&'a str> {
+        assets
+            .iter()
+            .copied()
+            .filter(|a| passes(scope, a))
+            .collect()
+    }
+
+    #[test]
+    fn repository_rows_match_every_scheme() {
+        for row_scheme in SCHEMES {
+            for name in ["org-alpha/sample", "org-alpha/*"] {
+                let row = format!("{row_scheme}github.com/{name}");
+                let scope = rows(json!([{"asset": row, "bounty": true}]));
+                for scheme in SCHEMES {
+                    let asset = format!("{scheme}github.com/Org-Alpha/sample");
+                    assert!(passes(&scope, &asset), "row {row}, tested {asset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn git_suffix_and_trailing_slash_name_the_same_repository() {
+        let plain = rows(json!([{"asset": "github.com/org-alpha/sample", "bounty": true}]));
+        let suffixed = rows(json!([{"asset": "github.com/org-alpha/sample.git/", "bounty": true}]));
+        let tested = [
+            "github.com/org-alpha/sample",
+            "https://github.com/org-alpha/sample.git",
+            "github.com/org-alpha/sample/",
+        ];
+        assert_eq!(passing(&plain, &tested), tested);
+        assert_eq!(passing(&suffixed, &tested), tested);
+    }
+
+    #[test]
+    fn a_git_suffix_is_not_dropped_from_a_glob_row() {
+        let scope = rows(json!([{"asset": "github.com/org-alpha/*.git", "bounty": true}]));
+        assert!(!passes(&scope, "github.com/org-alpha/sample"));
+    }
+
+    #[test]
+    fn excluded_assets_match_every_form_of_the_repository() {
+        for entry in [
+            "github.com/org-alpha/secret",
+            "https://github.com/Org-Alpha/Secret",
+            "http://github.com/org-alpha/secret.git",
+            "github.com/org-alpha/secret/",
+        ] {
+            let scope = rows(
+                json!([{"asset": "github.com/org-alpha/*", "bounty": true, "excluded_assets": [entry]}]),
+            );
+            assert_eq!(
+                passing(
+                    &scope,
+                    &[
+                        "github.com/org-alpha/secret",
+                        "https://github.com/org-alpha/secret",
+                        "http://github.com/org-alpha/secret.git",
+                        "github.com/org-alpha/secret/",
+                        "https://github.com/org-alpha/secret/tree/main",
+                    ]
+                ),
+                Vec::<&str>::new(),
+                "entry {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_excluded_owner_blocks_its_repositories() {
+        for entry in ["github.com/org-alpha", "https://github.com/org-alpha/"] {
+            let scope = rows(json!([{"asset": "*", "bounty": true, "excluded_assets": [entry]}]));
+            assert_eq!(
+                passing(
+                    &scope,
+                    &[
+                        "github.com/org-alpha",
+                        "github.com/org-alpha/sample",
+                        "https://github.com/org-alpha/sample",
+                        "github.com/org-alpha-labs/sample",
+                    ]
+                ),
+                ["github.com/org-alpha-labs/sample"],
+                "entry {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_owner_row_covers_the_owners_repositories() {
+        for row in ["github.com/org-alpha", "https://github.com/Org-Alpha/"] {
+            let scope = rows(json!([{"asset": row, "bounty": true}]));
+            let tested = [
+                "github.com/org-alpha",
+                "github.com/org-alpha/sample",
+                "https://github.com/org-alpha/sample",
+                "github.com/org-alpha/*",
+                "github.com/org-alpha-labs/sample",
+                "github.com/other/sample",
+            ];
+            assert_eq!(passing(&scope, &tested), tested[..4], "row {row}");
+            assert_eq!(
+                match_scope_row(&scope, tested[1]).1,
+                "wildcard",
+                "row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_exact_row_without_bounty_beats_the_owner_row() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha", "bounty": true},
+            {"asset": "https://github.com/org-alpha/unpaid", "bounty": false}
+        ]));
+        assert!(!passes(&scope, "github.com/org-alpha/unpaid"));
+    }
+
+    #[test]
+    fn a_glob_and_an_owner_row_must_both_allow_in_either_order() {
+        for (first, second) in [
+            (
+                json!({"asset": "github.com/org-alpha", "bounty": true}),
+                json!({"asset": "github.com/org-alpha/lab-*", "bounty": false}),
+            ),
+            (
+                json!({"asset": "github.com/org-alpha/*", "bounty": true}),
+                json!({"asset": "github.com/org-alpha", "bounty": false}),
+            ),
+            (
+                json!({"asset": "github.com/org-alpha/*", "bounty": true}),
+                json!({"asset": "github.com/org-alpha", "bounty": true,
+                       "excluded_assets": ["github.com/org-alpha/lab-one"]}),
+            ),
+        ] {
+            let scope = rows(json!([first, second]));
+            assert!(!passes(&scope, "github.com/org-alpha/lab-one"), "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn a_catch_all_exclusion_beats_any_row_covering_a_repository() {
+        for row in [
+            "github.com/org-alpha",
+            "github.com/org-alpha/*",
+            "https://github.com/org-alpha/*",
+            "github.com/org-alpha/secret",
+            "https://github.com/org-alpha/secret",
+        ] {
+            let scope = rows(json!([
+                {"asset": row, "bounty": true},
+                {"asset": "*", "bounty": true, "excluded_assets": ["github.com/org-alpha/secret"]}
+            ]));
+            assert_eq!(
+                passing(
+                    &scope,
+                    &[
+                        "github.com/org-alpha/secret",
+                        "https://github.com/org-alpha/secret"
+                    ]
+                ),
+                Vec::<&str>::new(),
+                "row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catch_all_exclusion_still_yields_to_a_non_repository_row() {
+        let scope = rows(json!([
+            {"asset": "*.example.com", "bounty": true},
+            {"asset": "*", "bounty": true, "excluded_assets": ["api.example.com"]}
+        ]));
+        assert!(passes(&scope, "api.example.com"));
+    }
+
+    #[test]
+    fn the_owner_row_outranks_a_catch_all_without_bounty() {
+        let scope = rows(json!([
+            {"asset": "*", "bounty": false},
+            {"asset": "github.com/org-alpha", "bounty": true}
+        ]));
+        assert!(passes(&scope, "github.com/org-alpha/sample"));
+    }
+
+    #[test]
+    fn a_glob_exclusion_survives_an_exact_row_in_another_form() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true,
+             "excluded_assets": ["github.com/org-alpha/secret"]},
+            {"asset": "https://github.com/org-alpha/secret", "bounty": true}
+        ]));
+        assert!(!passes(&scope, "github.com/org-alpha/secret"));
+        assert!(!passes(&scope, "https://github.com/org-alpha/secret"));
+    }
+
+    #[test]
+    fn an_exact_row_in_the_same_form_still_shadows_a_glob_exclusion() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true,
+             "excluded_assets": ["github.com/org-alpha/secret"]},
+            {"asset": "github.com/org-alpha/secret", "bounty": true}
+        ]));
+        assert!(passes(&scope, "github.com/org-alpha/secret"));
+    }
+
+    #[test]
+    fn the_first_glob_of_one_form_still_decides() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true},
+            {"asset": "github.com/org-alpha/lab-*", "bounty": false}
+        ]));
+        assert!(passes(&scope, "github.com/org-alpha/lab-one"));
+    }
+
+    #[test]
+    fn a_loose_glob_does_not_hide_a_repository_row_without_bounty() {
+        for loose in ["*/sample", "https://*"] {
+            let scope = rows(json!([
+                {"asset": loose, "bounty": true},
+                {"asset": "github.com/org-alpha/*", "bounty": false}
+            ]));
+            assert!(
+                !passes(&scope, "github.com/org-alpha/sample"),
+                "loose {loose}"
+            );
+        }
+    }
+
+    #[test]
+    fn exclude_archived_matches_every_form_of_the_archived_row() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true, "exclude_archived": true},
+            {"asset": "https://github.com/org-alpha/old.git", "bounty": true, "archived": true}
+        ]));
+        assert_eq!(
+            passing(
+                &scope,
+                &[
+                    "github.com/org-alpha/old",
+                    "http://github.com/org-alpha/old",
+                    "github.com/org-alpha/old/tree/main",
+                ]
+            ),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn non_repository_assets_are_still_literal() {
+        let scope = rows(json!([
+            {"asset": "api.example.com", "bounty": true},
+            {"asset": "*.apps.example.com", "bounty": true},
+            {"asset": "com.example.app", "bounty": true},
+            {"asset": "https://gitlab.com/org-alpha/sample", "bounty": true},
+            {"asset": "https://web.example.com", "bounty": true}
+        ]));
+        assert_eq!(
+            passing(
+                &scope,
+                &[
+                    "api.example.com",
+                    "one.apps.example.com",
+                    "com.example.app",
+                    "https://api.example.com",
+                    "api.example.com/",
+                    "com.example.app.git",
+                    "gitlab.com/org-alpha/sample",
+                    "web.example.com",
+                    "apps.example.com",
+                ]
+            ),
+            ["api.example.com", "one.apps.example.com", "com.example.app"]
+        );
+    }
+
+    #[test]
+    fn a_covered_repository_may_stand_in_for_a_wildcard_or_owner_asset() {
+        let glob = rows(json!([{"asset": "https://github.com/org-alpha/*", "bounty": true}]));
+        let owner = rows(json!([{"asset": "github.com/org-alpha", "bounty": true}]));
+        let repo = "github.com/org-alpha/sample";
+        assert!(covered_by_wildcard(&glob, "github.com/org-alpha/*", repo));
+        assert!(covered_by_wildcard(&owner, "github.com/org-alpha/*", repo));
+        assert!(covered_by_wildcard(
+            &owner,
+            "https://github.com/org-alpha",
+            repo
+        ));
+        assert!(!covered_by_wildcard(&glob, "github.com/org-alpha", repo));
+        assert!(!covered_by_wildcard(&owner, "github.com/other", repo));
+    }
 }

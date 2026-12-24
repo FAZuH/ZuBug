@@ -388,8 +388,8 @@ Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
-refused, unless the hunt asset is a wildcard scope row and `gate check` would
-pass the given asset on that row.
+refused, unless the hunt asset is a wildcard or repository-owner scope row and
+`gate check` would pass the given asset on that row.
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
@@ -572,9 +572,17 @@ One resolver serves `list --with-price`, `finding price` and the
 submission snapshot; `gate check` and `check finding` (B9) share its
 scope-row matching. The asset is matched against the program's scope
 rows in this order:
-exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`), then an
+exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`, or a bare
+`github.com/<owner>` row, which means `github.com/<owner>/*`), then an
 org-level row (`*` or an empty asset); the first row at a level wins,
-matching is case-insensitive, and there are no fuzzy matches. A row with
+matching is case-insensitive, and there are no fuzzy matches.
+
+For `github.com` owners and repositories the scheme (`https://`, `http://` or
+none) does not matter, nor do a trailing slash or a repository's `.git`; a glob
+row only ignores the scheme. Other assets (domains, apps, other hosts) match as
+written. When rows written in different forms, or a glob and a bare owner row,
+apply at one level, the first of each applies, and `gate check` and
+`repo-check` need all of them to allow the asset. A row with
 `bounty` or `submission` false is not eligible (band 0); `null` counts as
 eligible with a warning. `gate check` and `check finding` apply the
 same exact -> wildcard -> org precedence. Archived rows
@@ -1845,10 +1853,13 @@ Scope-row exclusions apply to asset-bound `gate check` only (price
 resolution, the submission snapshot, and `check finding` ignore
 them), after precedence selects the row: an `excluded_assets` entry
 on that row matching the tested asset (case-insensitive exact or
-`*` glob), or `exclude_archived: true` on that row when the tested
-asset has an exact `archived: true` scope row, BLOCKs the check
-with a reason naming the row and the matched exclusion. There is
-no fall-through to another row. Rows without these fields behave
+`*` glob, in any form), or `exclude_archived: true` on that row when the tested
+asset has an `archived: true` scope row, BLOCKs the check
+with a reason naming the row and the matched exclusion. An entry that
+names a repository or owner also excludes everything under it. There is
+no fall-through to another row, but two kinds of overridden row still
+exclude: one written in another form than the better match, and, for a
+repository, the catch-all row. Rows without these fields behave
 as before; an unbound check likewise counts only live rows with
 `bounty: true`. Set the fields with `program set <ref> scope=[...]`
 (the `update_program` tool takes the same pairs in `set`); clear by omitting a
@@ -1870,10 +1881,9 @@ fetch — otherwise set `archived: true` rows manually or use
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested as `github.com/owner/repo` and `https://github.com/owner/repo`
-with the gate's matching, the most specific match of either form deciding
-(two rows that tie both apply), then as the org-level
-`github.com/owner` (an org scope row authorizes its repos). Exit 0
+it is tested with the gate's own matcher, so both pick the same rows. It also
+BLOCKs on `submission: false` and on an `archived: true` row for the repository
+or its owner, which `gate check` does not. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub
 reports it public and live), 1 `ineligible` (archived scope row or repo,
 `excluded_assets`, `submission: false`, a row without `bounty: true`, or a
