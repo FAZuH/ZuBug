@@ -4,6 +4,8 @@
 use std::sync::OnceLock;
 
 use serde_json::{json, Map, Value};
+use zb_core::stages::POC_SECTIONS;
+use zb_core::store::HUNT_STATES;
 
 use crate::ops::{self, Op};
 use crate::{shape, ToolExecutor, ToolOutcome, UI_RESOURCE_URI};
@@ -562,6 +564,16 @@ fn copy_lane_files(a: &Args) -> Result<Plan, String> {
 
 const POC_PARTS: &[&str] = &["record", "section", "checklist", "verdict"];
 
+const POC_SECTION_NAMES: [&str; POC_SECTIONS.len()] = {
+    let mut names = [""; POC_SECTIONS.len()];
+    let mut index = 0;
+    while index < POC_SECTIONS.len() {
+        names[index] = POC_SECTIONS[index].0;
+        index += 1;
+    }
+    names
+};
+
 fn set_poc(a: &Args) -> Result<Plan, String> {
     let part = text(a, "part");
     let (op, names): (_, &[&str]) = match part {
@@ -737,7 +749,7 @@ static TOOLS: &[Tool] = &[
     tool("fetch_policy", Core, DESTROY_OPEN, "Download a program's policy and overwrite its stored snapshot. Read the stored one with get_record kind=policy.",
         &[s("program").req(), s("url")], |a| Ok(run("policy_fetch", a.clone()))),
     tool("add_hunt", Core, WRITE, "Create a hunt for a program. The date prefix is added to slug for you.",
-        &[s("slug").req(), s("program").req(), s("date"), s("batch"), s("asset"), s("pin"), s("state")],
+        &[s("slug").req(), s("program").req(), s("date"), s("batch"), s("asset"), s("pin"), e("state", HUNT_STATES)],
         |a| Ok(run("hunt_add", a.clone()))),
     tool("update_hunt", Core, WRITE, "Change a hunt's fields (set) or link a finding to it (finding).",
         &[s("ref").req(), l("set").about("key=value"), s("finding")], update_hunt),
@@ -770,7 +782,7 @@ static TOOLS: &[Tool] = &[
         &[s("ref").req(), i("n"), e("status", &["PASS", "PASS_NOTE", "FLAG", "NA"]), s("evidence"), s("checkedAt"), s("verdict"), i("version")],
         |a| Ok(run("compliance_set", a.clone()))),
     tool("set_poc", Stages, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sectionsFile, checklistFile), section (text or file), checklist (item, status) or verdict.",
-        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile"), s("checklistFile"), l("evidence"), l("deviations"), s("section"), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
+        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
     tool("set_receipt", Stages, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
         &[s("ref").req(), s("guidelineScore").about("like 18/18"), l("deviations"), l("flags")],
         |a| Ok(run("receipt_set", a.clone()))),
