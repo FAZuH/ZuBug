@@ -18,6 +18,7 @@ const REQUIRED_KEYS: &[&str] = &["target", "asset", "weakness", "cwe", "severity
 
 const PLACEHOLDER_TOKENS: &[&str] = &[
     "<hackerone | bugcrowd>",
+    "<covering scope row, as written>",
     "<program scope row, exact>",
     "<asset>",
     "<weakness picker entry (HackerOne) | VRT node (Bugcrowd)>",

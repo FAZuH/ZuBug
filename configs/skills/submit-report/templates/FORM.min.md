@@ -4,7 +4,9 @@
 # CVSS findings: severity_type + cvss_vector live in the finding record;
 # copy rating/score from `get_record` derived values, never by hand.
 platform: <hackerone | bugcrowd>
-target: <covering scope row, as written; the Summary names the tested asset if it differs>
+# The target value is the scope row that covers the tested asset (@zubug-scope).
+# When the two differ, the Summary names the tested asset.
+target: <covering scope row, as written>
 asset: <asset>
 weakness: <weakness picker entry (HackerOne) | VRT node (Bugcrowd)>
 cwe: CWE-<id> (<name>)

@@ -902,7 +902,7 @@ fn check_finding_template_tokens_and_order_bound_to_checker() {
     );
     let expected_tokens: Vec<&str> = vec![
         "<hackerone | bugcrowd>",
-        "<program scope row, exact>",
+        "<covering scope row, as written>",
         "<asset>",
         "<weakness picker entry (HackerOne) | VRT node (Bugcrowd)>",
         "CWE-<id>",
