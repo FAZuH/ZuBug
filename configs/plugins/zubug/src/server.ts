@@ -500,7 +500,7 @@ const server = {
     // to the agent and the ack is agent-wide), each event injected as one
     // fenced notice into the agent's newest active session, then acked. The
     // prompt hook re-arms the wake budget; the cursor only moves past what was
-    // acked, so a deferred event comes back on a later poll. Off only when the
+    // acked, so an event left unacked comes back on a later poll. Off only when the
     // test harness opts out (`_events: false`): production passes no option.
     const eventsEnabled = ctx.options?._events !== false
     // A session entry idle this long is pruned: its agent rebinds on use.

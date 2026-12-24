@@ -5,6 +5,9 @@
   lanes-to-board.py SERVER --apply --save FILE    do it
   lanes-to-board.py SERVER --ended                what to fix by hand when going back
 
+A lane's "requires" becomes the task's "needs", so required lanes go first. A
+split lane and its parts are left alone, and the exit code is then 1.
+
 The token is read from ZUBUG_TOKEN or ZUBUG_TOKEN_FILE. --save keeps every lane
 as it was before it was touched: claiming and closing erase text in the lane.
 The run can be stopped at any point and started again with the same FILE.
@@ -32,7 +35,9 @@ ENDED = ("completed", "failed", "canceled")
 TEXT_MAX = 10_000
 REASON_MAX = 1_000
 LABEL_MAX = 256
-CLAIM_TTL = "10m"
+# Long, so a stopped run does not free a half-moved lane before somebody reruns.
+CLAIM_TTL = "7d"
+NEEDS_MAX = 20
 
 
 class SwitchError(Exception):
@@ -389,6 +394,57 @@ def find_task(tasks: list[dict], hunt: str, kind: str, key: str | None = None) -
     return next((task for task, labels in labelled if key and labels.get("key") == key), None)
 
 
+def moved_to(lane: dict) -> str | None:
+    """The task number on a lane this script closed."""
+    note = (lane.get("result") or {}).get("note") or ""
+    return note.removeprefix(MOVED) if lane["state"] in FINISHED and note.startswith(MOVED) else None
+
+
+def in_order(lanes: list[dict]) -> list[dict]:
+    """The same lanes, each after those of them it requires, so their tasks exist."""
+    by_name = {lane["lane"]: lane for lane in lanes}
+    seen, order = set(), []
+
+    def visit(lane):
+        if lane["lane"] in seen:
+            return
+        seen.add(lane["lane"])
+        for name in lane.get("requires") or []:
+            if name in by_name:
+                visit(by_name[name])
+        order.append(lane)
+
+    for lane in lanes:
+        visit(lane)
+    return order
+
+
+def needs_of(lane: dict, lanes: dict, numbers: dict, failed: set) -> tuple[dict, list[str]]:
+    """The required lanes that have a task ({lane: number, None in a dry run}), and why others have none."""
+    needs, text = {}, []
+    for name in lane.get("requires") or []:
+        other = lanes.get(name)
+        if name in numbers:
+            needs[name] = numbers[name]
+        elif other is None:
+            text.append(f"requires {name} kept as text: no such lane")
+        elif moved_to(other):
+            needs[name] = moved_to(other)
+        elif other["state"] in FINISHED:
+            text.append(f"requires {name} kept as text: finished in lanes ({other['state']}), it has no task")
+        elif has_parts(other):
+            text.append(f"requires {name} kept as text: it has parts and was left alone")
+        elif name in failed:
+            # Once this lane is closed, no later run would add the need.
+            raise Refused(f"requires {name}, which was not moved; move that one first")
+        else:
+            text.append(f"requires {name} kept as text: the lanes require each other")
+    for name in list(needs)[NEEDS_MAX:]:
+        del needs[name]
+        text.append(f"requires {name} kept as text: a task may need at most {NEEDS_MAX} others")
+    return needs, text
+
+
 def plan(server: Server, lane: dict, tasks: list[dict], save: Save) -> dict:
     """Everything that can be known before anything is changed, for both runs."""
     card = read_card(server, lane["lane"])
@@ -435,7 +491,7 @@ def post_task(server: Server, what: dict, current: dict, original: dict, saved: 
     task = what["task"]
     if task is None:
         body = {"channel": channel_of(card["hunt"]), "id": digest("zb-", what["key"]), "text": text,
-                "labels": what["labels"]}
+                "labels": what["labels"], "needs": list(what["needs"].values())}
         what["number"] = "?"
         try:
             task = server.board("POST", "/tasks", body)["task"]
@@ -446,6 +502,11 @@ def post_task(server: Server, what: dict, current: dict, original: dict, saved: 
     elif task["text"].strip() != text.strip():
         more.insert(0, text)  # the lane changed since the task was made, or someone else made it
     number = task["id"]
+    had = [str(n) for n in task.get("task", {}).get("needs") or []]
+    missing = [n for n in what["needs"].values() if str(n) not in had]
+    if what["task"] and missing:
+        # The task was there before this run, without them.
+        server.board("POST", f"/tasks/{number}/needs", {"needs": [*had, *missing]})
     sections = []
     for reading in (*saved, card):
         sections += [s for s in sections_of(reading) if s not in sections]
@@ -546,7 +607,9 @@ def switch(server: Server, apply: bool, save: Save) -> int:
         (l for l in lanes if l["state"] not in FINISHED),
         key=lambda l: (l.get("created_at", ""), l["lane"]),
     )
-    for lane in open_lanes:
+    by_name = {l["lane"]: l for l in lanes}
+    numbers, failed = {}, set()
+    for lane in in_order(open_lanes):
         name = lane["lane"]
         if has_parts(lane):
             print(f"left alone: {name} ({lane['state']}): it has parts; finish or move it by hand")
@@ -554,23 +617,34 @@ def switch(server: Server, apply: bool, save: Save) -> int:
             continue
         what = None
         try:
+            needs, as_text = needs_of(lane, by_name, numbers, failed)
             what = plan(server, lane, tasks, save)
+            what["needs"] = needs
             outcome = "already" if what["task"] else "moved"
             if apply:
                 detail = move(server, what, save)
+                numbers[name] = what["number"]
+                if needs:
+                    detail += f", needs {', '.join(f'#{n}' for n in needs.values())}"
                 head = "moved" if outcome == "moved" else "was moved already"
             else:
                 task = what["task"]
                 detail = f"task #{task['id']}" if task else f"new task in {channel_of(lane['hunt'])}"
                 detail += ", blocked; the lane stays blocked" if what["blocked"] else ", then the lane is closed"
+                numbers[name] = task["id"] if task else None
+                if needs:
+                    detail += f", needs {', '.join(needs)}"
                 head = "would move" if outcome == "moved" else "was moved already"
             print(f"{head}: {name}: {detail}", flush=True)
+            for line in as_text:
+                print(f"  {line}", flush=True)
             count[outcome] += 1
         except Refused as error:
             print(f"failed: {name}: {error}", flush=True)
             if left := left_behind(what, save):
                 print(left, flush=True)
             count["failed"] += 1
+            failed.add(name)
         except (SwitchError, KeyboardInterrupt):
             advice = " Run it again with the same --save file." if apply else ""
             print(f"stopped at {name}. So far: {summary(count)}.{advice}")
@@ -598,12 +672,30 @@ def summary(count: dict) -> str:
 
 
 def ended(server: Server) -> int:
-    """What going back has to fix by hand: ended tasks of lanes, open tasks that have no lane."""
+    """What going back has to fix by hand, by the state each lane is in now."""
+    lanes, warnings = read_lanes(server)
     tasks = all_tasks(server)
-    done = [t for t in tasks if is_ours(t) and t["task"]["state"] in ENDED]
-    new = [t for t in tasks if not is_ours(t) and t["task"]["state"] not in ENDED]
+    if warnings:
+        print(f"zb could not read these lanes; check them by hand:\n{server.clean(warnings)}")
+    open_now = {l["lane"] for l in lanes if l["state"] not in FINISHED}
+    moved = {moved_to(l): l["lane"] for l in lanes if moved_to(l)}
+    still_open, closed, only_board, new = [], [], [], []
+    for message in tasks:
+        labels = message.get("labels", {})
+        lane = moved.get(str(message["id"])) or f"{labels.get('hunt')}/{labels.get('kind')}"
+        from_lane = is_ours(message) or str(message["id"]) in moved
+        if message["task"]["state"] in ENDED:
+            if from_lane:
+                (still_open if lane in open_now else closed).append(message)
+        elif not from_lane:
+            new.append(message)
+        elif lane not in open_now:
+            only_board.append(message)
     for found, heading in (
-        (done, "ended task(s) came from a lane. Close their lanes by hand."),
+        (still_open, "ended task(s) came from a lane that is still open. Close these lanes by hand."),
+        (closed, "ended task(s) came from a lane this script closed. Once the copy of lanes/ is back, close these by hand."),
+        (only_board, "open task(s) came from a lane this script closed: that work is only on the board. "
+                     "Put the copy of lanes/ back and carry over what was added since."),
         (new, "open task(s) were made on the board and have no lane. Open one for each by hand."),
     ):
         print(f"{len(found)} {heading}")

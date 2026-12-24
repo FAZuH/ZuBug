@@ -1362,6 +1362,10 @@ denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
 close the CLI path, and the `zb*_*` deny closes every MCP tool the lane does
 not allow, so neither entry point widens the lane.
 
+The `zboard_*` tools come from the OpenCode plugin, not from the zb server, so
+`zb*_*` does not close them. An agent file that must not use them denies each by
+name (`review-desk.md`).
+
 ## OpenCode plugin (zubug)
 
 `configs/plugins/zubug/` is an OpenCode v2 directory plugin. It runs inside
@@ -1453,7 +1457,8 @@ configured server, with the plugin's token. Notices tell a session about its
 threads, a claim that is about to end (20 minutes, or a third of a shorter
 lease) or ran out, a task it made whose claim ran out, and new ready tasks of
 a kind it waits for. A stopped subagent's notices go to the session that
-started it. At most 10 wake a session between two prompts. A paused agent is
+started it. At most 10 of them wake a session between two prompts; control notices have
+their own 10. A paused agent is
 woken only by the claim warning, and may read, renew and release (not `wake`
 or `follow`). A board that cannot start is logged and stays off. A session
 saved under an older name takes its board name, with its wake budget and
@@ -1470,6 +1475,13 @@ compares it, `update <commit>` replaces it.
 The labels on a task in a hunt channel. The web app, the plugin and the skills
 rely on these names. `scripts/lanes-to-board.py` also writes the create labels
 (except `for-machine`) and `blocked-by`.
+
+That script moves the open lanes to the board, once: without `--apply` it only
+shows the result. A lane's `requires` becomes the task's `needs`; where the
+required lane has no task, the lane id stays in the task text and the output
+says why. A split lane and its parts are left alone: finish or move them by
+hand. A blocked lane becomes a blocked task and also stays in lanes. `--ended`
+lists what going back has to fix by hand.
 
 | Label | Written | Value |
 | --- | --- | --- |
@@ -1530,7 +1542,8 @@ the stored cursor and a page limit of 50, every 5 s. Each event becomes one
 fenced notice injected into the agent's newest active session with
 `resume: true` (a synthetic message); the event is acked only after its
 notice was injected, and the cursor only moves past what was acked, so a
-deferred or failed event comes back on a later poll. A failed poll or
+event left unacked (failed, or over the wake budget) comes back on a later
+poll. A failed poll or
 injection doubles the delay up to 60 s and a success returns to 5 s. A
 cursor older than the 7-day event retention is skipped ahead to
 `latest_cursor` instead of erroring forever. If a session's synthetic call
@@ -1540,8 +1553,8 @@ Constants live in `src/events.ts` (`EVENT_POLL_INTERVAL_MS`,
 `EVENT_POLL_MAX_BACKOFF_MS`, `EVENT_PAGE_LIMIT`, `MAX_WAKES`,
 `MAX_NOTIFIED`).
 
-At most 10 notices may wake the agent between two user prompts
-(`MAX_WAKES`); a user prompt resets the count and the cursor survives.
+At most 10 event notices may wake the agent between two user prompts
+(`MAX_WAKES`; board notices have their own 10); a user prompt resets the count and the cursor survives.
 Events over the budget stay unacked and are injected after the next prompt.
 The fence is `<zubug ...>...</zubug>`: a payload that contains a closing tag
 is escaped, and attribute values are flattened to one line.

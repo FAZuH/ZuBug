@@ -6,7 +6,7 @@ and reports the agent's presence to the ZuBug server (one row per agent,
 aggregated over its sessions). Issue #226 added the
 core, #227 the heartbeat, #228 the addressed-event poller, which injects control
 notices into the session under a wake budget (at most 10 wakes between two user
-prompts), #230 the pause gate that refuses a paused agent's mutating tool calls,
+prompts, counted apart from the 10 for board notices), #230 the pause gate that refuses a paused agent's mutating tool calls,
 and #301 the board tools.
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
@@ -154,7 +154,8 @@ token. A server without a board answers each tool with what to do. After the
 server address changes, the board tools need an OpenCode restart. Notices tell a
 session about its threads, a claim that is about to end or ran out, a task it
 made whose claim ran out, and new ready tasks of a kind it waits for. They wake
-a session at most 10 times between two prompts. While paused a session may read,
+a session at most 10 times between two prompts; control notices have their own
+10. While paused a session may read,
 renew and release (not `wake` or `follow`), and gets no board notice but the
 claim warning.
 

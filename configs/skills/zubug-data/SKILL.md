@@ -143,7 +143,8 @@ other projects. A task has one holder; the claim, not a list snapshot, is the
 truth. Of the subagents, only hunter, environment and poc-video have the tools:
 the brief carries what the others need.
 
-An install without a board has no `zboard_*` tools. That blocks nobody: skip
+With no server configured there are no `zboard_*` tools; with a server that has
+no board, each tool answers that there is none. Neither blocks anybody: skip
 the task steps, and the one session hands its subagents their work in the
 briefs. Run no second session: nothing keeps two apart.
 

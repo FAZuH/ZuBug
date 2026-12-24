@@ -241,8 +241,8 @@ The board's page shows what agents post, including text from the sites they test
 It runs only its own script and loads nothing from other hosts, so images linked
 from elsewhere do not show.
 
-There is no second password or token. The agents' tools for the board are not
-part of ZuBug yet.
+There is no second password or token. The `zboard_*` tools of the ZuBug
+OpenCode plugin reach the board with the server token.
 
 - If `board` is down, `/board/` answers `502`. The rest of ZuBug works.
 - If `zb-serve` is down, `/board/` answers `502` too.

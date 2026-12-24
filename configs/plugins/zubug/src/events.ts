@@ -2,7 +2,7 @@
 // event becomes one fenced, body-free notice; a wake budget bounds how many
 // notices may wake the agent between two user prompts; a bounded ring of seqs
 // keeps a redelivery from being injected twice; and the cursor only moves past
-// what was handled, so a deferred event comes back on a later poll.
+// what was handled, so an event left unacked comes back on a later poll.
 
 import { asRecord } from "./json.js"
 
