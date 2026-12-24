@@ -1,10 +1,10 @@
 mod common;
 use common::*;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use serde_json::json;
 
@@ -51,7 +51,10 @@ class H(BaseHTTPRequestHandler):
             with open(count_file) as f:
                 nth = f.read().split().count("initialize")
             protocol = 99 if mode == "lost_upgraded" and nth > 1 else 1
-            self._initialize(rid, protocol, "session-%d" % nth)
+            if mode == "lost_refused" and nth > 1:
+                self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "stub: upgrade the client"}}))
+            else:
+                self._initialize(rid, protocol, "session-%d" % nth)
         elif mode.startswith("lost_"):
             message = "Invalid params" if mode == "lost_other_error" else "zb api version negotiation required: stub"
             self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": message}}))
@@ -380,32 +383,66 @@ fn proxy_fails_closed_when_the_restarted_server_is_incompatible() {
 }
 
 #[test]
+fn proxy_passes_on_why_the_restarted_server_refused_it() {
+    let (success, stdout, stderr, counts) = run_proxy_mode("lost_refused");
+    assert!(!success, "stderr: {stderr}");
+    assert!(stderr.contains("stub: upgrade the client"), "stderr: {stderr}");
+    assert_eq!(counts, ["initialize", "tools/list", "initialize"]);
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(lines[1]["id"], json!(2), "stdout: {stdout}");
+    assert!(
+        lines[1]["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stub: upgrade the client"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
 fn proxy_does_not_replay_after_an_unrelated_error() {
     let (success, _stdout, stderr, counts) = run_proxy_mode("lost_other_error");
     assert!(success, "stderr: {stderr}");
     assert_eq!(counts, ["initialize", "tools/list"]);
 }
 
-fn spawn_serve(t: &T, port: u16, token_file: &str) -> Stub {
+/// Reads `source` on its own thread, so a silent child fails the test at
+/// `recv_timeout` instead of hanging it, and its pipe stays drained.
+fn lines_of(source: impl Read + Send + 'static) -> Receiver<String> {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(source).lines().map_while(Result::ok) {
+            let _ = sender.send(line);
+        }
+    });
+    receiver
+}
+
+/// Starts `zb serve` and returns the port it listens on; 0 lets it pick one.
+fn spawn_serve(t: &T, port: u16, token_file: &str) -> (Stub, u16) {
     let mut cmd = Command::new(zb_bin());
     cmd.args(["--root", t.root.to_str().unwrap(), "serve"]);
     cmd.args(["--port", &port.to_string(), "--token-file", token_file]);
     isolate_zb_env(&mut cmd, &t.home);
-    let server = Stub {
+    let mut server = Stub {
         child: cmd
             .current_dir(&t.tmp)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("spawn zb serve"),
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "zb serve did not listen");
-        std::thread::sleep(Duration::from_millis(20));
+    let log = lines_of(server.child.stderr.take().expect("serve stderr"));
+    loop {
+        let line = log
+            .recv_timeout(Duration::from_secs(10))
+            .expect("zb serve did not print its address");
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            return (server, digits.parse().expect("port"));
+        }
     }
-    server
 }
 
 #[test]
@@ -413,15 +450,14 @@ fn proxy_runs_a_write_call_once_after_a_server_restart() {
     let t = T::new();
     t.init();
     t.program("hackerone/acme", &[]);
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let url = format!("http://127.0.0.1:{port}");
     let tok = t.tmp.join("tok");
     fs::write(&tok, "proxy-restart-token\n").unwrap();
     fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
     let tok = tok.to_str().unwrap();
+    let (server, port) = spawn_serve(&t, 0, tok);
+    let url = format!("http://127.0.0.1:{port}");
     t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok]);
 
-    let server = spawn_serve(&t, port, tok);
     let mut cmd = Command::new(zb_bin());
     cmd.args(["mcp", "proxy", "--url", &url]);
     isolate_zb_env(&mut cmd, &t.home);
@@ -435,11 +471,12 @@ fn proxy_runs_a_write_call_once_after_a_server_restart() {
             .expect("spawn zb mcp proxy"),
     };
     let mut stdin = proxy.child.stdin.take().expect("proxy stdin");
-    let mut stdout = BufReader::new(proxy.child.stdout.take().expect("proxy stdout"));
+    let replies = lines_of(proxy.child.stdout.take().expect("proxy stdout"));
     let mut call = |request: serde_json::Value| -> serde_json::Value {
         writeln!(stdin, "{request}").unwrap();
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
+        let line = replies
+            .recv_timeout(Duration::from_secs(20))
+            .expect("proxy did not answer");
         serde_json::from_str(&line).expect("proxy line JSON")
     };
     call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "restart-test", "version": "0"}}}));

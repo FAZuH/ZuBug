@@ -857,13 +857,17 @@ fn session_refused(body: &[u8]) -> bool {
 
 /// Why the proxy must not use the session a replayed initialize opened.
 fn reinit_refusal(body: &[u8]) -> Option<String> {
+    const LOST: &str =
+        "zb mcp proxy: server refused to open a new session after the old one was lost";
     match server_init_verdict(&String::from_utf8_lossy(body)) {
         Some(InitVerdict::Accept) => None,
         Some(InitVerdict::Reject(message)) => Some(message),
-        Some(InitVerdict::ErrorResponse) | None => Some(
-            "zb mcp proxy: server refused to open a new session after the old one was lost"
-                .to_string(),
-        ),
+        Some(InitVerdict::ErrorResponse) => {
+            let reply: Value = serde_json::from_slice(body).unwrap_or_default();
+            let reason = reply["error"]["message"].as_str().unwrap_or("no message");
+            Some(format!("{LOST}: {reason}"))
+        }
+        None => Some(LOST.to_string()),
     }
 }
 
