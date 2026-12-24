@@ -1568,12 +1568,12 @@ fn validate_video_block(record: &Value, block: &Value) -> Res<()> {
             }
             let Some(parsed) = crate::stages::parse_video_event(event_s) else {
                 return zb_err(format!(
-                    "finding: {} must be a run/send/pause directive: {}",
+                    "finding: {} must be a run/run-fail/send/pause directive: {}",
                     ev_name,
                     mask_value_str(event_s)
                 ));
             };
-            if parsed.verb == "run" || parsed.verb == "send" {
+            if parsed.is_typed() {
                 if !pane_names.iter().any(|n| n == &parsed.pane) {
                     return zb_err(format!(
                         "finding: {} references unknown pane {} (known panes: {})",
@@ -1597,11 +1597,11 @@ fn validate_video_block(record: &Value, block: &Value) -> Res<()> {
     }
     let first = first_event.unwrap_or_default();
     let first_is_run_send = crate::stages::parse_video_event(&first)
-        .map(|p| p.verb == "run" || p.verb == "send")
+        .map(|p| p.is_typed())
         .unwrap_or(false);
     if !first_is_run_send {
         return zb_err(format!(
-            "finding: video.boundary_step must be a run/send event; the first on-camera event is: {}",
+            "finding: video.boundary_step must be a run/run-fail/send event; the first on-camera event is: {}",
             mask_value_str(&first)
         ));
     }

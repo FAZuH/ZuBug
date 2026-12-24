@@ -6,15 +6,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use unicode_width::UnicodeWidthChar;
 
 const DEFAULT_CMD: &str = "bash --noprofile --rcfile {rc} -i";
 const BG: &str = "#0b0e14";
 const FG: &str = "#c0caf5";
+/// xterm's internal border (`-b`) in pixels, on each side of a pane.
+const PANE_BORDER: u64 = 4;
+/// Columns the wrap check reserves for a prompt part the plan does not name.
+const UNKNOWN_PROMPT_COLS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     Setup,
     Run,
+    RunFail,
     Send,
     Pause,
 }
@@ -24,6 +30,7 @@ impl StepKind {
         match self {
             StepKind::Setup => "setup",
             StepKind::Run => "run",
+            StepKind::RunFail => "run-fail",
             StepKind::Send => "send",
             StepKind::Pause => "pause",
         }
@@ -35,6 +42,8 @@ pub struct Step {
     pub kind: StepKind,
     pub pane: String,
     pub text: String,
+    /// The plan line the step starts on.
+    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -259,7 +268,7 @@ fn directive(plan: &mut Plan, text: &str, n: usize) -> Res<()> {
                 pane.prompt = Some(value.to_string());
             }
         }
-        "setup" | "run" | "send" => {
+        "setup" | "run" | "run-fail" | "send" => {
             let (name, command) = split_word(rest);
             if plan.pane(name).is_none() {
                 return Err(format!(
@@ -273,12 +282,14 @@ fn directive(plan: &mut Plan, text: &str, n: usize) -> Res<()> {
             let kind = match word {
                 "setup" => StepKind::Setup,
                 "run" => StepKind::Run,
+                "run-fail" => StepKind::RunFail,
                 _ => StepKind::Send,
             };
             plan.steps.push(Step {
                 kind,
                 pane: name.to_string(),
                 text: command.to_string(),
+                line: n,
             });
         }
         "pause" => {
@@ -289,6 +300,7 @@ fn directive(plan: &mut Plan, text: &str, n: usize) -> Res<()> {
                 kind: StepKind::Pause,
                 pane: "-".to_string(),
                 text: rest.to_string(),
+                line: n,
             });
         }
         _ => return Err(format!("line {}: unknown directive: {}", n, word)),
@@ -379,6 +391,132 @@ pub fn resolve_geometry(plan: &mut Plan) -> Res<()> {
     Ok(())
 }
 
+/// Cell width in pixels for an Xft point size. It is the widest measured under
+/// Xvfb (Noto Sans Mono, 0.92 px per point). DejaVu, Liberation and JetBrains
+/// Mono are about 0.84, so the check errs towards reporting a wrap.
+fn cell_width(font: u64) -> u64 {
+    font.saturating_mul(23).div_ceil(25).max(1)
+}
+
+/// The column after `text` is printed from column `start`.
+fn advance(start: usize, text: &str) -> usize {
+    text.chars().fold(start, |col, c| match c {
+        '\t' => (col / 8 + 1) * 8,
+        _ => col + c.width().unwrap_or(0),
+    })
+}
+
+/// The directory a command changes to: `None` when it has no `cd`,
+/// `Some(None)` when the target cannot be told from the text.
+fn cd_target(command: &str) -> Option<Option<String>> {
+    command
+        .split([';', '&', '|', '\n'])
+        .filter_map(|part| {
+            let mut words = part.split_whitespace();
+            if words.next() != Some("cd") {
+                return None;
+            }
+            let dir = words.next().unwrap_or("~").trim_matches(['"', '\'']);
+            let unknown = dir.starts_with('-') || dir.contains(['$', '`']) || dir.contains("..");
+            Some((!unknown).then(|| dir.to_string()))
+        })
+        .last()
+}
+
+/// Columns the prompt takes, and whether any of it had to be assumed.
+fn prompt_width(prompt: &str, cwd: Option<&str>) -> (usize, bool) {
+    let mut cols = 0;
+    let mut assumed = false;
+    let mut chars = prompt.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            cols = advance(cols, c.encode_utf8(&mut [0; 4]));
+            continue;
+        }
+        let part = match chars.next() {
+            Some('$') | Some('\\') => {
+                cols += 1;
+                continue;
+            }
+            Some('[') => {
+                // Non-printing until `\]`.
+                let mut escaped = false;
+                for c in chars.by_ref() {
+                    if escaped && c == ']' {
+                        break;
+                    }
+                    escaped = c == '\\';
+                }
+                continue;
+            }
+            Some('W') => cwd.map(|dir| match dir.trim_end_matches('/') {
+                "" => "/",
+                path => path.rsplit('/').next().unwrap_or(path),
+            }),
+            Some('w') => cwd.filter(|dir| dir.starts_with(['/', '~'])),
+            _ => None,
+        };
+        match part {
+            Some(text) => cols = advance(cols, text),
+            None => {
+                cols += UNKNOWN_PROMPT_COLS;
+                assumed = true;
+            }
+        }
+    }
+    (cols, assumed)
+}
+
+/// Every typed on-camera line that is wider than its pane.
+fn wrapped_lines(plan: &Plan) -> Vec<String> {
+    let cell = cell_width(plan.font_px);
+    let mut cwd: HashMap<&str, Option<String>> = HashMap::new();
+    let mut found = vec![];
+    // The recorder runs every setup step before the first on-camera step.
+    let setup = plan.steps.iter().filter(|s| s.kind == StepKind::Setup);
+    let on_camera = plan.steps.iter().filter(|s| s.kind != StepKind::Setup);
+    for step in setup.chain(on_camera) {
+        if step.kind == StepKind::Pause {
+            continue;
+        }
+        let Some(pane) = plan.pane(&step.pane) else {
+            continue;
+        };
+        if step.kind != StepKind::Setup {
+            let pane_px = parse_geometry(&pane.geometry).map(|g| g.0).unwrap_or(0);
+            let columns = (pane_px.saturating_sub(2 * PANE_BORDER) / cell) as usize;
+            let dir = cwd.get(step.pane.as_str()).and_then(|d| d.as_deref());
+            let (prompt, assumed) = prompt_width(&pane_prompt(pane), dir);
+            for (index, line) in step.text.split('\n').enumerate() {
+                // Continuation lines follow PS2, `> `.
+                let start = if index == 0 { prompt } else { 2 };
+                let width = advance(start, line);
+                if width <= columns {
+                    continue;
+                }
+                let mut text = format!(
+                    "line {}: pane {}: {} columns, the pane holds {}",
+                    step.line + index,
+                    step.pane,
+                    width,
+                    columns
+                );
+                if index == 0 && assumed {
+                    text.push_str(&format!(
+                        " ({} columns reserved for an unknown prompt part; `setup {} cd <dir>` names the directory)",
+                        UNKNOWN_PROMPT_COLS, step.pane
+                    ));
+                }
+                found.push(text);
+            }
+        }
+        if let Some(dir) = cd_target(&step.text) {
+            cwd.insert(&step.pane, dir);
+        }
+    }
+    found
+}
+
 pub fn print_check(plan: &Plan, out_dir: &Path, out: &mut dyn Write) -> Res<()> {
     let io = |e: std::io::Error| e.to_string();
     writeln!(
@@ -418,17 +556,29 @@ pub fn print_check(plan: &Plan, out_dir: &Path, out: &mut dyn Write) -> Res<()> 
         *counts.entry(step.kind.word()).or_insert(0) += 1;
     }
     let get = |k: &str| counts.get(k).copied().unwrap_or(0);
+    let expected_failures = match get("run-fail") {
+        0 => String::new(),
+        n => format!(", {} run-fail", n),
+    };
     writeln!(
         out,
-        "steps: {} setup, {} run, {} send, {} pause",
+        "steps: {} setup, {} run, {} send, {} pause{}",
         get("setup"),
         get("run"),
         get("send"),
-        get("pause")
+        get("pause"),
+        expected_failures
     )
     .map_err(io)?;
-    if get("run") + get("send") == 0 {
+    if get("run") + get("run-fail") + get("send") == 0 {
         return Err("plan has no on-camera step".to_string());
+    }
+    let wrapped = wrapped_lines(plan);
+    if !wrapped.is_empty() {
+        return Err(format!(
+            "typed lines wrap; split them with ' \\' continuations:\n  {}",
+            wrapped.join("\n  ")
+        ));
     }
     if plan.shared.is_none() {
         for pane in &plan.panes {
@@ -1437,7 +1587,7 @@ impl Recorder {
             .state
             .join(format!(".zb-{}-{}.prompt", self.run_id, name));
         let body = format!(
-            "PS1='\\[\\e[1;38;2;{};{};{}m\\]{}\\[\\e[0m\\]'\nPS2='> '\nHISTFILE=/dev/null\nPROMPT_COMMAND='date +%s.%N > \"$ZB_SENTINEL\"'\nZB_SENTINEL={}\n",
+            "PS1='\\[\\e[1;38;2;{};{};{}m\\]{}\\[\\e[0m\\]'\nPS2='> '\nHISTFILE=/dev/null\nPROMPT_COMMAND='echo \"$? $(date +%s.%N)\" > \"$ZB_SENTINEL\"'\nZB_SENTINEL={}\n",
             r,
             g,
             b,
@@ -1537,7 +1687,7 @@ impl Recorder {
                 "-bw",
                 "0",
                 "-b",
-                "4",
+                &PANE_BORDER.to_string(),
                 "-fa",
                 &font_face,
                 "-fs",
@@ -1604,11 +1754,12 @@ impl Recorder {
         self.xdotool_status(&["type", "--clearmodifiers", "--delay", "1", "--", text])
     }
 
-    fn wait_prompt(&self, name: &str, before: &str) -> Res<()> {
+    /// Waits for the next prompt and returns what its sentinel says.
+    fn wait_prompt(&self, name: &str, before: &str) -> Res<String> {
         for _ in 0..self.timeout * 10 {
             let now = self.sentinel(name);
             if !now.is_empty() && now != before {
-                return Ok(());
+                return Ok(now);
             }
             sleep_s(0.1);
         }
@@ -1634,13 +1785,36 @@ impl Recorder {
         if kind == StepKind::Send {
             sleep_s(self.post);
         } else {
-            self.wait_prompt(name, &before)?;
+            let prompt = self.wait_prompt(name, &before)?;
             self.log(&format!("{} {} prompt", kind.word(), name));
             if kind != StepKind::Setup {
+                self.check_status(kind, name, text, &prompt)?;
                 sleep_s(self.post);
             }
         }
         Ok(())
+    }
+
+    /// Stops the take when a command did not end the way the plan says. The
+    /// status is the sentinel's first word, written by the pane's shell.
+    fn check_status(&mut self, kind: StepKind, name: &str, text: &str, prompt: &str) -> Res<()> {
+        let status: u8 = prompt
+            .split_whitespace()
+            .next()
+            .and_then(|word| word.parse().ok())
+            .ok_or_else(|| format!("pane {}: no exit status in the prompt sentinel", name))?;
+        self.log(&format!("{} {} exit {}", kind.word(), name, status));
+        match (kind, status) {
+            (StepKind::Run, 1..) => Err(format!(
+                "pane {}: `{}` exited {}; take stopped. If the failure is expected, use run-fail",
+                name, text, status
+            )),
+            (StepKind::RunFail, 0) => Err(format!(
+                "pane {}: `{}` was expected to fail but exited 0; take stopped",
+                name, text
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn still(&self, name: &str) -> Res<()> {
@@ -2006,6 +2180,85 @@ mod tests {
         let mut plan = parse_plan(text).expect("plan parses");
         resolve_geometry(&mut plan).expect("geometry resolves");
         plan
+    }
+
+    fn check_error(text: &str) -> String {
+        print_check(&plan(text), Path::new("/out"), &mut std::io::sink()).expect_err("must fail")
+    }
+
+    fn check_passes(text: &str) {
+        print_check(&plan(text), Path::new("/out"), &mut std::io::sink()).expect("check passes");
+    }
+
+    // 960px pane at 14pt: (960 - 8) / 13 = 73 columns. The prompt `$ ` takes 2.
+    const HALF: &str = "pane a left\npane b right\nprompt a $ \n";
+
+    #[test]
+    fn check_reports_a_typed_line_wider_than_its_pane() {
+        check_passes(&format!("{}run a {}\n", HALF, "x".repeat(71)));
+        let err = check_error(&format!("{}run a {}\n", HALF, "x".repeat(72)));
+        assert_eq!(
+            err,
+            "typed lines wrap; split them with ' \\' continuations:\n  line 4: pane a: 74 columns, the pane holds 73"
+        );
+    }
+
+    #[test]
+    fn check_width_follows_font_size_and_pane_width() {
+        let text = format!("run a {}\n", "x".repeat(72));
+        check_passes(&format!("font 12 monospace\n{}{}", HALF, text));
+        check_passes(&format!("pane a full\nprompt a $ \n{}", text));
+        check_passes(&format!("size 2400x1080\n{}{}", HALF, text));
+    }
+
+    #[test]
+    fn check_counts_display_columns_not_bytes_or_chars() {
+        // Two columns for each CJK character, one for each accented letter.
+        check_passes(&format!("{}run a {}\n", HALF, "é".repeat(71)));
+        check_passes(&format!("{}run a x{}\n", HALF, "漢".repeat(35)));
+        assert!(check_error(&format!("{}run a {}\n", HALF, "漢".repeat(36))).contains("74 columns"));
+        assert!(
+            check_error(&format!("{}run a {}\tx\n", HALF, "x".repeat(70))).contains("81 columns")
+        );
+    }
+
+    #[test]
+    fn check_measures_each_continuation_line_after_the_secondary_prompt() {
+        let first = "x".repeat(69);
+        check_passes(&format!("{}run a {} \\\n{}\n", HALF, first, "y".repeat(71)));
+        assert!(
+            check_error(&format!("{}run a {} \\\n{}\n", HALF, first, "y".repeat(72)))
+                .contains("line 5: pane a: 74 columns")
+        );
+    }
+
+    #[test]
+    fn check_covers_send_and_run_fail_but_not_setup() {
+        let long = "x".repeat(72);
+        check_passes(&format!("{}setup a {}\nrun a ls\n", HALF, long));
+        assert!(check_error(&format!("{}send a {}\n", HALF, long)).contains("74 columns"));
+        assert!(check_error(&format!("{}run-fail a {}\n", HALF, long)).contains("74 columns"));
+    }
+
+    #[test]
+    fn check_counts_the_directory_in_the_default_prompt() {
+        // `a@lab:lab$ ` is 11 columns; an unknown directory reserves 16.
+        let pane = "pane a left\npane b right\n";
+        let line = "x".repeat(62);
+        check_passes(&format!("{}setup a cd /srv/lab\nrun a {}\n", pane, line));
+        assert!(check_error(&format!("{}run a {}\n", pane, line)).contains("86 columns"));
+        assert!(check_error(&format!(
+            "{}setup a cd /srv/lab\nrun a cd /srv/longer-name\nrun a {}\n",
+            pane, line
+        ))
+        .contains("line 5: pane a: 81 columns"));
+    }
+
+    #[test]
+    fn plan_accepts_run_fail_as_an_on_camera_step() {
+        let p = plan("pane a full\nrun-fail a cat /root/flag\n");
+        assert_eq!(p.steps[0].kind, StepKind::RunFail);
+        check_passes("pane a full\nrun-fail a false\n");
     }
 
     #[test]

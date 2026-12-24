@@ -1960,7 +1960,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 leaf_help(
                     &cmd_path,
                     "[--check|--dry-run] [--display :N] [--pre S] [--post S] [--timeout S] [--max S] [--tail S] [--keep] <plan.txt> [<out-dir>]",
-                    "drive an isolated X display from a generated video-commands plan: --check parses and prints panes, coverage and steps; --dry-run runs every step without recording and saves still-start.png and still-end.png; the default records raw.mp4, trims it to final.mp4, verifies it and only then deletes raw.mp4, writing capture.log and one takes.log line\n",
+                    "drive an isolated X display from a generated video-commands plan: --check parses and prints panes, coverage and steps and fails on a typed line wider than its pane; --dry-run runs every step without recording and saves still-start.png and still-end.png; the default records raw.mp4, trims it to final.mp4, verifies it and only then deletes raw.mp4, writing capture.log and one takes.log line; a failed run step, or a run-fail step that exits 0, stops the take\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(2), &["plan.txt"])?;
