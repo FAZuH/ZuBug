@@ -1659,7 +1659,8 @@ permanently wedge a session. `stop` is not gated.
 (AllAboutBugBounty). The clone is dynamic data: it lives in the cache,
 never in the repo or the store, and is refreshed in place. Shipped
 ZuBug text is only the `hunter-wiki` router skill (gates, signal
-router, handling rules); no upstream prose is vendored anywhere.
+router, handling rules) and its own-words notes under `references/`; no
+upstream prose is vendored anywhere.
 
 Clone location: `<cache root>/wiki/all-about-bug-bounty`, where the cache
 root is `$ZUBUG_CACHE`, else `$XDG_CACHE_HOME/zubug`, else
