@@ -106,7 +106,9 @@ fn with_saved_flags(live: Vec<Value>, saved: &[Value]) -> Vec<Value> {
         .into_iter()
         .map(|mut row| {
             let asset = row_name(&row);
-            let same = saved.iter().filter(|r| crate::price::row_names(r, asset));
+            let same = saved
+                .iter()
+                .filter(|r| crate::price::same_scope_entry(r, asset));
             let mut excluded: Vec<Value> = vec![];
             let mut no_archived = false;
             for kept in same {

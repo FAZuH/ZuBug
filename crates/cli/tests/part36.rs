@@ -196,6 +196,22 @@ fn live_gate_applies_saved_exclusions_to_the_live_row() {
 }
 
 #[test]
+fn live_gate_carries_saved_exclusions_from_a_glob_row_to_a_bare_owner_row() {
+    let live = h1(
+        json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true, "excluded_assets": [REPO]},
+            {"asset": REPO, "bounty": true}
+        ]),
+        &[row("https://github.com/org-alpha")],
+    );
+
+    let (code, payload) = live.gate(REPO);
+
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], "BLOCKED");
+}
+
+#[test]
 fn live_gate_applies_saved_exclude_archived_to_a_live_archived_row() {
     let mut archived = row(REPO);
     archived["archived_at"] = json!("2026-01-01T00:00:00Z");
