@@ -85,11 +85,17 @@ fn repo_key(asset: &str) -> Option<String> {
 }
 
 /// Every way to write `asset`: as given and, for a repository, with no scheme,
-/// `https://` and `http://`.
+/// `https://` and `http://`, both with and without its suffix.
 fn spellings(asset: &str) -> Vec<String> {
     let mut all = vec![asset.to_string()];
     if let Some(key) = repo_key(asset) {
-        all.extend(["", "https://", "http://"].map(|scheme| format!("{scheme}{key}")));
+        let bare = asset
+            .strip_prefix("https://")
+            .or_else(|| asset.strip_prefix("http://"))
+            .unwrap_or(asset);
+        for body in [bare, key.as_str()] {
+            all.extend(["", "https://", "http://"].map(|scheme| format!("{scheme}{body}")));
+        }
     }
     all
 }
@@ -108,6 +114,11 @@ fn pattern_names(pattern: &str, asset: &str) -> bool {
                 .as_deref()
                 .is_some_and(|key| asset_glob_match(key, written))
     })
+}
+
+/// A bare owner as the glob it means; anything else unchanged.
+fn owner_as_glob(asset: &str) -> String {
+    bare_owner(asset).map_or_else(|| asset.to_string(), |owner| format!("{owner}/*"))
 }
 
 /// The owner of a bare `github.com/<owner>` row, which covers the same
@@ -340,19 +351,24 @@ pub fn archived_excluding_row<'a>(rows: &'a [Value], asset: &str) -> Option<&'a 
 }
 
 /// Whether a concrete `asset` may stand in for the scope asset `wildcard`, a
-/// glob or a bare repository owner: the gate passes it on that very row.
+/// glob or a bare repository owner: it falls under `wildcard` and the gate
+/// passes it on that very row. A bare owner and its `/*` glob are one.
 pub fn covered_by_wildcard(rows: &[Value], wildcard: &str, asset: &str) -> bool {
-    let wildcard = wildcard.trim().to_lowercase();
-    let tested = asset.trim().to_lowercase();
-    (wildcard.contains('*') || bare_owner(&wildcard).is_some())
+    let wildcard = owner_as_glob(&wildcard.trim().to_lowercase());
+    wildcard.contains('*')
+        && pattern_names(&wildcard, &asset.trim().to_lowercase())
         && gate_scope_row(rows, asset).is_ok()
-        && scope_hits(rows, asset).deciding.iter().any(|row| {
-            let pattern = row_asset(row);
-            same_asset(&pattern, &wildcard)
-                || (owner_row_covers(&pattern, &tested)
-                    && bare_owner(&pattern)
-                        .is_some_and(|owner| same_asset(&format!("{owner}/*"), &wildcard)))
-        })
+        && scope_hits(rows, asset)
+            .deciding
+            .iter()
+            .any(|row| same_asset(&owner_as_glob(&row_asset(row)), &wildcard))
+}
+
+/// Whether a report `target` may be named for `asset`: it is that asset,
+/// however either is written, or a scope row the gate passes the asset on.
+pub fn target_fits(rows: &[Value], target: &str, asset: &str) -> bool {
+    same_asset(&target.trim().to_lowercase(), &asset.trim().to_lowercase())
+        || covered_by_wildcard(rows, target, asset)
 }
 
 fn opt<'a>(v: &'a Value, key: &str) -> &'a Value {
@@ -664,6 +680,40 @@ mod tests {
     }
 
     #[test]
+    fn a_glob_row_ending_in_git_matches_every_scheme() {
+        for row_scheme in SCHEMES {
+            let row = format!("{row_scheme}github.com/org-alpha/*.git");
+            let included = rows(json!([{"asset": row, "bounty": true}]));
+            let excluded = rows(json!([
+                {"asset": "*", "bounty": true, "excluded_assets": [row]}
+            ]));
+            for scheme in SCHEMES {
+                let asset = format!("{scheme}github.com/org-alpha/sample.git");
+                assert!(passes(&included, &asset), "row {row}, tested {asset}");
+                assert!(!passes(&excluded, &asset), "entry {row}, tested {asset}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_row_written_like_the_asset_is_read_first_then_a_glob_before_an_owner() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha", "bounty": true},
+            {"asset": "https://github.com/org-alpha/*", "bounty": true},
+            {"asset": "github.com/org-alpha/*", "bounty": true}
+        ]));
+        let first = |asset| match_scope_row(&scope, asset).0.map(row_asset);
+        assert_eq!(
+            first("github.com/org-alpha/sample").as_deref(),
+            Some("github.com/org-alpha/*")
+        );
+        assert_eq!(
+            first("https://github.com/org-alpha/sample").as_deref(),
+            Some("https://github.com/org-alpha/*")
+        );
+    }
+
+    #[test]
     fn excluded_assets_match_every_form_of_the_repository() {
         for entry in [
             "github.com/org-alpha/secret",
@@ -911,7 +961,25 @@ mod tests {
             "https://github.com/org-alpha",
             repo
         ));
-        assert!(!covered_by_wildcard(&glob, "github.com/org-alpha", repo));
         assert!(!covered_by_wildcard(&owner, "github.com/other", repo));
+    }
+
+    #[test]
+    fn a_bare_owner_and_its_glob_stand_in_for_each_other() {
+        let glob = rows(json!([{"asset": "github.com/org-alpha/*", "bounty": true}]));
+        let owner = rows(json!([{"asset": "github.com/org-alpha", "bounty": true}]));
+        let repo = "github.com/org-alpha/sample";
+        assert!(covered_by_wildcard(&glob, "github.com/org-alpha", repo));
+        assert!(covered_by_wildcard(
+            &glob,
+            "https://github.com/org-alpha/",
+            repo
+        ));
+        assert!(covered_by_wildcard(&owner, "github.com/org-alpha/*", repo));
+        assert!(!covered_by_wildcard(
+            &owner,
+            "github.com/org-alpha/*",
+            "github.com/org-alpha"
+        ));
     }
 }

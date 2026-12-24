@@ -219,7 +219,7 @@ Four gates, in order:
    line of the latest `.scratch/critic/<NN>/CRITIQUE.md`.
 3. **Live scope recheck** (@zubug-scope): a passed, current recheck for
    the tested asset recorded in `DRAFT.md` (source, date, exact tested
-   asset, bounty value, row instruction if any). The finding's own `asset`
+   asset, covering row, bounty value, row instruction if any). The finding's own `asset`
    must be non-null and equal to the asset rechecked in that evidence
    (`run_gate(program: <program>, assetFrom: "finding:<ref>")` blocks on an
    empty asset). Without

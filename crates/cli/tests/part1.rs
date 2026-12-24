@@ -1033,6 +1033,40 @@ fn test_repo_check_applies_url_exclusions_and_archived_url_rows() {
     assert_eq!(archived_code, 1, "{}", archived);
 }
 
+#[test]
+fn test_repo_check_reads_uppercase_prefixes_and_a_trailing_slash_after_git() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "github.com/org-alpha/sample", "bounty": true}]),
+    );
+    for reference in [
+        "HTTPS://GitHub.com/org-alpha/sample",
+        "https://github.com/org-alpha/sample.git/",
+    ] {
+        let (code, payload) = repo_check(&t, reference);
+        assert_eq!(code, 0, "{reference} {payload}");
+        assert_eq!(payload["repo"], "github.com/org-alpha/sample");
+    }
+}
+
+#[test]
+fn test_repo_check_does_not_echo_an_invalid_reference() {
+    let t = T::new();
+    make_ready_scope(&t, json!([{"asset": "*", "bounty": true}]));
+    let (code, out, err) = t.run(&[
+        "program",
+        "repo-check",
+        "https://s3cr3t-value@github.com/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("invalid"), "{err}");
+    assert!(!format!("{out}{err}").contains("s3cr3t-value"), "{out}{err}");
+}
+
 /// The gate's and the repo check's exit codes for one repository.
 fn gate_and_repo_check(t: &T, asset: &str) -> (i32, i32) {
     let (gate, _out, _err) = t.run(&["gate", "check", "org-alpha", "--asset", asset]);
