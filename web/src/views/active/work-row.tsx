@@ -17,9 +17,12 @@ import { filterOf, type Filter } from "./work-order";
 
 export const FILTER_LOOK: Record<Filter, { label: string; icon: IconName; color: string }> = {
   ready: { label: "Ready", icon: "arrow-right", color: "var(--state-idle)" },
+  waiting: { label: "Waiting", icon: "clock", color: "#a1a1aa" },
   claimed: { label: "Claimed", icon: "square", color: "var(--state-working)" },
   blocked: { label: "Blocked", icon: "cross", color: "var(--sev-critical)" },
+  failed: { label: "Failed", icon: "cross", color: "var(--sev-high)" },
   done: { label: "Done", icon: "tick", color: "#a1a1aa" },
+  canceled: { label: "Canceled", icon: "hollow", color: "#71717a" },
   other: { label: "Other", icon: "hollow", color: "#a1a1aa" },
 };
 
@@ -29,6 +32,11 @@ const OTHER_STATES: Partial<Record<WorkState, { label: string; icon: IconName }>
   canceled: { label: "Canceled", icon: "hollow" },
   other: { label: "Unknown state", icon: "hollow" },
 };
+
+/** The agent a row names, "" for none: it can be selected from there. */
+export function rowAgent(item: WorkItem): string {
+  return item.holder?.agent ?? item.lapsed?.agent ?? (item.stuck || item.ended?.by || "");
+}
 
 export interface WorkRowProps {
   item: WorkItem;
@@ -41,7 +49,7 @@ export interface WorkRowProps {
 }
 
 function StateSquare({ item }: { item: WorkItem }) {
-  const look = FILTER_LOOK[filterOf(item.state)];
+  const look = FILTER_LOOK[filterOf(item)];
   const other = OTHER_STATES[item.state];
   // Odd, so the mark sits on a whole px in it.
   const side = snap(21, useDevicePixelRatio());
@@ -123,12 +131,45 @@ function Ran({ at }: { at: number | null }) {
   return at === null ? null : <> {ago(now - at)} ago</>;
 }
 
-function Reason({ icon, warm, children }: { icon: IconName; warm?: boolean; children: ReactNode }) {
+function Reason({ icon, tone = "text-muted-foreground", children }: { icon: IconName; tone?: string; children: ReactNode }) {
   return (
-    <p className={cn("flex items-center gap-1.5 text-[13px] leading-[21px]", warm ? "text-state-paused" : "text-muted-foreground")}>
+    <p className={cn("flex items-center gap-1.5 text-[13px] leading-[21px]", tone)}>
       <PixelIcon name={icon} size={12} />
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
     </p>
+  );
+}
+
+/** An agent after a word: "on", "by". */
+function Named({ word, name, ...props }: { word: string; name: string } & Pick<WorkRowProps, "agentState" | "onAgent">) {
+  return (
+    <div className="flex min-w-0 max-w-full items-center gap-1.5 text-[13px] text-muted-foreground">
+      {word}
+      <AgentButton name={name} state={props.agentState} onAgent={props.onAgent} />
+    </div>
+  );
+}
+
+const WAITS_SHOWN = 3;
+
+function waitsFor(titles: string[]): string {
+  const more = titles.length - WAITS_SHOWN;
+  return "Waits for " + titles.slice(0, WAITS_SHOWN).join(", ") + (more > 0 ? " and " + more + " more" : "");
+}
+
+/** How work ended, when and by whom; only board tasks say. */
+function ending(item: WorkItem & { ended: NonNullable<WorkItem["ended"]> }, props: Pick<WorkRowProps, "agentState" | "onAgent">): ReactNode {
+  const look = FILTER_LOOK[filterOf(item)];
+  const { by, you, at } = item.ended;
+  return (
+    <>
+      <Reason icon={look.icon} tone={item.state === "failed" ? "text-sev-high" : undefined}>
+        {look.label}
+        <Ran at={at} />
+        {you && " by you"}
+      </Reason>
+      {by && <Named word="by" name={by} {...props} />}
+    </>
   );
 }
 
@@ -145,21 +186,20 @@ function who({ item, agentState, onAgent }: WorkRowProps): ReactNode {
   if (item.reason === "lease ended") {
     return (
       <>
-        <Reason icon="clock" warm>
+        <Reason icon="clock" tone="text-state-paused">
           Lease ran out
           {item.lapsed && <Ran at={item.lapsed.at} />}
         </Reason>
-        {item.lapsed && (
-          <div className="flex min-w-0 max-w-full items-center gap-1.5 text-[13px] text-muted-foreground">
-            on
-            <AgentButton name={item.lapsed.agent} state={agentState} onAgent={onAgent} />
-          </div>
-        )}
+        {item.lapsed && <Named word="on" name={item.lapsed.agent} agentState={agentState} onAgent={onAgent} />}
       </>
     );
   }
+  if (item.ended) return ending({ ...item, ended: item.ended }, { agentState, onAgent });
+  if (item.stuck) return <Named word="got stuck:" name={item.stuck} agentState={agentState} onAgent={onAgent} />;
   if (item.reason === "parked") return <Reason icon="pause">Parked</Reason>;
-  if (item.state === "waiting") return <Reason icon="clock">Waiting, not claimable yet</Reason>;
+  if (item.state === "waiting") {
+    return <Reason icon="clock">{item.waitsFor?.length ? waitsFor(item.waitsFor) : "Waiting, not claimable yet"}</Reason>;
+  }
   return null;
 }
 
@@ -206,11 +246,21 @@ export const WorkRow = memo(function WorkRow(props: WorkRowProps) {
     <li
       className="work-row grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 py-2 pl-2 pr-1 @min-[760px]:grid-cols-[auto_minmax(0,1.8fr)_minmax(0,232px)_minmax(0,1fr)] @min-[760px]:gap-x-4"
       data-selected={selected || undefined}
-      style={{ "--work-mark": FILTER_LOOK[filterOf(item.state)].color } as CSSProperties}
+      style={{ "--work-mark": FILTER_LOOK[filterOf(item)].color } as CSSProperties}
     >
       <StateSquare item={item} />
       <div className="flex min-w-0 flex-col gap-0.5">
-        <p className="text-sm leading-[22px] [overflow-wrap:anywhere]">{item.title}</p>
+        {/* A canceled task steps back. */}
+        <p className={cn("text-sm leading-[22px] [overflow-wrap:anywhere]", filterOf(item) === "canceled" && "text-muted-foreground")}>
+          {/* The thread is a page of the board, another app: a plain link. */}
+          {item.thread ? (
+            <a href={item.thread} className="work-link">
+              {item.title}
+            </a>
+          ) : (
+            item.title
+          )}
+        </p>
         <Meta item={item} />
       </div>
       {holder && (
@@ -221,10 +271,10 @@ export const WorkRow = memo(function WorkRow(props: WorkRowProps) {
           className={cn(
             "col-start-2 min-w-0 @min-[760px]:col-start-4",
             // Nobody holds blocked work: its reason takes the room.
-            blocked && "@min-[760px]:col-span-2 @min-[760px]:col-start-3",
+            blocked && !holder && "@min-[760px]:col-span-2 @min-[760px]:col-start-3",
           )}
         >
-          <Note text={item.note} width={width} strong={blocked} />
+          <Note text={item.note} width={width} strong={blocked || item.state === "failed"} />
         </div>
       )}
     </li>

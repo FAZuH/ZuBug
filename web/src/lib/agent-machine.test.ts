@@ -291,3 +291,13 @@ describe("needsYou: claims that ran out", () => {
     expect(items.map((n) => n.agent?.name ?? null)).toEqual(["a", "a", "a", null]);
   });
 });
+
+describe("statusSentence while some work is missing", () => {
+  test("does not say that none is ready", () => {
+    expect(statusSentence([], [], true)).toBe("No agents online.");
+  });
+
+  test("still counts what is ready", () => {
+    expect(statusSentence([], workFromLanes([{ lane: "h/poc", display_state: "open" }], NOW), true)).toBe("No agents online. 1 piece of work is ready to claim.");
+  });
+});

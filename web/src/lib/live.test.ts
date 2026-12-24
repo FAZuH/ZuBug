@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { LiveStore } from "./live";
 import { fakeHost, flush } from "./test-host";
+import { workFromBoard } from "./work";
 
 /** A store over an in-memory server a test can change and break. */
 function setup(state = "busy") {
@@ -601,5 +602,102 @@ describe("a request that never answers", () => {
     const stop = await t.listen();
     stop();
     expect(t.clock.timers()).toBe(0);
+  });
+});
+
+describe("with a board", () => {
+  const task = (agent: string) =>
+    workFromBoard(
+      {
+        tasks: [{ message: { id: "9", channel: "hunts/h", text: "Record the steps", labels: {}, task: { state: "claimed", claim: { actor: "zubug:user:hunt+" + agent, until: "2026-12-23T13:00:00Z" } } } }],
+        events: [],
+      },
+      Date.parse("2026-12-23T12:00:00Z"),
+    );
+
+  /** A store whose board answers what the test puts in `board`, after `release` when held. */
+  function withBoard() {
+    const clock = fakeHost();
+    const board = { items: task("a"), error: "", at: 1, hold: false };
+    const lanes = { fail: "", rows: [] as object[] };
+    let send = () => {};
+    const store = new LiveStore({
+      ...clock.host,
+      fetchAgents: async () => ({ agents: [{ agent: "a", state: "busy" }] }),
+      fetchWork: async () => {
+        if (lanes.fail) throw new Error(lanes.fail);
+        return { lanes: structuredClone(lanes.rows) };
+      },
+      fetchBoard: async () => {
+        const answer = { items: board.items, error: board.error, at: board.at };
+        if (board.hold) await new Promise<void>((done) => (send = done));
+        return answer;
+      },
+    });
+    const listen = async () => {
+      store.subscribe(() => {});
+      await flush();
+    };
+    const poll = async () => {
+      await store.refresh();
+      await flush();
+    };
+    const release = async () => {
+      send();
+      await flush();
+    };
+    return { clock, board, lanes, store, listen, poll, release, snap: () => store.getSnapshot() };
+  }
+
+  const laneClaim = { lane: "h/poc", display_state: "claimed", available: false, claim: { agent: "a" }, expires_in_seconds: 600 };
+
+  test("adds its tasks to the lanes, and an agent works on either", async () => {
+    const t = withBoard();
+    t.lanes.rows = [{ lane: "h/video", display_state: "open" }];
+    await t.listen();
+    expect([t.snap().work?.map((w) => w.id), t.snap().agents?.[0].state]).toEqual([["h/video", "#9"], "working"]);
+  });
+
+  test("a failing board leaves the lanes on screen and says why", async () => {
+    const t = withBoard();
+    t.lanes.rows = [laneClaim];
+    t.board.items = [];
+    t.board.error = "502 from the board";
+    t.board.at = 0;
+    await t.listen();
+    expect([t.snap().work?.map((w) => w.id), t.snap().workError, t.snap().boardError, t.snap().boardAt]).toEqual([["h/poc"], "", "502 from the board", 0]);
+  });
+
+  test("a board that comes back after failing makes nobody walk", async () => {
+    const t = withBoard();
+    const claim = t.board.items;
+    t.board.items = [];
+    t.board.error = "down";
+    await t.listen();
+    t.board.items = claim;
+    t.board.error = "";
+    await t.poll();
+    expect([t.snap().agents?.[0].state, t.snap().moves]).toEqual(["working", []]);
+  });
+
+  test("a new claim on the board moves its agent", async () => {
+    const t = withBoard();
+    const claim = t.board.items;
+    t.board.items = [];
+    await t.listen();
+    t.board.items = claim;
+    await t.poll();
+    expect(t.snap().moves.map((m) => [m.from, m.to])).toEqual([["busy", "working"]]);
+  });
+
+  test("counts a lane's lease from when the lanes answered, not the slower board", async () => {
+    const t = withBoard();
+    t.board.items = [];
+    t.board.hold = true;
+    t.lanes.rows = [laneClaim];
+    await t.listen();
+    await t.clock.advance(5_000);
+    await t.release();
+    expect(t.snap().work?.[0].leaseEndsAt).toBe(Date.parse("2026-12-23T12:10:00Z"));
   });
 });

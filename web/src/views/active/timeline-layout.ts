@@ -104,13 +104,15 @@ export interface Tally {
   total: number;
   done: number;
   blocked: number;
+  failed: number;
+  canceled: number;
   lapsed: number;
   open: number;
   unknown: number;
 }
 
 export function tally(rows: readonly TimelineRow[]): Tally {
-  const out: Tally = { total: 0, done: 0, blocked: 0, lapsed: 0, open: 0, unknown: 0 };
+  const out: Tally = { total: 0, done: 0, blocked: 0, failed: 0, canceled: 0, lapsed: 0, open: 0, unknown: 0 };
   for (const row of rows) {
     for (const bar of row.bars) {
       out.total++;
@@ -134,13 +136,18 @@ export interface BarGeometry {
   label: boolean;
 }
 
+/** A claim that did not work out ends in a warm block with its sign. */
+export function endsInBlock(outcome: ClaimSpan["outcome"]): boolean {
+  return outcome === "blocked" || outcome === "failed" || outcome === "lapsed";
+}
+
 /** `next` is the following bar on the same track. */
 export function barGeometry(bar: Bar, next: Bar | null, view: TimeWindow, width: number): BarGeometry {
   const left = Math.min(xOf(bar.from, view, width), width - MIN_BAR);
   const w = Math.max(MIN_BAR, xOf(bar.to, view, width) - left);
   const room = (next ? xOf(next.from, view, width) : width) - (left + w);
   const { outcome, kind } = bar.span;
-  const chip = outcome === "blocked" || outcome === "lapsed";
+  const chip = endsInBlock(outcome);
   let glyph: BarGeometry["glyph"] = "none";
   // Where an hour is narrow, a tick beside every short bar is a field of ticks
   // that hides the failures.
@@ -239,6 +246,8 @@ export function stamp(t: number, now: number): string {
 export const OUTCOME_WORDS: Record<ClaimSpan["outcome"], string> = {
   done: "done",
   blocked: "blocked",
+  failed: "failed",
+  canceled: "canceled",
   lapsed: "lease ran out",
   open: "still held",
   unknown: "end not logged",

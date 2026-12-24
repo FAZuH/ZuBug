@@ -40,12 +40,13 @@ export function ActiveView({ search }: { search: string }) {
 
   const retry = () => void refreshLive();
   const since = (at: number) => (at > 0 ? "Showing data from " + clock(at) + "." : "Try again in a moment.");
+  const boardMissing = live.boardError !== "" && live.boardAt === 0;
 
   return (
     <div className="@container/page flex flex-col gap-6">
       <PageHeader
         title="Active"
-        sentence={live.agents === null && live.agentsError ? "" : statusSentence(live.agents, live.work)}
+        sentence={live.agents === null && live.agentsError ? "" : statusSentence(live.agents, live.work, boardMissing)}
         updatedAt={live.agentsAt}
         onRefresh={retry}
       />
@@ -58,6 +59,14 @@ export function ActiveView({ search }: { search: string }) {
         <ErrorAlert title={live.workAt ? "Couldn't refresh the work." : "Couldn't load the work."} onRetry={retry}>
           <p>{live.workAt ? since(live.workAt) : "Agents that hold work may show as Busy or Idle."}</p>
         </ErrorAlert>
+      )}
+      {/* Quiet: the rest of the page is current. */}
+      {live.boardError && (
+        <p role="status" className="text-sm text-amber-200">
+          {boardMissing
+            ? "Couldn't read the board. Its work is missing here."
+            : "Couldn't refresh work from the board. It is shown as of " + clock(live.boardAt) + "."}
+        </p>
       )}
       {/* The buttons show errors beside themselves; this only tells screen readers. */}
       <p role="status" className="sr-only">

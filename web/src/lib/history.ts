@@ -3,10 +3,14 @@
 //
 // The server has no "since", so the events are loaded once, as far back as the
 // widest need, and after that only the newest ones, merged in by `seq`.
+//
+// Board tasks record their claims themselves. The live work has those of the
+// last day; only the week view reads what ended before.
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { AgentStateId } from "./agent-machine";
-import { getJSON, type AnyObj } from "./api";
+import { getBoard, getJSON, type AnyObj } from "./api";
+import { BoardSource, weekOfEndings, type BoardAnswer } from "./board";
 import { liveStore, type LiveSnapshot } from "./live";
 import { Job, PollStore, browserHost, withTimeLimit, type PollHost } from "./poller";
 import { claimHistory, holders, type ClaimSpan, type WorkItem } from "./work";
@@ -18,17 +22,23 @@ export interface HistorySnapshot {
   at: number;
   /** Every claim since this time is loaded; 0: everything the server has. */
   from: number;
+  /** Why the board's older claims are missing or old, else "". */
+  boardError: string;
 }
 
 export interface HistoryDeps extends PollHost {
   /** The newest `limit` claim events, newest first. */
   fetchEvents(limit: number, signal: AbortSignal): Promise<unknown>;
   live: { subscribe(listener: () => void): () => void; getSnapshot(): LiveSnapshot };
+  /** What the board ended in the last week; never rejects. */
+  fetchWeek?(): Promise<BoardAnswer>;
 }
 
 const EVERY_MS = 30_000;
 const SOON_MS = 1_000;
 const LIMIT_MS = 30_000;
+/** Older endings do not change, and the newest are in the live work. */
+const WEEK_EVERY_MS = 5 * 60_000;
 const DAY_MS = 24 * 3_600_000;
 /** How much the first load asks for, by days; the last is all that is kept. */
 const DAY_EVENTS = 1_000;
@@ -48,6 +58,8 @@ function oldestOf(events: unknown[]): number {
 
 export class HistoryStore extends PollStore<HistorySnapshot> {
   private readonly job: Job;
+  private readonly weekJob: Job;
+  private week: WorkItem[] = [];
   private events: unknown[] | null = null;
   /** Every event since this time is in `events`; 0: the server has no more. */
   private from = 0;
@@ -63,8 +75,9 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   private seenMove = 0;
 
   constructor(private readonly deps: HistoryDeps) {
-    super(deps, { spans: null, error: "", at: 0, from: 0 });
+    super(deps, { spans: null, error: "", at: 0, from: 0, boardError: "" });
     this.job = new Job(deps, () => this.load());
+    this.weekJob = new Job(deps, () => this.loadWeek());
   }
 
   /** Keep the last `days` loaded until the returned function is called. */
@@ -72,6 +85,7 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
     const need = { days };
     this.needs.add(need);
     if (this.events && this.tooShort() && this.listening && this.host.visible()) void this.job.run();
+    if (this.listening && this.host.visible()) this.pollWeek();
     return () => {
       this.needs.delete(need);
     };
@@ -90,6 +104,7 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   }
 
   protected catchUp(): Promise<void> {
+    if (this.deps.fetchWeek && this.wantedDays() === 7) void this.weekJob.run();
     return this.job.run();
   }
 
@@ -100,6 +115,18 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
     } else {
       this.job.ifDue(EVERY_MS);
     }
+    this.pollWeek();
+  }
+
+  private pollWeek(): void {
+    if (!this.deps.fetchWeek || this.wantedDays() !== 7) return;
+    this.weekJob.ifDue(this.snapshot.boardError ? EVERY_MS : WEEK_EVERY_MS);
+  }
+
+  private async loadWeek(): Promise<void> {
+    const answer = await this.deps.fetchWeek!();
+    this.week = answer.items;
+    this.publish({ ...this.snapshot, spans: this.spans(), boardError: answer.error });
   }
 
   // Claims and results change who holds what: fetch the events again shortly.
@@ -126,7 +153,9 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   private spans(): ClaimSpan[] | null {
     const { work, workError } = this.deps.live.getSnapshot();
     if (!this.events || (!work && !workError)) return null;
-    return claimHistory(this.events, work ?? [], this.host.now());
+    const live = work ?? [];
+    const known = new Set(live.map((w) => w.id));
+    return claimHistory(this.events, [...live, ...this.week.filter((w) => !known.has(w.id))], this.host.now());
   }
 
   private wantedDays(): number {
@@ -187,15 +216,18 @@ export class HistoryStore extends PollStore<HistorySnapshot> {
   private keep(events: unknown[], from: number): void {
     this.events = events;
     this.from = from;
-    this.publish({ spans: this.spans(), error: "", at: this.host.now(), from });
+    this.publish({ ...this.snapshot, spans: this.spans(), error: "", at: this.host.now(), from });
   }
 }
+
+const boardWeek = new BoardSource(browserHost, weekOfEndings(browserHost, getBoard));
 
 export const historyStore = new HistoryStore({
   ...browserHost,
   fetchEvents: (limit, signal) =>
     getJSON("/api/events?event=lane_claimed&event=lane_done&event=lane_blocked&limit=" + limit, signal),
   live: liveStore,
+  fetchWeek: () => boardWeek.read(),
 });
 
 /** Claims of the last day, or of the last week. */

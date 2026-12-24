@@ -128,6 +128,8 @@ function Next({ agent, now }: { agent: LiveAgent; now: number }) {
 const OUTCOME: Record<ClaimSpan["outcome"], { icon: IconName; tone: string; text: string }> = {
   done: { icon: "tick", tone: "text-emerald-400", text: "done" },
   blocked: { icon: "cross", tone: "text-sev-critical", text: "blocked" },
+  failed: { icon: "cross", tone: "text-sev-high", text: "failed" },
+  canceled: { icon: "hollow", tone: "text-zinc-500", text: "canceled" },
   lapsed: { icon: "clock", tone: "text-state-paused", text: "lease ran out" },
   open: { icon: "square", tone: "text-state-working", text: "still held" },
   unknown: { icon: "hollow", tone: "text-zinc-400", text: "end not logged" },

@@ -39,6 +39,14 @@ export function huntHref(item: { hunt: string }): string {
 }
 
 export function WorkLink({ work }: { work: WorkItem }) {
+  // A task's thread is a page of the board, another app: a plain link.
+  if (work.thread) {
+    return (
+      <a href={work.thread} className={INLINE + " py-px"}>
+        {work.title}
+      </a>
+    );
+  }
   if (!work.hunt) return <span className="[overflow-wrap:anywhere]">{work.title}</span>;
   return (
     <Link to={huntHref(work)} className={INLINE + " py-px"}>

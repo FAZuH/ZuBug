@@ -43,10 +43,10 @@ describe("orderWork", () => {
   propTest(
     "keeps every item and one block per filter",
     property(gen.array(gen.constantFrom(...states), { maxLength: 30 }), (picked) => {
-      const list = picked.map((state, i) => item("w" + i, { state }));
+      const list = picked.map((state, i) => item("w" + i, { state, thread: i % 2 ? "/board/c/hunts/h?thread=1" : undefined }));
       const out = orderWork(list, NOW);
       expect(ids(out).sort().join(), "same-items").toBe(ids(list).sort().join());
-      const blocks = out.map((w) => filterOf(w.state)).filter((f, i, all) => f !== all[i - 1]);
+      const blocks = out.map((w) => filterOf(w)).filter((f, i, all) => f !== all[i - 1]);
       expect(blocks.length, "one-block-each").toBe(new Set(blocks).size);
     }),
   );
@@ -70,7 +70,7 @@ describe("filters", () => {
     return params.toString();
   };
 
-  test("show all but done without a parameter", () => {
+  test("show all but done and canceled without a parameter", () => {
     const read = readFilters("");
     expect([[...read.states], read.kinds]).toEqual([[...DEFAULT_STATES], []]);
   });
@@ -110,12 +110,42 @@ describe("filters", () => {
     const list = [item("a", { state: "blocked" }), item("b", { kind: "scout" }), item("c"), item("d", { state: "done", kind: "scout" })];
     const counts = facets(list, readFilters("?kind=scout"));
     expect([counts.states, counts.kinds]).toEqual([
-      { ready: 1, claimed: 0, blocked: 0, done: 1, other: 0 },
+      { ready: 1, waiting: 0, claimed: 0, blocked: 0, failed: 0, done: 1, canceled: 0, other: 0 },
       [["poc", 2], ["scout", 1]],
     ]);
   });
 
   test("keeps a chosen kind that no longer exists, so it can be released", () => {
     expect(facets([item("a")], readFilters("?kind=gone")).kinds).toEqual([["gone", 0], ["poc", 1]]);
+  });
+});
+
+describe("board tasks", () => {
+  const task = (id: string, extra: Partial<WorkItem> = {}) => item(id, { thread: "/board/c/hunts/h?thread=1", ...extra });
+  const ended = (at: number) => ({ by: "a", you: false, at });
+
+  test.each(["waiting", "failed", "canceled"] as const)("give %s work its own filter", (state) => {
+    expect(filterOf(task("a", { state }))).toBe(state);
+  });
+
+  test.each(["waiting", "failed", "canceled"] as const)("leave %s work of lanes under other, as before", (state) => {
+    expect(filterOf(item("a", { state }))).toBe("other");
+  });
+
+  test("list failures with what is stuck, and the newest ending of each kind first", () => {
+    const list = [
+      task("canceled", { state: "canceled", ended: ended(NOW) }),
+      task("early", { state: "done", ended: ended(NOW - 60 * MIN) }),
+      task("waits", { state: "waiting" }),
+      task("late", { state: "done", ended: ended(NOW - MIN) }),
+      task("ready"),
+      task("failed", { state: "failed", ended: ended(NOW) }),
+    ];
+    expect(ids(orderWork(list, NOW))).toEqual(["failed", "ready", "waits", "late", "early", "canceled"]);
+  });
+
+  test("show failed work by default and canceled work only when asked", () => {
+    const filters = readFilters("");
+    expect(["waiting", "failed", "canceled"].map((state) => matches(task("a", { state: state as WorkState }), filters))).toEqual([true, true, false]);
   });
 });

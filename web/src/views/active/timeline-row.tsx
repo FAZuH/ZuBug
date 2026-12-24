@@ -12,6 +12,7 @@ import {
   CHIP,
   GLYPH,
   barGeometry,
+  endsInBlock,
   spanSentence,
   type Bar,
   type TimeWindow,
@@ -79,7 +80,7 @@ function BarButton({ bar, next, index, tab, top, height, thin, props }: BarButto
   const { span } = bar;
   const { width, coarse, now, programs, onSelect } = props;
   const g = barGeometry(bar, next, props.view, width);
-  const chip = span.outcome === "blocked" || span.outcome === "lapsed";
+  const chip = endsInBlock(span.outcome);
   // A failed claim never shrinks below its block; it grows towards the past.
   const shapeWidth = chip ? Math.max(g.width, CHIP) : g.width;
   const shapeLeft = Math.max(0, g.left + g.width - shapeWidth);
@@ -122,7 +123,7 @@ function BarButton({ bar, next, index, tab, top, height, thin, props }: BarButto
             data-outcome={span.outcome}
             style={{ right: 0, top: 0, width: CHIP, height: bright, paddingBottom: (bright - GLYPH) % 2 }}
           >
-            <PixelIcon name={span.outcome === "blocked" ? "cross" : "clock"} />
+            <PixelIcon name={span.outcome === "lapsed" ? "clock" : "cross"} />
           </span>
         )}
         {g.glyph !== "none" && (

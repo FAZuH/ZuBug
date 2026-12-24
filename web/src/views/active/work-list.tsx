@@ -15,6 +15,7 @@ import type { WorkItem } from "@/lib/work";
 
 import { selectionFromSearch, type Selection } from "./selection";
 import {
+  ALWAYS,
   DEFAULT_STATES,
   FILTERS,
   facets,
@@ -28,7 +29,7 @@ import {
   type Filter,
   type Filters,
 } from "./work-order";
-import { FILTER_LOOK, WorkRow } from "./work-row";
+import { FILTER_LOOK, WorkRow, rowAgent } from "./work-row";
 
 import "./work.css";
 
@@ -55,11 +56,11 @@ interface FilterBarProps {
 
 function FilterBar({ items, filters, onChange }: FilterBarProps) {
   const counts = facets(items, filters);
-  const existing = new Set(items.map((i) => filterOf(i.state)));
+  const existing = new Set(items.map(filterOf));
   return (
     <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
       <div role="group" aria-label="Show by state" className="flex flex-wrap gap-2">
-        {FILTERS.filter((f) => f !== "other" || existing.has("other")).map((filter) => (
+        {FILTERS.filter((f) => ALWAYS.has(f) || existing.has(f)).map((filter) => (
           <PixelToggle
             key={filter}
             pressed={filters.states.has(filter)}
@@ -97,8 +98,12 @@ function FilterBar({ items, filters, onChange }: FilterBarProps) {
 }
 
 /** "Blocked, Claimed; kind poc", for a filter that matches nothing. */
-function chosenWords(filters: Filters): string {
-  const states = FILTERS.filter((f) => f !== "other" && filters.states.has(f)).map((f) => FILTER_LOOK[f].label.toLowerCase());
+function chosenWords(filters: Filters, items: WorkItem[]): string {
+  const existing = new Set(items.map(filterOf));
+  const chosen = FILTERS.filter((f) => f !== "other" && filters.states.has(f));
+  // Only what has a toggle is named, unless that leaves nothing to name.
+  const offered = chosen.filter((f) => ALWAYS.has(f) || existing.has(f));
+  const states = (offered.length ? offered : chosen).map((f) => FILTER_LOOK[f].label.toLowerCase());
   const words = states.length ? states.join(" or ") : "no state";
   return filters.kinds.length ? words + ", only " + filters.kinds.join(" or ") : words;
 }
@@ -160,7 +165,7 @@ export function WorkList({ live, search, onSelect }: WorkListProps) {
           ) : items.length === 0 ? (
             blank("No work yet. Work shows up here when a hunt adds it.")
           ) : listed.length === 0 ? (
-            blank("No work matches: " + chosenWords(filters) + ".", filtersActive(filters))
+            blank("No work matches: " + chosenWords(filters, items) + ".", filtersActive(filters))
           ) : (
             groups.map(({ filter, rows }) => (
               <div key={filter} className="pb-2 last:pb-0">
@@ -175,7 +180,7 @@ export function WorkList({ live, search, onSelect }: WorkListProps) {
                 </h3>
                 <ul aria-labelledby={"work-" + filter}>
                   {rows.map((item) => {
-                    const name = item.holder?.agent ?? item.lapsed?.agent ?? "";
+                    const name = rowAgent(item);
                     return (
                       <WorkRow
                         key={item.id}

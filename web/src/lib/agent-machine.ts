@@ -311,8 +311,8 @@ export function deriveAgents(presence: unknown, work: WorkItem[] | null, now: nu
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The page's one-line summary. */
-export function statusSentence(agents: LiveAgent[] | null, work: WorkItem[] | null): string {
+/** The page's one-line summary. `partial`: some work could not be read. */
+export function statusSentence(agents: LiveAgent[] | null, work: WorkItem[] | null, partial = false): string {
   if (agents === null) return "Loading agents.";
   const online = agents.filter((a) => a.state !== "offline");
   const counts = ROSTER_ORDER.map((state) => ({ state, n: online.filter((a) => a.state === state).length }))
@@ -323,9 +323,8 @@ export function statusSentence(agents: LiveAgent[] | null, work: WorkItem[] | nu
     : "No agents online.";
   if (work !== null) {
     const ready = work.filter((w) => w.state === "ready").length;
-    out += ready
-      ? " " + plural(ready, "piece of work is", "pieces of work are") + " ready to claim."
-      : " No work is ready to claim.";
+    if (ready) out += " " + plural(ready, "piece of work is", "pieces of work are") + " ready to claim.";
+    else if (!partial) out += " No work is ready to claim.";
   }
   return out;
 }

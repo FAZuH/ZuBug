@@ -1,14 +1,16 @@
 // What the work list shows and in which order; its filters live in the URL.
 import { multiValues, writeMulti } from "@/lib/filters";
-import type { WorkItem, WorkState } from "@/lib/work";
+import type { WorkItem } from "@/lib/work";
 
-export type Filter = "ready" | "claimed" | "blocked" | "done" | "other";
+export type Filter = "ready" | "waiting" | "claimed" | "blocked" | "failed" | "done" | "canceled" | "other";
 
 /** Order of the toggles. */
-export const FILTERS: readonly Filter[] = ["ready", "claimed", "blocked", "done", "other"];
-export const DEFAULT_STATES: readonly Filter[] = ["ready", "claimed", "blocked", "other"];
+export const FILTERS: readonly Filter[] = ["ready", "waiting", "claimed", "blocked", "failed", "done", "canceled", "other"];
+export const DEFAULT_STATES: readonly Filter[] = ["ready", "waiting", "claimed", "blocked", "failed", "other"];
+/** Offered even when the list has none; the others only while it has some. */
+export const ALWAYS: ReadonlySet<Filter> = new Set<Filter>(["ready", "claimed", "blocked", "done"]);
 /** Order of the list: what is stuck, what runs, what can be taken, the rest. */
-const BLOCKS: readonly Filter[] = ["blocked", "claimed", "ready", "other", "done"];
+const BLOCKS: readonly Filter[] = ["blocked", "failed", "claimed", "ready", "waiting", "other", "done", "canceled"];
 
 const RECENT_MS = 24 * 3_600_000;
 const PRIORITY = { high: 0, normal: 1, low: 2 };
@@ -18,13 +20,18 @@ export interface Filters {
   kinds: string[];
 }
 
-export function filterOf(state: WorkState): Filter {
+export function filterOf({ state, thread }: Pick<WorkItem, "state" | "thread">): Filter {
   switch (state) {
     case "ready":
     case "claimed":
     case "blocked":
     case "done":
       return state;
+    case "waiting":
+    case "failed":
+    case "canceled":
+      // Lanes keep their old grouping: without a board the list looks as before.
+      return thread === undefined ? "other" : state;
     default:
       return "other";
   }
@@ -37,7 +44,7 @@ export function ranOutRecently(item: WorkItem, now: number): boolean {
 
 export function orderWork(items: readonly WorkItem[], now: number): WorkItem[] {
   const within = (a: WorkItem, b: WorkItem): number => {
-    switch (filterOf(a.state)) {
+    switch (filterOf(a)) {
       case "claimed":
         return (a.leaseEndsAt ?? Infinity) - (b.leaseEndsAt ?? Infinity) || 0;
       case "ready": {
@@ -46,13 +53,19 @@ export function orderWork(items: readonly WorkItem[], now: number): WorkItem[] {
         if (ranOutRecently(a, now)) return (b.lapsed!.at ?? 0) - (a.lapsed!.at ?? 0);
         return PRIORITY[a.priority] - PRIORITY[b.priority];
       }
+      case "waiting":
       case "blocked":
         return PRIORITY[a.priority] - PRIORITY[b.priority];
+      case "failed":
+      case "done":
+      case "canceled":
+        // Newest ending first; lanes do not say when.
+        return (b.ended?.at ?? 0) - (a.ended?.at ?? 0);
       default:
         return 0;
     }
   };
-  const rank = (w: WorkItem) => BLOCKS.indexOf(filterOf(w.state));
+  const rank = (w: WorkItem) => BLOCKS.indexOf(filterOf(w));
   return [...items].sort((a, b) => rank(a) - rank(b) || within(a, b) || a.id.localeCompare(b.id));
 }
 
@@ -60,7 +73,7 @@ export function orderWork(items: readonly WorkItem[], now: number): WorkItem[] {
 export function groupWork(ordered: readonly WorkItem[]): { filter: Filter; rows: WorkItem[] }[] {
   const out: { filter: Filter; rows: WorkItem[] }[] = [];
   for (const item of ordered) {
-    const filter = filterOf(item.state);
+    const filter = filterOf(item);
     const last = out[out.length - 1];
     if (last?.filter === filter) last.rows.push(item);
     else out.push({ filter, rows: [item] });
@@ -97,7 +110,7 @@ function kindMatches(item: WorkItem, kinds: readonly string[]): boolean {
 }
 
 export function matches(item: WorkItem, filters: Filters): boolean {
-  return filters.states.has(filterOf(item.state)) && kindMatches(item, filters.kinds);
+  return filters.states.has(filterOf(item)) && kindMatches(item, filters.kinds);
 }
 
 export interface Facets {
@@ -108,10 +121,10 @@ export interface Facets {
 }
 
 export function facets(items: readonly WorkItem[], filters: Filters): Facets {
-  const states: Record<Filter, number> = { ready: 0, claimed: 0, blocked: 0, done: 0, other: 0 };
+  const states: Record<Filter, number> = { ready: 0, waiting: 0, claimed: 0, blocked: 0, failed: 0, done: 0, canceled: 0, other: 0 };
   const kinds = new Map<string, number>(filters.kinds.map((k) => [k, 0]));
   for (const item of items) {
-    const filter = filterOf(item.state);
+    const filter = filterOf(item);
     if (kindMatches(item, filters.kinds)) states[filter]++;
     kinds.set(item.kind, (kinds.get(item.kind) ?? 0) + (filters.states.has(filter) ? 1 : 0));
   }
