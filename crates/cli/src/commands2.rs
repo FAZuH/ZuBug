@@ -3653,6 +3653,64 @@ fn resolve_bound_asset(
     Ok(Some(bound_asset))
 }
 
+fn ruled_out(record: &Value) -> bool {
+    get_str(record, "state").as_deref() == Some("ineligible")
+}
+
+fn program_reference(record: &Value) -> String {
+    format!(
+        "{}/{}",
+        get_str_or_empty(record, "platform"),
+        get_str_or_empty(record, "handle")
+    )
+}
+
+/// The whole gate check of an ineligible program.
+fn gate_ruled_out(
+    store: &Store,
+    path: &Path,
+    mut record: Value,
+    asset: &Option<String>,
+    as_json: bool,
+) -> Res<i32> {
+    let reference = program_reference(&record);
+    let reason =
+        ruled_out_reason(store, &reference).unwrap_or_else(|| "(no reason recorded)".to_string());
+    let checked_at = utc_now();
+    let mut gate_record = make_obj(vec![
+        ("state", Value::String("ruled_out".to_string())),
+        ("checked_at", Value::String(checked_at.clone())),
+    ]);
+    if let Some(a) = asset {
+        obj_mut(&mut gate_record)?.insert("asset".to_string(), Value::String(a.clone()));
+    }
+    obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
+    validate_record("program", &record)?;
+    store.write_record(path, &record)?;
+    append_event(
+        store,
+        Some(&reference),
+        "gate_check",
+        Some(make_obj(vec![
+            ("result", Value::String("RULED_OUT".to_string())),
+            ("reasons", Value::Array(vec![Value::String(reason.clone())])),
+        ])),
+        None,
+    )?;
+    if as_json {
+        print_json(&make_obj(vec![
+            ("program", Value::String(reference.clone())),
+            ("result", Value::String("RULED_OUT".to_string())),
+            ("reason", Value::String(reason.clone())),
+            ("checked_at", Value::String(checked_at)),
+        ]));
+    } else {
+        println!("RULED_OUT: {}", reference);
+        println!("  - {}", reason);
+    }
+    Ok(3)
+}
+
 pub fn cmd_gate(
     store: &Store,
     program_ref: String,
@@ -3662,49 +3720,20 @@ pub fn cmd_gate(
     max_age_days: i64,
 ) -> Res<i32> {
     let asset = resolve_bound_asset(store, &program_ref, &asset, &asset_from)?;
-    let (path, mut record) = store.load_program(&program_ref)?;
-    let reference = format!(
-        "{}/{}",
-        get_str_or_empty(&record, "platform"),
-        get_str_or_empty(&record, "handle")
-    );
-    if get_str(&record, "state").as_deref() == Some("ineligible") {
-        let reason = ruled_out_reason(store, &reference)
-            .unwrap_or_else(|| "(no reason recorded)".to_string());
-        let checked_at = utc_now();
-        let mut gate_record = make_obj(vec![
-            ("state", Value::String("ruled_out".to_string())),
-            ("checked_at", Value::String(checked_at.clone())),
-        ]);
-        if let Some(a) = &asset {
-            obj_mut(&mut gate_record)?.insert("asset".to_string(), Value::String(a.clone()));
-        }
-        obj_mut(&mut record)?.insert("gate".to_string(), gate_record);
-        validate_record("program", &record)?;
-        store.write_record(&path, &record)?;
-        append_event(
-            store,
-            Some(&reference),
-            "gate_check",
-            Some(make_obj(vec![
-                ("result", Value::String("RULED_OUT".to_string())),
-                ("reasons", Value::Array(vec![Value::String(reason.clone())])),
-            ])),
-            None,
-        )?;
-        if as_json {
-            print_json(&make_obj(vec![
-                ("program", Value::String(reference.clone())),
-                ("result", Value::String("RULED_OUT".to_string())),
-                ("reason", Value::String(reason.clone())),
-                ("checked_at", Value::String(checked_at)),
-            ]));
-        } else {
-            println!("RULED_OUT: {}", reference);
-            println!("  - {}", reason);
-        }
-        return Ok(3);
+    let (path, record) = store.load_program(&program_ref)?;
+    if ruled_out(&record) {
+        return gate_ruled_out(store, &path, record, &asset, as_json);
     }
+    // Network waits end before the record is read for the verdict: writing
+    // back a copy read before them would undo a change made meanwhile.
+    let github = asset
+        .as_ref()
+        .and_then(|a| Some((a, crate::misc::github_archived(a)?)));
+    let (path, mut record) = store.load_program(&program_ref)?;
+    if ruled_out(&record) {
+        return gate_ruled_out(store, &path, record, &asset, as_json);
+    }
+    let reference = program_reference(&record);
     let mut reasons: Vec<String> = vec![];
     let state_val = obj_get(&record, "state").cloned().unwrap_or(Value::Null);
     if state_val.as_str() != Some("open") {
@@ -3733,6 +3762,26 @@ pub fn cmd_gate(
             && r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true))
     }) {
         reasons.push("no scope row with bounty true".to_string());
+    }
+    let mut warnings: Vec<String> = vec![];
+    if let Some((tested, archived)) = github {
+        match archived {
+            Ok(false) => {}
+            Ok(true) => {
+                warnings.push(format!("repository {} is archived on GitHub", tested));
+                // A scope row that already blocks has given its own reason.
+                if crate::price::gate_scope_row(&scope, tested).is_ok() {
+                    if let Some(row) = crate::price::archived_excluding_row(&scope, tested) {
+                        reasons.push(format!(
+                            "scope row '{}' excludes archived repositories (exclude_archived) and '{}' is archived on GitHub",
+                            row.get("asset").and_then(|v| v.as_str()).unwrap_or(""),
+                            tested
+                        ));
+                    }
+                }
+            }
+            Err(why) => warnings.push(format!("archived state not checked: {}", why)),
+        }
     }
     let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
     let policy_path = path.parent().unwrap().join("policy.md");
@@ -3818,6 +3867,8 @@ pub fn cmd_gate(
     if let Some(a) = &asset {
         obj_mut(&mut event_data)?.insert("asset".to_string(), Value::String(a.clone()));
     }
+    let warning_values: Vec<Value> = warnings.iter().map(|w| Value::String(w.clone())).collect();
+    obj_mut(&mut event_data)?.insert("warnings".to_string(), Value::Array(warning_values.clone()));
     append_event(
         store,
         Some(&reference),
@@ -3833,6 +3884,7 @@ pub fn cmd_gate(
                 "reasons",
                 Value::Array(reasons.iter().map(|r| Value::String(r.clone())).collect()),
             ),
+            ("warnings", Value::Array(warning_values)),
             ("checked_at", Value::String(checked_at)),
         ]);
         if let Some(a) = &asset {
@@ -3843,6 +3895,9 @@ pub fn cmd_gate(
         println!("{}: {}", result, reference);
         for r in &reasons {
             println!("  - {}", r);
+        }
+        for w in &warnings {
+            println!("  warning: {}", w);
         }
     }
     Ok(if result == "PASS" { 0 } else { 2 })

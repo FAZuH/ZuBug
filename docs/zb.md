@@ -1888,6 +1888,20 @@ existing records gain archived rows only on their next policy
 fetch — otherwise set `archived: true` rows manually or use
 `excluded_assets`.
 
+An asset-bound `gate check` also asks GitHub whether the tested repository
+is archived, with the same call as `program repo-check` (below). The lookup
+also reads the hosts `www.github.com` and `github.com:443`; scope rows still
+match the asset as written. It runs before the program record is read, so a
+change made while it waits is kept and judged. An archived
+repository is always listed in `warnings` (`warning:` lines in text output,
+and on the `gate_check` event). It also BLOCKs when a covering row has
+`exclude_archived: true`, with or without an `archived: true` scope row.
+When the state of a `github.com` repository cannot be told (GitHub
+unreachable or rate limiting, repository not found, or an unreadable
+reference), the warning says `archived state not checked: <why>`; that alone
+never blocks. Any other asset (a domain, an app, another host, an owner or a
+glob), an unbound check and a `RULED_OUT` program ask nothing.
+
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;

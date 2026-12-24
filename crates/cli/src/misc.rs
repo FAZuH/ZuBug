@@ -986,16 +986,18 @@ pub fn cmd_import_policies(store: &Store, dir: String, platform: String) -> Res<
     Ok(if failed { 1 } else { 0 })
 }
 
+const GITHUB_PREFIXES: [&str; 5] = [
+    "git@github.com:",
+    "ssh://git@github.com/",
+    "https://github.com/",
+    "http://github.com/",
+    "github.com/",
+];
+
 /// owner/repo from owner/repo, github.com/owner/repo or a GitHub URL.
 fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
     let mut s = raw.trim();
-    for prefix in [
-        "git@github.com:",
-        "ssh://git@github.com/",
-        "https://github.com/",
-        "http://github.com/",
-        "github.com/",
-    ] {
+    for prefix in GITHUB_PREFIXES {
         if s.get(..prefix.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         {
@@ -1009,7 +1011,8 @@ fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
     let owner = parts.next().unwrap_or("");
     let repo = parts.next().unwrap_or("");
     for (label, part) in [("owner", owner), ("repository", repo)] {
-        let ok = !part.is_empty()
+        // A dot segment would move the API request to another path.
+        let ok = !matches!(part, "" | "." | "..")
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
@@ -1021,6 +1024,64 @@ fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
         }
     }
     Ok((owner.to_string(), repo.to_string()))
+}
+
+fn rate_limit_hint(error: &str) -> &'static str {
+    if error.contains("HTTP 403") || error.contains("HTTP 429") {
+        " (rate limited; set GITHUB_TOKEN to raise the limit)"
+    } else {
+        ""
+    }
+}
+
+/// A lowercased `asset` with the host written `www.github.com` or
+/// `github.com:443` as plain `github.com`.
+fn plain_github_host(asset: &str) -> String {
+    let (scheme, rest) = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| Some((*scheme, asset.strip_prefix(scheme)?)))
+        .unwrap_or(("", asset));
+    let rest = match rest.strip_prefix("www.") {
+        Some(bare) if bare.starts_with("github.com") => bare,
+        _ => rest,
+    };
+    match rest.strip_prefix("github.com:443/") {
+        Some(path) => format!("{scheme}github.com/{path}"),
+        None => format!("{scheme}{rest}"),
+    }
+}
+
+/// Whether GitHub reports the repository `asset` names as archived; Err says
+/// why that cannot be told. None when `asset` is not a GitHub repository.
+pub fn github_archived(asset: &str) -> Option<Result<bool, String>> {
+    let lower = plain_github_host(&asset.trim().to_lowercase());
+    let lower = lower.trim_end_matches('/');
+    let path = GITHUB_PREFIXES
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))?;
+    // An owner alone or a glob names no single repository.
+    let mut parts = path.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if owner.contains('*') || repo.contains('*') {
+        return None;
+    }
+    Some(match parse_repo_ref(lower) {
+        Ok((owner, repo)) => repo_archived(&owner, &repo),
+        Err(_) => Err(format!("cannot read a repository from '{}'", asset)),
+    })
+}
+
+fn repo_archived(owner: &str, repo: &str) -> Result<bool, String> {
+    match github_repo_meta(owner, repo) {
+        Ok(Some(meta)) => meta
+            .get("archived")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| "GitHub's answer has no archived flag".to_string()),
+        Ok(None) => {
+            Err("repository not found on GitHub (deleted, renamed or not public)".to_string())
+        }
+        Err(e) => Err(format!("github check failed: {}{}", e, rate_limit_hint(&e))),
+    }
 }
 
 /// Pre-lane repository eligibility: the program's machine-readable scope
@@ -1134,14 +1195,7 @@ pub fn cmd_repo_check(
                     "repository not found on GitHub (deleted, renamed or not public)".to_string(),
                 );
             }
-            Err(e) => {
-                let hint = if e.contains("HTTP 403") {
-                    " (rate limited; set GITHUB_TOKEN to raise the limit)"
-                } else {
-                    ""
-                };
-                notes.push(format!("github check failed: {}{}", e, hint))
-            }
+            Err(e) => notes.push(format!("github check failed: {}{}", e, rate_limit_hint(&e))),
         }
     }
     let mut mentions: Vec<Value> = vec![];

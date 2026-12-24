@@ -155,6 +155,8 @@ const ENV_SCRUB_EXACT: &[&str] = &[
     "ZB_SKIP_DISCORD_SECRETS",
     "ZB_SKIP_WIKI_INIT",
     "FAZUH_AGENT_HOME",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
 ];
 
 pub fn scrub_path_env(cmd: &mut Command) {
@@ -181,6 +183,10 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("ZUBUG_DATA", "")
         .env("ZUBUG_CACHE", "")
         .env("USER", "tester")
+        // Nothing listens here: no test reaches the real GitHub API.
+        .env("ZB_GITHUB_API_BASE", "http://127.0.0.1:9")
+        .env("no_proxy", "127.0.0.1")
+        .env("NO_PROXY", "127.0.0.1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null");
 }

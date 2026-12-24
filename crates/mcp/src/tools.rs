@@ -748,7 +748,7 @@ static TOOLS: &[Tool] = &[
     tool("add_ledger_entry", Core, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
         &[s("target").req(), e("verdict", &["finding", "rejected", "duplicate", "provisional", "partial", "escalated", "not_escalated"]).req(), s("component"), s("entry"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prereqs"), s("reason"), s("program"), s("finding"), s("hunt"), s("source")],
         |a| Ok(run("ledger_add", a.clone()))),
-    tool("run_gate", Core, WRITE, "Check a program (optionally one asset) is still workable and record the verdict on it; this writes. PASS, BLOCKED and RULED_OUT are all results.",
+    tool("run_gate", Core, WRITE_OPEN, "Check a program (optionally one asset) is still workable and record the verdict on it; this writes. PASS, BLOCKED and RULED_OUT are all results. Asks GitHub whether a repo asset is archived; read warnings, also on PASS.",
         &[s("program").req(), s("asset"), s("assetFrom").about("finding:<ref> or hunt:<ref>"), i("maxAgeDays").or(Dflt::I(30))],
         |a| Ok(run("gate_check", a.clone()))),
     tool("fetch_policy", Core, DESTROY_OPEN, "Download a program's policy and overwrite its stored snapshot. Read the stored one with get_record kind=policy.",
