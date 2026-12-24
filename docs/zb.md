@@ -137,11 +137,12 @@ variables and explicit flags above. Fixed relative layout names inside each
 root (`findings/`, `configs/releases/`, `.opencode/`, ...) do not change when
 a root moves.
 
-X11 capture limitation: Xvfb's display socket is fixed by the X11
-display-number convention at `/tmp/.X11-unix/X<n>`; there is no override for
-that path. `zb video record` lets Xvfb pick the display number. Other capture outputs go to the
-caller-provided out-dir (for example `zb video record <plan> [<out-dir>]`),
-not necessarily under the configured store/cache roots.
+X11 capture limitation: Xvfb's display socket and lock are fixed by the X11
+display-number convention at `/tmp/.X11-unix/X<n>` and `/tmp/.X<n>-lock`;
+there is no override for those two paths. Without `--display`, `zb video
+record` takes the first number from `:99` that has neither. Other capture
+outputs go to the caller-provided out-dir (for example `zb video record <plan>
+[<out-dir>]`), not necessarily under the configured store/cache roots.
 
 Old store markers `{"version": 1}` are still read as stores. `zb init`
 creates the root, the store marker, the artifact directories and
@@ -616,9 +617,10 @@ block and `FORM.md` are the source; the generated view is a cache of that
 render, and `finding show` renders on demand instead of reading the view
 back (`finding search --in reports` is the reader of the generated view).
 The body is returned whole, never truncated: it is the report, so budget
-for its token cost. Rendering hashes every file under the finding's
-`evidence/` directory (streamed with a fixed buffer, so memory stays
-constant), which costs time in proportion to the evidence size. A finding
+for its token cost. Rendering hashes every file directly in the finding's
+`.scratch/evidence/` directory, not in subfolders (streamed with a fixed
+buffer, so memory stays constant), which costs time in proportion to the
+evidence size. A finding
 without a report block is unchanged, and `finding search` never adds
 `report_body`.
 
