@@ -1465,6 +1465,36 @@ The client, watcher and task actions are `lib/`, a copy of the Agent Board
 plugin's folder pinned in `lib.json`: `python3 scripts/board-lib.py check`
 compares it, `update <commit>` replaces it.
 
+### Board task labels
+
+The labels on a task in a hunt channel. The web app, the plugin and the skills
+rely on these names. `scripts/lanes-to-board.py` also writes the create labels
+(except `for-machine`) and `blocked-by`.
+
+| Label | Written | Value |
+| --- | --- | --- |
+| `hunt` | on create | exact hunt id from `zb` |
+| `program` | on create | `<platform>/<handle>` from the hunt record |
+| `kind` | on create | `kind` input: lowercase slug, such as `poc-video` |
+| `priority` | on create | `high`, `normal` (default) or `low` |
+| `focus` | on create, optional | slug, up to 48 characters |
+| `finding` | on create, optional | `<platform>/<handle>/<slug>` |
+| `for-machine` | on create, optional (`machine` input) | machine whose files the work needs |
+| `key` | on create | `<hunt>/<kind>[/finding=<slug>][/focus=<focus>][/part=<n>-<of>][/round=<n>]` |
+| `claimed-by` | after a claim; removed by release, block, complete, fail and cancel | agent name |
+| `claimed-at`, `machine` | after a claim; kept until the next claim replaces them | ISO time in UTC, claimer's machine |
+| `blocked-by` | on block | agent name |
+| `ended-by`, `ended-at`, `ended-day` | on complete, fail and cancel | agent name, ISO time in UTC, UTC day `YYYY-MM-DD` |
+| `progress` | on renew with a note; removed by release | newest note, on one line, cut to 256 characters |
+
+- A new claim removes `blocked-by`, `progress`, `ended-by`, `ended-at` and
+  `ended-day`.
+- A `ready` task with `claimed-by` means the claim ran out.
+
+`claimed-by`, and `progress` with it on release, are removed only while
+`claimed-by` still has the expected name. An
+action on the board's own page writes none of these labels.
+
 ### Plugin presence heartbeat
 
 While a session is bound, one `report_presence` MCP tool call per agent keeps

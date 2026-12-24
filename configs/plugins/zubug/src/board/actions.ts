@@ -5,7 +5,7 @@ import type { SessionState } from "../../lib/state.js"
 import { postMessage, type Told } from "../../lib/tasks.js"
 import { explain } from "./errors.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
-import { endedChange, progressLabel, unclaimedChange, writeLabels, type Change } from "./labels.js"
+import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
 import { ClaimOver } from "./late.js"
 import { actorOf } from "./names.js"
 import { DEFAULT_LEASE, fence } from "./settings.js"
@@ -144,7 +144,7 @@ async function forSubagent(
 async function release(context: ToolContext, entry: SessionState, id: string, note: string, child?: string): Promise<string> {
   const { watcher, hooks } = context
   const me = entry.name
-  const off = [unclaimedChange(me), ...(child ? [unclaimedChange(child)] : [])]
+  const off = [releasedChange(me), ...(child ? [releasedChange(child)] : [])]
   if (entry.claims.some((claim) => claim.task === id)) {
     hooks.released.delete(id)
     const told = await watcher.tasks(entry).release(id, note)
@@ -165,7 +165,7 @@ async function release(context: ToolContext, entry: SessionState, id: string, no
         : `Nothing to release: #${id} is ${task.task?.state} and no claim on it was left open.`,
     )
   }
-  const warning = await relabel(context, me, id, unclaimedChange(label(task, "claimed-by")!))
+  const warning = await relabel(context, me, id, releasedChange(label(task, "claimed-by")!))
   const { message } = await postMessage(watcher.client, me, { re: id }, `Released. ${note}`, [task.task!.by].filter((actor) => nameOf(actor) !== me))
   return `Released #${message.re}: ${claimedBy(task)}'s claim had run out. It is ready for others.${warning}`
 }
