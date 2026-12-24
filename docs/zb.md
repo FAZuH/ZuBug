@@ -1333,8 +1333,8 @@ Three behaviors deserve a second look:
 A connection's toolsets bound what exists; restrict further where the client
 enforces agent permissions: for ZuBug agents, the `permissions:` frontmatter
 in `configs/agents/*.md`. An agent gets the zb tools its role needs and
-nothing else: each file starts its zb block with a `zb*_*` deny, then allows
-single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
+nothing else: each file with a zb block starts it with a `zb*_*` deny, then
+allows single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
 OpenCode matches a rule against `<server>_<tool>`, so rules are written
 `zb*_<tool>` (no tool name is an `_`-suffix of another). Scout, for example,
 allows its read tools plus `fetch_policy`; the wildcard deny covers every
