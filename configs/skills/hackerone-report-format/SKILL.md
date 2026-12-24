@@ -43,7 +43,7 @@ only form file.
 
 | File | Holds | Does not hold |
 |---|---|---|
-| `FORM.md` front matter | asset, weakness, CWE, severity, title | anything pasted |
+| `FORM.md` front matter | target, asset, weakness, CWE, severity, title; `platform` (optional) | anything pasted |
 | `FORM.md` Description field | Summary, Description (limits as its last paragraph), Steps to reproduce, Suggested fix | severity section, test matrix, video section, duplicates paragraph, policy-clause tables, anything the filer must decide |
 | `FORM.md` Impact field | the Impact section: what the attacker concretely reads, writes, executes, or deletes | restated root cause, restated caveats |
 | `NOTES.md` | the `Attack story`, payout band with downside, severity justification, CWE alternatives, closest duplicates and why they differ, counterarguments, reasons for any extra form section, review notes | hashes, receipts, tool output |
