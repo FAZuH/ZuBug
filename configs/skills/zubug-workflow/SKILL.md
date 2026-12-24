@@ -195,8 +195,8 @@ Before a hunter is spawned on a repository, run
 - `eligible` - a scope row covers the repo and, online, GitHub reports it
   public and live. Spawn.
 - `ineligible` - the printed blockers name the cause (archived scope row or
-  repo, `excluded_assets`, `submission: false`, private/disabled/missing
-  repo). Do not spawn the hunter.
+  repo, `excluded_assets`, `submission: false`, a matched row without
+  `bounty: true`, private/disabled/missing repo). Do not spawn the hunter.
 - `unknown` - no scope row matches (program scope may be product-level) or
   GitHub was unreachable. Read the printed policy mentions and decide from
   the user's rules; never treat unknown as eligible.
