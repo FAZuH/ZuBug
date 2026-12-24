@@ -4,7 +4,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 
 import type { WorkItem, WorkState } from "@/lib/work";
 
-import { DEFAULT_STATES, facets, filterOf, filtersActive, groupWork, matches, orderWork, readFilters, writeFilters } from "./work-order";
+import { DEFAULT_STATES, facets, filterOf, filtersActive, groupWork, kindRow, matches, orderWork, readFilters, writeFilters } from "./work-order";
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
 const MIN = 60_000;
@@ -116,8 +116,80 @@ describe("filters", () => {
   });
 
   test("keeps a chosen kind that no longer exists, so it can be released", () => {
-    expect(facets([item("a")], readFilters("?kind=gone")).kinds).toEqual([["gone", 0], ["poc", 1]]);
+    expect(facets([item("a")], readFilters("?kind=gone")).kinds).toEqual([["poc", 1], ["gone", 0]]);
   });
+
+  test("offers no kind without work in the chosen states", () => {
+    const list = [item("a"), item("b", { kind: "scout", state: "done" })];
+    expect(facets(list, readFilters("")).kinds).toEqual([["poc", 1]]);
+  });
+
+  test("lists the biggest kinds first, equal ones by name", () => {
+    const list = [item("a", { kind: "scout" }), item("b", { kind: "drafter" }), item("c"), item("d")];
+    expect(facets(list, readFilters("")).kinds).toEqual([["poc", 2], ["drafter", 1], ["scout", 1]]);
+  });
+
+  const names = ["poc", "scout", "drafter", "critic", "hunter"];
+  propTest(
+    "offers exactly the kinds with work in the chosen states and the chosen ones",
+    property(
+      gen.array(gen.tuple(gen.constantFrom(...names), gen.constantFrom<WorkState>("ready", "done")), { maxLength: 20 }),
+      gen.array(gen.constantFrom(...names), { maxLength: 3 }),
+      (work, chosen) => {
+        const list = work.map(([kind, state], i) => item("w" + i, { kind, state }));
+        const offered = facets(list, readFilters("?kind=" + chosen.join(","))).kinds.map(([kind]) => kind);
+        const ready = work.filter(([, state]) => state === "ready").map(([kind]) => kind);
+        expect(offered.sort(), "offered").toEqual([...new Set([...ready, ...chosen])].sort());
+      },
+    ),
+  );
+});
+
+describe("kindRow", () => {
+  const kinds: [string, number][] = [["poc", 5], ["scout", 3], ["drafter", 2], ["critic", 1]];
+  const shown = (list: [string, number][]) => list.map(([kind]) => kind);
+
+  test("shows as many of the biggest kinds as fit, and keeps the others", () => {
+    const { row, rest } = kindRow(kinds, new Set(), 200);
+    expect([shown(row), shown(rest)]).toEqual([["poc", "scout"], ["drafter", "critic"]]);
+  });
+
+  test("adds a kept kind after the biggest ones", () => {
+    const { row, rest } = kindRow(kinds, new Set(["critic"]), 200);
+    expect([shown(row), shown(rest)]).toEqual([["poc", "scout", "critic"], ["drafter"]]);
+  });
+
+  test("leaves a kept kind that is among the biggest where it is", () => {
+    expect(shown(kindRow(kinds, new Set(["scout"]), 200).row)).toEqual(["poc", "scout"]);
+  });
+
+  test("shows one kind when even that does not fit", () => {
+    expect(shown(kindRow(kinds, new Set(), 0).row)).toEqual(["poc"]);
+  });
+
+  test("shows no more than eight, however wide", () => {
+    const many = Array.from({ length: 20 }, (_, i): [string, number] => ["k" + i, 1]);
+    expect(kindRow(many, new Set(), 10_000).row.length).toBe(8);
+  });
+
+  test("keeps the place of a kept kind that has nothing left", () => {
+    expect(kindRow(kinds, new Set(["gone"]), 200).row).toEqual([["poc", 5], ["scout", 3], ["gone", 0]]);
+  });
+
+  propTest(
+    "splits the offered and the kept kinds without losing or doubling one",
+    property(
+      gen.array(gen.constantFrom(...Array.from({ length: 30 }, (_, i) => "kind-" + i)), { maxLength: 30 }),
+      gen.array(gen.constantFrom<string>("kind-1", "kind-12", "kind-29"), { maxLength: 3 }),
+      gen.constantFrom(0, 200, 700, 3000),
+      (picked, kept, room) => {
+        const offered = [...new Set(picked)].map((kind): [string, number] => [kind, 1]);
+        const { row, rest } = kindRow(offered, new Set(kept), room);
+        expect(shown([...row, ...rest]).sort(), "same-kinds").toEqual([...new Set([...shown(offered), ...kept])].sort());
+        expect(shown(rest).filter((kind) => kept.includes(kind)), "kept-in-row").toEqual([]);
+      },
+    ),
+  );
 });
 
 describe("board tasks", () => {
