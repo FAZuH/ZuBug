@@ -386,6 +386,10 @@ take the policy text from the brief instead of the engagement-page shell.
 Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
 
+`finding new --hunt` takes the hunt's asset. An `--asset` that differs is
+refused, unless the hunt asset is a wildcard scope row and `gate check` would
+pass the given asset on that row.
+
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,

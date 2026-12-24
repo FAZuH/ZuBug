@@ -1816,7 +1816,14 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 hunt_rec.as_ref().and_then(|hr| get_str(hr, "asset"));
             if let Some(a) = &asset {
                 if let Some(existing) = &asset_val {
-                    if !existing.is_empty() && existing != a {
+                    if !existing.is_empty()
+                        && existing != a
+                        && !crate::price::covered_by_wildcard(
+                            &program_scope(store, &platform, &handle)?,
+                            existing,
+                            a,
+                        )
+                    {
                         return zb_err(format!("--asset {} conflicts with hunt asset {}; pass the hunt asset or omit --asset", a, existing));
                     }
                 }
@@ -3461,6 +3468,15 @@ pub fn policy_snapshot_hashes(
     )
 }
 
+fn program_scope(store: &Store, platform: &str, handle: &str) -> Res<Vec<Value>> {
+    let (_, program) = store.load_program(&format!("{}/{}", platform, handle))?;
+    Ok(program
+        .get("scope")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default())
+}
+
 fn bound_program_matches(record_program: Option<&Value>, wanted: &str) -> bool {
     let Some(s) = record_program.and_then(|v| v.as_str()) else {
         return false;
@@ -3603,17 +3619,8 @@ pub fn cmd_gate(
     if let Some(tested) = &asset {
         // Same scope precedence as the price resolver: exact, then wildcard,
         // then the org-level row (case-insensitive).
-        match crate::price::match_scope_row(&scope, tested).0 {
-            None => reasons.push(format!("no scope row with asset '{}'", tested)),
-            Some(row) if row.get("bounty") != Some(&Value::Bool(true)) => reasons.push(format!(
-                "scope row for asset '{}' does not have bounty true",
-                tested
-            )),
-            Some(row) => {
-                if let Some(reason) = crate::price::scope_row_exclusion(row, &scope, tested) {
-                    reasons.push(reason);
-                }
-            }
+        if let Err(reason) = crate::price::gate_scope_row(&scope, tested) {
+            reasons.push(reason);
         }
     } else if !scope.iter().any(|r| {
         !crate::price::row_is_archived(r)
