@@ -36,6 +36,8 @@ class Fake:
         self.writes = []
         self.ttls = []
         self.refuse_claim = set()
+        self.refuse_release = set()
+        self.stop_at = None  # the answer to this write is lost
 
     def lane(self, kind, state="open", requires=(), parent=None, **more):
         name = lane_id(kind)
@@ -84,6 +86,8 @@ class Fake:
             card["expires_in_seconds"] = 100
             return {"nonce": "n"}
         if name == "release_lane":
+            if card["lane"] in self.refuse_release:
+                raise ValueError("release refused")
             card.update(state=args["outcome"], claim=None,
                         result={"outcome": args["outcome"], "note": args["note"]})
         return {}
@@ -139,8 +143,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         fake = self.server.fake
+        writes = len(fake.writes)
+
+        def reply(status, value):
+            if len(fake.writes) > writes and len(fake.writes) == fake.stop_at:
+                self.close_connection = True
+            else:
+                self.answer(status, value)
+
         if self.path != "/mcp":
-            return self.answer(*fake.board(self.command, self.path.removeprefix("/board/api"), body))
+            return reply(*fake.board(self.command, self.path.removeprefix("/board/api"), body))
         result = {}
         if body["method"] == "tools/call":
             try:
@@ -148,7 +160,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = {"content": [{"type": "text", "text": json.dumps(value)}]}
             except ValueError as error:
                 result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
-        self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "result": result})
+        reply(200, {"jsonrpc": "2.0", "id": body["id"], "result": result})
 
     do_GET = do_POST = handle_one
 
@@ -302,6 +314,65 @@ class SwitchTest(unittest.TestCase):
         self.assertNotIn("recon result", closed)
         self.assertIn("recon result", rest)
         self.assertIn("0 open task(s) came from a lane", out)
+
+    def test_ended_names_a_lane_the_script_still_holds(self):
+        self.fake.lane("recon")
+        # A task somebody else made for the lane, found by its key.
+        self.fake.add_task("poc", labels={"hunt": HUNT, "kind": "poc", "key": f"{HUNT}/poc"})
+        self.fake.lane("poc")
+        self.fake.refuse_release.update({lane_id("recon"), lane_id("poc")})
+        self.script("--apply", code=1)
+        out = self.script("--ended")
+        held = out.split("open task(s) came from a lane the script still holds", 1)
+        self.assertEqual(len(held), 2, out)
+        self.assertIn("recon\tready\tmade-up recon", held[1].split("open task(s)")[0])
+        self.assertIn("poc\tready\tmade-up poc", held[1].split("open task(s)")[0])
+        self.assertTrue(held[0].endswith("\n2 "), out)
+        self.assertIn("0 open task(s) were made on the board", out)
+
+    def test_ended_names_every_lane_a_run_touched_wherever_it_stops(self):
+        stop, stops = 1, []
+        while True:
+            self.fake.__init__()
+            (self.folder / "save.jsonl").unlink(missing_ok=True)
+            self.fake.lane("recon", handoff={"by": "orch", "at": "then", "note": "half done"})
+            self.fake.lane("review", state="blocked", result={"note": "need an account", "by": "orch"})
+            self.fake.add_task("poc", labels={"hunt": HUNT, "kind": "poc", "key": f"{HUNT}/poc"})
+            self.fake.lane("poc", state="blocked")
+            before = {name: dict(card) for name, card in self.fake.lanes.items()}
+            self.fake.stop_at = stop
+            url = f"http://127.0.0.1:{self.server.server_address[1]}"
+            done = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), url, "--apply", "--save", str(self.folder / "save.jsonl")],
+                env={"PATH": os.environ["PATH"], "ZUBUG_TOKEN": TOKEN}, capture_output=True, text=True, timeout=60,
+            )
+            if len(self.fake.writes) < stop:
+                self.assertEqual(done.returncode, 0, done.stdout)
+                break
+            self.fake.stop_at = None
+            stopped = self.fake.writes[-1]
+            stops.append(stopped)
+            out = self.script("--ended")
+            for name, card in self.fake.lanes.items():
+                kind = card["kind"]
+                changed = card != before[name]
+                made = any(t["labels"]["kind"] == kind and t["key_id"] for t in self.fake.tasks)
+                if changed or made:
+                    with self.subTest(stop=stop, after=stopped, lane=kind):
+                        self.assertIn(f"{HUNT}\t{kind}\t", out)
+            self.assertIn("0 open task(s) were made on the board", out, f"after {stopped}")
+            stop += 1
+        for call in ("claim_lane", "release_lane", "POST /tasks", "POST /messages", "/block", "/labels"):
+            self.assertTrue(any(call in write for write in stops), f"never stopped after {call}: {stops}")
+
+    def test_ended_names_a_held_lane_without_a_task(self):
+        self.fake.lane("recon")
+        self.fake.stop_at = 1
+        self.script("--apply", code=1)
+        out = self.script("--ended")
+        self.assertIn("1 lane(s) the script still holds have no task", out)
+        self.assertIn(f"{HUNT}\trecon\tclaimed\tmade-up recon", out)
+        self.assertIn("same --save file", out)
 
     def test_ended_knows_a_task_somebody_else_made_for_a_moved_lane(self):
         task = self.fake.add_task("recon")

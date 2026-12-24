@@ -677,23 +677,37 @@ def ended(server: Server) -> int:
     tasks = all_tasks(server)
     if warnings:
         print(f"zb could not read these lanes; check them by hand:\n{server.clean(warnings)}")
-    open_now = {l["lane"] for l in lanes if l["state"] not in FINISHED}
+    open_now = {l["lane"]: l for l in lanes if l["state"] not in FINISHED}
     moved = {moved_to(l): l["lane"] for l in lanes if moved_to(l)}
-    still_open, closed, only_board, new = [], [], [], []
+    # Lanes a run claimed and did not get to close.
+    held = {name for name, lane in open_now.items() if (lane.get("claim") or {}).get("agent") == NAME}
+    open_keys = {key_of(lane): name for name, lane in open_now.items() if not has_parts(lane)}
+    still_open, closed, half_moved, beside, only_board, new = [], [], [], [], [], []
+    with_task = set()
     for message in tasks:
         labels = message.get("labels", {})
-        lane = moved.get(str(message["id"])) or f"{labels.get('hunt')}/{labels.get('kind')}"
-        from_lane = is_ours(message) or str(message["id"]) in moved
+        by_key = open_keys.get(labels.get("key"))
+        lane = moved.get(str(message["id"])) or by_key or f"{labels.get('hunt')}/{labels.get('kind')}"
+        from_lane = is_ours(message) or str(message["id"]) in moved or by_key is not None
+        if from_lane:
+            with_task.add(lane)
         if message["task"]["state"] in ENDED:
             if from_lane:
                 (still_open if lane in open_now else closed).append(message)
         elif not from_lane:
             new.append(message)
-        elif lane not in open_now:
+        elif lane in held:
+            half_moved.append(message)
+        elif lane in open_now:
+            beside.append(message)
+        else:
             only_board.append(message)
     for found, heading in (
         (still_open, "ended task(s) came from a lane that is still open. Close these lanes by hand."),
         (closed, "ended task(s) came from a lane this script closed. Once the copy of lanes/ is back, close these by hand."),
+        (half_moved, "open task(s) came from a lane the script still holds: a run stopped half way. "
+                     "Put the copy of lanes/ back, or finish with --apply and the same --save file."),
+        (beside, "open task(s) came from a lane that is still open. Carry over what was added on the board."),
         (only_board, "open task(s) came from a lane this script closed: that work is only on the board. "
                      "Put the copy of lanes/ back and carry over what was added since."),
         (new, "open task(s) were made on the board and have no lane. Open one for each by hand."),
@@ -706,6 +720,12 @@ def ended(server: Server) -> int:
             else:
                 about = (message.get("text") or "-").split("\n")[0]
             print(f"  {labels.get('hunt')}\t{labels.get('kind')}\t{task['state']}\t{server.clean(' '.join(about.split()))}")
+    bare = sorted(held - with_task)
+    print(f"{len(bare)} lane(s) the script still holds have no task: their text may be only in the --save file. "
+          "Put the copy of lanes/ back, or finish with --apply and the same --save file.")
+    for name in bare:
+        lane = open_now[name]
+        print(f"  {lane['hunt']}\t{lane['kind']}\t{lane['state']}\t{server.clean(' '.join((lane.get('title') or '-').split()))}")
     return 0
 
 
