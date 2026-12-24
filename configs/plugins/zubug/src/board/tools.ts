@@ -245,6 +245,13 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     }
   }
 
+  // Calls of one step run at once. These wait for the ones called before them.
+  const inTurn = <T>(sessionID: string, run: () => Promise<T>): Promise<T> => {
+    const next = (front.turns.get(sessionID) ?? Promise.resolve()).then(run)
+    front.turns.set(sessionID, next.catch(() => undefined))
+    return next
+  }
+
   const tool = (name: string, description: string, properties: Record<string, unknown>, needed: string[] = []) => ({
     name,
     description: `${description} ${WHERE}`,
@@ -253,7 +260,9 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     options: { codemode: false },
     async execute(input: unknown, call: { sessionID: string }) {
       try {
-        const { content, title } = await show(name, String(call.sessionID), (input ?? {}) as Input)
+        const sessionID = String(call.sessionID)
+        const run = () => show(name, sessionID, (input ?? {}) as Input)
+        const { content, title } = await (name === "zboard_task" || name === "zboard_post" ? inTurn(sessionID, run) : run())
         return { content, metadata: { title } }
       } catch (error) {
         const secret = given.token()

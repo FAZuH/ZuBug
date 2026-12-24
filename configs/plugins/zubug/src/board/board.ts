@@ -294,13 +294,22 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     if (event.status !== "completed" || zbToolName(event.tool) !== "create_finding") return
     const path = asRecord(event.input)?.path
     const [platform, handle, slug] = typeof path === "string" ? path.split("/") : []
-    const session = front.sessions[event.sessionID]
-    const entry = watcher.sessions[event.sessionID]
-    if (!session || !entry || !platform || !handle || !slug) return
+    if (!platform || !handle || !slug) return
     const channel = programChannel(`${platform}/${handle}`)
+    // Not `sync`: a failing follow must not cost the post.
+    const holder = async (): Promise<string | undefined> => {
+      const session = front.sessions[event.sessionID]
+      const entry = watcher.sessions[event.sessionID]
+      return session && entry && (await programs.held(session, entry)).has(channel) ? entry.name : undefined
+    }
     try {
-      // Not `sync`: a failing follow must not cost the post.
-      if ((await programs.held(session, entry)).has(channel)) await programs.announce(entry.name, channel, "a finding was filed.")
+      let name = await holder()
+      if (!name) {
+        // The claim may have been called in the same step and still be running.
+        await front.turns.get(event.sessionID)
+        name = await holder()
+      }
+      if (name) await programs.announce(name, channel, "a finding was filed.")
     } catch (error) {
       options.log(new Error(`program post failed: ${errorMessage(error)}`))
     }
