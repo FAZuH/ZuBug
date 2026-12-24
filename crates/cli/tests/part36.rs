@@ -21,9 +21,17 @@ cat >/dev/null
 printf '%s\n' "$url" >>"$FAKE_CURL_DIR/calls"
 name=$(printf '%s' "$url" | sed 's/[^A-Za-z0-9]/_/g')
 [ -f "$FAKE_CURL_DIR/$name" ] || exit 7
+[ -f "$FAKE_CURL_DIR/$name.meanwhile" ] && sh "$FAKE_CURL_DIR/$name.meanwhile" >/dev/null 2>&1
 cat "$FAKE_CURL_DIR/$name"
 printf '\n__ZB_HTTP_CODE__:%s' "$(cat "$FAKE_CURL_DIR/$name.code")"
 "#;
+
+/// The file the stand-in looks up for a URL.
+fn file_name(url: &str) -> String {
+    url.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
 
 struct Live {
     t: T,
@@ -56,12 +64,24 @@ impl Live {
     }
 
     fn answer(&self, url: &str, status: u16, body: &str) {
-        let name: String = url
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
+        let name = file_name(url);
         fs::write(self.web.join(&name), body).unwrap();
         fs::write(self.web.join(format!("{name}.code")), status.to_string()).unwrap();
+    }
+
+    /// Change the program with `zb program set` while the request for `url`
+    /// is still unanswered.
+    fn change_during(&self, url: &str, changes: &[&str]) {
+        let quoted: Vec<String> = changes.iter().map(|c| format!("'{c}'")).collect();
+        let script = format!(
+            "'{}' --root '{}' program set {} {}\n",
+            zb_bin(),
+            self.t.root.display(),
+            self.program,
+            quoted.join(" ")
+        );
+        let file = format!("{}.meanwhile", file_name(url));
+        fs::write(self.web.join(file), script).unwrap();
     }
 
     fn zb(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
@@ -589,4 +609,73 @@ fn live_gate_text_output_shows_the_evidence() {
         "{}",
         out
     );
+}
+
+/// A saved exact row that shadows the wildcard row, so an exclusion put on the
+/// wildcard reaches the verdict through the live row alone.
+fn shadowed_saved_rows(excluded: Value) -> Value {
+    json!([
+        {"asset": "github.com/org-alpha/*", "bounty": true, "excluded_assets": excluded},
+        {"asset": REPO, "bounty": true}
+    ])
+}
+
+#[test]
+fn live_gate_keeps_and_applies_an_exclusion_added_during_the_scope_fetch() {
+    let live = h1(
+        shadowed_saved_rows(json!([])),
+        &[row("github.com/org-alpha/*")],
+    );
+    let changed = shadowed_saved_rows(json!([REPO]));
+    live.change_during(H1, &[&format!("scope={changed}")]);
+
+    let (code, payload) = live.gate(REPO);
+
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], "BLOCKED");
+    let record = live.t.read_json(&live.directory().join("program.json"));
+    assert_eq!(record["scope"], changed);
+}
+
+/// The result of a live gate whose program is ruled out during the request for
+/// `url`, after checking the record still says so.
+fn ruled_out_during(live: &Live, url: &str, asset: &str) -> (i32, Value) {
+    live.change_during(url, &["state=ineligible", "--reason", "closed to us"]);
+    let (code, payload) = live.gate(asset);
+    let record = live.t.read_json(&live.directory().join("program.json"));
+    assert_eq!(record["state"], "ineligible", "{}", payload);
+    (code, payload["result"].clone())
+}
+
+#[test]
+fn live_gate_applies_a_rule_out_made_during_the_hackerone_fetch() {
+    let live = h1(saved_wildcard(), &[row("github.com/org-alpha/*")]);
+
+    let answer = ruled_out_during(&live, H1, REPO);
+
+    assert_eq!(answer, (3, json!("RULED_OUT")));
+}
+
+#[test]
+fn live_gate_applies_a_rule_out_made_during_the_bugcrowd_fetch() {
+    let live = Live::new(
+        "bugcrowd/org-alpha",
+        json!([{"asset": "api.example.com", "bounty": true}]),
+    );
+    brief(&live, json!([{"uri": "api.example.com"}]));
+
+    let answer = ruled_out_during(&live, BUGCROWD_BRIEF, "api.example.com");
+
+    assert_eq!(answer, (3, json!("RULED_OUT")));
+}
+
+#[test]
+fn live_gate_applies_a_rule_out_made_during_the_github_lookup() {
+    let live = h1(saved_wildcard(), &[row("github.com/org-alpha/*")]);
+    let github = "http://127.0.0.1:9/repos/org-alpha/sample";
+    live.answer(github, 200, r#"{"archived":false}"#);
+
+    let answer = ruled_out_during(&live, github, REPO);
+
+    assert_eq!(answer, (3, json!("RULED_OUT")));
 }

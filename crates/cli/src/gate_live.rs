@@ -59,7 +59,7 @@ fn scope_page(platform: &str, handle: &str) -> Option<String> {
     }
 }
 
-fn fetch(platform: &str, handle: &str) -> Result<LiveScope, String> {
+fn read_scope(platform: &str, handle: &str) -> Result<LiveScope, String> {
     match platform {
         "hackerone" => {
             let team = fetch_h1_team(handle)?;
@@ -137,16 +137,33 @@ fn with_saved_flags(live: Vec<Value>, saved: &[Value]) -> Vec<Value> {
     rows
 }
 
-pub fn check(platform: &str, handle: &str, saved: &[Value], asset: &str) -> LiveCheck {
-    let fetched_at = utc_now();
-    let page = scope_page(platform, handle);
+/// What one request for the live scope answered.
+pub struct Fetched {
+    at: String,
+    page: Option<String>,
+    scope: Result<LiveScope, String>,
+}
+
+/// The network half. It reads nothing of the program record, so the caller
+/// can finish it before reading the record it judges and writes.
+pub fn fetch(platform: &str, handle: &str) -> Fetched {
+    Fetched {
+        at: utc_now(),
+        page: scope_page(platform, handle),
+        scope: read_scope(platform, handle),
+    }
+}
+
+/// The verdict on `asset`, with the saved rows as they are now.
+pub fn judge(fetched: Fetched, saved: &[Value], asset: &str) -> LiveCheck {
+    let Fetched { at, page, scope } = fetched;
     let by_hand = format!(
         "open {} and find the row that covers '{}': its exact row, a wildcard or owner row, or the org-level row. It must be live, open to submission, with bounty true, and not exclude the asset",
         page.as_deref().unwrap_or("the program's live scope page"),
         asset
     );
     let mut evidence = make_obj(vec![
-        ("fetched_at", Value::String(fetched_at)),
+        ("fetched_at", Value::String(at)),
         ("tested_asset", Value::String(asset.to_string())),
     ]);
     let mut put = |key: &str, value: Value| {
@@ -157,7 +174,7 @@ pub fn check(platform: &str, handle: &str, saved: &[Value], asset: &str) -> Live
     let mut blockers = vec![];
     let mut rows = vec![];
     let mut unverified = None;
-    match fetch(platform, handle) {
+    match scope {
         Err(why) => unverified = Some(redact(&why)),
         Ok(live) => {
             put("source", Value::String(live.source));

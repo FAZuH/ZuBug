@@ -3711,6 +3711,12 @@ pub fn cmd_gate(
     }
     // Network waits end before the record is read for the verdict: writing
     // back a copy read before them would undo a change made meanwhile.
+    let fetched = live.then(|| {
+        crate::gate_live::fetch(
+            &get_str_or_empty(&record, "platform"),
+            &get_str_or_empty(&record, "handle"),
+        )
+    });
     let github = asset
         .as_ref()
         .and_then(|a| Some((a, crate::misc::github_archived(a)?)));
@@ -3748,14 +3754,9 @@ pub fn cmd_gate(
     }) {
         reasons.push("no scope row with bounty true".to_string());
     }
-    let live_check = asset.as_deref().filter(|_| live).map(|tested| {
-        crate::gate_live::check(
-            &get_str_or_empty(&record, "platform"),
-            &get_str_or_empty(&record, "handle"),
-            &scope,
-            tested,
-        )
-    });
+    let live_check = fetched
+        .zip(asset.as_deref())
+        .map(|(fetched, tested)| crate::gate_live::judge(fetched, &scope, tested));
     let live_rows: &[Value] = live_check.as_ref().map_or(&[], |c| &c.rows);
     for blocker in live_check.iter().flat_map(|c| &c.blockers) {
         // The saved rows may have refused the asset for the same reason.
