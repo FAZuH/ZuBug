@@ -138,6 +138,15 @@ pub fn row_names(row: &Value, asset: &str) -> bool {
     same_asset(&row_asset(row), &asset.trim().to_lowercase())
 }
 
+/// Whether the row is the entry for `asset`: however either is written, a
+/// bare owner and its `/*` glob being one.
+pub fn same_scope_entry(row: &Value, asset: &str) -> bool {
+    same_asset(
+        &owner_as_glob(&row_asset(row)),
+        &owner_as_glob(&asset.trim().to_lowercase()),
+    )
+}
+
 /// The scope rows that apply to one asset.
 pub struct ScopeHits<'a> {
     /// The rows at the best level, the one to read a price from first. Each

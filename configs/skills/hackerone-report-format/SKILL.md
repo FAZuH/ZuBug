@@ -164,8 +164,9 @@ Eligibility rule: @zubug-scope. HackerOne mechanics only:
 - `structured_scopes` (saved as `scope[]` in the program record) is the scope
   source; do not use the policy page's CSV export, which can be incomplete
   or stale.
-- The live `policy_scopes` page is the submission-day source for the
-  @zubug-scope live recheck.
+- The submission-day @zubug-scope live recheck reads the live
+  `structured_scopes` (`run_gate` with `live: true`); the live `policy_scopes`
+  page is the source when that answers `BY_HAND`.
 - The submission asset dropdown shows only selectable rows, so absence from
   the dropdown is itself evidence of ineligibility.
 - **Archived assets.** An archived repo can still be an eligible scope row. A

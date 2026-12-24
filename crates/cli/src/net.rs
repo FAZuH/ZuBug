@@ -719,9 +719,14 @@ pub fn apply_h1_team(record: &mut Value, team: &Value, fetched_at: Option<&str>)
     }
 }
 
+/// The most scope rows one team query returns.
+pub const H1_SCOPE_CAP: usize = 500;
+
 pub fn fetch_h1_team(handle: &str) -> Res<Value> {
-    let query_template = "query { team(handle: __HANDLE__) { handle name submission_state offers_bounties formatted_bounties_paid_last_90_days i_must_verify_identity_to_submit policy bounty_table { bounty_table_rows(first: 20) { edges { node { name use_range low low_minimum medium medium_minimum high high_minimum critical critical_minimum structured_scope { asset_identifier } } } } } structured_scopes(first: 500) { edges { node { asset_identifier asset_type eligible_for_bounty eligible_for_submission max_severity archived_at instruction bounty_table_rows(first: 5) { edges { node { name } } } } } } } }";
-    let query = query_template.replace("__HANDLE__", &serde_json::to_string(handle).unwrap());
+    let query_template = "query { team(handle: __HANDLE__) { handle name submission_state offers_bounties formatted_bounties_paid_last_90_days i_must_verify_identity_to_submit policy bounty_table { bounty_table_rows(first: 20) { edges { node { name use_range low low_minimum medium medium_minimum high high_minimum critical critical_minimum structured_scope { asset_identifier } } } } } structured_scopes(first: __CAP__) { pageInfo { hasNextPage } edges { node { asset_identifier asset_type eligible_for_bounty eligible_for_submission max_severity archived_at instruction bounty_table_rows(first: 5) { edges { node { name } } } } } } } }";
+    let query = query_template
+        .replace("__CAP__", &H1_SCOPE_CAP.to_string())
+        .replace("__HANDLE__", &serde_json::to_string(handle).unwrap());
     let mut body_map = Map::new();
     body_map.insert("query".to_string(), Value::String(query));
     let body = serde_json::to_string(&Value::Object(body_map))
@@ -1330,6 +1335,31 @@ pub fn resolve_bugcrowd_token() -> Option<String> {
         std::env::var("ZB_BUGCROWD_API_TOKEN").ok(),
         Some(bugcrowd_token_file_path()),
     )
+}
+
+/// The official API when a token is set and answers, else the public brief;
+/// true marks the brief.
+pub fn fetch_bugcrowd(handle: &str) -> Result<(BugcrowdFetch, bool), String> {
+    let mut official = None;
+    if let Some(token) = resolve_bugcrowd_token() {
+        let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
+        let base = if base_env.trim().is_empty() {
+            BUGCROWD_API_BASE_DEFAULT.to_string()
+        } else {
+            base_env
+        };
+        match fetch_bugcrowd_official(handle, &token, &base) {
+            Ok(fetched) => return Ok((fetched, false)),
+            Err(e) => official = Some(e),
+        }
+    }
+    match fetch_bugcrowd_brief(handle) {
+        Ok(fetched) => Ok((fetched, true)),
+        Err(e) => Err(match official {
+            Some(api) => format!("{e}; official API: {api}"),
+            None => e,
+        }),
+    }
 }
 
 pub fn fetch_bugcrowd_official(handle: &str, token: &str, base: &str) -> Res<BugcrowdFetch> {

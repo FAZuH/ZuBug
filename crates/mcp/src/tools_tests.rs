@@ -238,6 +238,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["gate check a/b --max-age-days 7 --json"],
         ),
         (
+            "run_gate",
+            json!({"program": "a/b", "assetFrom": "finding:a/b/x", "live": true}),
+            vec!["gate check a/b --asset-from finding:a/b/x --live --json"],
+        ),
+        (
             "fetch_policy",
             json!({"program": "a/b"}),
             vec!["policy fetch a/b"],

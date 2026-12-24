@@ -279,6 +279,7 @@ zb policy fetch example --url https://example.com/policy
 
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
 zb gate check example --asset-from hunt <ref> --json --max-age-days 7
+zb gate check example --asset-from finding <slug> --live   # submission day: also the live scope; 2 also means BY_HAND
 
 zb evidence package <finding>              # deterministic stored-entry zip of <finding>/.scratch/evidence/ + <slug>-evidence.zip.sha256 sidecar
 zb evidence check <finding>                # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
@@ -1841,7 +1842,8 @@ the payout gate, and a count of ineligible programs (never each one).
 
 `zb gate check` records the check on the program (`gate` state and
 `checked_at`) and appends a `gate_check` event; that dated record is what
-staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` and 3 on
+staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` (or
+`BY_HAND`, live mode) and 3 on
 `RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
 reason without checking policy.
 
@@ -1858,6 +1860,31 @@ any event is written, naming both values. Without `--asset-from`,
 `--asset` alone (or no asset at all) keeps the previous behavior. The MCP
 `run_gate` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
+
+Live mode: `--live` (`run_gate` with `live: true`) is the submission-day
+check and needs an asset. It runs the checks above and also fetches the
+platform's scope as it is now, with the same requests as `policy fetch`:
+HackerOne's GraphQL API, or for Bugcrowd the official API when a token is set
+and else the public brief. It saves no scope rows, payout or policy. The asset
+must also pass on the live rows, matched like saved rows, carrying the
+`excluded_assets` and `exclude_archived` of the saved rows with the same
+asset, plus the saved `archived: true` rows. It also BLOCKs on a covering live
+row with `submission: false` and, on HackerOne, on a program that is not
+`open` or has `offers_bounties: false`. Because the saved checks still apply,
+a row added since the last `policy fetch` BLOCKs until the record has it.
+
+The `live` object of the output and the `gate_check` event is the dated
+evidence. It always has `status`, `fetched_at` and `tested_asset`. `source`
+and `rows` appear when the fetch returned a scope; `match` (`none` when no row
+covers the asset) when those rows were judged, so not for an empty or
+truncated list; `covering_row` when a row covers the asset; `check_by_hand`
+when `status` is `by_hand`. The result is
+`BY_HAND` (exit 2, `gate.state` `by_hand`) when nothing else blocks and the
+live scope could not be judged: another platform, a failed or unparseable
+request, an empty scope, a Bugcrowd brief with no target for the asset, or a
+HackerOne scope that may be truncated (more pages, the 500-row cap reached, no
+`pageInfo`, or a row that cannot be read). A truncated list judges no row;
+program state and `offers_bounties` still BLOCK.
 
 Scope-row exclusions apply to asset-bound `gate check` only (price
 resolution, the submission snapshot, and `check finding` ignore
@@ -1891,24 +1918,25 @@ fetch — otherwise set `archived: true` rows manually or use
 An asset-bound `gate check` also asks GitHub whether the tested repository
 is archived, with the same call as `program repo-check` (below). The lookup
 also reads the hosts `www.github.com` and `github.com:443`; scope rows still
-match the asset as written. It runs before the program record is read, so a
-change made while it waits is kept and judged. An archived
-repository is always listed in `warnings` (`warning:` lines in text output,
-and on the `gate_check` event). It also BLOCKs when a covering row has
-`exclude_archived: true`, with or without an `archived: true` scope row.
-When the state of a `github.com` repository cannot be told (GitHub
-unreachable or rate limiting, repository not found, or an unreadable
-reference), the warning says `archived state not checked: <why>`; that alone
-never blocks. Any other asset (a domain, an app, another host, an owner or a
-glob), an unbound check and a `RULED_OUT` program ask nothing.
+match the asset as written. It and the live mode's scope fetch run before the
+program record is read for the verdict, so a change made while they wait is
+kept and judged. An archived repository is always listed in `warnings`
+(`warning:` lines in text output, and on the `gate_check` event). It also
+BLOCKs when a covering row has `exclude_archived: true`, with or without an
+`archived: true` scope row. When the state of a `github.com` repository cannot
+be told (GitHub unreachable or rate limiting, repository not found, or an
+unreadable reference), the warning says `archived state not checked: <why>`;
+that alone never blocks. Any other asset (a domain, an app, another host, an
+owner or a glob), an unbound check and a `RULED_OUT` program ask nothing.
 
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
 it is tested with the gate's own matcher, so both pick the same rows, but it
 does not match scope rows written as `git@` or `ssh://`. It also
-BLOCKs on `submission: false` and on an `archived: true` row for the repository
-or its owner, which `gate check` does not. Exit 0
+BLOCKs on `submission: false`, which `gate check` does only with `--live`, and
+on an `archived: true` row for the repository or its owner, which alone never
+blocks `gate check`. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub
 reports it public and live), 1 `ineligible` (archived scope row or repo,
 `excluded_assets`, `submission: false`, a row without `bounty: true`, or a
