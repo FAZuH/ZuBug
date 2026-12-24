@@ -2163,7 +2163,8 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         path_text_str(item)
                     ));
                 }
-                let base = resolved
+                // Named after the path given, so a link keeps its own name.
+                let base = Path::new(item)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();

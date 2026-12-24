@@ -453,10 +453,11 @@ records as a JSON array. `--with-report-id` / `--without-report-id` filter
 
 `finding attach <ref> <file>...` creates `attachments/` in the finding
 directory and links each file in as a relative symlink
-(`attachments/<basename>`). Re-running with the same files is a no-op; a
-basename already linked elsewhere, a duplicate basename, or a missing
-source file is an error before anything is created. The symlinks are
-gitignored.
+(`attachments/<basename>`). The basename is that of the path given: attaching
+the symlink `POC.mp4` makes `attachments/POC.mp4`, pointing at its target.
+Re-running with the same files is a no-op; a basename already linked
+elsewhere, a duplicate basename, or a missing source file is an error before
+anything is created. The symlinks are gitignored.
 
 `zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
 and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
