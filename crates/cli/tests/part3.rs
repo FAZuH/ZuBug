@@ -1007,6 +1007,32 @@ fn test_policy_fetch_lists_removed_and_changed_scope_rows() {
 }
 
 #[test]
+fn test_top_help_lists_every_command() {
+    let help = T::new().zb_ok(&["--help"]);
+    let listed: Vec<&str> = help
+        .split_once('{')
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(names, _)| names.split(',').collect())
+        .unwrap_or_default();
+    let missing: Vec<&str> = zb_cli::CLI_LEAVES
+        .iter()
+        .map(|leaf| leaf[0])
+        .filter(|command| !listed.contains(command))
+        .collect();
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
+fn test_finding_help_points_to_the_stage_record_commands() {
+    let help = T::new().zb_ok(&["finding", "--help"]);
+    assert!(
+        help.contains("stage records: zb {report,compliance,poc,video,receipt,stages}"),
+        "{}",
+        help
+    );
+}
+
+#[test]
 fn test_config_show_defaults_and_set() {
     let t = T::new();
     t.init();
