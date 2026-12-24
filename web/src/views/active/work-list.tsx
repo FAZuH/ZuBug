@@ -1,12 +1,13 @@
 // "What is there to do, who has it, what is stuck?" Grouped by that, with
 // filters kept in the URL as `work=` and `kind=`.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { Bug } from "@/components/bug";
 import { SectionHeader } from "@/components/page-header";
 import { PixelButton, PixelToggle } from "@/components/pixel-button";
 import { PixelIcon } from "@/components/pixel-icon";
 import { PixelPanel } from "@/components/pixel-panel";
+import { plural } from "@/lib/format";
 import type { LiveSnapshot } from "@/lib/live";
 import { updateSearch } from "@/lib/router";
 import { useNow } from "@/lib/use-now";
@@ -22,12 +23,14 @@ import {
   filterOf,
   filtersActive,
   groupWork,
+  kindRow,
   matches,
   orderWork,
   readFilters,
   writeFilters,
   type Filter,
   type Filters,
+  type KindCount,
 } from "./work-order";
 import { FILTER_LOOK, WorkRow, rowAgent } from "./work-row";
 
@@ -54,11 +57,138 @@ interface FilterBarProps {
   onChange: (states: ReadonlySet<Filter>, kinds: string[]) => void;
 }
 
+interface KindToggleProps {
+  kind: KindCount;
+  chosen: readonly string[];
+  onToggle: (kind: string) => void;
+}
+
+function KindToggle({ kind: [name, count], chosen, onToggle }: KindToggleProps) {
+  return (
+    <PixelToggle pressed={chosen.includes(name)} count={count} onClick={() => onToggle(name)}>
+      {name}
+    </PixelToggle>
+  );
+}
+
+interface MoreKindsProps {
+  id: string;
+  kinds: readonly KindCount[];
+  chosen: readonly string[];
+  onToggle: (kind: string) => void;
+  onClose: () => void;
+}
+
+/** The kinds that are not in the row: found by name, in a box that scrolls. */
+function MoreKinds({ id, kinds, chosen, onToggle, onClose }: MoreKindsProps) {
+  const [query, setQuery] = useState("");
+  const wanted = query.trim().toLowerCase();
+  // By name: a poll must not move them about.
+  const byName = [...kinds].sort(([a], [b]) => a.localeCompare(b));
+  const found = byName.filter(([name]) => name.toLowerCase().includes(wanted));
+  return (
+    <PixelPanel
+      id={id}
+      className="work-frame flex min-w-0 flex-col gap-2 p-3"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        // Also tells the page to leave its selection alone.
+        e.preventDefault();
+        if (query) setQuery("");
+        else onClose();
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <input
+          type="search"
+          className="work-find h-[33px] w-full min-w-0 max-w-72 px-2 text-base md:text-[13px] pointer-coarse:h-11"
+          aria-label="Find a kind by name"
+          placeholder="Find a kind"
+          autoComplete="off"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <p role="status" className="text-sm text-muted-foreground">
+          {wanted ? found.length + " of " + plural(kinds.length, "kind", "kinds") : plural(kinds.length, "kind", "kinds")}
+        </p>
+      </div>
+      {found.length === 0 ? (
+        <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">No kind has that in its name.</p>
+      ) : (
+        <div className="flex max-h-[min(264px,45vh)] flex-wrap content-start gap-2 overflow-y-auto p-1">
+          {found.map((kind) => (
+            <KindToggle key={kind[0]} kind={kind} chosen={chosen} onToggle={onToggle} />
+          ))}
+        </div>
+      )}
+    </PixelPanel>
+  );
+}
+
+/** Below this the row of kinds may take a second line. */
+const NARROW = 560;
+/** "Only" and the "more" button. */
+const BESIDE_KINDS = 180;
+
+interface KindFilterProps {
+  offered: KindCount[];
+  filters: Filters;
+  onChange: FilterBarProps["onChange"];
+}
+
+function KindFilter({ offered, filters, onChange }: KindFilterProps) {
+  const [measure, width] = useWidth();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const moreRef = useRef<HTMLButtonElement>(null);
+
+  // A chosen kind gets a place in the row and keeps it when released, so no
+  // button leaves from under the pointer. While the others are open the row
+  // stands still. Other states: start again.
+  const states = FILTERS.filter((f) => filters.states.has(f)).join();
+  const [kept, setKept] = useState(() => ({ states, kinds: new Set(filters.kinds) }));
+  if (kept.states !== states) setKept({ states, kinds: new Set(filters.kinds) });
+  else if (!open && filters.kinds.some((k) => !kept.kinds.has(k))) {
+    setKept({ states, kinds: new Set([...kept.kinds, ...filters.kinds]) });
+  }
+
+  const room = (width < NARROW ? 2 * width : width) - BESIDE_KINDS;
+  const { row, rest } = kindRow(offered, kept.kinds, room);
+  if (open && rest.length === 0) setOpen(false);
+  if (offered.length < 2 && filters.kinds.length === 0 && kept.kinds.size === 0) return null;
+
+  const toggle = (kind: string) => onChange(filters.states, toggled(filters.kinds, kind));
+  const close = () => {
+    setOpen(false);
+    moreRef.current?.focus();
+  };
+
+  return (
+    <div role="group" aria-label="Only these kinds" className="flex min-w-0 flex-col gap-2">
+      <div ref={measure} className="flex min-w-0 flex-wrap items-center gap-2">
+        <span aria-hidden="true" className="text-sm text-muted-foreground">
+          Only
+        </span>
+        {row.map((kind) => (
+          <KindToggle key={kind[0]} kind={kind} chosen={filters.kinds} onToggle={toggle} />
+        ))}
+        {rest.length > 0 && (
+          <PixelButton ref={moreRef} aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen((v) => !v)}>
+            {open ? "Fewer kinds" : "+" + rest.length + " more " + (rest.length === 1 ? "kind" : "kinds")}
+          </PixelButton>
+        )}
+      </div>
+      {open && <MoreKinds id={panelId} kinds={rest} chosen={filters.kinds} onToggle={toggle} onClose={close} />}
+    </div>
+  );
+}
+
 function FilterBar({ items, filters, onChange }: FilterBarProps) {
   const counts = facets(items, filters);
   const existing = new Set(items.map(filterOf));
   return (
-    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+    <div className="flex min-w-0 flex-col gap-2">
       <div role="group" aria-label="Show by state" className="flex flex-wrap gap-2">
         {FILTERS.filter((f) => ALWAYS.has(f) || existing.has(f)).map((filter) => (
           <PixelToggle
@@ -76,23 +206,7 @@ function FilterBar({ items, filters, onChange }: FilterBarProps) {
           </PixelToggle>
         ))}
       </div>
-      {(counts.kinds.length > 1 || filters.kinds.length > 0) && (
-        <div role="group" aria-label="Only these kinds" className="flex min-w-0 flex-wrap items-center gap-2">
-          <span aria-hidden="true" className="text-sm text-muted-foreground">
-            Only
-          </span>
-          {counts.kinds.map(([kind, count]) => (
-            <PixelToggle
-              key={kind}
-              pressed={filters.kinds.includes(kind)}
-              count={count}
-              onClick={() => onChange(filters.states, toggled(filters.kinds, kind))}
-            >
-              {kind}
-            </PixelToggle>
-          ))}
-        </div>
-      )}
+      <KindFilter offered={counts.kinds} filters={filters} onChange={onChange} />
     </div>
   );
 }

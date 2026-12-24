@@ -116,9 +116,11 @@ export function matches(item: WorkItem, filters: Filters): boolean {
 export interface Facets {
   /** Per state, among the chosen kinds. */
   states: Record<Filter, number>;
-  /** Every kind that exists, with its count among the chosen states. */
-  kinds: [string, number][];
+  /** The kinds to offer: those with work in the chosen states and the chosen ones, biggest first. */
+  kinds: KindCount[];
 }
+
+export type KindCount = [kind: string, count: number];
 
 export function facets(items: readonly WorkItem[], filters: Filters): Facets {
   const states: Record<Filter, number> = { ready: 0, waiting: 0, claimed: 0, blocked: 0, failed: 0, done: 0, canceled: 0, other: 0 };
@@ -128,5 +130,31 @@ export function facets(items: readonly WorkItem[], filters: Filters): Facets {
     if (kindMatches(item, filters.kinds)) states[filter]++;
     kinds.set(item.kind, (kinds.get(item.kind) ?? 0) + (filters.states.has(filter) ? 1 : 0));
   }
-  return { states, kinds: [...kinds].sort(([a], [b]) => a.localeCompare(b)) };
+  const offered = [...kinds].filter(([kind, count]) => count > 0 || filters.kinds.includes(kind));
+  return { states, kinds: offered.sort(([a, m], [b, n]) => n - m || a.localeCompare(b)) };
+}
+
+const ROW_MOST = 8;
+/** A toggle beside its letters: padding, the gap to its count and to the next one. */
+const TOGGLE_EDGE = 40;
+const LETTER = 7;
+
+/**
+ * Which kinds stand in the row, and which wait behind "more": the biggest that
+ * fit into `room` px, at least one, then every `kept` kind that is not among them.
+ */
+export function kindRow(offered: readonly KindCount[], kept: ReadonlySet<string>, room: number): { row: KindCount[]; rest: KindCount[] } {
+  let used = 0;
+  let fit = 0;
+  for (const [kind, count] of offered.slice(0, ROW_MOST)) {
+    used += TOGGLE_EDGE + LETTER * (kind.length + String(count).length);
+    if (fit > 0 && used > room) break;
+    fit++;
+  }
+  const row = offered.slice(0, fit);
+  const counts = new Map(offered);
+  for (const kind of kept) {
+    if (!row.some(([name]) => name === kind)) row.push([kind, counts.get(kind) ?? 0]);
+  }
+  return { row, rest: offered.slice(fit).filter(([kind]) => !kept.has(kind)) };
 }
