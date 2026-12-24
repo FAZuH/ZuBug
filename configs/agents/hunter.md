@@ -308,9 +308,9 @@ In the finding directory:
   Judgment stays yours: fingerprint claims, closest prior work, limits.
 - `FORM.md` at the top level only when the finding is reportable, from
   `.agents/skills/submit-report/templates/FORM.min.md`: front matter with
-  the chosen target, weakness or VRT, CWE, severity and title, then the
-  paste-ready body. A negative result gets the
-  ledger entry, not a form.
+  the chosen target, asset, weakness (VRT node on Bugcrowd), CWE, severity
+  and title (`platform` optional), then the paste-ready body. A negative
+  result gets the ledger entry, not a form.
 - `NOTES.md` at the top level: human-facing notes that do not fit in the
   form. It opens with `## Attack story`: in plain English, who the attacker
   is, what it sends to which component, what that component does with whose

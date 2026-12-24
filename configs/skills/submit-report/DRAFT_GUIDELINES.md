@@ -113,8 +113,9 @@ of one, never a pre-existing account.
 - These are front-matter keys in `FORM.md` (`target`, `weakness`, `cwe`,
   `severity`), never body sections.
 - Target label matches the scope string exactly.
-- VRT: the narrowest honest node. A parent is allowed when no leaf fits; state
-  the mismatch. Never pick a node to raise or lower the badge.
+- VRT (Bugcrowd only): the narrowest honest node. A parent is allowed
+  when no leaf fits; state the mismatch. Never pick a node to raise or lower
+  the badge.
 - Score with `score_cvss(vector: <vector>)` (prints the canonical
   vector, score and band); CVSS 3.x uses the FIRST round-up (8.708 is
   8.8, not 8.7). Never hand-compute: a CVSS finding stores
@@ -135,6 +136,8 @@ of one, never a pre-existing account.
 
 Start from `templates/FORM.min.md`. It is a floor, not a schema:
 
+- Front-matter keys: `target`, `asset`, `weakness`, `cwe`, `severity` and
+  `title` are required; `platform` is optional.
 - Shape mechanics are linted by `check_finding`: front-matter keys
   and placeholders, title rules, section order and banned sections, step
   shape, diagram placement and the Impact bullet cap (B5/B6/B7). Start
@@ -199,7 +202,7 @@ attacker reads the response back from the object."
 - [ ] Every impact sentence is demonstrated here or labeled.
 - [ ] Repro commands and their output are inline or attached.
 - [ ] No private paths, hosts, tenants, sessions, secrets, or personal email.
-- [ ] Target matches the scope; VRT is the honest node.
+- [ ] Target matches the scope; on Bugcrowd, VRT is the honest node.
 - [ ] One vulnerability; within the platform length.
 - [ ] Read once start to finish as a triager who cannot see your tree.
 - [ ] Submit was not clicked; the user submits.

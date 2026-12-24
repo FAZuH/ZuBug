@@ -181,10 +181,10 @@ platform draft:
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
    - `check_finding(ref: <ref>)` clean or every warning justified in
      `NOTES.md` (front-matter keys, title/body shape and lengths are
-     linted there; read target, VRT, severity and title from the front
-     matter);
+     linted there; read target, weakness, severity and title from the
+     front matter);
    - target passes @zubug-scope for the tested asset;
-   - VRT id and label present; no badge upgrade;
+   - Bugcrowd only: VRT id and label present; no badge upgrade;
    - every attachment exists in the package; hash it; never claim an attachment
      that is not attached;
    - forbidden-string scan (B8 in `check_finding`); quote any hit;
@@ -197,15 +197,18 @@ platform draft:
    - read once for dangling test references; list them;
    - one vulnerability; the description stands without the package.
 5. Write `DRAFT.md` in the finding's `.scratch/`. It carries the gate state,
-   the `FORM.md` hash, the field lengths, target, VRT, attachment hashes, scan
-   result, checklist result, the paste order, and deviations. It does not copy
-   the form body.
+   the `FORM.md` hash, the field lengths, target, weakness (VRT on Bugcrowd),
+   attachment hashes, scan result, checklist result, the paste order, and
+   deviations. It does not copy the form body.
 6. Record the receipt with `set_receipt(ref: <ref>, guidelineScore: "<passed>/<total>")`
    (it snapshots the FORM pin, lengths, attachment hashes and scan outcome;
    generated view at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and return it. Do
    not edit anything else.
 
-## VRT
+## VRT (Bugcrowd only)
+
+VRT is Bugcrowd's taxonomy: never ask for or record a VRT id or priority on
+another platform.
 
 If the chosen node does not exist or the picker forces a leaf that does not fit,
 record the broadest honest node in `DRAFT.md`, state the mismatch, and do not

@@ -92,8 +92,8 @@ Record the evidence, not a memory of it:
 
 - The drafter never opens the platform. `FORM.md` is the only form text; the
   drafter validates it and writes `DRAFT.md` with the gate state, form hash,
-  lengths, target and VRT (from the `FORM.md` front matter), attachment
-  hashes, scan result, and checklist.
+  lengths, target and weakness (VRT on Bugcrowd) from the `FORM.md` front
+  matter, attachment hashes, scan result, and checklist.
 - Submission-day live recheck is @zubug-scope (drafter owns it): bind from
   the finding with `run_gate(program: <program>, assetFrom: "finding:<ref>")`
   (zb blocks first on an empty asset; never pass `null`), which records the saved-record
@@ -132,7 +132,8 @@ submission:
 ## 5. Report back
 
 - Packet state: path, `FORM.md` hash, title and body lengths, target,
-  VRT, attachment hashes, scan result, checklist result, and an explicit
+  weakness (VRT on Bugcrowd), attachment hashes, scan result, checklist result, and
+  an explicit
   **"Submit was not clicked; the user performs the final submit."**
 - Compliance checklist path (`<finding>/.scratch/stages/10_HUNTER_COMPLIANCE.md`) and verdict
   (no violation / flags), with the flags listed.
