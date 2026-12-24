@@ -24,29 +24,22 @@ pub fn utc_now() -> String {
 }
 
 pub fn force_rmtree(path: &Path) {
-    if !path.exists() && fs::symlink_metadata(path).is_err() {
-        return;
-    }
+    // Only real directories are chmod-ed: set_permissions follows symlinks, and
+    // unlinking a file needs no permission on the file itself.
     fn walk(dir: &Path) {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
-            let p = entry.path();
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let _ = fs::set_permissions(
-                &p,
-                fs::Permissions::from_mode(if is_dir { 0o700 } else { 0o600 }),
-            );
-            if is_dir {
-                walk(&p);
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&entry.path());
             }
         }
     }
-    if path.is_dir() {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         walk(path);
     }
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
     let _ = fs::remove_dir_all(path);
 }
 

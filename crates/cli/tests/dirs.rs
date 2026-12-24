@@ -3,7 +3,7 @@ use common::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -376,4 +376,53 @@ fn shell_quote(value: &str) -> String {
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn force_rmtree_never_changes_modes_behind_a_symlink() {
+    let t = T::new();
+    let outside = t.tmp.join("outside");
+    let outside_file = outside.join("file");
+    let fixture = t.tmp.join("fixture");
+    let top_link = t.tmp.join("top-link");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&fixture).unwrap();
+    fs::write(&outside_file, "keep").unwrap();
+    set_mode(&outside, 0o755);
+    set_mode(&outside_file, 0o644);
+    symlink(&outside, fixture.join("dir-link")).unwrap();
+    symlink(&outside_file, fixture.join("file-link")).unwrap();
+    symlink(&outside, &top_link).unwrap();
+
+    force_rmtree(&fixture);
+    force_rmtree(&top_link);
+
+    assert_eq!((mode_of(&outside), mode_of(&outside_file)), (0o755, 0o644));
+    assert!(!fixture.exists() && fs::symlink_metadata(&top_link).is_err());
+}
+
+#[test]
+fn force_rmtree_removes_locked_directories() {
+    let t = T::new();
+    let fixture = t.tmp.join("fixture");
+    let read_only = fixture.join("read-only");
+    let no_search = fixture.join("no-search");
+    fs::create_dir_all(&read_only).unwrap();
+    fs::create_dir_all(&no_search).unwrap();
+    fs::write(read_only.join("file"), "x").unwrap();
+    fs::write(no_search.join("file"), "x").unwrap();
+    set_mode(&read_only, 0o555);
+    set_mode(&no_search, 0o600);
+
+    force_rmtree(&fixture);
+
+    assert!(!fixture.exists());
 }
