@@ -9,10 +9,12 @@ import { machineName } from "../identity.js"
 import { asRecord } from "../json.js"
 import { McpClient, type FetchLike } from "../mcp.js"
 import type { PluginContextLike } from "../server.js"
+import { zbToolName } from "../zb-tool.js"
 import { moreNotices, type CheckContext } from "./checks.js"
-import { openFront, pausedNames, type FrontSession } from "./front.js"
+import { openFront, pausedNames, programState, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
 import { boardName } from "./names.js"
+import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
 import { addTools } from "./tools.js"
 
@@ -92,6 +94,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       announced: [],
       held: [],
       stash: [],
+      ...programState(),
     })
   }
 
@@ -122,6 +125,18 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
 
   const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
     const source = front.sessions[sessionID]
+    // Program news wakes nobody and never moves to a parent.
+    if (notification.metadata.program === true) {
+      if (source?.parent !== undefined && !watcher.isBusy(sessionID)) return
+      await ctx.session.synthetic({
+        sessionID,
+        description: notification.description,
+        text: notification.text,
+        metadata: notification.metadata,
+        resume: false,
+      })
+      return
+    }
     const target = await route(sessionID)
     const session = front.sessions[target]
     const warning = notification.metadata.warning === true
@@ -152,7 +167,9 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     }
   }
 
+  const programs = createPrograms({ front, save, watcher: () => watcher, now, log: options.log })
   const checks: CheckContext = {
+    programs,
     front,
     save,
     watcher: () => watcher,
@@ -172,8 +189,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     clock,
     // The token is for this server only.
     // zb itself uses no proxy, so its login must not reach one.
-    fetch: (target, init) =>
-      fetch(target, { ...init, redirect: "error", ...(connect().tokenSource === "zb login" ? { proxy: false } : {}) }),
+    fetch: async (target, init) =>
+      programs.filter(
+        target,
+        init,
+        await fetch(target, { ...init, redirect: "error", ...(connect().tokenSource === "zb login" ? { proxy: false } : {}) }),
+      ),
   }
   watcher = await startWatcher(host, {
     runtimeKey: `zubug.board.runtime.v${RUNTIME_VERSION}:${url}`,
@@ -249,16 +270,38 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     now,
     machine,
     hooks,
+    programs,
+    log: options.log,
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
   }).catch((error: unknown) => {
     stop()
     throw error
   })
+  // A finding filed through zb, by a session that holds a task of its program.
+  const filed = await ctx.tool.hook?.("execute.after", async (event) => {
+    if (event.status !== "completed" || zbToolName(event.tool) !== "create_finding") return
+    const path = asRecord(event.input)?.path
+    const [platform, handle, slug] = typeof path === "string" ? path.split("/") : []
+    const session = front.sessions[event.sessionID]
+    const entry = watcher.sessions[event.sessionID]
+    if (!session || !entry || !platform || !handle || !slug) return
+    const channel = programChannel(`${platform}/${handle}`)
+    try {
+      if ((await programs.sync(session, entry)).channels.has(channel)) await programs.announce(entry.name, channel, "a finding was filed.")
+    } catch (error) {
+      options.log(new Error(`program post failed: ${errorMessage(error)}`))
+    }
+  })
   watcher.start()
 
   return {
-    registration,
+    registration: {
+      dispose: async () => {
+        await filed?.dispose?.()
+        await registration.dispose?.()
+      },
+    },
     /** The name the session has on the board, once it has one. */
     known: (sessionID: string): string | undefined => front.sessions[sessionID]?.name,
     name: async (sessionID: string): Promise<string> => (await create(sessionID)).name,
@@ -266,6 +309,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       if (!session) return
       session.wakes = 0
+      programs.prompted(session)
       session.lastRun = now()
       void save()
     },

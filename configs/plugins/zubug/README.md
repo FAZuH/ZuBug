@@ -168,6 +168,14 @@ they are not there.
   new ready ones.
 - `zboard_post`, `zboard_read`, `zboard_inbox` - threads.
 
+While a session holds a task of a program, it follows `programs/<platform>/<handle>`
+(`src/board/program.ts`). `zboard_post` with `program` posts there, for a holder
+only; the plugin adds one line when a task is taken, blocked, done or released,
+and when the session files a finding with `create_finding`. A claim answers with
+the last 5 posts. This news wakes nobody (a mention or a task notice still does),
+is dropped for a stopped subagent, and after 10 posts between two prompts only
+their number is told. `review-desk` is left out.
+
 The board is `/board/api` on the configured server, with the same token. A server without a board answers each tool with what to do. After the
 server address changes, the board tools need an OpenCode restart. Notices tell a
 session about its threads, a claim that is about to end or ran out, a task it

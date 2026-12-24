@@ -12,9 +12,10 @@ import { explain } from "./errors.js"
 import type { Front, FrontSession } from "./front.js"
 import { listOf, optional, required, wholeNumber, type Input } from "./input.js"
 import type { ClaimHooks } from "./late.js"
+import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, label, listTasks, taskLine } from "./tasks.js"
+import { byUrgency, label, listTasks, readTask, taskLine } from "./tasks.js"
 
 export interface ToolContext {
   watcher: Watcher
@@ -25,13 +26,19 @@ export interface ToolContext {
   now: () => number
   machine: string
   hooks: ClaimHooks
+  programs: Programs
   token: () => string | undefined
+  log: (error: unknown) => void
   /** Added below: the thread as text, marked read. */
   thread: (as: string, id: string, query?: { limit?: number; after?: string }) => Promise<string>
 }
 
 const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "block", "unblock", "reopen", "assign", "cancel"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
+// The actions a program's channel is told about, and the word for each.
+const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
+const STATE_AFTER: Record<string, string> = { complete: "completed", release: "ready", block: "blocked" }
+
 const WHERE = "This is the ZuBug board: hunt work goes here. To talk to the chief or other projects use board_*."
 
 const text = { type: "string" }
@@ -83,16 +90,41 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   }
   const context: ToolContext = { ...given, thread }
 
-  const task = async (sessionID: string, entry: SessionState, input: Input) => {
+  /** What a task action means for the program channel. The action counts even when this fails. */
+  const tellProgram = async (session: FrontSession, entry: SessionState, action: string, id: string, before?: Message): Promise<string> => {
+    const { programs } = given
+    try {
+      const { posts } = await programs.sync(session, entry)
+      const task = id && action === "claim" ? await readTask(client, entry.name, id) : before
+      const program = task && label(task, "program")
+      if (!task || !program) return programs.catchUpText(posts)
+      const channel = programChannel(program)
+      if (action === "claim" && session.following.includes(channel))
+        await programs.announce(entry.name, channel, `${programs.taskName(task)} taken.`)
+      if (TOLD[action] && involved(session) && (await readTask(client, entry.name, id)).task?.state === STATE_AFTER[action])
+        await programs.announce(entry.name, channel, `${programs.taskName(task)} ${TOLD[action]}.`)
+      return programs.catchUpText(posts)
+    } catch (error) {
+      given.log(new Error(`program channel: ${explain(error)}`))
+      return ""
+    }
+  }
+
+  const task = async (sessionID: string, session: FrontSession, entry: SessionState, input: Input) => {
     const action = optional(input.action) ?? ""
     if (!ACTIONS.includes(action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`)
+    const before =
+      TOLD[action]
+        ? await given.programs.holding(sessionID, entry, messageID(input.id)).catch(() => undefined)
+        : undefined
     const answer =
       action === "create"
         ? await create(context, entry, input)
         : action === "claim"
           ? await claim(context, entry, input)
           : await act(context, sessionID, entry, action, input)
-    return { content: answer.content, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
+    const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
+    return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
 
   const tasks = async (session: FrontSession, entry: SessionState, input: Input) => {
@@ -147,13 +179,19 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     }
   }
 
-  const write = async (entry: SessionState, input: Input) => {
+  const write = async (session: FrontSession, entry: SessionState, input: Input) => {
     const me = entry.name
     const body = required(input, "text", "what to say")
     const to = listOf(input.to).map((name) => actorOf(plainName(name)))
     const replyTo = optional(input.reply_to)
-    if (!replyTo && !optional(input.hunt)) throw new Error("zboard_post needs reply_to (answer a thread) or hunt (start one)")
-    const target = replyTo ? { re: messageID(replyTo) } : { channel: channelOf((await lookup(optional(input.hunt)!)).id) }
+    const program = optional(input.program)
+    if (!replyTo && !optional(input.hunt) && !program)
+      throw new Error("zboard_post needs reply_to (answer a thread), hunt or program (start one)")
+    const target = replyTo
+      ? { re: messageID(replyTo) }
+      : { channel: program ? programChannel(program) : channelOf((await lookup(optional(input.hunt)!)).id) }
+    const channel = target.channel ?? (await readTask(client, me, target.re!)).channel
+    if (channel.startsWith(PROGRAMS)) await given.programs.require(session, entry, channel)
     const { message, unknown } = await postMessage(client, me, target, body, to)
     const where = replyTo ? `thread #${message.re}` : message.channel
     const plain = unknown.length > 0 ? ` Not known on the board, so plain text: ${unknown.join(", ")}; name them in "to".` : ""
@@ -178,9 +216,9 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
 
   const show = async (name: string, sessionID: string, input: Input) => {
     const { session, entry } = await join(sessionID)
-    if (name === "zboard_task") return task(sessionID, entry, input)
+    if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input))
     if (name === "zboard_tasks") return tasks(session, entry, input)
-    if (name === "zboard_post") return write(entry, input)
+    if (name === "zboard_post") return write(session, entry, input)
     if (name === "zboard_inbox") return inbox(entry, input)
     const id = messageID(input.id)
     // Before reading, so that nothing written in between goes unheard.
@@ -252,11 +290,12 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       ),
       tool(
         "zboard_post",
-        "Post on the board: a reply with reply_to, or a new thread in a hunt's channel with hunt. A reply wakes everyone in the thread.",
+        "Post on the board: a reply with reply_to, or a new thread with hunt or program. A reply wakes everyone in the thread, except in a program's channel, where only a name in \"to\" wakes. No credentials, tokens or pasted target responses.",
         {
           text: { type: "string", description: "Markdown. The first line is the title of a new thread" },
           reply_to: ID,
           hunt: { type: "string", description: "Start a thread in this hunt's channel" },
+          program: { type: "string", description: "<platform>/<handle>: tell the others holding a task of this program. Only for one you hold a task of" },
           to: { ...texts, description: "Agent names to wake" },
         },
         ["text"],
