@@ -1,3 +1,41 @@
+## [0.6.0](https://github.com/FAZuH/ZuBug/compare/v0.5.1...v0.6.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* turn the board tools on and drop the plugin's lane notices
+* **configs:** coordinate hunt work through board tasks instead of lanes
+
+### Features
+
+* **configs:** coordinate hunt work through board tasks instead of lanes ([8fe450b](https://github.com/FAZuH/ZuBug/commit/8fe450b064a897d8f5042552a460a3696baa5654))
+* **deploy:** run the Agent Board at /board/ behind ZuBug's login ([5e1f330](https://github.com/FAZuH/ZuBug/commit/5e1f330456fe711e03a252ffa73d138c15bb420e)), closes [#301](https://github.com/FAZuH/ZuBug/issues/301)
+* **plugin:** board tools and notices on a pinned lib, off by default ([1bbca58](https://github.com/FAZuH/ZuBug/commit/1bbca58d51bb06a4239e4231f57b05780e2bdebb))
+* **plugin:** use zb's saved login for the workspace's server when the plugin has no settings ([fb9c0e0](https://github.com/FAZuH/ZuBug/commit/fb9c0e07d5e31fadb6e54ac416c18838b442c53a))
+* **scripts:** move open lanes to the board at the switch ([77d5796](https://github.com/FAZuH/ZuBug/commit/77d5796348fcb278ef003b873b848ae616a5e69a))
+* turn the board tools on and drop the plugin's lane notices ([f640394](https://github.com/FAZuH/ZuBug/commit/f6403949152d3462f46c3c1ddfc69ae415748bab))
+* **web:** add GET /api/auth/check for a reverse proxy ([e7deadb](https://github.com/FAZuH/ZuBug/commit/e7deadba476ba1337e255f707e4388b9964d06b3)), closes [#301](https://github.com/FAZuH/ZuBug/issues/301)
+* **web:** redesign the overview page ([87d6147](https://github.com/FAZuH/ZuBug/commit/87d6147d39b45f32b39a6d0aaeba6770c54b8536))
+* **web:** redraw the claim timeline and the work list ([1a39595](https://github.com/FAZuH/ZuBug/commit/1a395953a527cb1d6d991ed59dcae6e827b8a1a6))
+* **web:** show agents as a live state chart with an inspector ([1dac860](https://github.com/FAZuH/ZuBug/commit/1dac8605512d5806af0a7b1068529228ffea089b))
+* **web:** show board tasks beside lanes ([4934dc9](https://github.com/FAZuH/ZuBug/commit/4934dc9a83c92e2ef4c045580701575583a74d8b))
+* **web:** show live agents and work from one shared source ([9bddecb](https://github.com/FAZuH/ZuBug/commit/9bddecb351949d5e6ce2cfe8d7122d39e6ced0c6))
+* **web:** show whose lease ran out, and only states that really happened ([08f0858](https://github.com/FAZuH/ZuBug/commit/08f085824f0c68077e9456b38d10e788b3cc04b4)), closes [#231](https://github.com/FAZuH/ZuBug/issues/231)
+
+
+### Bug Fixes
+
+* **deploy:** check the board script in CI and state what a failed restore keeps ([f48b83d](https://github.com/FAZuH/ZuBug/commit/f48b83d5e53724f9c27becdc0043017a638547a2))
+* **plugin:** keep claim start and machine on ended tasks, drop progress on release, and document the task labels ([0fd9412](https://github.com/FAZuH/ZuBug/commit/0fd94124c8af86addfcad77375350bfcb781745f))
+* **plugin:** keep the plugin up on a bad board address, and leave nothing under a renamed session's old name ([a01ac9e](https://github.com/FAZuH/ZuBug/commit/a01ac9e939e9d55c942c4c1fde1c1f27c6a189af))
+* **release:** allow version-files and manifest literals in the version guard ([d1fce5d](https://github.com/FAZuH/ZuBug/commit/d1fce5ddfbd25642edabdfb6ec14d763f985c287))
+* **scripts:** list open moved tasks on --ended, map requires to needs, and test the switch script ([571d5df](https://github.com/FAZuH/ZuBug/commit/571d5df30fbcbd7c328325fb77167f304bb7c48a))
+* **scripts:** name every lane a stopped switch run holds, with or without a task ([0a6e443](https://github.com/FAZuH/ZuBug/commit/0a6e443b4d1a7c44139f6abea9e1a8401dfe4333))
+* **scripts:** name lanes a stopped switch run still holds on --ended, and correct the permission docs ([aab6af9](https://github.com/FAZuH/ZuBug/commit/aab6af9a326fcb4b948d45d933531d2e36ba21c7))
+* **server:** separate MCP stream budget from request connections ([01306f7](https://github.com/FAZuH/ZuBug/commit/01306f70e6e05f05ffd9e3cf26f2355d62a60fcf))
+* **web:** show work moved to the board only once ([e8e44e9](https://github.com/FAZuH/ZuBug/commit/e8e44e9e51203749d8ad994c64889c175a91f594))
+* **zubug:** read web message control from text ([f07117f](https://github.com/FAZuH/ZuBug/commit/f07117f1b4441babba90792eff6a2a7758105cee))
+
 ## [0.5.1](https://github.com/FAZuH/ZuBug/compare/v0.5.0...v0.5.1) (2026-12-22)
 
 
