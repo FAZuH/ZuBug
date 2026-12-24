@@ -137,9 +137,9 @@ variables and explicit flags above. Fixed relative layout names inside each
 root (`findings/`, `configs/releases/`, `.opencode/`, ...) do not change when
 a root moves.
 
-X11 capture limitation: Xvfb's display socket and lock are fixed by the X11
-display-number convention at `/tmp/.X11-unix/X<n>` and `/tmp/.X<n>-lock`;
-there is no override for those two paths. Other capture outputs go to the
+X11 capture limitation: Xvfb's display socket is fixed by the X11
+display-number convention at `/tmp/.X11-unix/X<n>`; there is no override for
+that path. `zb video record` lets Xvfb pick the display number. Other capture outputs go to the
 caller-provided out-dir (for example `zb video record <plan> [<out-dir>]`),
 not necessarily under the configured store/cache roots.
 

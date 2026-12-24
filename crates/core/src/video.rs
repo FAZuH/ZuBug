@@ -2,7 +2,7 @@ use crate::util::*;
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1306,17 +1306,6 @@ impl Drop for Recorder {
     }
 }
 
-/// The X11 socket and display-lock paths are fixed by the X server/display
-/// number convention: Xvfb always listens on /tmp/.X11-unix/Xn and writes
-/// /tmp/.Xn-lock; they are not configurable.
-fn x11_socket_path(display: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/.X11-unix/X{}", display))
-}
-
-fn x11_lock_path(display: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/.X{}-lock", display))
-}
-
 impl Recorder {
     fn size_text(&self) -> String {
         format!("{}x{}", self.plan.width, self.plan.height)
@@ -1328,43 +1317,43 @@ impl Recorder {
         }
     }
 
+    /// The server picks the display number (`-displayfd`), so two recorders
+    /// started together cannot take the same one.
     fn start_display(&mut self) -> Res<()> {
-        let mut chosen = None;
-        for n in 99..=199u32 {
-            let sock = x11_socket_path(n);
-            let lock = x11_lock_path(n);
-            if !sock.exists() && !lock.exists() {
-                chosen = Some(n);
-                break;
-            }
-        }
-        let n = chosen.ok_or_else(|| "no free display number in :99-:199".to_string())?;
-        self.disp = format!(":{}", n);
         let log = fs::File::create(self.out.join("xvfb.log")).map_err(|e| os_error_text(&e))?;
-        let child = Command::new("Xvfb")
-            .arg(&self.disp)
+        let mut child = Command::new("Xvfb")
             .args([
+                "-displayfd",
+                "1",
                 "-screen",
                 "0",
                 &format!("{}x24", self.size_text()),
                 "-nolisten",
                 "tcp",
             ])
-            .stdout(log.try_clone().map_err(|e| os_error_text(&e))?)
+            .stdout(Stdio::piped())
             .stderr(log)
             .spawn()
             .map_err(|e| os_error_text(&e))?;
+        let stdout = child.stdout.take();
         self.xvfb = Some(child);
-        for _ in 0..50 {
-            if x11_socket_path(n).exists() {
-                return Ok(());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            if let Some(stdout) = stdout {
+                let _ = BufReader::new(stdout).read_line(&mut line);
             }
-            sleep_s(0.1);
-        }
-        Err(format!(
-            "Xvfb did not start; see {}/xvfb.log",
-            self.out.display()
-        ))
+            let _ = send.send(line);
+        });
+        let line = receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_default();
+        let n: u32 = line
+            .trim()
+            .parse()
+            .map_err(|_| format!("Xvfb did not start; see {}/xvfb.log", self.out.display()))?;
+        self.disp = format!(":{}", n);
+        Ok(())
     }
 
     fn write_rc(&self, name: &str, rc: &Path) -> Res<()> {

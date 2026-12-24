@@ -284,3 +284,41 @@ fn record_dry_run_stills_unchanged_by_raw_rule() {
         "dry run must not log a raw removal"
     );
 }
+
+#[test]
+fn record_without_display_uses_the_number_the_x_server_picked() {
+    let case = setup_case();
+    write_exe(
+        &case.bin.join("Xvfb"),
+        r##"#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == -displayfd ]] && echo 7 >&"$2"
+  shift
+done
+exec sleep 30 >/dev/null 2>&1 </dev/null
+"##,
+    );
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["video", "record", "--pre", "0", "--post", "0", "--tail", "0"])
+        .args(["--timeout", "5"])
+        .arg(&case.plan)
+        .arg(&case.out);
+    let path_env = format!(
+        "{}:{}",
+        case.bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    isolate_zb_env(&mut cmd, &case.t.home);
+    cmd.env("PATH", path_env)
+        .env("ZB_TEST_STATE", case.out.join("state"));
+
+    let output = cmd.output().expect("run zb video record");
+
+    assert!(
+        output.status.success(),
+        "record failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(case.out.join("capture.log")).unwrap();
+    assert!(log.contains("capture start display :7\n"), "{log}");
+}
