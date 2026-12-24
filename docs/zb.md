@@ -794,11 +794,15 @@ Transport is stdio for this command (Streamable HTTP is available from
 zb serve, see HTTP endpoint below): one compact JSON-RPC 2.0 message per
 line on stdout, flushed per response. Nothing non-MCP ever goes to stdout
 (logs go to stderr), and the server exits 0 on stdin EOF. It answers protocol version
-`2025-11-25` to every `initialize` (capabilities `tools`, `resources` and
+`2025-11-25` to every accepted `initialize` (capabilities `tools`, `resources` and
 `zb_api`), plus `ping`, `tools/list`, `tools/call`, `resources/list`,
 `resources/templates/list` and `resources/read`; notifications
-(`notifications/initialized`, unknown ones too) get no response, and requests
-may arrive in any order. Each tool call runs
+(`notifications/initialized`, unknown ones too) get no response. Other requests
+sent before an accepted `initialize` get `-32602`. Over stdio a client need not
+declare `zb_api`, so OpenCode and other generic MCP clients connect directly; a
+declared `zb_api` outside the supported protocol range is still rejected.
+HTTP (`zb serve`) requires `zb_api`; a generic client reaches it through
+`zb mcp proxy`. Each tool call runs
 the real `zb` CLI as a child process and returns its output as the text
 content (stderr warnings follow in a second block headed `[stderr]`), so
 execution cannot drift; a unit test pins the operations behind the tools,
