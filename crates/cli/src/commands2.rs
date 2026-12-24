@@ -3361,27 +3361,8 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             source = format!("https://hackerone.com/{}", handle);
             team = Some(t);
         } else if platform == "bugcrowd" && url.is_none() {
-            let mut fetched_bc: Option<BugcrowdFetch> = None;
-            let mut from_brief = false;
-            if let Some(token) = resolve_bugcrowd_token() {
-                let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
-                let base = if base_env.trim().is_empty() {
-                    BUGCROWD_API_BASE_DEFAULT.to_string()
-                } else {
-                    base_env
-                };
-                if let Ok(f) = fetch_bugcrowd_official(&handle, &token, &base) {
-                    fetched_bc = Some(f);
-                }
-            }
-            if fetched_bc.is_none() {
-                if let Ok(f) = fetch_bugcrowd_brief(&handle) {
-                    fetched_bc = Some(f);
-                    from_brief = true;
-                }
-            }
-            match fetched_bc {
-                Some(f) => {
+            match fetch_bugcrowd(&handle).ok() {
+                Some((f, from_brief)) => {
                     if from_brief {
                         eprintln!(
                             "warning: fetched the public Bugcrowd brief; its in-scope targets are group-level only, so a hostname gate check may find no scope row - set a Bugcrowd API token for target-level scope"
@@ -3660,8 +3641,12 @@ pub fn cmd_gate(
     asset: Option<String>,
     asset_from: Option<(String, String)>,
     max_age_days: i64,
+    live: bool,
 ) -> Res<i32> {
     let asset = resolve_bound_asset(store, &program_ref, &asset, &asset_from)?;
+    if live && asset.as_deref().map_or(true, |a| a.trim().is_empty()) {
+        return zb_err("gate check: --live needs an asset (--asset or --asset-from)");
+    }
     let (path, mut record) = store.load_program(&program_ref)?;
     let reference = format!(
         "{}/{}",
@@ -3734,6 +3719,21 @@ pub fn cmd_gate(
     }) {
         reasons.push("no scope row with bounty true".to_string());
     }
+    let live_check = asset.as_deref().filter(|_| live).map(|tested| {
+        crate::gate_live::check(
+            &get_str_or_empty(&record, "platform"),
+            &get_str_or_empty(&record, "handle"),
+            &scope,
+            tested,
+        )
+    });
+    let live_rows: &[Value] = live_check.as_ref().map_or(&[], |c| &c.rows);
+    for blocker in live_check.iter().flat_map(|c| &c.blockers) {
+        // The saved rows may have refused the asset for the same reason.
+        if !reasons.contains(blocker) {
+            reasons.push(format!("live scope: {}", blocker));
+        }
+    }
     let mut warnings: Vec<String> = vec![];
     if let Some((tested, archived)) = asset
         .as_ref()
@@ -3745,7 +3745,9 @@ pub fn cmd_gate(
                 warnings.push(format!("repository {} is archived on GitHub", tested));
                 // A scope row that already blocks has given its own reason.
                 if crate::price::gate_scope_row(&scope, tested).is_ok() {
-                    if let Some(row) = crate::price::archived_excluding_row(&scope, tested) {
+                    let excluding = crate::price::archived_excluding_row(&scope, tested)
+                        .or_else(|| crate::price::archived_excluding_row(live_rows, tested));
+                    if let Some(row) = excluding {
                         reasons.push(format!(
                             "scope row '{}' excludes archived repositories (exclude_archived) and '{}' is archived on GitHub",
                             row.get("asset").and_then(|v| v.as_str()).unwrap_or(""),
@@ -3815,11 +3817,17 @@ pub fn cmd_gate(
             }
         }
     }
-    let result = if reasons.is_empty() {
-        "PASS"
-    } else {
+    let unverified = live_check.as_ref().and_then(|c| c.unverified.as_ref());
+    let result = if !reasons.is_empty() {
         "BLOCKED"
+    } else if unverified.is_some() {
+        "BY_HAND"
+    } else {
+        "PASS"
     };
+    if let Some(why) = unverified {
+        reasons.push(format!("live scope not verified: {}", why));
+    }
     let checked_at = utc_now();
     let mut gate_record = make_obj(vec![
         ("state", Value::String(result.to_lowercase())),
@@ -3843,6 +3851,9 @@ pub fn cmd_gate(
     }
     let warning_values: Vec<Value> = warnings.iter().map(|w| Value::String(w.clone())).collect();
     obj_mut(&mut event_data)?.insert("warnings".to_string(), Value::Array(warning_values.clone()));
+    if let Some(check) = &live_check {
+        obj_mut(&mut event_data)?.insert("live".to_string(), check.evidence.clone());
+    }
     append_event(
         store,
         Some(&reference),
@@ -3864,6 +3875,9 @@ pub fn cmd_gate(
         if let Some(a) = &asset {
             obj_mut(&mut payload)?.insert("asset".to_string(), Value::String(a.clone()));
         }
+        if let Some(check) = &live_check {
+            obj_mut(&mut payload)?.insert("live".to_string(), check.evidence.clone());
+        }
         print_json(&payload);
     } else {
         println!("{}: {}", result, reference);
@@ -3872,6 +3886,9 @@ pub fn cmd_gate(
         }
         for w in &warnings {
             println!("  warning: {}", w);
+        }
+        if let Some(check) = &live_check {
+            println!("  {}", crate::gate_live::evidence_line(&check.evidence));
         }
     }
     Ok(if result == "PASS" { 0 } else { 2 })

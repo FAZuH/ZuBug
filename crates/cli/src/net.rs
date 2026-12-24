@@ -1332,6 +1332,31 @@ pub fn resolve_bugcrowd_token() -> Option<String> {
     )
 }
 
+/// The official API when a token is set and answers, else the public brief;
+/// true marks the brief.
+pub fn fetch_bugcrowd(handle: &str) -> Result<(BugcrowdFetch, bool), String> {
+    let mut official = None;
+    if let Some(token) = resolve_bugcrowd_token() {
+        let base_env = std::env::var("ZB_BUGCROWD_API_BASE").unwrap_or_default();
+        let base = if base_env.trim().is_empty() {
+            BUGCROWD_API_BASE_DEFAULT.to_string()
+        } else {
+            base_env
+        };
+        match fetch_bugcrowd_official(handle, &token, &base) {
+            Ok(fetched) => return Ok((fetched, false)),
+            Err(e) => official = Some(e),
+        }
+    }
+    match fetch_bugcrowd_brief(handle) {
+        Ok(fetched) => Ok((fetched, true)),
+        Err(e) => Err(match official {
+            Some(api) => format!("{e}; official API: {api}"),
+            None => e,
+        }),
+    }
+}
+
 pub fn fetch_bugcrowd_official(handle: &str, token: &str, base: &str) -> Res<BugcrowdFetch> {
     let base = base.trim_end_matches('/');
     let headers: [(&str, &str); 2] = [("Authorization", token), ("Accept", "application/json")];

@@ -5,6 +5,7 @@ mod client;
 mod commands;
 mod commands2;
 mod doctor;
+mod gate_live;
 mod gc;
 mod hooks;
 mod import_records;
@@ -1616,7 +1617,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let (rest, asset_from) = extract_asset_from(&sub_rest)?;
             let spec = Spec {
                 values: &["asset", "max-age-days"],
-                bools: &["json"],
+                bools: &["json", "live"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1624,7 +1625,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "program [--json] [--asset ASSET] [--asset-from finding|hunt <ref>] [--max-age-days N]",
+                    "program [--json] [--asset ASSET] [--asset-from finding|hunt <ref>] [--max-age-days N] [--live]",
                     "",
                 ),
             )?;
@@ -1648,6 +1649,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("asset"),
                 asset_from,
                 max_age,
+                parsed.flag("live"),
             ))
         }
         ("check", "finding") => {

@@ -625,6 +625,7 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("asset", "--asset", false),
             str_opt("assetFrom", "--asset-from", false),
             int_opt("maxAgeDays", "--max-age-days"),
+            bool_flag("live", "--live"),
         ],
         true,
     ),
