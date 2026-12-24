@@ -133,8 +133,11 @@ of one, never a pre-existing account.
 
 ## 7. Shape
 
-Start from `templates/FORM.min.md`. It is a floor, not a schema:
+Start from `templates/FORM.min.md`. It is a floor, not a schema, except for
+the front-matter key set:
 
+- Front-matter keys: `target`, `asset`, `weakness`, `cwe`, `severity`, `title`
+  (all required) and `platform` (optional). No other keys.
 - Shape mechanics are linted by `check_finding`: front-matter keys
   and placeholders, title rules, section order and banned sections, step
   shape, diagram placement and the Impact bullet cap (B5/B6/B7). Start
