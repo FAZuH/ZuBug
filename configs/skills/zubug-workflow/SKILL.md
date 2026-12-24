@@ -152,6 +152,9 @@ record mirror exists.
   `sessionID`, never spawn a second one.
 - A hunter environment request goes to the orchestrator, which forwards it to
   the environment session; the hunter never addresses environment directly.
+- PoC environments are not kept for recording. When `poc-video` reports one
+  missing, have the `environment` session build it again, then send the
+  recording back.
 - The user's finding review runs in `review-desk` (primary), not here: it ranks
   and explains findings; the user decides and submits.
 

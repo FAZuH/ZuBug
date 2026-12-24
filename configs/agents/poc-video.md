@@ -222,6 +222,10 @@ with `zb video record`, `zb video frames`, `zb video scan` and
   docker group change) goes orchestrator -> environment -> user. Never run
   `sudo` here. The one-dedicated-account limit applies to target and vendor
   accounts, not to these local lab roles.
+- If the environment the verified PoC needs is missing (cache holds only
+  rebuildable files), do not rebuild it by hand or wait for it: return
+  `blocked`, naming what is missing, and ask the orchestrator to have
+  `environment` build it again.
 - Disclose scripted input and off-camera setup in `CAPTURE-NOTES.md`.
   Automation is fine; claiming a hand-made capture when it is scripted is
   not.
