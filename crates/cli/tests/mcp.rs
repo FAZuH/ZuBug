@@ -151,6 +151,60 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     );
 }
 
+/// The sequence a generic MCP client (no `zb_api`) sends over stdio: a
+/// `server/discover` probe, then `initialize`, then tool traffic.
+#[test]
+fn mcp_stdio_serves_a_generic_client_after_its_discover_probe() {
+    let t = T::new();
+    t.init();
+    let lines = vec![
+        req_line(
+            json!("server-discover-probe-1"),
+            "server/discover",
+            json!({}),
+        ),
+        req_line(
+            json!(0),
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "capabilities": {"elicitation": {"form": {}, "url": {}}, "roots": {}}, "clientInfo": {"name": "generic", "version": "2.0.0"}}),
+        ),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        req_line(json!(1), "tools/list", json!({})),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "get_path", "arguments": {}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp_args(&t, &[], &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(responses.len(), 4, "{:?}", responses);
+    assert_eq!(
+        responses[0]["error"]["code"],
+        json!(-32602),
+        "{}",
+        responses[0]
+    );
+    assert_eq!(
+        responses[1]["result"]["serverInfo"]["name"],
+        json!("zb"),
+        "{}",
+        responses[1]
+    );
+    assert_eq!(
+        responses[2]["result"]["tools"].as_array().map(Vec::len),
+        Some(24),
+        "{}",
+        responses[2]
+    );
+    assert_eq!(
+        responses[3]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[3]
+    );
+}
+
 #[test]
 fn mcp_tools_list_schemas_and_annotations() {
     let t = T::new();
