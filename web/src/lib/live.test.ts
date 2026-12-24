@@ -658,6 +658,23 @@ describe("with a board", () => {
     expect([t.snap().work?.map((w) => w.id), t.snap().agents?.[0].state]).toEqual([["h/video", "#9"], "working"]);
   });
 
+  test("lists a blocked lane that was moved to the board once", async () => {
+    const t = withBoard();
+    t.lanes.rows = [{ lane: "h/poc", display_state: "blocked" }];
+    t.board.items = [{ ...task("a")[0], movedFrom: "h/poc" }];
+    await t.listen();
+    expect(t.snap().work?.map((w) => w.id)).toEqual(["#9"]);
+  });
+
+  test("does not list a closed lane that was moved, even when the board cannot be read", async () => {
+    const t = withBoard();
+    t.lanes.rows = [{ lane: "h/poc", display_state: "done", board_note: "moved to board task #9" }];
+    t.board.items = [];
+    t.board.error = "502 from the board";
+    await t.listen();
+    expect(t.snap().work).toEqual([]);
+  });
+
   test("a failing board leaves the lanes on screen and says why", async () => {
     const t = withBoard();
     t.lanes.rows = [laneClaim];
