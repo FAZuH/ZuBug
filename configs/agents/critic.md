@@ -204,6 +204,7 @@ Drafter layer (packet receipt):
   blocking.
 - Bugcrowd only: VRT id and label equal the chosen taxonomy node. If no leaf fits, the broadest honest node is used and the mismatch is stated, not hidden.
 - Attachment count and hashes match the package; the forbidden-string scan is clean; the description is self-contained and introduces every test it references.
+- Where the program's rules allow attachments, `attachments/POC.mp4` is present; missing is REWORK.
 - **Submit was not clicked; the user performs the final submit.** A receipt that claims a draft or a click is blocking.
 - A clean hunt does not excuse a bad form; a clean form does not excuse an overstated hunt.
 

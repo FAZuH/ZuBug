@@ -181,6 +181,26 @@ fn form_command_validation_at_video_set() {
 }
 
 #[test]
+fn run_fail_event_is_validated_like_run_and_rendered_into_the_plan() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    let mut block = valid_video_block();
+    let event = format!("run-fail attacker {}", FORM_CMD);
+    block["cases"][0]["on_camera_events"][0] = json!(event);
+    block["boundary_step"] = json!(event);
+    video_set_from_file(&t, &block);
+    let commands = fs::read_to_string(dir.join(".scratch/video/video-commands.txt")).unwrap();
+    assert!(commands.contains(&event), "{}", commands);
+
+    block["cases"][0]["on_camera_events"][0] = json!("run-fail attacker cat /nope");
+    block["boundary_step"] = json!("run-fail attacker cat /nope");
+    let file = write_video_file(&t, &block);
+    let (code, _o, err) = t.run(&["video", "set", "x", "--from-file", &file]);
+    assert_ne!(code, 0, "a run-fail command outside FORM must fail");
+    assert!(err.contains("cat /nope"), "{}", err);
+}
+
+#[test]
 fn video_renderers_script_commands_and_receipt() {
     let t = T::new();
     let dir = plant(&t, "x");

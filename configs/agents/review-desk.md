@@ -177,7 +177,7 @@ ask `get_path()`.
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
-$d/attachments/       relative symlinks only (`update_finding` `attach`), gitignored
+$d/attachments/       relative symlinks only (`attach_file` or `update_finding` `attach`), gitignored
 $d/.scratch/DRAFT.md
 $d/.scratch/stages/  generated views: 10_HUNTER_REPORT.md, 10_HUNTER_COMPLIANCE.md,
                      30_POC.md, 30_POC_RECEIPT.md, 40_VIDEO_SCRIPT.md,

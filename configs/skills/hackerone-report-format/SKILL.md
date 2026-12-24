@@ -25,7 +25,7 @@ in the receipt and `.scratch/` and is never pasted.
   FORM.md                       front matter (field values) + paste-ready body
   NOTES.md                      human reviewer notes
   POC.mp4 -> .scratch/video/final.mp4
-  attachments/                    submission files as relative symlinks (update_finding attach)
+  attachments/                    submission files as relative symlinks (attach_file)
   .scratch/
     stages/10_HUNTER_REPORT.md      internal record (generated), never submitted
     stages/10_HUNTER_COMPLIANCE.md  vendor/platform checklist (generated), never pasted

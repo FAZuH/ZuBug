@@ -66,7 +66,8 @@ one finding; it never loosens one.
 
 - Monospace font, 12 px or larger at 1920x1080, dark background.
 - Long commands as `\` continuation lines, so the terminal shows `>`
-  continuations instead of wrapping.
+  continuations instead of wrapping. `zb video record --check` rejects a
+  typed line that wraps (capture-recipe "Line width").
 - Pretty-print file output (`jq .`, `column`) and end it with a newline so
   the next prompt starts on its own line.
 

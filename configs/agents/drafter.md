@@ -122,6 +122,9 @@ permissions:
   - action: zb*_package_evidence
     resource: "*"
     effect: allow
+  - action: zb*_attach_file
+    resource: "*"
+    effect: allow
 ---
 
 You build the submission packet. You do not decide what the finding is.
@@ -169,7 +172,13 @@ platform draft:
    from a template.
 2. Read the package: the generated report/compliance views under
    `.scratch/stages/`, `FORM.md`, and the evidence
-   list. If `FORM.md` changed after an earlier draft round, this run
+   list. Where the program's rules allow attachments,
+   `attachments/POC.mp4` is required. If it is missing and the latest
+   `video-review` verdict is `PASS`, attach it now:
+   `attach_file(ref: <ref>, files: ["<finding dir>/POC.mp4"])`. If it cannot
+   be attached (no passed video, or the call fails), record that as a failed
+   check in `DRAFT.md` and name it in your return. No other attachment is
+   required; `attach_file` takes only files inside the finding directory. If `FORM.md` changed after an earlier draft round, this run
    supersedes that receipt; never reuse a receipt older than the current
    form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind

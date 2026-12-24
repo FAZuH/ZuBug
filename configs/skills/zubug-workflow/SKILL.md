@@ -42,7 +42,7 @@ before both gates pass.
 | Prep | environment | Environment receipt: ready items with locations, env var names, blocked items, what only the user can provide. |
 | Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
 | Verify | poc | Generated poc views; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |
-| Record | poc-video | `.scratch/video/final.mp4`, `video-commands.txt`, `CAPTURE-NOTES.md`, generated video script/receipt views, top-level `POC.mp4` symlink (@poc-video-production). |
+| Record | poc-video | `.scratch/video/final.mp4`, `video-commands.txt`, `CAPTURE-NOTES.md`, generated video script/receipt views, top-level `POC.mp4` symlink (@poc-video-production), `attachments/POC.mp4` where the program allows attachments. |
 | Video gate | video-review | `.scratch/video/review/<round>/REVIEW.md`: `PASS` or `REWORK`. |
 | Packet | drafter | `.scratch/DRAFT.md` and a draft receipt. |
 | Review | critic | `.scratch/critic/<round>/CRITIQUE.md`: `VERDICT: READY` or `VERDICT: REWORK <stage>`. |
@@ -59,14 +59,17 @@ findings/<platform>/<handle>/<slug>/   (the finding record is in store.db)
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
-├── attachments/          update_finding attach symlinks (gitignored)
+├── attachments/          attach_file / update_finding attach symlinks (gitignored)
 ├── .gitignore            zb-owned whitelist
 ├── .git/                 finding history
 └── .scratch/
 ```
 
 The top level holds only those entries. Attachments are relative symlinks
-from `update_finding` `attach` only (never copies; doctor checks the links). `.scratch/` holds every agent
+from `attach_file` (poc-video, drafter; files inside the finding only) or
+`update_finding` `attach` (never copies; doctor checks the links). Where the
+program allows attachments the video is required: poc-video attaches it, the
+drafter fills a gap. `.scratch/` holds every agent
 artifact: builds, logs, captures, `DRAFT.md`, `handoff.md`, `evidence/`,
 `stages/` generated views (report, compliance, poc, video, drafter receipt),
 `video/`, `critic/`. Every PoC rig, generator, payload and video working
@@ -149,6 +152,9 @@ record mirror exists.
   `sessionID`, never spawn a second one.
 - A hunter environment request goes to the orchestrator, which forwards it to
   the environment session; the hunter never addresses environment directly.
+- PoC environments are not kept for recording. When `poc-video` reports one
+  missing, have the `environment` session build it again, then send the
+  recording back.
 - The user's finding review runs in `review-desk` (primary), not here: it ranks
   and explains findings; the user decides and submits.
 

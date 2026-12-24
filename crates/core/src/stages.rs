@@ -790,12 +790,19 @@ pub struct VideoEvent {
     pub command: String,
 }
 
+impl VideoEvent {
+    /// A command the recorder types into a pane, unlike a pause.
+    pub fn is_typed(&self) -> bool {
+        self.verb != "pause"
+    }
+}
+
 pub fn parse_video_event(text: &str) -> Option<VideoEvent> {
     let trimmed = text.trim();
     let mut parts = trimmed.splitn(3, |c: char| c.is_whitespace());
     let verb = parts.next()?.to_string();
     match verb.as_str() {
-        "run" | "send" => {
+        "run" | "run-fail" | "send" => {
             let pane = parts.next()?.to_string();
             let command = parts.next()?.trim().to_string();
             if pane.is_empty() || command.is_empty() {
@@ -1260,7 +1267,7 @@ pub fn validate_video_form_commands(dir: &Path, record: &Value) -> Res<()> {
             let Some(parsed) = parse_video_event(event_s) else {
                 continue;
             };
-            if parsed.verb != "run" && parsed.verb != "send" {
+            if !parsed.is_typed() {
                 continue;
             }
             let cmd = parsed.command.trim();
