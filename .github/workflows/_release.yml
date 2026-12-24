@@ -39,6 +39,8 @@ jobs:
     name: Generate Changelog
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.changelog.outputs.tag }}
       skipped: ${{ steps.changelog.outputs.skipped }}
@@ -99,6 +101,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      packages: write
     env:
       TAG: ${{ needs.changelog.outputs.tag }}
       BRANCH: chore/release-${{ needs.changelog.outputs.tag }}
@@ -219,6 +222,14 @@ jobs:
           mkdir -p release-assets
           cp target/release/zb release-assets/zb-linux-x86_64
           chmod +x release-assets/zb-linux-x86_64
+
+      # Repo-owned hook. It stays before the first push: its failure must leave
+      # nothing published.
+      - name: Run the pre-publish hook
+        uses: ./.github/actions/pre-publish
+        timeout-minutes: 60
+        with:
+          tag: ${{ env.TAG }}
 
       - name: Push release tag
         run: git push origin "refs/tags/$TAG"
