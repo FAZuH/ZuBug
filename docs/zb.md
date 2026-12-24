@@ -407,7 +407,8 @@ form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
 (fixed identity `zubug`, gpgsign off), refuses `FORM.vN.md` backups and
 empty commits, and writes a code-generated body (kind, finding ref,
 `form-pin` from the shared pin helper, staged files, round, optional
-`note:` line); `--round` is valid only with `--kind video`. `--kind` only
+`note:` line); without a `FORM.md`, `--kind notes|video` commits with no
+`form-pin` line; `--round` is valid only with `--kind video`. `--kind` only
 labels the commit subject prefix and body: staging is always the whitelist
 (`git add -A`), so the kind does not scope what is committed.
 `zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
