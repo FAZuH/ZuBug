@@ -439,13 +439,15 @@ fn test_install_sh_reinstall_reuses_pointer_and_swaps_current() {
     let mut t = T::new();
     let repo = t.make_repo();
     let workspace = t.tmp.join("ws");
-    t.install_ok(&repo, &[workspace.to_str().unwrap()]);
+    let out = t.install_ok(&repo, &[workspace.to_str().unwrap()]);
+    assert!(!out.contains("restart OpenCode"), "{}", out);
     let first = t.read_json(&t.root.join("config.json"))["installed"]["release"]
         .as_str()
         .unwrap()
         .to_string();
     t.commit_config_change(&repo);
-    t.install_ok(&repo, &[]);
+    let out = t.install_ok(&repo, &[]);
+    assert!(out.contains("restart OpenCode"), "{}", out);
     let config = t.read_json(&t.root.join("config.json"));
     let second = config["installed"]["release"].as_str().unwrap().to_string();
     assert_ne!(first, second);
