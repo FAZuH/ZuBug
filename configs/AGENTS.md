@@ -34,6 +34,10 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   the orchestrator give instructions.
 - **Board.** Who does what goes on the board (@zubug-data "Work board"),
   what was found in `zb`. Ignore the `zb` lane tools.
+- **Evidence captures.** Limit socket listings in logs and evidence to the
+  port or process under test: `ss -ltnp 'sport = :<port>'`, or
+  `ss -ltnp | grep 'pid=<pid>,'`. Never save bare `ss -ltnp`: it records every
+  listening service on the host.
 - **Scratch.** Never write to `/tmp`. Use the finding's `.scratch/` or
   `{{ZUBUG_CACHE}}`.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
