@@ -150,12 +150,12 @@ fn test_reexec_init_from_old_release_binary() {
     let old_zb = t.root.join("configs/releases/r-old/bin/zb");
     fs::create_dir_all(new_zb.parent().unwrap()).unwrap();
     fs::create_dir_all(old_zb.parent().unwrap()).unwrap();
-    fs::copy(zb_bin(), &old_zb).unwrap();
-    fs::set_permissions(&old_zb, fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(Path::new(&zb_bin()), &old_zb);
     let marker = t.tmp.join("reexec-marker.txt");
     let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nprintf 'REEXEC=%s\\n' \"$ZUBUG_INSTALL_REEXEC\" >> {}\n", marker.display(), marker.display());
-    t.write_text(&new_zb, &script);
-    fs::set_permissions(&new_zb, fs::Permissions::from_mode(0o755)).unwrap();
+    let script_source = t.tmp.join("new-zb.sh");
+    t.write_text(&script_source, &script);
+    install_executable(&script_source, &new_zb);
     symlink(
         t.root.join("configs/releases/r-new"),
         t.root.join("configs/current"),
