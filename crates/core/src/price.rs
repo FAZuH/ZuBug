@@ -137,6 +137,32 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
     None
 }
 
+/// The scope half of `gate check`: the row that lets `asset` pass, or why
+/// the gate blocks it.
+pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, String> {
+    let Some(row) = match_scope_row(rows, asset).0 else {
+        return Err(format!("no scope row with asset '{}'", asset));
+    };
+    if row.get("bounty") != Some(&Value::Bool(true)) {
+        return Err(format!(
+            "scope row for asset '{}' does not have bounty true",
+            asset
+        ));
+    }
+    match scope_row_exclusion(row, rows, asset) {
+        Some(reason) => Err(reason),
+        None => Ok(row),
+    }
+}
+
+/// Whether a concrete `asset` may stand in for the wildcard scope asset
+/// `wildcard`: the gate passes it on that very row.
+pub fn covered_by_wildcard(rows: &[Value], wildcard: &str, asset: &str) -> bool {
+    wildcard.contains('*')
+        && gate_scope_row(rows, asset)
+            .is_ok_and(|row| row_asset(row) == wildcard.trim().to_lowercase())
+}
+
 fn opt<'a>(v: &'a Value, key: &str) -> &'a Value {
     v.get(key).unwrap_or(&Value::Null)
 }

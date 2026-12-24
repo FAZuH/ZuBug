@@ -386,6 +386,10 @@ take the policy text from the brief instead of the engagement-page shell.
 Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
 
+`finding new --hunt` takes the hunt's asset. An `--asset` that differs is
+refused, unless the hunt asset is a wildcard scope row and `gate check` would
+pass the given asset on that row.
+
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
@@ -1860,11 +1864,14 @@ fetch — otherwise set `archived: true` rows manually or use
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested as `github.com/owner/repo`, then as the org-level
+it is tested as `github.com/owner/repo` and `https://github.com/owner/repo`
+with the gate's matching, the most specific match of either form deciding
+(two rows that tie both apply), then as the org-level
 `github.com/owner` (an org scope row authorizes its repos). Exit 0
-`eligible` (a scope row covers it and, online, GitHub reports it public
-and live), 1 `ineligible` (archived scope row or repo, `excluded_assets`,
-`submission: false`, or a private/disabled/missing repo), 2 `unknown`
+`eligible` (a scope row with `bounty: true` covers it and, online, GitHub
+reports it public and live), 1 `ineligible` (archived scope row or repo,
+`excluded_assets`, `submission: false`, a row without `bounty: true`, or a
+private/disabled/missing repo), 2 `unknown`
 (no scope row matches, or GitHub was unreachable - read the printed policy
 mentions, never treat it as eligible). The GitHub call is
 `https://api.github.com/repos/<owner>/<repo>`; `GITHUB_TOKEN` or
