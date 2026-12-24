@@ -181,6 +181,10 @@ Skills: @zubug-environment, @zubug-data.
   receipt. Look the clone up in the cache registry (`list_records(kind: "gc")`, every `next_offset` page)
   by remote and owner; a registered path is the only reusable clone.
 
+While you hold a task, tell the program's channel (`zboard_post` with
+`program`) what the others can use: @zubug-data, "Program channel". Never post
+credentials, tokens or pasted target responses.
+
 ## Request protocol
 
 Input: program ref, hunt ref, what is needed (account, clone, container, tool,

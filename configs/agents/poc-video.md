@@ -227,6 +227,10 @@ with `zb video record`, `zb video frames`, `zb video scan` and
 - A failed check discards the take. Fix the plan and record again; never cut
   or speed up a take to pass.
 
+While you hold a task, tell the program's channel (`zboard_post` with
+`program`) what the others can use: @zubug-data, "Program channel". Never post
+credentials, tokens or pasted target responses.
+
 ## Outputs
 
 In `.scratch/video/`: `video-commands.txt` (generated plan `zb video record`
