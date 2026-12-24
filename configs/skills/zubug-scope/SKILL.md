@@ -24,8 +24,13 @@ for that platform.
   matching is case-insensitive, and nothing else is a match. For
   `github.com` owners and repositories the URL scheme, a trailing slash and
   `.git` do not matter.
-- The matched row must have `bounty: true`; where `run_gate` finds several
-  rows at that level, each must. A row with `bounty: false` or
+- Among wildcard rows the narrowest decides, in any row order: with
+  `*.example.com` paying and `*.corp.example.com` `bounty: false`,
+  `x.corp.example.com` is BLOCKED; with the values swapped it passes. Where
+  neither row contains the other, or both match the same assets (duplicate
+  rows too), each decides.
+- The matched row must have `bounty: true`; where several rows decide, each
+  must. A row with `bounty: false` or
   `submission: false`, or no matching row at all, means BLOCKED: not a
   candidate, not reportable. `run_gate` reads `submission` only with
   `live: true`; otherwise read it yourself.
@@ -45,7 +50,8 @@ for that platform.
   row supplies the archived fact only — alone it never
   blocks. A repository named in the
   catch-all row's `excluded_assets` stays excluded even when a
-  better row covers it. Exclusion BLOCKs with the
+  better row covers it, and a broader wildcard row that a narrower one
+  outranks still excludes. Exclusion BLOCKs with the
   reason recorded on the event, with no fall-through to another
   row. Translate a row instruction that excludes assets into these
   fields with `zb program set` (`scope=[...]`) instead of relying on
@@ -99,7 +105,8 @@ On submission day, before the packet is called ready:
    platform, or the live scope could not be read): the user then checks the
    live scope list from the platform-defined source by steps 2 and 3.
 2. Find the row that covers the exact tested-asset string by the rule above:
-   its exact row, a wildcard or bare owner row, or the org-level row.
+   its exact row, else the narrowest wildcard or bare owner rows, else the
+   org-level row.
 3. Require the covering row to be live with `bounty: true`, without
    `submission: false`, and not to exclude the asset; on HackerOne the program
    must also be open and offer bounties. No covering row, no bounty, no

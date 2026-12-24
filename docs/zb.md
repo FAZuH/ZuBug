@@ -582,22 +582,26 @@ rows in this order:
 exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`, or a bare
 `github.com/<owner>` row, which means `github.com/<owner>/*`), then an
 org-level row (`*` or an empty asset). Matching is case-insensitive, and there
-are no fuzzy matches. The price is read from the best level's row that is
-written like the tested asset (same scheme and suffix), a glob before a bare
-owner row, then in row order.
+are no fuzzy matches.
+
+Among wildcard rows the narrowest decide, in any row order: a row that
+contains another matching row is overridden by it. With `*.example.com` paying
+and `*.corp.example.com` `bounty: false`, `x.corp.example.com` is not
+eligible; with those two values swapped it is. Rows where neither contains the
+other, or that match the same assets (duplicate rows too), all decide, and
+`gate check` and `repo-check` need all of them to allow the asset. The price
+is read from a deciding row with `bounty` or `submission` false, else one with
+`null`, if there is one; otherwise from the row written like the tested asset
+(same scheme and suffix), a glob before a bare owner row, then in row order.
 
 For `github.com` owners and repositories the scheme (`https://`, `http://` or
-none) does not matter, nor do a trailing slash or a repository's `.git`; a glob
-row only ignores the scheme. Other assets (domains, apps, other hosts) match as
-written. Rows written in one form keep "first row at a level wins". When rows
-written in different forms, or a glob and a bare owner row, apply at one level,
-the first of each applies, and `gate check` and `repo-check` need all of them
-to allow the asset. A row with
-`bounty` or `submission` false is not eligible (band 0); `null` counts as
-eligible with a warning. `gate check` and `check finding` apply the
-same exact -> wildcard -> org precedence. Archived rows
-(`archived: true`) never match; they stay in the record only so
-`gate check` exclusions can see the asset is archived.
+none) does not matter, nor do a trailing slash or a repository's `.git`; a
+glob row only ignores the scheme. Other assets (domains, apps, other hosts)
+match as written. A row with `bounty` or `submission` false is not eligible
+(band 0); `null` counts as eligible with a warning. `gate check` and `check
+finding` apply the same exact -> wildcard -> org precedence. Archived rows
+(`archived: true`) never match; they stay in the record only so `gate check`
+exclusions can see the asset is archived.
 
 `effective_severity = min(derived severity level, row max_severity)`: the
 cap wins when it is less severe, with a warning. The band is
@@ -1886,34 +1890,31 @@ HackerOne scope that may be truncated (more pages, the 500-row cap reached, no
 `pageInfo`, or a row that cannot be read). A truncated list judges no row;
 program state and `offers_bounties` still BLOCK.
 
-Scope-row exclusions apply to asset-bound `gate check` only (price
-resolution, the submission snapshot, and `check finding` ignore
-them), after precedence selects the row: an `excluded_assets` entry
-on that row matching the tested asset (case-insensitive exact or
-`*` glob, in any form), or `exclude_archived: true` on that row when the tested
-asset has an `archived: true` scope row, BLOCKs the check
-with a reason naming the row and the matched exclusion. An entry that
-names a repository or owner also excludes everything under it. There is
-no fall-through to another row, but two kinds of overridden row still
-exclude: one written in another form than the better match, and, for a
-repository, the catch-all row. Rows without these fields behave
-as before; an unbound check likewise counts only live rows with
-`bounty: true`. Set the fields with `program set <ref> scope=[...]`
-(the `update_program` tool takes the same pairs in `set`); clear by omitting a
-field or setting it null. The exact `archived: true` row supplies
-only the archived fact — alone it never blocks; `exclude_archived:`
-`true` itself must sit on the precedence-selected row (typically
-the org or wildcard row that matched). A tested repo with no exact
-scope row of its own: name it in the selected row's
-`excluded_assets`, or add its exact
-`archived: true` row and set `exclude_archived: true` on the
-selected row. A HackerOne policy fetch records `archived: true`
-from `archived_at` and keeps those rows; derivation of
-`offers_bounties` ignores them. Only the HackerOne fetch populates
-`archived`; Bugcrowd brief/official fetches produce none, and
-existing records gain archived rows only on their next policy
-fetch — otherwise set `archived: true` rows manually or use
-`excluded_assets`.
+Scope-row exclusions apply to asset-bound `gate check` only (price resolution,
+the submission snapshot, and `check finding` ignore them), after precedence
+selects the row: an `excluded_assets` entry on that row matching the tested
+asset (case-insensitive exact or `*` glob, in any form), or `exclude_archived:
+true` on that row when the tested asset has an `archived: true` scope row,
+BLOCKs the check with a reason naming the row and the matched exclusion. An
+entry that names a repository or owner also excludes everything under it.
+There is no fall-through to another row, but three kinds of overridden row
+still exclude: a wildcard row that a narrower one outranks, a row written in
+another form than the exact match, and, for a repository, the catch-all row.
+Rows without these fields behave as before; an unbound check likewise counts
+only live rows with `bounty: true`. Set the fields with `program set <ref>
+scope=[...]` (the `update_program` tool takes the same pairs in `set`); clear
+by omitting a field or setting it null. The exact `archived: true` row
+supplies only the archived fact — alone it never blocks; `exclude_archived:`
+`true` itself must sit on the precedence-selected row (typically the org or
+wildcard row that matched) or on an overridden row that still excludes. A
+tested repo with no exact scope row of its own: name it in the selected row's
+`excluded_assets`, or add its exact `archived: true` row and set
+`exclude_archived: true` on the selected row. A HackerOne policy fetch records
+`archived: true` from `archived_at` and keeps those rows; derivation of
+`offers_bounties` ignores them. Only the HackerOne fetch populates `archived`;
+Bugcrowd brief/official fetches produce none, and existing records gain
+archived rows only on their next policy fetch — otherwise set `archived: true`
+rows manually or use `excluded_assets`.
 
 An asset-bound `gate check` also asks GitHub whether the tested repository
 is archived, with the same call as `program repo-check` (below). The lookup

@@ -679,3 +679,57 @@ fn live_gate_applies_a_rule_out_made_during_the_github_lookup() {
 
     assert_eq!(answer, (3, json!("RULED_OUT")));
 }
+
+const HOST: &str = "x.corp.example.com";
+
+/// Live gates on `HOST` over the two live rows in both orders, with a saved
+/// record that passes on its broad row.
+fn live_in_both_orders(first: Value, second: Value) -> [(i32, Vec<String>); 2] {
+    [[first.clone(), second.clone()], [second, first]].map(|rows| {
+        let live = h1(json!([{"asset": "*.example.com", "bounty": true}]), &rows);
+        let (code, payload) = live.gate(HOST);
+        (code, texts(&payload["reasons"]))
+    })
+}
+
+#[test]
+fn live_gate_blocks_on_a_narrower_live_row_without_bounty() {
+    let mut unpaid = row("*.corp.example.com");
+    unpaid["eligible_for_bounty"] = json!(false);
+
+    let answers = live_in_both_orders(row("*.example.com"), unpaid);
+
+    let blocked = (
+        2,
+        vec![
+            "live scope: scope row for asset 'x.corp.example.com' does not have bounty true"
+                .to_string(),
+        ],
+    );
+    assert_eq!(answers, [blocked.clone(), blocked]);
+}
+
+#[test]
+fn live_gate_blocks_on_a_narrower_live_row_closed_to_submission() {
+    let mut closed = row("*.corp.example.com");
+    closed["eligible_for_submission"] = json!(false);
+
+    let answers = live_in_both_orders(row("*.example.com"), closed);
+
+    let blocked = (
+        2,
+        vec!["live scope: row '*.corp.example.com' is not eligible for submission".to_string()],
+    );
+    assert_eq!(answers, [blocked.clone(), blocked]);
+}
+
+#[test]
+fn live_gate_passes_on_a_narrower_live_row_under_a_closed_broad_row() {
+    let mut closed = row("*.example.com");
+    closed["eligible_for_submission"] = json!(false);
+    closed["eligible_for_bounty"] = json!(false);
+
+    let answers = live_in_both_orders(closed, row("*.corp.example.com"));
+
+    assert_eq!(answers, [(0, vec![]), (0, vec![])]);
+}

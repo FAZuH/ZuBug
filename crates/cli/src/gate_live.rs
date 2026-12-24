@@ -158,7 +158,7 @@ pub fn fetch(platform: &str, handle: &str) -> Fetched {
 pub fn judge(fetched: Fetched, saved: &[Value], asset: &str) -> LiveCheck {
     let Fetched { at, page, scope } = fetched;
     let by_hand = format!(
-        "open {} and find the row that covers '{}': its exact row, a wildcard or owner row, or the org-level row. It must be live, open to submission, with bounty true, and not exclude the asset",
+        "open {} and find the row that covers '{}': its exact row, else the narrowest wildcard or owner rows, else the org-level row. It must be live, open to submission, with bounty true, and not exclude the asset",
         page.as_deref().unwrap_or("the program's live scope page"),
         asset
     );

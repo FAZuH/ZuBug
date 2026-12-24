@@ -147,6 +147,33 @@ pub fn same_scope_entry(row: &Value, asset: &str) -> bool {
     )
 }
 
+/// A wildcard-level row as the glob of what it matches: a bare owner is its
+/// `/*`, and a repository pattern drops its scheme.
+fn row_glob(row: &Value) -> String {
+    let glob = owner_as_glob(&row_asset(row));
+    repo_key(&glob).unwrap_or(glob)
+}
+
+/// Whether everything the glob `inner` matches, `outer` matches too, and not
+/// the other way round. `inner`'s own `*` reads as a character only a `*` of
+/// `outer` can take, which is what containment of two globs means.
+fn is_narrower(inner: &str, outer: &str) -> bool {
+    pattern_names(outer, inner) && !pattern_names(inner, outer)
+}
+
+/// Orders the rows that refuse the asset first, so the row read for a price is
+/// never a paying one while another deciding row refuses.
+fn standing(row: &Value) -> u8 {
+    let no = Some(&Value::Bool(false));
+    if row.get("bounty") == no || row.get("submission") == no {
+        0
+    } else if row.get("bounty") != Some(&Value::Bool(true)) {
+        1
+    } else {
+        2
+    }
+}
+
 /// The scope rows that apply to one asset.
 pub struct ScopeHits<'a> {
     /// The rows at the best level, the one to read a price from first. Each
@@ -162,11 +189,13 @@ const LEVELS: [&str; 3] = ["exact", "wildcard", "org"];
 
 /// The one scope matcher. Precedence: exact asset, then a wildcard row (`*`
 /// glob, or a bare repository owner), then the catch-all row (`*` or an empty
-/// asset). No fuzzy matches. Repository rows may be written with or without a
-/// scheme, `.git` or a trailing slash: the first live row at a level wins per
-/// way of writing it, and the ways are then ranked together. Archived rows
-/// (archived: true) never match: they stay in the record only so gate
-/// exclusions can see that the asset is archived.
+/// asset). No fuzzy matches. Among wildcard rows the narrowest decide: a row
+/// that contains another matching row is overridden by it, and rows where
+/// neither contains the other, or both do, all decide. Row order never changes
+/// which rows decide. Repository rows may be written with or without a scheme,
+/// `.git` or a trailing slash, and an exact row hides the wildcard rows written
+/// its way. Archived rows (archived: true) never match: they stay in the record
+/// only so gate exclusions can see that the asset is archived.
 pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
     let asset = asset.trim().to_lowercase();
     let mut hits = ScopeHits {
@@ -193,7 +222,10 @@ pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
             .unwrap_or_else(|| (text.into(), String::new()))
     };
     let live = || rows.iter().filter(|row| !row_is_archived(row));
-    let catch_all = live().find(|row| matches!(row_asset(row).as_str(), "" | "*"));
+    let mut catch_all: Vec<&Value> = live()
+        .filter(|row| matches!(row_asset(row).as_str(), "" | "*"))
+        .collect();
+    catch_all.sort_by_key(|row| standing(row));
 
     // (level, is a bare owner cover, spelling, row)
     let mut found: Vec<(usize, bool, (String, String), &Value)> = vec![];
@@ -211,18 +243,16 @@ pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
                 continue;
             }
             let written = spelling(&pattern);
-            let taken = found
-                .iter()
-                .any(|(l, o, w, _)| *w == written && (*l == 0 || *o == owner));
-            if !taken {
+            let hidden = level == 1 && found.iter().any(|(l, _, w, _)| *l == 0 && *w == written);
+            if !hidden {
                 found.push((level, owner, written, row));
             }
         }
     }
 
     let Some(best) = found.iter().map(|hit| hit.0).min() else {
-        if let Some(row) = catch_all {
-            hits.deciding.push(row);
+        if !catch_all.is_empty() {
+            hits.deciding = catch_all;
             hits.level = LEVELS[2];
         }
         return hits;
@@ -233,9 +263,18 @@ pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
         hits.shadowed.extend(catch_all);
     }
     let tested = spelling(&asset);
-    found.sort_by_key(|hit| (hit.2 != tested, hit.1));
+    found.sort_by_key(|hit| (standing(hit.3), hit.2 != tested, hit.1));
+    let globs: Vec<String> = found
+        .iter()
+        .filter(|hit| hit.0 == 1)
+        .map(|hit| row_glob(hit.3))
+        .collect();
     for (level, _, _, row) in found {
-        if level == best {
+        let overridden = level == 1 && {
+            let glob = row_glob(row);
+            globs.iter().any(|other| is_narrower(other, &glob))
+        };
+        if level == best && !overridden {
             hits.deciding.push(row);
         } else {
             hits.shadowed.push(row);
@@ -888,13 +927,202 @@ mod tests {
         assert!(passes(&scope, "github.com/org-alpha/secret"));
     }
 
+    /// The rows in every order, so a verdict cannot rest on row order.
+    fn orders(scope: Value) -> Vec<Vec<Value>> {
+        fn permute(left: Vec<Value>) -> Vec<Vec<Value>> {
+            if left.is_empty() {
+                return vec![vec![]];
+            }
+            (0..left.len())
+                .flat_map(|i| {
+                    let mut rest = left.clone();
+                    let first = rest.remove(i);
+                    permute(rest).into_iter().map(move |mut tail| {
+                        tail.insert(0, first.clone());
+                        tail
+                    })
+                })
+                .collect()
+        }
+        permute(rows(scope))
+    }
+
+    /// The tested assets the gate passes, the same for every row order.
+    fn passing_in_any_order<'a>(scope: Value, assets: &[&'a str]) -> Vec<&'a str> {
+        let orders = orders(scope);
+        let first = passing(&orders[0], assets);
+        for order in &orders {
+            assert_eq!(passing(order, assets), first, "{order:?}");
+        }
+        first
+    }
+
+    fn row(asset: &str, bounty: bool) -> Value {
+        json!({"asset": asset, "bounty": bounty})
+    }
+
+    const HOSTS: [&str; 3] = [
+        "www.example.com",
+        "x.corp.example.com",
+        "x.lab.corp.example.com",
+    ];
+
     #[test]
-    fn the_first_glob_of_one_form_still_decides() {
-        let scope = rows(json!([
-            {"asset": "github.com/org-alpha/*", "bounty": true},
-            {"asset": "github.com/org-alpha/lab-*", "bounty": false}
-        ]));
-        assert!(passes(&scope, "github.com/org-alpha/lab-one"));
+    fn a_narrower_row_without_bounty_blocks_what_the_broad_row_pays() {
+        let scope = json!([row("*.example.com", true), row("*.corp.example.com", false)]);
+        assert_eq!(passing_in_any_order(scope, &HOSTS), ["www.example.com"]);
+    }
+
+    #[test]
+    fn a_narrower_paying_row_passes_under_a_broad_row_without_bounty() {
+        let scope = json!([row("*.example.com", false), row("*.corp.example.com", true)]);
+        assert_eq!(passing_in_any_order(scope, &HOSTS), HOSTS[1..]);
+    }
+
+    #[test]
+    fn the_narrowest_of_three_nested_rows_decides() {
+        let scope = json!([
+            row("*.example.com", true),
+            row("*.corp.example.com", false),
+            row("*.lab.corp.example.com", true)
+        ]);
+        assert_eq!(
+            passing_in_any_order(scope, &HOSTS),
+            ["www.example.com", "x.lab.corp.example.com"]
+        );
+    }
+
+    #[test]
+    fn any_row_without_bounty_blocks_among_incomparable_rows() {
+        for (api, corp) in [(true, false), (false, true)] {
+            let scope = json!([
+                row("*.example.com", true),
+                row("api-*.example.com", api),
+                row("*.corp.example.com", corp)
+            ]);
+            assert_eq!(
+                passing_in_any_order(scope, &["api-1.corp.example.com"]),
+                Vec::<&str>::new(),
+                "api {api}, corp {corp}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broad_row_without_bounty_does_not_touch_two_paying_incomparable_rows() {
+        let scope = json!([
+            row("*.example.com", false),
+            row("api-*.example.com", true),
+            row("*.corp.example.com", true)
+        ]);
+        let tested = ["api-1.corp.example.com"];
+        assert_eq!(passing_in_any_order(scope, &tested), tested);
+    }
+
+    #[test]
+    fn any_duplicate_without_bounty_blocks() {
+        for (name, other, asset) in [
+            ("api.example.com", "API.example.com", "api.example.com"),
+            ("*.example.com", "*.example.com", "api.example.com"),
+            ("*", "", "api.example.com"),
+            (
+                "github.com/org-alpha/sample",
+                "github.com/org-alpha/sample",
+                "github.com/org-alpha/sample",
+            ),
+        ] {
+            let scope = json!([row(name, true), row(other, false)]);
+            assert_eq!(
+                passing_in_any_order(scope, &[asset]),
+                Vec::<&str>::new(),
+                "{name} / {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrower_repository_row_decides_however_the_rows_are_written() {
+        let lab = "github.com/org-alpha/lab-one";
+        for broad in [
+            "github.com/*",
+            "https://github.com/org-alpha/*",
+            "github.com/org-alpha",
+        ] {
+            for narrow in [
+                "github.com/org-alpha/lab-*",
+                "http://github.com/org-alpha/lab-*",
+            ] {
+                let paying = json!([row(broad, false), row(narrow, true)]);
+                let unpaid = json!([row(broad, true), row(narrow, false)]);
+                assert_eq!(
+                    passing_in_any_order(paying, &[lab]),
+                    [lab],
+                    "{broad} {narrow}"
+                );
+                assert_eq!(
+                    passing_in_any_order(unpaid, &[lab]),
+                    Vec::<&str>::new(),
+                    "{broad} {narrow}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_owner_row_is_narrower_than_a_host_wide_glob() {
+        let scope = json!([
+            row("github.com/*", false),
+            row("github.com/org-alpha", true)
+        ]);
+        let tested = ["github.com/org-alpha/sample"];
+        assert_eq!(passing_in_any_order(scope, &tested), tested);
+    }
+
+    #[test]
+    fn an_overridden_broad_row_still_excludes() {
+        let excluding = json!([
+            {"asset": "*.example.com", "bounty": true, "excluded_assets": ["x.corp.example.com"]},
+            row("*.corp.example.com", true)
+        ]);
+        let archived = json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true, "exclude_archived": true},
+            row("github.com/org-alpha/lab-*", true),
+            {"asset": "github.com/org-alpha/lab-one", "bounty": true, "archived": true}
+        ]);
+        assert_eq!(
+            passing_in_any_order(excluding, &["x.corp.example.com"]),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            passing_in_any_order(archived, &["github.com/org-alpha/lab-one"]),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_row_read_for_a_price_is_one_that_refuses() {
+        for refusing in [
+            json!({"asset": "*.corp.example.com", "bounty": false}),
+            json!({"asset": "*.corp.example.com", "bounty": true, "submission": false}),
+        ] {
+            let scope = json!([row("api-*.example.com", true), refusing]);
+            for order in orders(scope) {
+                let read = match_scope_row(&order, "api-1.corp.example.com").0;
+                assert_eq!(read, Some(&refusing), "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_deciding_wildcard_row_is_stood_in_for() {
+        let asset = "x.corp.example.com";
+        for scope in orders(json!([
+            row("*.example.com", true),
+            row("*.corp.example.com", true)
+        ])) {
+            assert!(covered_by_wildcard(&scope, "*.corp.example.com", asset));
+            assert!(!covered_by_wildcard(&scope, "*.example.com", asset));
+        }
     }
 
     #[test]
