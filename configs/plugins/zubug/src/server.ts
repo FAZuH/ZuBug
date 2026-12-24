@@ -18,6 +18,7 @@ import { createHeartbeat, type PresenceActivity, type PresenceReport } from "./h
 import { canonicalProject, machineName, resolveAgentName } from "./identity.js"
 import { asRecord } from "./json.js"
 import { McpClient, McpError, type FetchLike } from "./mcp.js"
+import { zbToolName } from "./zb-tool.js"
 import {
   parseState,
   STATE_KEY,
@@ -68,11 +69,23 @@ export interface ExecuteBeforeEventLike {
   id?: string
 }
 
+// The execute.after payload, as far as the plugin reads it.
+export interface ExecuteAfterEventLike {
+  sessionID: string
+  tool: string
+  input?: unknown
+  status: "completed" | "error"
+}
+
 export interface ToolDomainLike {
   transform(callback: (editor: ToolEditorLike) => void): Promise<RegistrationLike>
   hook(
     name: "execute.before",
     callback: (event: ExecuteBeforeEventLike) => Promise<void> | void,
+  ): Promise<RegistrationLike>
+  hook(
+    name: "execute.after",
+    callback: (event: ExecuteAfterEventLike) => Promise<void> | void,
   ): Promise<RegistrationLike>
 }
 
@@ -208,18 +221,6 @@ const SESSION_DENIED_TOOLS: ReadonlySet<string> = new Set([
   "agent_events",
 ])
 const READ_ONLY_ZB_SUFFIX = /_(list|show|search|status)$/
-
-// The zb tool behind a session tool name, or undefined when it is not zb.
-// Another MCP server's `x.list` or `x_get_record` is never a zb read.
-function zbToolName(tool: string): string | undefined {
-  const dot = tool.lastIndexOf(".")
-  if (dot !== -1) {
-    const server = tool.slice(0, dot)
-    if (server !== "zb" && !server.startsWith("zb-")) return undefined
-    return tool.slice(dot + 1)
-  }
-  return /^zb(?:-[0-9A-Za-z]+)?_(.+)$/.exec(tool)?.[1]
-}
 
 function allowedWhilePaused(tool: string): boolean {
   // Built-ins and the plugin's own tool carry no MCP server segment.

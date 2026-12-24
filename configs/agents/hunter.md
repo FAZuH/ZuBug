@@ -270,6 +270,10 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
    fingerprint and why yours differs.
 3. Work one surface deeply, not five shallowly.
 
+While you hold a task, tell the program's channel (`zboard_post` with
+`program`) what the others can use: @zubug-data, "Program channel". Never post
+credentials, tokens or pasted target responses.
+
 ## Rules
 
 - Scope, accounts, mailbox, browser and submission: AGENTS.md hard rules. A

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto"
 import { errorMessage, nameOf, type Message } from "../../lib/board.js"
 import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
+import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
 import { fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
 import { claimedBy, epochOf, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
@@ -18,6 +19,9 @@ export interface CheckContext {
   paused: (sessionID: string) => Promise<boolean>
   deliver: (sessionID: string, held: FrontSession["held"][number]) => Promise<void>
   log: (error: unknown) => void
+  programs: Programs
+  /** Saves which agent the session is. */
+  identify: (sessionID: string, session: FrontSession) => Promise<void>
 }
 
 // Once per round for the whole process, not once per session.
@@ -162,6 +166,18 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
       ...leftTasks(context, session, taken.tasks),
       ...(await kindNotices(context, session, taken.tasks)),
     ]
+    // A failure here must not drop the others: `announced` already names them.
+    try {
+      if (session.agent === undefined) await context.identify(sessionID, session)
+      notices.push(
+        ...(await context.programs.notices(session, entry, taken.tasks, {
+          stopped: session.parent !== undefined && !watcher().isBusy(sessionID),
+          paused: () => context.paused(sessionID),
+        })),
+      )
+    } catch (error) {
+      log(new Error(`program channel: ${errorMessage(error)}`))
+    }
     if (notices.length === 0 && (await leaveIfIdle(context, sessionID, entry, taken))) return []
     return notices
   } catch (error) {

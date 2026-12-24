@@ -10,8 +10,19 @@ export interface Wait {
   hunt?: string
 }
 
+export interface ProgramPost {
+  id: string
+  channel: string
+  from: string
+  /** Posted by the plugin itself. */
+  auto: boolean
+  text: string
+}
+
 export interface FrontSession {
   name: string
+  /** The session's agent, "" for none; absent until it was looked up. The name may not say. */
+  agent?: string
   parent?: string
   /** Wakes since the last prompt. */
   wakes: number
@@ -24,6 +35,19 @@ export interface FrontSession {
   held: Notification[]
   /** Ran-out claims of a session that left the watcher, for a late finish. */
   stash: Claim[]
+  /** Program channels the session follows. */
+  following: string[]
+  /** Program posts not told yet. */
+  news: ProgramPost[]
+  /** Program posts told since the last prompt. */
+  shown: number
+  /** Program posts left out and not yet counted to the session. */
+  unshown: number
+  /** A count was told at the limit since the last prompt. */
+  counted: boolean
+  /** Program messages already queued, and mentions already left to lib. */
+  seen: string[]
+  mentions: string[]
 }
 
 export interface Snapshot {
@@ -45,6 +69,10 @@ export interface Front {
   suspects: Set<string>
   /** Rounds in a row a session had nothing to be watched for. */
   idle: Map<string, number>
+  /** Task actions running, by name: no poll joins a program channel meanwhile. */
+  acting: Map<string, number>
+  /** The last channel sync of a name, so that two never overlap. */
+  syncs: Map<string, Promise<unknown>>
 }
 
 /** Agents the operator paused, by name, across every instance in the process. */
@@ -52,6 +80,16 @@ export function pausedNames(): Set<string> {
   const realm = globalThis as { [key: symbol]: Set<string> | undefined }
   return (realm[Symbol.for("zubug.paused.v1")] ??= new Set())
 }
+
+export const programState = () => ({
+  following: [] as string[],
+  news: [] as ProgramPost[],
+  shown: 0,
+  unshown: 0,
+  counted: false,
+  seen: [] as string[],
+  mentions: [] as string[],
+})
 
 const KEEP_MS = 7 * 24 * 60 * 60_000
 
@@ -67,6 +105,7 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
     if (now - lastRun > KEEP_MS && waits.length === 0) continue
     sessions[sessionID] = {
       name: entry.name,
+      ...(typeof entry.agent === "string" ? { agent: entry.agent } : {}),
       ...(typeof entry.parent === "string" ? { parent: entry.parent } : {}),
       wakes: 0,
       lastRun,
@@ -74,6 +113,14 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
       announced: listOf<string>(entry.announced),
       held: listOf<Notification>(entry.held),
       stash: listOf<Claim>(entry.stash),
+      ...programState(),
+      following: listOf<string>(entry.following),
+      news: listOf<ProgramPost>(entry.news),
+      shown: typeof entry.shown === "number" ? entry.shown : 0,
+      unshown: typeof entry.unshown === "number" ? entry.unshown : 0,
+      counted: entry.counted === true,
+      seen: listOf<string>(entry.seen),
+      mentions: listOf<string>(entry.mentions),
     }
   }
   return sessions
@@ -89,8 +136,14 @@ export async function openFront(url: string, storage: Storage | undefined, now: 
     served: new Set(),
     suspects: new Set(),
     idle: new Map(),
+    acting: new Map(),
+    syncs: new Map(),
   })
   front.users++
+  // A hot reload keeps the object an older version made.
+  front.acting ??= new Map()
+  front.syncs ??= new Map()
+  for (const session of Object.values(front.sessions)) Object.assign(session, { ...programState(), ...session })
   await (front.loaded ??= (async () => {
     try {
       Object.assign(front.sessions, parse(await storage?.get(key), now()))

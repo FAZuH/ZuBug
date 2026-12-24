@@ -234,6 +234,12 @@ export async function setupPlugin(options: HarnessOptions = {}) {
       if (!hook) throw new Error("no execute.before hook registered")
       await hook(event)
     },
+    // The execute.after hook, as the host would call it once a tool ran.
+    executeAfter: async (event: Record<string, unknown>): Promise<void> => {
+      const hook = toolHooks.get("execute.after")
+      if (!hook) throw new Error("no execute.after hook registered")
+      await hook(event as unknown as ExecuteBeforeEventLike)
+    },
     callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
         {},
