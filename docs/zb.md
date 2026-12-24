@@ -1856,11 +1856,14 @@ fetch — otherwise set `archived: true` rows manually or use
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested as `github.com/owner/repo`, then as the org-level
+it is tested as `github.com/owner/repo` and `https://github.com/owner/repo`
+with the gate's matching, the most specific match of either form deciding
+(two rows that tie both apply), then as the org-level
 `github.com/owner` (an org scope row authorizes its repos). Exit 0
-`eligible` (a scope row covers it and, online, GitHub reports it public
-and live), 1 `ineligible` (archived scope row or repo, `excluded_assets`,
-`submission: false`, or a private/disabled/missing repo), 2 `unknown`
+`eligible` (a scope row with `bounty: true` covers it and, online, GitHub
+reports it public and live), 1 `ineligible` (archived scope row or repo,
+`excluded_assets`, `submission: false`, a row without `bounty: true`, or a
+private/disabled/missing repo), 2 `unknown`
 (no scope row matches, or GitHub was unreachable - read the printed policy
 mentions, never treat it as eligible). The GitHub call is
 `https://api.github.com/repos/<owner>/<repo>`; `GITHUB_TOKEN` or
