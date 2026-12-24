@@ -842,6 +842,35 @@ fn server_init_verdict(body: &str) -> Option<InitVerdict> {
     )))
 }
 
+/// True for the server's session gate refusal, sent for a session it does not
+/// know (it keeps them in memory, so a restart drops them all). The gate answers
+/// before dispatch: a request refused this way never ran and is safe to resend.
+fn session_refused(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    value["error"]["code"] == -32602
+        && value["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("zb api version negotiation required"))
+}
+
+/// Why the proxy must not use the session a replayed initialize opened.
+fn reinit_refusal(body: &[u8]) -> Option<String> {
+    const LOST: &str =
+        "zb mcp proxy: server refused to open a new session after the old one was lost";
+    match server_init_verdict(&String::from_utf8_lossy(body)) {
+        Some(InitVerdict::Accept) => None,
+        Some(InitVerdict::Reject(message)) => Some(message),
+        Some(InitVerdict::ErrorResponse) => {
+            let reply: Value = serde_json::from_slice(body).unwrap_or_default();
+            let reason = reply["error"]["message"].as_str().unwrap_or("no message");
+            Some(format!("{LOST}: {reason}"))
+        }
+        None => Some(LOST.to_string()),
+    }
+}
+
 /// An error response echoing the request's JSON-RPC id (string or number);
 /// notifications and lines without a usable id get no response.
 fn proxy_error_line(request: &str, message: &str) -> Option<String> {
@@ -883,6 +912,7 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
     let mut input = stdin.lock();
     let mut code = 0;
     let mut init_pending = false;
+    let mut accepted_init: Option<String> = None;
     loop {
         let mut line = String::new();
         match input.read_line(&mut line) {
@@ -902,7 +932,29 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
         if is_init {
             init_pending = true;
         }
-        match client.post_jsonrpc(wire.as_bytes()) {
+        let mut reply = client.post_jsonrpc(wire.as_bytes());
+        if let (Some(init), Ok(Some(body))) = (&accepted_init, &reply) {
+            if !is_init && session_refused(body) {
+                reply = match client.post_jsonrpc(init.as_bytes()) {
+                    Ok(init_reply) => {
+                        if let Some(message) = reinit_refusal(&init_reply.unwrap_or_default()) {
+                            if let Some(response) = proxy_error_line(trimmed, &message) {
+                                if let Ok(mut lock) = out.lock() {
+                                    let _ = writeln!(lock, "{}", response);
+                                    let _ = lock.flush();
+                                }
+                            }
+                            eprintln!("{}", message);
+                            code = 1;
+                            break;
+                        }
+                        client.post_jsonrpc(wire.as_bytes())
+                    }
+                    Err(e) => Err(e),
+                };
+            }
+        }
+        match reply {
             Ok(Some(body)) => {
                 if init_pending {
                     init_pending = false;
@@ -933,7 +985,7 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
                             code = 1;
                             break;
                         }
-                        Some(InitVerdict::Accept) => {}
+                        Some(InitVerdict::Accept) => accepted_init = Some(wire),
                     }
                 }
                 if let Ok(mut lock) = out.lock() {

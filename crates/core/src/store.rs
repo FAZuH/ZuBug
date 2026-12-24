@@ -1328,6 +1328,10 @@ fn validate_poc_block(record: &Value, finding: &Map<String, Value>, block: &Valu
             "finding: poc.verdict PASS is forbidden when poc.tier is needs_validation".to_string(),
         );
     }
+    let earlier = sha256_hex(crate::stages::render_poc_checklist_in_steps(record).as_bytes());
+    if bobj.get("view_sha256").and_then(|v| v.as_str()) == Some(earlier.as_str()) {
+        return Ok(());
+    }
     stage_check_view_hash(record, block, "poc", crate::stages::render_poc(record))
 }
 

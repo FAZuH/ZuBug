@@ -407,7 +407,8 @@ form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
 (fixed identity `zubug`, gpgsign off), refuses `FORM.vN.md` backups and
 empty commits, and writes a code-generated body (kind, finding ref,
 `form-pin` from the shared pin helper, staged files, round, optional
-`note:` line); `--round` is valid only with `--kind video`. `--kind` only
+`note:` line); without a `FORM.md`, `--kind notes|video` commits with no
+`form-pin` line; `--round` is valid only with `--kind video`. `--kind` only
 labels the commit subject prefix and body: staging is always the whitelist
 (`git add -A`), so the kind does not scope what is committed.
 `zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
@@ -1287,7 +1288,9 @@ Three behaviors deserve a second look:
   `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
   `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
   `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
-  all present views. Compliance stores version + rule numbers only (statuses
+  all present views. A `poc.view_sha256` of the layout used up to 0.6
+  (checklist inside Steps) stays valid; `zb stages generate` replaces it.
+  Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
   stores judgment fields plus a snapshot captured at receipt time (FORM pin

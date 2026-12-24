@@ -115,6 +115,12 @@ Behaviour:
   JSON-RPC error echoing the request id (string or number, never null),
   and notifications get no reply.
 
+  When the server no longer knows the session (a restart), the proxy replays
+  the accepted initialize, checks the version again and resends the refused
+  request once; the refusal comes before dispatch, so nothing runs twice. A
+  server that refuses the new initialize gets its reason passed on, and the
+  proxy exits nonzero.
+
 Compatibility matrix:
 
 | Client | Server | Result |
