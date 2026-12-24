@@ -1052,3 +1052,14 @@ fn test_config_show_defaults_and_set() {
     assert_eq!(code, 1);
     assert!(err.contains("cannot set"), "{}", err);
 }
+
+#[test]
+fn test_program_show_accepts_json() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    assert_eq!(
+        t.zb_ok(&["program", "show", "acme", "--json"]),
+        t.zb_ok(&["program", "show", "acme"])
+    );
+}

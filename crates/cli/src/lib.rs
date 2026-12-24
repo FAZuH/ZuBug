@@ -816,7 +816,13 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("program", "show") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            // The output is always JSON; --json is accepted like on `program list`.
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "ref [--json]", ""))?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_program(
                 store,
