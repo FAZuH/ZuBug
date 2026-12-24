@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { startBoard, type Board, type BoardSeams } from "./board/board.js"
 import { pausedNames } from "./board/front.js"
-import { discoverConnection } from "./config.js"
+import { discoverConnection, type ConnectionConfig } from "./config.js"
 import {
   EVENT_PAGE_LIMIT,
   EVENT_POLL_INTERVAL_MS,
@@ -383,9 +383,11 @@ const server = {
           }
 
     let mcp: { url: string; token?: string; client: McpClient } | undefined
-    const clientFor = (url: string, token: string | undefined): McpClient => {
+    const clientFor = (url: string, { token, tokenSource }: ConnectionConfig): McpClient => {
       if (mcp && mcp.url === url && mcp.token === token) return mcp.client
-      mcp = { url, token, client: new McpClient(presenceURL(url), token, fetchImpl) }
+      // zb itself uses no proxy, so its login must not reach one.
+      const direct = tokenSource === "zb login"
+      mcp = { url, token, client: new McpClient(presenceURL(url), token, fetchImpl, undefined, direct) }
       return mcp.client
     }
 
@@ -397,7 +399,7 @@ const server = {
       if (!entry) return
       const discovered = discoverConnection({ projectDir: entry.project, env: process.env })
       if (!discovered.url) return
-      await callRenamed(clientFor(discovered.url, discovered.token), "report_presence", "agent_status", {
+      await callRenamed(clientFor(discovered.url, discovered), "report_presence", "agent_status", {
         agent: report.agent,
         machine: machineName(),
         session: report.session,
@@ -567,7 +569,7 @@ const server = {
       const entry = target[1]
       const discovered = discoverConnection({ projectDir: entry.project, env: process.env })
       if (!discovered.url) return false
-      const client = clientFor(discovered.url, discovered.token)
+      const client = clientFor(discovered.url, discovered)
       const poll = (cursor?: number): Promise<unknown> =>
         callRenamed(client, "poll_events", "agent_events", {
           agent,

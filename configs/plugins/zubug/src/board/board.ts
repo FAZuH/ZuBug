@@ -170,7 +170,10 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     session: sessionFacts,
     runs: () => ctx.event.subscribe({ types: [...RUN_EVENTS] }) as never,
     clock,
-    fetch: (target, init) => fetch(target, init),
+    // The token is for this server only.
+    // zb itself uses no proxy, so its login must not reach one.
+    fetch: (target, init) =>
+      fetch(target, { ...init, redirect: "error", ...(connect().tokenSource === "zb login" ? { proxy: false } : {}) }),
   }
   watcher = await startWatcher(host, {
     runtimeKey: `zubug.board.runtime.v${RUNTIME_VERSION}:${url}`,
@@ -220,9 +223,9 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     const secret = token()
     const cached = front.hunts.get(reference)
     if (cached) return cached
-    const { url: endpoint } = connect()
+    const { url: endpoint, tokenSource } = connect()
     // The presence client is limited to its toolset, which has no `get_record`.
-    const zb = new McpClient(endpoint!, secret, options.mcpFetch)
+    const zb = new McpClient(endpoint!, secret, options.mcpFetch, undefined, tokenSource === "zb login")
     const record = asRecord(await zb.callTool("get_record", { kind: "hunt", ref: reference }))
     const { id, date, program } = record ?? {}
     if (typeof id !== "string" || typeof program !== "string") throw new Error(`zb gave no hunt for ${reference}`)

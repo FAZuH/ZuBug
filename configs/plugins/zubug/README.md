@@ -52,6 +52,25 @@ missing, unreadable or blank file means no token. An explicitly named token
 file never falls back to the default one. The token file is a secret: keep it
 mode 0600 and gitignored (by default it lives under `<project>/.opencode/zubug/`).
 
+Without these settings, `zb`'s own setup counts, so a machine that already
+runs `zb mcp proxy` needs no extra file:
+
+- **Server:** the `zb mcp proxy --url ...` entry that `zb mcp connect --http`
+  writes to `<project>/.opencode/opencode.json` (`mcp.servers.zb-<hash>`). It
+  counts only if no token or token file is set and a login is saved for it.
+  Entries that name two servers, or a disabled entry, count for nothing.
+- **Token:** the login of `zb auth login` for exactly the server's scheme, host
+  and port, read from where `zb` keeps it (`ZUBUG_CONFIG_DIR`, else
+  `XDG_CONFIG_HOME/zubug`, else `~/.config/zubug`, file `credentials.json`,
+  mode 0600). Also used for an explicit server URL with no token setting.
+
+A saved login never chooses the server. Anything missing or unreadable means
+unconfigured, as before. Requests with a token do not follow redirects, and a saved login ignores
+`HTTP_PROXY`, as `zb` does.
+
+**This turns on more than the board:** presence, pause, agent control and
+events start on such a machine too.
+
 ## Presence heartbeat
 
 While a session is bound, the plugin calls the `report_presence` MCP tool over
@@ -149,8 +168,7 @@ they are not there.
   new ready ones.
 - `zboard_post`, `zboard_read`, `zboard_inbox` - threads.
 
-The board is `/board/api` on the server of `ZUBUG_SERVER_URL`, with the same
-token. A server without a board answers each tool with what to do. After the
+The board is `/board/api` on the configured server, with the same token. A server without a board answers each tool with what to do. After the
 server address changes, the board tools need an OpenCode restart. Notices tell a
 session about its threads, a claim that is about to end or ran out, a task it
 made whose claim ran out, and new ready tasks of a kind it waits for. They wake

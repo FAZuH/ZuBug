@@ -45,6 +45,10 @@ role is the session's agent.
 
 ## Connection
 
+A machine with a `zb mcp proxy` entry and `zb auth login` needs nothing here
+(see the [plugin README](../../README.md#configuration)). To set the server
+yourself:
+
 `.opencode/zubug/config.env`:
 
 ```bash
