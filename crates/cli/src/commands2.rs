@@ -342,12 +342,17 @@ pub fn cmd_finding_commit(
             backups.join(", ")
         ));
     }
-    let pin = crate::stages::form_pin(&dir)?;
-    let pin_line = format!(
-        "form-pin: {}:{}",
-        get_str_or_empty(&pin, "kind"),
-        get_str_or_empty(&pin, "value")
-    );
+    // Only a form commit needs the form: an unreportable candidate never gets one.
+    let pin_line = if kind == "form" || dir.join("FORM.md").exists() {
+        let pin = crate::stages::form_pin(&dir)?;
+        Some(format!(
+            "form-pin: {}:{}",
+            get_str_or_empty(&pin, "kind"),
+            get_str_or_empty(&pin, "value")
+        ))
+    } else {
+        None
+    };
     let round_v = if kind == "video" {
         Some(resolve_video_round(&dir, round)?)
     } else {
@@ -368,9 +373,9 @@ pub fn cmd_finding_commit(
     let mut body_lines = vec![
         format!("kind: {}", kind),
         format!("finding: {}", finding_ref),
-        pin_line,
-        format!("files: {}", staged.join(", ")),
     ];
+    body_lines.extend(pin_line);
+    body_lines.push(format!("files: {}", staged.join(", ")));
     if let Some(n) = round_v {
         body_lines.push(format!("round: v{}", n));
     }

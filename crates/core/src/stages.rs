@@ -470,7 +470,21 @@ fn poc_section_text(block: Option<&Value>, key: &str) -> String {
         .to_string()
 }
 
-fn poc_ten_sections(block: Option<&Value>) -> String {
+fn poc_checklist_table(checklist: &[Value]) -> String {
+    let mut out = String::from("| # | Status | Evidence |\n|---|---|---|\n");
+    for (i, item) in checklist.iter().enumerate() {
+        out.push_str(&format!(
+            "| {} | {} | {} |\n",
+            i + 1,
+            cell(item.get("status").and_then(|v| v.as_str()).unwrap_or("")),
+            cell(item.get("evidence").and_then(|v| v.as_str()).unwrap_or("")),
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+fn poc_ten_sections(block: Option<&Value>, checklist_in_steps: bool) -> String {
     let mut out = String::new();
     let checklist: Vec<Value> = block
         .and_then(|b| b.get("checklist"))
@@ -483,19 +497,14 @@ fn poc_ten_sections(block: Option<&Value>) -> String {
         .cloned()
         .unwrap_or_default();
     for (key, heading) in POC_SECTIONS {
+        if *key == "steps" && !checklist_in_steps {
+            out.push_str("## 3. Rules checklist\n\n");
+            out.push_str(&poc_checklist_table(&checklist));
+        }
         out.push_str(&format!("## {}\n\n", heading));
-        if *key == "steps" {
+        if *key == "steps" && checklist_in_steps {
             out.push_str("### 3. Rules checklist\n\n");
-            out.push_str("| # | Status | Evidence |\n|---|---|---|\n");
-            for (i, item) in checklist.iter().enumerate() {
-                out.push_str(&format!(
-                    "| {} | {} | {} |\n",
-                    i + 1,
-                    cell(item.get("status").and_then(|v| v.as_str()).unwrap_or("")),
-                    cell(item.get("evidence").and_then(|v| v.as_str()).unwrap_or("")),
-                ));
-            }
-            out.push('\n');
+            out.push_str(&poc_checklist_table(&checklist));
         }
         out.push_str(&poc_section_text(block, key));
         out.push_str("\n\n");
@@ -533,6 +542,16 @@ fn poc_deviations_section(block: Option<&Value>) -> String {
 }
 
 pub fn render_poc(record: &Value) -> String {
+    render_poc_layout(record, false)
+}
+
+/// The view as zb rendered it up to 0.6, with the checklist inside the steps
+/// section. Stores still hold `view_sha256` values of this text.
+pub fn render_poc_checklist_in_steps(record: &Value) -> String {
+    render_poc_layout(record, true)
+}
+
+fn render_poc_layout(record: &Value, checklist_in_steps: bool) -> String {
     let block = block_of(record, "poc");
     let mut out = header(record, "PoC record");
     out.push_str(&meta_lines(record));
@@ -542,7 +561,7 @@ pub fn render_poc(record: &Value) -> String {
         "- Version / digest: {}\n\n",
         bstr(block, "version_digest")
     ));
-    out.push_str(&poc_ten_sections(block));
+    out.push_str(&poc_ten_sections(block, checklist_in_steps));
     out.push_str(&poc_deviations_section(block));
     out
 }
@@ -594,7 +613,7 @@ pub fn render_poc_receipt(record: &Value) -> String {
         }
     }
     out.push_str("- **Submit was not clicked; the user performs the final submit.**\n\n");
-    out.push_str(&poc_ten_sections(block));
+    out.push_str(&poc_ten_sections(block, false));
     out.push_str(&poc_deviations_section(block));
     out
 }

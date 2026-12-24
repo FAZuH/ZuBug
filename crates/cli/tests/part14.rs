@@ -449,3 +449,29 @@ fn test_finding_commit_unknown_kind_rejected() {
         "change left unstaged"
     );
 }
+
+#[test]
+fn test_finding_commit_notes_without_form_omits_pin() {
+    let t = T::new();
+    let dir = plant(&t);
+    fs::remove_file(dir.join("FORM.md")).unwrap();
+    commit_ok(&t, &["--kind", "notes"]);
+    assert_eq!(
+        tip_body_lines(&dir),
+        vec![
+            "kind: notes".to_string(),
+            format!("finding: {}", REF),
+            "files: .gitignore, NOTES.md".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn test_finding_commit_form_kind_without_form_refuses() {
+    let t = T::new();
+    let dir = plant(&t);
+    fs::remove_file(dir.join("FORM.md")).unwrap();
+    let (code, _out, err) = commit(&t, &["--kind", "form"]);
+    assert_ne!(code, 0, "a form commit needs FORM.md");
+    assert!(err.contains("FORM.md not found"), "{}", err);
+}
