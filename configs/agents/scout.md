@@ -185,7 +185,7 @@ none>)` to the receipt.
 
 Do not run `run_gate`: it writes the gate event, and only the orchestrator
 writes store records. `gate` is `{}` until it is checked; when set,
-`gate.state` is lowercase `pass`, `blocked` or `ruled_out`. Report that value;
+`gate.state` is lowercase `pass`, `blocked`, `by_hand` or `ruled_out`. Report that value;
 the orchestrator runs the check for GateTest.
 
 Extract, quoting the policy text: exclusions, prohibited actions, rate limits

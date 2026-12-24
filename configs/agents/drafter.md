@@ -183,8 +183,11 @@ platform draft:
    form.
 3. Submission-day live recheck per @zubug-scope (drafter owns it). Bind
    the gate to this finding:
-   `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
-   first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
+   `run_gate(program: <program>, assetFrom: "finding:<finding>", live: true)`
+   (zb blocks first on an empty/null asset; never pass `null` yourself). Stop
+   on drift and report it. On `BY_HAND`, still build the packet, mark the
+   recheck pending in `DRAFT.md` and return its `check_by_hand` text for the
+   user; never report it as passed.
    Quote that check's literal output in the receipt, never `.gate` fields
    copied from the program record (other agents overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:

@@ -279,6 +279,7 @@ zb policy fetch example --url https://example.com/policy
 
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
 zb gate check example --asset-from hunt <ref> --json --max-age-days 7
+zb gate check example --asset-from finding <slug> --live   # submission day: also the live scope; 2 also means BY_HAND
 
 zb evidence package <finding>              # deterministic stored-entry zip of <finding>/.scratch/evidence/ + <slug>-evidence.zip.sha256 sidecar
 zb evidence check <finding>                # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
@@ -1836,7 +1837,8 @@ the payout gate, and a count of ineligible programs (never each one).
 
 `zb gate check` records the check on the program (`gate` state and
 `checked_at`) and appends a `gate_check` event; that dated record is what
-staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` and 3 on
+staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` (or
+`BY_HAND`, live mode) and 3 on
 `RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
 reason without checking policy.
 
@@ -1853,6 +1855,25 @@ any event is written, naming both values. Without `--asset-from`,
 `--asset` alone (or no asset at all) keeps the previous behavior. The MCP
 `run_gate` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
+
+Live mode: `--live` (`run_gate` with `live: true`) is the submission-day
+check and needs an asset. It runs the checks above and also fetches the
+platform's scope as it is now, with the same requests as `policy fetch`:
+HackerOne's GraphQL API, or for Bugcrowd the official API when a token is set
+and else the public brief. It saves no scope rows, payout or policy. The asset
+must also pass on the live rows, matched like saved rows, carrying the
+`excluded_assets` and `exclude_archived` of the saved rows with the same
+asset, plus the saved `archived: true` rows. It also BLOCKs on a covering live
+row with `submission: false` and, on HackerOne, on a program that is not
+`open` or has `offers_bounties: false`. Because the saved checks still apply,
+a row added since the last `policy fetch` BLOCKs until the record has it.
+
+The `live` object of the output and the `gate_check` event is the dated
+evidence: `status`, `source`, `fetched_at`, `tested_asset`, `match`,
+`covering_row`, `rows` and, when unverified, `check_by_hand`. The result is
+`BY_HAND` (exit 2, `gate.state` `by_hand`) when nothing else blocks and the
+live scope could not be judged: another platform, a failed or unparseable
+request, an empty scope, or a Bugcrowd brief with no target for the asset.
 
 Scope-row exclusions apply to asset-bound `gate check` only (price
 resolution, the submission snapshot, and `check finding` ignore

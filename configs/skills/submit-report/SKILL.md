@@ -95,9 +95,10 @@ Record the evidence, not a memory of it:
   lengths, target and weakness (VRT on Bugcrowd) from the `FORM.md` front
   matter, attachment hashes, scan result, and checklist.
 - Submission-day live recheck is @zubug-scope (drafter owns it): bind from
-  the finding with `run_gate(program: <program>, assetFrom: "finding:<ref>")`
-  (zb blocks first on an empty asset; never pass `null`), which records the saved-record
-  check and the dated evidence goes in `DRAFT.md`.
+  the finding with
+  `run_gate(program: <program>, assetFrom: "finding:<ref>", live: true)`
+  (zb blocks first on an empty asset; never pass `null`); the dated evidence,
+  or the pending by-hand check, goes in `DRAFT.md`.
 - No browser session, no draft, no form fill. The user pastes `FORM.md` and
   submits.
 - The drafter records the receipt with `set_receipt` (generated view

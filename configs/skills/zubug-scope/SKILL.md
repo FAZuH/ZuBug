@@ -87,14 +87,21 @@ For every scope decision, record:
 
 On submission day, before the packet is called ready:
 
-1. Fetch the live scope list from the platform-defined source.
+1. Run the live gate: `run_gate(program: <program>,
+   assetFrom: "finding:<ref>", live: true)`. For HackerOne and Bugcrowd it
+   fetches the live scope, leaves the saved rows alone and applies their
+   `excluded_assets` and `exclude_archived`. `BY_HAND` is not a pass (another
+   platform, or the live scope could not be read): the user then checks the
+   live scope list from the platform-defined source by steps 2 and 3.
 2. Find the row that covers the exact tested-asset string by the rule above:
    its exact row, a wildcard or bare owner row, or the org-level row.
 3. Require the covering row to be live with `bounty: true` and not to exclude
    the asset. No covering row, no bounty or an exclusion means BLOCKED; stop
    and report, do not substitute another asset.
 4. Record the dated evidence (source, date, exact tested asset, covering row,
-   bounty value, row instruction if any) in the finding's `DRAFT.md`.
+   bounty value, row instruction if any) in the finding's `DRAFT.md`, from the
+   gate's `live` field or the user's check. On `BY_HAND`, record what to check
+   and that the recheck is pending.
 
 ## Stage ownership
 
