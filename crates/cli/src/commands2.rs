@@ -3734,6 +3734,26 @@ pub fn cmd_gate(
     }) {
         reasons.push("no scope row with bounty true".to_string());
     }
+    let mut warnings: Vec<String> = vec![];
+    if let Some(tested) = &asset {
+        match crate::misc::github_archived(tested) {
+            Ok(false) => {}
+            Ok(true) => {
+                warnings.push(format!("repository {} is archived on GitHub", tested));
+                // A scope row that already blocks has given its own reason.
+                if crate::price::gate_scope_row(&scope, tested).is_ok() {
+                    if let Some(row) = crate::price::archived_excluding_row(&scope, tested) {
+                        reasons.push(format!(
+                            "scope row '{}' excludes archived repositories (exclude_archived) and '{}' is archived on GitHub",
+                            row.get("asset").and_then(|v| v.as_str()).unwrap_or(""),
+                            tested
+                        ));
+                    }
+                }
+            }
+            Err(why) => warnings.push(format!("archived state not checked: {}", why)),
+        }
+    }
     let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
     let policy_path = path.parent().unwrap().join("policy.md");
     let has_fetched = meta
@@ -3818,6 +3838,8 @@ pub fn cmd_gate(
     if let Some(a) = &asset {
         obj_mut(&mut event_data)?.insert("asset".to_string(), Value::String(a.clone()));
     }
+    let warning_values: Vec<Value> = warnings.iter().map(|w| Value::String(w.clone())).collect();
+    obj_mut(&mut event_data)?.insert("warnings".to_string(), Value::Array(warning_values.clone()));
     append_event(
         store,
         Some(&reference),
@@ -3833,6 +3855,7 @@ pub fn cmd_gate(
                 "reasons",
                 Value::Array(reasons.iter().map(|r| Value::String(r.clone())).collect()),
             ),
+            ("warnings", Value::Array(warning_values)),
             ("checked_at", Value::String(checked_at)),
         ]);
         if let Some(a) = &asset {
@@ -3843,6 +3866,9 @@ pub fn cmd_gate(
         println!("{}: {}", result, reference);
         for r in &reasons {
             println!("  - {}", r);
+        }
+        for w in &warnings {
+            println!("  warning: {}", w);
         }
     }
     Ok(if result == "PASS" { 0 } else { 2 })

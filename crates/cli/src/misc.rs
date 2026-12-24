@@ -1021,6 +1021,45 @@ fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
     Ok((owner.to_string(), repo.to_string()))
 }
 
+fn rate_limit_hint(error: &str) -> &'static str {
+    if error.contains("HTTP 403") || error.contains("HTTP 429") {
+        " (rate limited; set GITHUB_TOKEN to raise the limit)"
+    } else {
+        ""
+    }
+}
+
+/// Whether GitHub reports the repository `asset` names as archived; Err says
+/// why that cannot be told.
+pub fn github_archived(asset: &str) -> Result<bool, String> {
+    let lower = asset.trim().to_lowercase();
+    let lower = lower.trim_end_matches('/');
+    let on_github = [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+        "http://github.com/",
+        "github.com/",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix));
+    if !on_github {
+        return Err(format!("'{}' is not a github.com repository", asset));
+    }
+    let (owner, repo) = parse_repo_ref(lower)
+        .map_err(|_| format!("'{}' does not name one GitHub repository", asset))?;
+    match github_repo_meta(&owner, &repo) {
+        Ok(Some(meta)) => meta
+            .get("archived")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| "GitHub's answer has no archived flag".to_string()),
+        Ok(None) => {
+            Err("repository not found on GitHub (deleted, renamed or not public)".to_string())
+        }
+        Err(e) => Err(format!("github check failed: {}{}", e, rate_limit_hint(&e))),
+    }
+}
+
 /// Pre-lane repository eligibility: the program's machine-readable scope
 /// rows (archived / excluded_assets / submission) plus the live GitHub
 /// archived flag. Exit 0 eligible, 1 ineligible, 2 unknown.
@@ -1132,14 +1171,7 @@ pub fn cmd_repo_check(
                     "repository not found on GitHub (deleted, renamed or not public)".to_string(),
                 );
             }
-            Err(e) => {
-                let hint = if e.contains("HTTP 403") {
-                    " (rate limited; set GITHUB_TOKEN to raise the limit)"
-                } else {
-                    ""
-                };
-                notes.push(format!("github check failed: {}{}", e, hint))
-            }
+            Err(e) => notes.push(format!("github check failed: {}{}", e, rate_limit_hint(&e))),
         }
     }
     let mut mentions: Vec<Value> = vec![];

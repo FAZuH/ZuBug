@@ -328,6 +328,17 @@ pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, S
     }
 }
 
+/// The row covering `asset` that excludes archived repositories, for when the
+/// archived fact comes from somewhere other than an archived scope row.
+pub fn archived_excluding_row<'a>(rows: &'a [Value], asset: &str) -> Option<&'a Value> {
+    let hits = scope_hits(rows, asset);
+    hits.deciding
+        .iter()
+        .chain(&hits.shadowed)
+        .copied()
+        .find(|row| row.get("exclude_archived") == Some(&Value::Bool(true)))
+}
+
 /// Whether a concrete `asset` may stand in for the scope asset `wildcard`, a
 /// glob or a bare repository owner: the gate passes it on that very row.
 pub fn covered_by_wildcard(rows: &[Value], wildcard: &str, asset: &str) -> bool {
