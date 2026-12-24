@@ -38,14 +38,19 @@ for that platform.
   repository or owner it sits under),
   or `exclude_archived: true` on the matched row (typically the
   org/wildcard row) when the tested asset's own exact row is
-  `archived: true`. The exact archived row supplies the archived
-  fact only — alone it never blocks. A repository named in the
+  `archived: true` or GitHub reports the repository archived. The exact
+  archived row supplies the archived fact only — alone it never
+  blocks. A repository named in the
   catch-all row's `excluded_assets` stays excluded even when a
   better row covers it. Exclusion BLOCKs with the
   reason recorded on the event, with no fall-through to another
   row. Translate a row instruction that excludes assets into these
   fields with `zb program set` (`scope=[...]`) instead of relying on
   reading the instruction at gate time.
+
+- Read the `warnings` of `run_gate`, also on PASS. It always names an
+  archived GitHub repository. `archived state not checked` means unknown,
+  never "not archived".
 
 ## Live source wins
 
