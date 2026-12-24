@@ -1,6 +1,6 @@
 ---
 # Platform form fields. Never pasted. Keys: target, asset, weakness, cwe,
-# severity, title (all required) and platform (optional). No other keys.
+# severity, title (all required) and platform (optional).
 # CVSS findings: severity_type + cvss_vector live in the finding record;
 # copy rating/score from `get_record` derived values, never by hand.
 platform: <hackerone | bugcrowd>
