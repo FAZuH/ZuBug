@@ -90,9 +90,11 @@ case "${1:-}" in
     printf 'WINDOW=4242\nX=0\nY=0\nWIDTH=1920\nHEIGHT=1080\n'
     ;;
   type)
+    status=0
+    case "${!#}" in *denied*) status=1 ;; esac
     for f in "$ZB_TEST_STATE"/.zb-*-attacker.prompt; do
       [[ -e "$f" ]] || continue
-      printf '%s\n' "$(date +%s.%N)-typed-$$" > "$f"
+      printf '%s %s-typed-%s\n' "$status" "$(date +%s.%N)" "$$" > "$f"
     done
     ;;
 esac
@@ -113,7 +115,7 @@ done
 if [[ -n "$rc" ]]; then
   sentinel="${rc%.rc}.prompt"
   mkdir -p "$(dirname "$sentinel")"
-  printf '%s\n' "$(date +%s.%N)-start" > "$sentinel"
+  printf '0 %s-start\n' "$(date +%s.%N)" > "$sentinel"
 fi
 exec sleep 30 >/dev/null 2>&1 </dev/null
 "##,
@@ -283,6 +285,47 @@ fn record_dry_run_stills_unchanged_by_raw_rule() {
         !takes_text(&case).contains("raw.mp4 removed"),
         "dry run must not log a raw removal"
     );
+}
+
+fn record_plan(steps: &str) -> (Case, i32, String) {
+    let case = setup_case();
+    case.t
+        .write_text(&case.plan, &format!("pane attacker full\n{steps}"));
+    let (code, _stdout, stderr) = run_record(&case, false, "ok", "ok");
+    (case, code, stderr)
+}
+
+#[test]
+fn record_failed_on_camera_command_stops_the_take() {
+    let (case, code, stderr) = record_plan("run attacker cat denied\nrun attacker echo after\n");
+
+    assert_ne!(code, 0, "a failed command must stop the take");
+    assert!(
+        stderr.contains("`cat denied` exited 1") && stderr.contains("run-fail"),
+        "{stderr}"
+    );
+    assert!(!case.out.join("final.mp4").exists());
+    assert_eq!(takes_text(&case), "");
+    let log = fs::read_to_string(case.out.join("capture.log")).unwrap();
+    // One `clear` setup step and the failing command; the next step is never typed.
+    assert_eq!(log.matches(" enter\n").count(), 2, "{log}");
+}
+
+#[test]
+fn record_expected_failure_keeps_the_take() {
+    let (case, code, stderr) = record_plan("run-fail attacker cat denied\n");
+
+    assert_eq!(code, 0, "{stderr}");
+    assert!(takes_text(&case).contains("take 1"));
+}
+
+#[test]
+fn record_expected_failure_that_succeeds_stops_the_take() {
+    let (case, code, stderr) = record_plan("run-fail attacker echo hello\n");
+
+    assert_ne!(code, 0);
+    assert!(stderr.contains("expected to fail"), "{stderr}");
+    assert_eq!(takes_text(&case), "");
 }
 
 // `-displayfd` makes Xvfb skip its lock file and start at :0, where it replaces

@@ -297,19 +297,22 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     if (!platform || !handle || !slug) return
     const channel = programChannel(`${platform}/${handle}`)
     // Not `sync`: a failing follow must not cost the post.
-    const holder = async (): Promise<string | undefined> => {
+    const holding = async () => {
       const session = front.sessions[event.sessionID]
       const entry = watcher.sessions[event.sessionID]
-      return session && entry && (await programs.held(session, entry)).has(channel) ? entry.name : undefined
+      if (!session || !entry) return undefined
+      const tasks = (await programs.heldTasks(session, entry)).filter((one) => one.channel === channel)
+      if (tasks.length === 0) return undefined
+      return { name: entry.name, tasks: tasks.map(({ task }) => programs.taskName(task)).join(", ") }
     }
     try {
-      let name = await holder()
-      if (!name) {
+      let holder = await holding()
+      if (!holder) {
         // The claim may have been called in the same step and still be running.
         await front.turns.get(event.sessionID)
-        name = await holder()
+        holder = await holding()
       }
-      if (name) await programs.announce(name, channel, "a finding was filed.")
+      if (holder) await programs.announce(holder.name, channel, `${holder.tasks}: a finding was filed.`)
     } catch (error) {
       options.log(new Error(`program post failed: ${errorMessage(error)}`))
     }

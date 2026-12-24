@@ -4899,7 +4899,7 @@ impl Test for ZbServeTest {
             ServeAction::ToolsList { auth } => {
                 if auth == ServeAuth::Good {
                     expect_eq!("tools-200", parsed.status, Some(200));
-                    expect_eq!("tools-count", parsed.tool_count, Some(24usize));
+                    expect_eq!("tools-count", parsed.tool_count, Some(25usize));
                 } else {
                     expect_eq!("tools-unauthorized", parsed.status, Some(401));
                 }
@@ -4954,7 +4954,7 @@ impl Test for ZbServeTest {
             w.state.accepted as usize
         );
         if w.state.tools_listed {
-            expect_eq!("tools-count-seen", app.tools_seen, 24);
+            expect_eq!("tools-count-seen", app.tools_seen, 25);
         }
         if w.state.path_called {
             expect_eq!("path-seen", app.path_seen, true);

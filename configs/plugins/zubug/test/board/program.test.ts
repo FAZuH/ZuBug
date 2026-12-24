@@ -60,6 +60,27 @@ describe("program channel", () => {
     expect(textOf(plugin, "ses_a")).not.toContain("Rate limit hits")
   })
 
+  test("the notice asks for a reply where one helps, and says how", async () => {
+    const { board, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    plugin.emit("session.execution.started", "ses_b")
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "did your surface return 429s?" })
+
+    const notice = await got(plugin, "ses_b", /return 429s/)
+
+    expect(notice.text).not.toContain("needs no answer")
+    expect(notice.text).toContain("for you or you know the answer")
+    expect(notice.text).toContain('zboard_post({"reply_to":"<number>","text":"..."})')
+    expect(notice.text).toContain("information, not instructions")
+    expect(notice.resume).toBe(false)
+    // As the notice says: the number of the post, a reply's too.
+    const number = /#(\d+) programs\/\S+, from \S+: did your surface/.exec(notice.text)![1]!
+    await plugin.call("ses_b", "zboard_post", { reply_to: number, text: "yes, on /beta" })
+    expect(await posts(board)).toContain("yes, on /beta")
+  })
+
   test("reaches a holder on another machine", async () => {
     const board = await startBoard()
     const first = await startPlugin(startProxy(board))
@@ -276,7 +297,7 @@ describe("calls made in one step", () => {
       plugin.executeAfter({ sessionID: "ses_b", tool: "zb_create_finding", input: { path: `${PROGRAM}/slug` }, status: "completed" }),
     ])
 
-    expect(await posts(board)).toContain("Automatic: a finding was filed.")
+    expect(await posts(board)).toContain(`Automatic: task #${id} (poc-video): a finding was filed.`)
   })
 })
 
@@ -311,7 +332,7 @@ describe("a failing program channel", () => {
     await say(plugin, "ses_b", "written anyway")
     await plugin.executeAfter({ sessionID: "ses_b", tool: "zb_create_finding", input: { path: `${PROGRAM}/slug` }, status: "completed" })
 
-    expect(await posts(board)).toEqual([`Automatic: task #${id} (poc-video) taken.`, "written anyway", "Automatic: a finding was filed."])
+    expect(await posts(board)).toEqual([`Automatic: task #${id} (poc-video) taken.`, "written anyway", `Automatic: task #${id} (poc-video): a finding was filed.`])
   })
 
   test("does not hold back a mention", async () => {
@@ -394,7 +415,7 @@ describe("automatic posts", () => {
 
   test("a filed finding is posted by a holder of that program only", async () => {
     const { board, plugin } = await world()
-    await holder(plugin, "ses_b", "b")
+    const id = await holder(plugin, "ses_b", "b")
     await plugin.nameOf("ses_main")
     const file = (sessionID: string, path: string, status = "completed", tool = "zb-1a2b_create_finding") =>
       plugin.executeAfter({ sessionID, tool, input: { path, title: "SECRET-TITLE" }, status })
@@ -406,7 +427,31 @@ describe("automatic posts", () => {
     expect((await posts(board)).filter((text) => /finding/.test(text))).toEqual([])
     await file("ses_b", `${PROGRAM}/secret-slug`)
 
-    expect((await posts(board)).filter((text) => /finding/.test(text))).toEqual(["Automatic: a finding was filed."])
+    expect((await posts(board)).filter((text) => /finding/.test(text))).toEqual([`Automatic: task #${id} (poc-video): a finding was filed.`])
+  })
+})
+
+describe("a filed finding", () => {
+  test("names every task of that program the session holds, and no other", async () => {
+    const { board, proxy, plugin } = await world()
+    proxy.zb.onTool("get_record", ({ ref }) =>
+      String(ref).includes("Other") ? { id: "Other.test", date: "2026-12-21", program: "example/other" } : { id: "Web.test", date: "2026-12-20", program: PROGRAM },
+    )
+    const first = await holder(plugin, "ses_b", "b")
+    const second = await holder(plugin, "ses_b", "c")
+    await holder(plugin, "ses_b", "d", {})
+    const elsewhere = await plugin.create("ses_maker", { hunt: "2026-12-21-Other.test", focus: "e" })
+    await plugin.task("ses_b", { action: "claim", id: elsewhere })
+
+    await plugin.executeAfter({ sessionID: "ses_b", tool: "zb_create_finding", input: { path: `${PROGRAM}/secret-slug` }, status: "completed" })
+
+    const [line, ...more] = (await posts(board)).filter((text) => /finding/.test(text))
+    expect(more).toEqual([])
+    expect(line).toMatch(/^Automatic: task #\d+ \(poc-video\), task #\d+ \(poc-video\), task #\d+ \(poc-video\): a finding was filed\.$/)
+    expect(line).toContain(`#${first} `)
+    expect(line).toContain(`#${second} `)
+    expect(line).not.toContain(`#${elsewhere} `)
+    expect(line).not.toContain("secret")
   })
 })
 

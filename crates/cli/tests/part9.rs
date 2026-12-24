@@ -409,6 +409,72 @@ fn attach_of_a_symlink_keeps_the_given_name() {
     );
 }
 
+fn attach_setup(t: &T) -> std::path::PathBuf {
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    t.root.join("findings/hackerone/acme/x")
+}
+
+#[test]
+fn attach_own_files_links_a_video_inside_the_finding() {
+    let t = T::new();
+    let directory = attach_setup(&t);
+    t.write_text(&directory.join(".scratch/video/final.mp4"), "take\n");
+    let poc = directory.join("POC.mp4");
+    std::os::unix::fs::symlink(".scratch/video/final.mp4", &poc).unwrap();
+    t.zb_ok(&[
+        "finding",
+        "attach",
+        "x",
+        &poc.display().to_string(),
+        "--own-files",
+    ]);
+    assert_eq!(
+        fs::read_link(directory.join("attachments/POC.mp4")).unwrap(),
+        std::path::PathBuf::from("../.scratch/video/final.mp4")
+    );
+}
+
+#[test]
+fn attach_own_files_refuses_a_file_outside_the_finding() {
+    let t = T::new();
+    let directory = attach_setup(&t);
+    let outside = t.tmp.join("elsewhere.txt");
+    t.write_text(&outside, "not this finding's\n");
+    let (code, _out, err) = t.run(&[
+        "finding",
+        "attach",
+        "x",
+        &outside.display().to_string(),
+        "--own-files",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("outside the finding directory"), "{}", err);
+    assert!(!directory.join("attachments").exists());
+}
+
+#[test]
+fn attach_own_files_refuses_an_inside_link_that_leaves_the_finding() {
+    let t = T::new();
+    let directory = attach_setup(&t);
+    let outside = t.tmp.join("elsewhere.txt");
+    t.write_text(&outside, "not this finding's\n");
+    let link = directory.join(".scratch/sneaky.txt");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let (code, _out, err) = t.run(&[
+        "finding",
+        "attach",
+        "x",
+        &link.display().to_string(),
+        "--own-files",
+    ]);
+    assert_ne!(code, 0);
+    assert!(err.contains("outside the finding directory"), "{}", err);
+    assert!(!directory.join("attachments").exists());
+}
+
 #[test]
 fn attach_conflicting_basename_errors_and_keeps_original() {
     let t = T::new();

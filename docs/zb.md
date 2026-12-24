@@ -291,13 +291,14 @@ zb import records .scratch/old-workspace.jsonl --dry-run
 zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
 
-zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps; exit 1 on a bad plan
+zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps, line width; exit 1 on a bad plan
 zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
 zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
 zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
 zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2 --scale 2
 #   ^ resumable: finished frames are kept; --scale 1 scans at native resolution
 zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
+#   video record: a failed `run` step, or a `run-fail` step that exits 0, stops the take
 
 zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
 zb lane list [--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]
@@ -459,7 +460,10 @@ directory and links each file in as a relative symlink
 the symlink `POC.mp4` makes `attachments/POC.mp4`, pointing at its target.
 Re-running with the same files is a no-op; a basename already linked
 elsewhere, a duplicate basename, or a missing source file is an error before
-anything is created. The symlinks are gitignored.
+anything is created. The symlinks are gitignored. `--own-files` also refuses a
+file that resolves outside the finding directory; the MCP tool `attach_file`
+always passes it, so an agent that has `attach_file` and not `update_finding`
+can attach the finding's own files and change no field.
 
 `zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
 and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
@@ -1221,7 +1225,7 @@ matching `zb` leaves. `tools/list` carries every schema.
 
 | Toolset | Tools |
 |---|---|
-| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
+| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
 | `stages` | `set_report`, `set_compliance`, `set_poc`, `set_receipt`, `set_video`, `render_stages`, `package_evidence` |
 | `wiki` | `read_wiki`, `add_wiki_note` |
 | `ops` | `review_findings`, `get_finding_stats`, `get_lane_stats`, `record_notify`, `plan_gc`, `register_gc` |
@@ -1309,8 +1313,8 @@ Three behaviors deserve a second look:
 - The video block (`video` in the finding record, written via `zb video set` /
   `set_video`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (`zb video record` directives; pane commands may contain `{rc}`) and
-  `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
-  steps at write/generate time (scripted exceptions cover vendor
+  `40_VIDEO_RECEIPT.md`. Run, run-fail and send commands are validated against
+  FORM.md steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
   incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
   forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
@@ -1659,7 +1663,8 @@ permanently wedge a session. `stop` is not gated.
 (AllAboutBugBounty). The clone is dynamic data: it lives in the cache,
 never in the repo or the store, and is refreshed in place. Shipped
 ZuBug text is only the `hunter-wiki` router skill (gates, signal
-router, handling rules); no upstream prose is vendored anywhere.
+router, handling rules) and its own-words notes under `references/`; no
+upstream prose is vendored anywhere.
 
 Clone location: `<cache root>/wiki/all-about-bug-bounty`, where the cache
 root is `$ZUBUG_CACHE`, else `$XDG_CACHE_HOME/zubug`, else
