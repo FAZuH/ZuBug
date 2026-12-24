@@ -277,7 +277,7 @@ Before the critic or the user decision, verify the receipts against the
 artifacts:
 
 - hashes and lengths match `FORM.md`;
-- target and VRT pass @zubug-scope for the tested asset;
+- target (and VRT, on Bugcrowd) passes @zubug-scope for the tested asset;
 - the gate passes bound to the finding's own asset:
   `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
   there on an empty asset; never pass `null`); eligibility is @zubug-scope;

@@ -1,5 +1,5 @@
 ---
-description: "Adversarial reviewer for a bug-bounty finding. Reviews the hunter package (claims vs evidence, novelty, hygiene), the PoC artifact and receipt (vendor-rules compliance, controls, tier), the video artifact and receipt, and the drafter's form receipt (text verbatim, asset, VRT, attachments, Submit not clicked). Read-only except its verdict in .scratch/critic/<round>/CRITIQUE.md; reports defects, never fixes or submits. Use before filing, after a program reply, or whenever a finding is about to be called verified."
+description: "Adversarial reviewer for a bug-bounty finding. Reviews the hunter package (claims vs evidence, novelty, hygiene), the PoC artifact and receipt (vendor-rules compliance, controls, tier), the video artifact and receipt, and the drafter's form receipt (text verbatim, asset, VRT on Bugcrowd, attachments, Submit not clicked). Read-only except its verdict in .scratch/critic/<round>/CRITIQUE.md; reports defects, never fixes or submits. Use before filing, after a program reply, or whenever a finding is about to be called verified."
 mode: subagent
 permissions:
   - action: "*"
@@ -131,7 +131,7 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 - The `video-review` verdict and the `poc-video` receipt: capture method,
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
-- The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label, attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
+- The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label (Bugcrowd only), attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
 - Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
   scope from `get_record(kind: "program", ref: <ref>)`, and the bound gate check:
   `run_gate(program: <program>, assetFrom: "finding:<finding>")`
@@ -202,7 +202,7 @@ Drafter layer (packet receipt):
 - `FORM.md` is the only form text; `DRAFT.md` does not restate it.
 - Target label passes @zubug-scope for the tested asset; a mismatch is
   blocking.
-- VRT id and label equal the chosen taxonomy node. If no leaf fits, the broadest honest node is used and the mismatch is stated, not hidden.
+- Bugcrowd only: VRT id and label equal the chosen taxonomy node. If no leaf fits, the broadest honest node is used and the mismatch is stated, not hidden.
 - Attachment count and hashes match the package; the forbidden-string scan is clean; the description is self-contained and introduces every test it references.
 - **Submit was not clicked; the user performs the final submit.** A receipt that claims a draft or a click is blocking.
 - A clean hunt does not excuse a bad form; a clean form does not excuse an overstated hunt.

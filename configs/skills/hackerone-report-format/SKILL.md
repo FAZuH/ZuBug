@@ -93,7 +93,7 @@ ruled-out alternative ("an authenticated session was not attempted").
 
 `DRAFT_GUIDELINES.md` in @submit-report owns them: introduce every test,
 self-contained text, evidence over argument, no private lab details (store
-paths included), target/VRT/severity honesty, shape, pre-save checklist.
+paths included), target/weakness/severity honesty, shape, pre-save checklist.
 HackerOne-specific additions:
 
 - No hostnames, real usernames, private lab paths, or internal session IDs in
