@@ -61,8 +61,8 @@ video-review checks the artifacts it left instead.
 - [ ] Long commands are readable `\` continuations, not wrapped lines.
 - [ ] Commands and payloads match `FORM.md` at the pinned version
       (`check_finding` B21 warns on mismatch).
-- [ ] No internal ID, lane name, hostname, home path, session ID or
-      credential in frames, file name or metadata.
+- [ ] No internal ID, task number, agent name, hostname, home path, session
+      ID or credential in frames, file name or metadata.
 
 ## Delivery
 

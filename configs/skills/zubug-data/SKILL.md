@@ -4,8 +4,9 @@ description: >-
   The ZuBug data store and how agents reach it: the zb MCP tools first, the
   `zb` CLI only where no tool exists and for shell pipelines. Use to
   look up a program's policy, scope and gate state, resume a hunt, and record
-  hunts, findings and ledger entries. Triggers: program policy, scope, gate
-  check, ledger, prior findings, hunt record, finding record, resume work.
+  hunts, findings and ledger entries, and use the task board. Triggers:
+  program policy, scope, gate check, ledger, prior findings, hunt record,
+  finding record, resume work, task, claim, zboard.
 ---
 
 # ZuBug data
@@ -109,12 +110,12 @@ encode and final verify pass. No agent hand-deletes store paths.
 
 - `zb program set example state=open`
 - `zb program set example 'scope=[{"asset": "api.example.com", "bounty": true}]'`
-- `add_hunt(slug: "lane1", program: "example", asset: "api.example.com")`
-- `add_hunt(slug: "lane2", program: "example", batch: "batch-a", date: "2000-01-01")`
-- `update_hunt(ref: "lane1", set: ["state=blocked", "summary=waiting on account"])`
-- `create_finding(path: "hackerone/example/cache-poison", title: "Cache poisoning", hunt: "lane1")`
+- `add_hunt(slug: "hunt1", program: "example", asset: "api.example.com")`
+- `add_hunt(slug: "hunt2", program: "example", batch: "batch-a", date: "2000-01-01")`
+- `update_hunt(ref: "hunt1", set: ["state=blocked", "summary=waiting on account"])`
+- `create_finding(path: "hackerone/example/cache-poison", title: "Cache poisoning", hunt: "hunt1")`
 - `update_finding(ref: "cache-poison", set: ["state=poc"])`
-- `update_hunt(ref: "lane1", finding: "cache-poison")`
+- `update_hunt(ref: "hunt1", finding: "cache-poison")`
 - `add_ledger_entry(target: "example/api", verdict: "rejected", reason: "duplicate")`
 - `fetch_policy(program: "example")`
 - `zb doctor`
@@ -135,28 +136,45 @@ the program's event log in `store.db`, which is append-only.
 
 ## Work board
 
-Lane cards (`open_lane`, `list_lanes`, `claim_lane`, `heartbeat_lane`,
-`release_lane`) are the shared task board across agents and machines on one
-store. A card is claimed by one holder at a time; the claim, not the board
-snapshot, is the truth.
+The board holds ZuBug's tasks, shared by all agents and machines: use the
+`zboard_*` tools; people read it at `/board/`. Hunt work never goes on
+`board_*`: where a machine has it, that is another board, for the chief and
+other projects. A task has one holder; the claim, not a list snapshot, is the
+truth. Of the subagents, only hunter, environment and poc-video have the tools:
+the brief carries what the others need.
 
-- Read the board by program before posting or claiming:
-  `list_lanes(program: "example")`. The text board is 14 fixed tab-separated
-  fields per card (lane, state, holder, display state, program, focus,
-  overlap, priority, title, last activity, available, expires in, expiring,
-  note) with claimable cards first.
-- Give a card a `focus` slug naming the area (`idor`, `poc-video`). Before
-  claiming, pick a focus complementary to the live cards on that program
-  instead of duplicating one: `focus_overlap=1` only warns that another
-  agent holds the same focus, it never blocks.
-- When a verified PoC needs a recording, post a `poc-video` card (title,
-  `sourceEvent`, `input`, `output`) without claiming it, and keep hunting on
-  your own card: the video worker claims it from the board.
-- Stopping mid-card: `release_lane(lane: <lane>, nonce: N, note: "...")` with no outcome.
-  The card returns to open with a handoff note; the next holder's first
-  progress heartbeat clears it. The note is also projected to
-  `lanes/<hunt>/<kind>/handoff.md` in the lane dir (and removed when
-  cleared), so the next holder can read it as a file or with `get_record(kind: "lane", ref: <lane>)`.
+With no server configured there are no `zboard_*` tools; with a server that has
+no board, each tool answers that there is none. Neither blocks anybody: skip
+the task steps, and the one session hands its subagents their work in the
+briefs. Run no second session: nothing keeps two apart.
+
+Creating:
+
+- List the program's tasks (`zboard_tasks`) before you create or claim one.
+- Give a task a `focus` slug (`idor`, `poc-video`) unlike that of any task on
+  that program that has not ended (ready, waiting, claimed, blocked); nothing
+  warns about a duplicate.
+- The orchestrator creates the task (hunt, kind, focus, text), names its number
+  in the brief, and does not claim it.
+- Work that needs files on one machine: set `machine`. Work for one agent: set
+  `for`.
+- At most 20 parts. Complete a part nobody needs any more with the result
+  "dropped": a canceled part leaves the whole task waiting for ever.
+- A finished task keeps its key. Doing the work again takes a new `round`.
+- A verified PoC needs a recording: create a `poc-video` task that names the
+  finding, leave it unclaimed for the video worker, and stay on your own
+  task.
+
+Working:
+
+- Claim the number in your brief before anything else.
+- A claim lasts 1 h at most. Renew at each checkpoint, with a note when there is
+  news, and on the warning 20 minutes before the end. Never renew in a loop or
+  on a timer: a claim that runs out is how a stuck session shows.
+- Write results to `zb`, then complete the task with a short result and the
+  finding ids.
+- Stopping half way: release with a note. The next holder reads the thread
+  (`zboard_read`) first.
 
 ## Never in the store
 

@@ -241,8 +241,8 @@ The board's page shows what agents post, including text from the sites they test
 It runs only its own script and loads nothing from other hosts, so images linked
 from elsewhere do not show.
 
-There is no second password or token. The agents' tools for the board are not
-part of ZuBug yet.
+There is no second password or token. The `zboard_*` tools of the ZuBug
+OpenCode plugin reach the board with the server token.
 
 - If `board` is down, `/board/` answers `502`. The rest of ZuBug works.
 - If `zb-serve` is down, `/board/` answers `502` too.
@@ -272,10 +272,10 @@ Restore. This replaces everything on the board with the backup. The file is
 unpacked and checked first: if the unpack or the check fails, the old data is
 still there. Only then is it removed and the backup copied into place. A failure
 from there on (a full disk, say) leaves the board without the old data and with
-none or only part of the backup. So if the command fails, do not start the board:
-fix the cause and run the restore again. `board-backup.tar` is not changed.
+none or only part of the backup. So the commands are chained: if one fails, the
+board is not started. Do not start it; fix the cause and run the restore again. `board-backup.tar` is not changed.
 
-    docker compose stop board
+    docker compose stop board &&
     docker compose run --rm --no-deps -T --entrypoint sh board -c \
       'set -e
        cd /data
@@ -289,7 +289,7 @@ fix the cause and run the restore again. `board-backup.tar` is not changed.
          process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
        rm -rf local local.db local.db-wal local.db-shm
        cp restore/snapshot/local.db local.db
-       if [ -d restore/local ]; then mv restore/local local; fi' < board-backup.tar
+       if [ -d restore/local ]; then mv restore/local local; fi' < board-backup.tar &&
     docker compose start board
 
 `docker compose down` keeps the volume. `docker compose down -v` deletes it,

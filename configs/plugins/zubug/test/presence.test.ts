@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { cleanupAll, fakeMcp, flush, scratchDir, setupPlugin } from "./harness.ts"
+import { boardName } from "../src/board/names.ts"
 
 afterEach(async () => {
   await cleanupAll()
@@ -12,6 +13,7 @@ const SERVER_ENV = {
   ZUBUG_TOKEN: "test-token",
   HOSTNAME: "test-machine",
 }
+const NAME = boardName(SERVER_ENV, undefined, "ses_test_a")
 
 test("a prompt reports busy immediately, then again on the 30s cadence", async () => {
   jest.useFakeTimers()
@@ -23,7 +25,7 @@ test("a prompt reports busy immediately, then again on the 30s cadence", async (
   await harness.prompt("ses_test_a")
   await flush()
   expect(mcp.toolArgs()).toEqual([
-    { agent: "hunter/one", machine: "test-machine", session: "ses_test_a", state: "busy" },
+    { agent: NAME, machine: "test-machine", session: "ses_test_a", state: "busy" },
   ])
 
   jest.advanceTimersByTime(30_000)
@@ -66,11 +68,13 @@ test("an unconfigured server is never called", async () => {
   expect(mcp.calls).toEqual([])
 })
 
-test("parent and subagent sessions share one presence row and never flap it", async () => {
+// Sessions share a name only while the board is off, here because it cannot start.
+test("without a board, parent and subagent sessions share one presence row and never flap it", async () => {
   jest.useFakeTimers()
   const mcp = fakeMcp()
   const harness = await setupPlugin({
     env: SERVER_ENV,
+    failingTransform: 2,
     options: { _mcpFetch: mcp.fetch, _log: () => {} },
   })
   await harness.prompt("ses_parent")
@@ -146,7 +150,8 @@ test("cleanup ends the event subscription", async () => {
   })
   expect(harness.eventReturns()).toBe(0)
   await harness.stop()
-  expect(harness.eventReturns()).toBe(1)
+  // The plugin's own subscription and the board watcher's.
+  expect(harness.eventReturns()).toBe(2)
 })
 
 test("an interrupted turn returns to idle", async () => {

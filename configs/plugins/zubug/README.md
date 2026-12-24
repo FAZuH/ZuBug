@@ -4,10 +4,10 @@ OpenCode v2 plugin that binds each session to a ZuBug agent identity, discovers
 the ZuBug connection configuration, keeps the plugin state in OpenCode storage,
 and reports the agent's presence to the ZuBug server (one row per agent,
 aggregated over its sessions). Issue #226 added the
-core, #227 the heartbeat, and #228 the addressed-event poller, which injects
-claim-expiry, assignment and control notices into the session under a wake
-budget (at most 10 wakes between two user prompts), and #230 the pause
-gate that refuses a paused agent's mutating tool calls.
+core, #227 the heartbeat, #228 the addressed-event poller, which injects control
+notices into the session under a wake budget (at most 10 wakes between two user
+prompts, counted apart from the 10 for board notices), #230 the pause gate that refuses a paused agent's mutating tool calls,
+and #301 the board tools.
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -16,11 +16,12 @@ no `node_modules`.
 
 ## Identity
 
-- `ZB_AGENT_ID` (the same agent id the `zb` CLI uses for lane claims), trimmed,
-  when set and non-empty.
-- Otherwise a session-derived name: `opencode-` plus the first 8 hex characters
-  of SHA-256 of the session id. It is deterministic, distinct per session, and
-  carries no path, user or machine text.
+With a server configured, a session is called `<role>-<8 hex of SHA-256 of its
+session id>` on the board, in presence, events and pause. The role is
+`ZB_AGENT_ID`, else the session's agent, else `agent`.
+
+Without a server, or if the board cannot start, the name is `ZB_AGENT_ID`,
+trimmed, else `opencode-<8 hex>`. No name carries path, user or machine text.
 
 The identity is bound once per session and persisted, so later starts of the
 same session keep it even if the environment changes.
@@ -73,8 +74,7 @@ to an identity are not reported.
   clears it, then the sessions decide again.
 
 The machine is `HOSTNAME` when set, otherwise the kernel host name - the same
-order the `zb` CLI uses. Lanes are omitted: the plugin holds no claim, and the
-server keeps stored fields a report leaves out (lane auto-heartbeat is #231).
+order the `zb` CLI uses. A report leaves the server's other presence fields as they are.
 
 Timing: nothing is reported at setup. The first beat goes out when the first
 hook fires, then one beat every 30 s, plus one as soon as a state change is
@@ -104,8 +104,8 @@ session of an agent for notice injection and prunes entries idle for 7 days.
 `cursor` is the acked event cursor, `wakes` the wake budget since the last user
 prompt (a prompt resets it to 0; the cursor survives), and `notified` the
 bounded ring of injected seqs that keeps a redelivery from being injected
-twice. An assignment notice is deferred (left unacked, delivered on a later
-poll) while the agent is busy or paused; control notices are never deferred.
+twice. Events about lanes (`claim_expiring`, `assignment`, a `focus_lane` control),
+which a server with lanes still queues, are acked without a notice.
 Malformed stored entries are dropped on load, and a failing storage
 leaves the plugin working in memory. Presence state itself is runtime only and
 is not persisted.
@@ -127,7 +127,7 @@ calls itself, and a session call could overwrite presence or ack the resume.
 A refused call throws an error naming the paused state, the tool and the
 ZuBug web panel as the way to resume; `resume` lifts the gate. Operator
 controls (pause, resume, stop) bypass the wake budget, so a resume is injected
-even when it is spent; messages, focus_lane and assignments keep it. The
+even when it is spent; messages keep it. The
 paused set is runtime only and independent of the heartbeat (the heartbeat
 reports presence, it never decides a tool call): a restart, an unbound
 session, a pruned agent or a non-paused agent is never gated (fail open), so
@@ -140,9 +140,8 @@ no state can wedge a session. `stop` stays notice-only.
 
 ## Board
 
-Off unless `ZUBUG_BOARD=1` is set and a server is configured. Then a session is
-called `<role>-<8 hex of its session id>` on the board and in presence (the role
-is `ZB_AGENT_ID`, else the session's agent), and gets five tools for hunt work:
+With a server configured the session has five tools for hunt work. Without one
+they are not there.
 
 - `zboard_task` - create, claim, renew, release, complete, fail, block; unblock,
   reopen, assign, cancel.
@@ -151,10 +150,14 @@ is `ZB_AGENT_ID`, else the session's agent), and gets five tools for hunt work:
 - `zboard_post`, `zboard_read`, `zboard_inbox` - threads.
 
 The board is `/board/api` on the server of `ZUBUG_SERVER_URL`, with the same
-token. After the server address changes, the board tools need an OpenCode
-restart. Notices wake a session at most 10 times between two prompts. While paused
-a session may read, renew and release (not `wake` or `follow`), and gets no
-notice but the claim warning.
+token. A server without a board answers each tool with what to do. After the
+server address changes, the board tools need an OpenCode restart. Notices tell a
+session about its threads, a claim that is about to end or ran out, a task it
+made whose claim ran out, and new ready tasks of a kind it waits for. They wake
+a session at most 10 times between two prompts; control notices have their own
+10. While paused a session may read,
+renew and release (not `wake` or `follow`), and gets no board notice but the
+claim warning.
 
 `lib/` is a copy of `plugins/opencode-agent-board/lib/` in FAZuH/agent, pinned in
 `lib.json`. Never edit it here: change it there, then run

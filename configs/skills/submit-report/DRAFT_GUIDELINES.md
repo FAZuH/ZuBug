@@ -79,7 +79,7 @@ understand or reproduce, sanitized. Remove what only identifies your lab.
   reproduction boilerplate is linted as B2). Naming a synthetic input
   or double where the steps use one is still mandatory, above.
 - **Pin the sanitized copy.** When a verified driver is inlined after
-  sanitizing internal markers (lane labels, logger names), pin and hash the
+  sanitizing internal markers (task numbers, agent names, logger names), pin and hash the
   sanitized copy as pasted, and verify against that copy. Sanitizing after
   the pin breaks every hash; re-pin first, then re-verify once.
 

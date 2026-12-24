@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { cleanupAll, fakeAgentEvents, fakeMcp, flush, setupPlugin } from "./harness.ts"
+import { boardName } from "../src/board/names.ts"
 
 afterEach(async () => {
   await cleanupAll()
@@ -12,6 +13,8 @@ const SERVER_ENV = {
   ZUBUG_TOKEN: "test-token",
   HOSTNAME: "test-machine",
 }
+
+const NAME = boardName(SERVER_ENV, undefined, "ses_test_a")
 
 const POLL_MS = 5_000
 
@@ -41,22 +44,17 @@ test("one scenario drives status push and notice injection together", async () =
   await harness.prompt("ses_test_a")
   await flush()
   expect(mcp.toolArgs("report_presence")).toEqual([
-    { agent: "hunter/one", machine: "test-machine", session: "ses_test_a", state: "busy" },
+    { agent: NAME, machine: "test-machine", session: "ses_test_a", state: "busy" },
   ])
 
-  // A claim-expiry warning is enqueued: the poller injects one fenced notice
+  // An operator message is enqueued: the poller injects one fenced notice
   // into the session and acks it.
-  channel.append("claim_expiring", { lane: "hunt/video", expires_in_seconds: 720 })
+  channel.append("control", { action: "message", text: "Tighten the proof" })
   await sweep()
   expect(harness.syntheticCalls.length).toBe(1)
   expect(harness.syntheticCalls[0]).toMatchObject({ sessionID: "ses_test_a", resume: true })
   expect(String(harness.syntheticCalls[0].text)).toBe(
-    [
-      '<zubug event="claim_expiring" lane="hunt/video">',
-      "Lane hunt/video: claim expires in 12 min.",
-      "Renew with heartbeat_lane (zb lane heartbeat hunt/video), or release it (zb lane release hunt/video) if you are done.",
-      "</zubug>",
-    ].join("\n"),
+    ['<zubug event="control" action="message">', "Tighten the proof", "</zubug>"].join("\n"),
   )
   expect(channel.acks()).toEqual([1])
 
@@ -97,25 +95,6 @@ test("one scenario drives status push and notice injection together", async () =
   await sweep()
   expect(harness.syntheticCalls.length).toBe(13)
   expect(channel.acks()).toEqual([1, 2, 3, 10, 13])
-
-  // The third event kind, assignment, is a wake only for an idle agent: the
-  // prompt above left the agent busy, so it waits unacked, then arrives once
-  // the idle hook settles the aggregation.
-  channel.append("assignment", { lane: "hunt/video", expires_in_seconds: 600 })
-  await sweep()
-  expect(harness.syntheticCalls.length).toBe(13)
-  expect(channel.pending().length).toBe(1)
-
-  await harness.idle("ses_test_a")
-  await sweep()
-  expect(harness.syntheticCalls.length).toBe(14)
-  expect(harness.syntheticCalls[13]).toMatchObject({ sessionID: "ses_test_a", resume: true })
-  expect(String(harness.syntheticCalls[13].text)).toContain('<zubug event="assignment" lane="hunt/video">')
-  expect(channel.acks()).toEqual([1, 2, 3, 10, 13, 14])
-
-  // Acked, so the assignment is not redelivered.
-  await sweep()
-  expect(harness.syntheticCalls.length).toBe(14)
 })
 
 test("the presence toolset is asked for in the URL", async () => {

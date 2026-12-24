@@ -136,7 +136,7 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     events: options.events,
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
-    env: { ZUBUG_BOARD: "1", HOSTNAME: "box-a", ...options.env },
+    env: { HOSTNAME: "box-a", ...options.env },
     options: {
       _board: { pollMs: 20, retryMs: 0, now: () => Date.now() + (options.skew?.ms ?? 0) },
       _log: (error: unknown) => errors.push(String(error)),

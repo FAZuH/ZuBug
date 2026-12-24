@@ -138,7 +138,6 @@ export interface HarnessOptions {
 export async function setupPlugin(options: HarnessOptions = {}) {
   isolateEnv({
     ZB_AGENT_ID: undefined,
-    ZUBUG_BOARD: undefined,
     ZUBUG_SERVER_URL: undefined,
     ZUBUG_TOKEN: undefined,
     ZUBUG_TOKEN_FILE: undefined,

@@ -35,8 +35,14 @@ export const claimedChange = (name: string, machine: string, now: number): Chang
 
 /** Takes a claim's name off, only while it is still `holder`'s. */
 export const unclaimedChange = (holder: string): Change => ({
-  unset: ["claimed-by", "claimed-at", "machine"],
+  unset: ["claimed-by"],
   if: { "claimed-by": holder },
+})
+
+/** As above for a release, which also drops the progress note: nobody is on it now. */
+export const releasedChange = (holder: string): Change => ({
+  ...unclaimedChange(holder),
+  unset: ["claimed-by", "progress"],
 })
 
 export const endedChange = (name: string, now: number): Change => {

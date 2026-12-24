@@ -150,8 +150,6 @@ type _ToolContextIsSubset = Assert<RealToolContext extends ToolContextLike ? tru
 type _ToolResultIsValid = Assert<ToolResultLike extends RealToolResult ? true : false>
 
 export const TOOL_ID = "zubug_whoami"
-// The board tools and notices stay off until the agent definitions use them.
-export const ENV_BOARD = "ZUBUG_BOARD"
 const BOARD_READ_TOOLS: ReadonlySet<string> = new Set(["zboard_tasks", "zboard_read", "zboard_inbox"])
 // Their arguments that write: a wait for a kind, and following a thread.
 const BOARD_WRITE_ARGS = ["wake", "follow"]
@@ -391,10 +389,9 @@ const server = {
       return mcp.client
     }
 
-    // One beat per agent, never per session. Lanes are omitted: no claim is
-    // known here (lane auto-heartbeat is #231), and the server keeps stored
-    // fields a report leaves out. An unconfigured or unreachable server never
-    // reaches the agent: failures are logged and swallowed by the heartbeat.
+    // One beat per agent, never per session. The server keeps stored fields a
+    // report leaves out. An unconfigured or unreachable server never reaches
+    // the agent: failures are logged and swallowed by the heartbeat.
     const reportPresence = async (report: PresenceReport): Promise<void> => {
       const entry = state.sessions[report.session]
       if (!entry) return
@@ -503,7 +500,7 @@ const server = {
     // to the agent and the ack is agent-wide), each event injected as one
     // fenced notice into the agent's newest active session, then acked. The
     // prompt hook re-arms the wake budget; the cursor only moves past what was
-    // acked, so a deferred event comes back on a later poll. Off only when the
+    // acked, so an event left unacked comes back on a later poll. Off only when the
     // test harness opts out (`_events: false`): production passes no option.
     const eventsEnabled = ctx.options?._events !== false
     // A session entry idle this long is pruned: its agent rebinds on use.
@@ -599,15 +596,6 @@ const server = {
         onControl: (action) => applyControl(owner, action),
         onProgress: persist,
         log,
-        // An assignment waits while the agent's aggregation says a turn is
-        // running or it is paused: it stays unacked and arrives on a later
-        // poll once idle. An untracked agent is not deferred (fail-open).
-        // Controls exist for a busy agent and are never deferred.
-        defer: (notice) => {
-          if (notice.metadata.kind !== "assignment") return false
-          const state = heartbeat.stateOf(owner)
-          return state === "busy" || state === "paused"
-        },
       })
       // Ack before the cursor moves: the cursor is a floor, so moving it first
       // would skip an event whose ack failed. The ack call polls too, hence the
@@ -741,20 +729,18 @@ const server = {
       }),
     )
 
-    if (process.env[ENV_BOARD] === "1") {
-      try {
-        board = await startBoard(ctx, {
-          projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
-          bind,
-          seams: ctx.options?._board as BoardSeams | undefined,
-          mcpFetch: fetchImpl,
-          log,
-        })
-        if (board) registrations.push(board.registration)
-      } catch (error) {
-        // The board is an extra: presence, events and the pause gate stay.
-        log(new Error(`board is off: ${error instanceof Error ? error.message : String(error)}`))
-      }
+    try {
+      board = await startBoard(ctx, {
+        projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
+        bind,
+        seams: ctx.options?._board as BoardSeams | undefined,
+        mcpFetch: fetchImpl,
+        log,
+      })
+      if (board) registrations.push(board.registration)
+    } catch (error) {
+      // The board is an extra: presence, events and the pause gate stay.
+      log(new Error(`board is off: ${error instanceof Error ? error.message : String(error)}`))
     }
 
     return async () => {

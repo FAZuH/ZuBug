@@ -34,16 +34,14 @@ directory).
 
 ## Identity
 
-The agent id comes from the environment, the same id the `zb` CLI uses for
-lane claims:
+With a server configured a session is called `<role>-<8 hex>`. To set the role:
 
 ```bash
-export ZB_AGENT_ID=hunter/one
+export ZB_AGENT_ID=hunter
 ```
 
 Set it in the shell or agent environment that starts OpenCode. Without it the
-plugin derives a session-based name (`opencode-<8 hex>`), which the server
-cannot tie to a claimed lane.
+role is the session's agent.
 
 ## Connection
 

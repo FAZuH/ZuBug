@@ -177,7 +177,7 @@ platform draft:
    `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
    first on an empty/null asset; never pass `null` yourself). Stop on drift and report it.
    Quote that check's literal output in the receipt, never `.gate` fields
-   copied from the program record (other lanes overwrite them within a minute).
+   copied from the program record (other agents overwrite them within a minute).
 4. Validate `FORM.md` against `DRAFT_GUIDELINES.md`:
    - `check_finding(ref: <ref>)` clean or every warning justified in
      `NOTES.md` (front-matter keys, title/body shape and lengths are
@@ -189,8 +189,8 @@ platform draft:
      that is not attached;
    - forbidden-string scan (B8 in `check_finding`); quote any hit;
    - mechanical scan: no build-provenance hash beyond the single version
-     commit, no lane IDs or internal names, no em dashes, no first person, no
-     `<paste>` or `0:xx` placeholders, no comments outside command blocks
+     commit, no task numbers, agent names or internal marks, no em
+     dashes, no first person, no `<paste>` or `0:xx` placeholders, no comments outside command blocks
      (the `# expected:` / `# actual:` lines inside them belong there);
    - payload and command identical to the generated poc view;
    - `NOTES.md` content is not pasted into the form;

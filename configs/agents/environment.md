@@ -140,16 +140,19 @@ permissions:
   - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zb*_claim_lane
+  - action: zboard_task
     resource: "*"
     effect: allow
-  - action: zb*_heartbeat_lane
+  - action: zboard_tasks
     resource: "*"
     effect: allow
-  - action: zb*_release_lane
+  - action: zboard_post
     resource: "*"
     effect: allow
-  - action: zb*_copy_lane_files
+  - action: zboard_read
+    resource: "*"
+    effect: allow
+  - action: zboard_inbox
     resource: "*"
     effect: allow
   - action: zb*_register_gc
@@ -230,7 +233,7 @@ Refuse anything without both, and report the refusal in the receipt.
      sweep (keep-list files such as `REPORT.md` survive), stop and return it
      as blocked for the orchestrator to archive; never force-delete those
      files.
-   Clone creation stays in this lane: hunter and poc lanes never clone a
+   Clone creation stays in this session: hunter and poc agents never clone a
    fresh copy; they work in the registered worktree path from your
    receipt.
 
@@ -258,6 +261,6 @@ Names only: never a secret value, token, cookie, session ID or password.
   command line.
 - Never use the user's own mailbox or signed-in sessions.
 - Never clone outside the canonical cache layout, edit `registry.json`
-  directly, or hand a hunter/poc lane an unregistered clone path.
+  directly, or hand a hunter/poc agent an unregistered clone path.
 - Any store-writing `zb` command not listed as allowed here is not yours to
   approve: return it to the orchestrator.
