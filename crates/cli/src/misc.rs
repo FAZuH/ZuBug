@@ -1030,11 +1030,11 @@ fn rate_limit_hint(error: &str) -> &'static str {
 }
 
 /// Whether GitHub reports the repository `asset` names as archived; Err says
-/// why that cannot be told.
-pub fn github_archived(asset: &str) -> Result<bool, String> {
+/// why that cannot be told. None when `asset` is not a GitHub repository.
+pub fn github_archived(asset: &str) -> Option<Result<bool, String>> {
     let lower = asset.trim().to_lowercase();
     let lower = lower.trim_end_matches('/');
-    let on_github = [
+    let path = [
         "git@github.com:",
         "ssh://git@github.com/",
         "https://github.com/",
@@ -1042,13 +1042,21 @@ pub fn github_archived(asset: &str) -> Result<bool, String> {
         "github.com/",
     ]
     .iter()
-    .any(|prefix| lower.starts_with(prefix));
-    if !on_github {
-        return Err(format!("'{}' is not a github.com repository", asset));
+    .find_map(|prefix| lower.strip_prefix(prefix))?;
+    // An owner alone or a glob names no single repository.
+    let mut parts = path.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if owner.contains('*') || repo.contains('*') {
+        return None;
     }
-    let (owner, repo) = parse_repo_ref(lower)
-        .map_err(|_| format!("'{}' does not name one GitHub repository", asset))?;
-    match github_repo_meta(&owner, &repo) {
+    Some(match parse_repo_ref(lower) {
+        Ok((owner, repo)) => repo_archived(&owner, &repo),
+        Err(_) => Err(format!("cannot read a repository from '{}'", asset)),
+    })
+}
+
+fn repo_archived(owner: &str, repo: &str) -> Result<bool, String> {
+    match github_repo_meta(owner, repo) {
         Ok(Some(meta)) => meta
             .get("archived")
             .and_then(|v| v.as_bool())

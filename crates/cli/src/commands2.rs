@@ -3735,8 +3735,11 @@ pub fn cmd_gate(
         reasons.push("no scope row with bounty true".to_string());
     }
     let mut warnings: Vec<String> = vec![];
-    if let Some(tested) = &asset {
-        match crate::misc::github_archived(tested) {
+    if let Some((tested, archived)) = asset
+        .as_ref()
+        .and_then(|a| Some((a, crate::misc::github_archived(a)?)))
+    {
+        match archived {
             Ok(false) => {}
             Ok(true) => {
                 warnings.push(format!("repository {} is archived on GitHub", tested));

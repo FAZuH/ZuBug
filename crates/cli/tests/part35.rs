@@ -230,23 +230,35 @@ fn gate_warns_when_the_answer_has_no_archived_flag() {
 }
 
 #[test]
-fn gate_warns_for_an_asset_that_is_not_on_github() {
-    let warning = unknown_state_warning(UNREACHABLE, "gitlab.example.com/org-alpha/sample");
-
-    assert_eq!(
-        warning,
-        "archived state not checked: 'gitlab.example.com/org-alpha/sample' is not a github.com repository"
+fn gate_says_nothing_about_an_asset_that_is_not_a_github_repository() {
+    let t = T::new();
+    ready_program(
+        &t,
+        json!([{"asset": "*", "bounty": true, "exclude_archived": true}]),
     );
+    let assets = [
+        "api.example.com",
+        "com.example.app",
+        "gitlab.example.com/org-alpha/sample",
+        "github.com/org-alpha",
+        "github.com/org-alpha/*",
+    ];
+
+    let answers = assets.map(|asset| {
+        let (code, payload) = gate(&t, UNREACHABLE, asset);
+        (code, payload["warnings"].clone())
+    });
+
+    assert_eq!(answers, assets.map(|_| (0, json!([]))));
 }
 
 #[test]
-fn gate_warns_for_an_owner_without_a_repository() {
-    let warning = unknown_state_warning(UNREACHABLE, "github.com/org-alpha");
+fn gate_warns_for_a_repository_reference_it_cannot_read() {
+    let warning = unknown_state_warning(UNREACHABLE, "github.com/org-alpha/sample#readme");
 
-    assert!(
-        warning.contains("does not name one GitHub repository"),
-        "{}",
-        warning
+    assert_eq!(
+        warning,
+        "archived state not checked: cannot read a repository from 'github.com/org-alpha/sample#readme'"
     );
 }
 
