@@ -593,6 +593,90 @@ fn check_finding_b9_target_asset_mismatch_warns() {
     assert!(b9[0].contains("api.acme.com"), "{}", b9[0]);
 }
 
+/// The B9 lines for a finding on `asset` whose FORM names `target`.
+fn b9_lines(scope: Value, asset: &str, target: &str) -> Vec<String> {
+    let t = T::new();
+    let mut p = Plant::default();
+    p.form = Some(clean_form().replacen("target: api.acme.com", &format!("target: {target}"), 1));
+    plant(&t, p);
+    // `finding set` only takes a literal scope asset, so list it first.
+    let listed = json!([{"asset": asset, "bounty": true}]);
+    t.zb_ok(&["program", "set", "acme", &format!("scope={listed}")]);
+    t.zb_ok(&["finding", "set", "x", &format!("asset={asset}")]);
+    t.zb_ok(&["program", "set", "acme", &format!("scope={scope}")]);
+    let (_code, out, _err) = check(&t, "x");
+    lines_with(&out, "B9")
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[test]
+fn check_finding_b9_accepts_a_target_row_that_covers_the_asset() {
+    for (row, asset) in [
+        ("github.com/org-alpha/*", "github.com/org-alpha/sample"),
+        (
+            "https://github.com/org-alpha",
+            "github.com/org-alpha/sample",
+        ),
+        ("*.acme.com", "api.acme.com"),
+        ("*", "api.acme.com"),
+    ] {
+        let scope = json!([{"asset": row, "bounty": true}]);
+        assert_eq!(b9_lines(scope, asset, row), Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
+fn check_finding_b9_accepts_the_same_repository_in_another_url_form() {
+    let scope = json!([{"asset": "github.com/org-alpha/sample", "bounty": true}]);
+    assert_eq!(
+        b9_lines(
+            scope,
+            "github.com/org-alpha/sample",
+            "https://github.com/org-alpha/sample.git"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn check_finding_b9_refuses_a_target_row_that_does_not_cover_the_asset() {
+    let asset = "github.com/org-alpha/sample";
+    let glob = "github.com/org-alpha/*";
+    for (scope, target) in [
+        // excluded, without bounty, or overridden by the asset's own row
+        (
+            json!([{"asset": glob, "bounty": true, "excluded_assets": [asset]}]),
+            glob,
+        ),
+        (json!([{"asset": glob, "bounty": false}]), glob),
+        (
+            json!([{"asset": glob, "bounty": true}, {"asset": asset, "bounty": true}]),
+            glob,
+        ),
+        // covers nothing here, or is no scope row at all
+        (
+            json!([{"asset": glob, "bounty": true}, {"asset": "github.com/other/*", "bounty": true}]),
+            "github.com/other/*",
+        ),
+        (
+            json!([{"asset": glob, "bounty": true}]),
+            "github.com/org-alpha/sam*",
+        ),
+        (
+            json!([{"asset": glob, "bounty": true}]),
+            "github.com/org-alpha/tool",
+        ),
+    ] {
+        let lines = b9_lines(scope.clone(), asset, target);
+        assert!(
+            lines.iter().any(|l| l.contains("FORM target")),
+            "{scope} {target} {lines:?}"
+        );
+    }
+}
+
 #[test]
 fn check_finding_b9_bounty_false_alone_passes() {
     let t = T::new();
@@ -902,7 +986,7 @@ fn check_finding_template_tokens_and_order_bound_to_checker() {
     );
     let expected_tokens: Vec<&str> = vec![
         "<hackerone | bugcrowd>",
-        "<program scope row, exact>",
+        "<covering scope row, as written>",
         "<asset>",
         "<weakness picker entry (HackerOne) | VRT node (Bugcrowd)>",
         "CWE-<id>",

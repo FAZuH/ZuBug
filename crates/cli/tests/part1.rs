@@ -875,7 +875,7 @@ fn test_program_repo_check_scope_policy_and_github_offline() {
         assert_eq!(code, 0, "{} {} {}", repo, out, err);
         assert!(out.contains("verdict: ELIGIBLE"), "{} {}", repo, out);
         assert!(
-            out.contains("(exact, tested github.com/org-alpha)"),
+            out.contains("(wildcard, tested github.com/org-alpha/sample)"),
             "{}",
             out
         );
@@ -1034,14 +1034,87 @@ fn test_repo_check_applies_url_exclusions_and_archived_url_rows() {
 }
 
 #[test]
-fn test_repo_check_does_not_let_a_url_owner_row_cover_repos() {
+fn test_repo_check_reads_uppercase_prefixes_and_a_trailing_slash_after_git() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "github.com/org-alpha/sample", "bounty": true}]),
+    );
+    for reference in [
+        "HTTPS://GitHub.com/org-alpha/sample",
+        "https://github.com/org-alpha/sample.git/",
+    ] {
+        let (code, payload) = repo_check(&t, reference);
+        assert_eq!(code, 0, "{reference} {payload}");
+        assert_eq!(payload["repo"], "github.com/org-alpha/sample");
+    }
+}
+
+#[test]
+fn test_repo_check_does_not_echo_an_invalid_reference() {
+    let t = T::new();
+    make_ready_scope(&t, json!([{"asset": "*", "bounty": true}]));
+    let (code, out, err) = t.run(&[
+        "program",
+        "repo-check",
+        "https://s3cr3t-value@github.com/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("invalid"), "{err}");
+    assert!(!format!("{out}{err}").contains("s3cr3t-value"), "{out}{err}");
+}
+
+/// The gate's and the repo check's exit codes for one repository.
+fn gate_and_repo_check(t: &T, asset: &str) -> (i32, i32) {
+    let (gate, _out, _err) = t.run(&["gate", "check", "org-alpha", "--asset", asset]);
+    (gate, repo_check(t, asset).0)
+}
+
+#[test]
+fn test_gate_and_repo_check_let_an_owner_row_cover_repos_in_both_schemes() {
     let t = T::new();
     make_ready_scope(
         &t,
         json!([{"asset": "https://github.com/org-alpha", "bounty": true}]),
     );
+    assert_eq!(
+        gate_and_repo_check(&t, "github.com/org-alpha/sample"),
+        (0, 0)
+    );
+    assert_eq!(
+        gate_and_repo_check(&t, "https://github.com/org-alpha/sample"),
+        (0, 0)
+    );
+}
+
+#[test]
+fn test_gate_and_repo_check_block_an_excluded_owner() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([{"asset": "*", "bounty": true, "excluded_assets": ["https://github.com/org-alpha"]}]),
+    );
+    assert_eq!(
+        gate_and_repo_check(&t, "github.com/org-alpha/sample"),
+        (2, 1)
+    );
+}
+
+#[test]
+fn test_repo_check_blocks_an_archived_owner_row_written_as_a_url() {
+    let t = T::new();
+    make_ready_scope(
+        &t,
+        json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true},
+            {"asset": "https://github.com/org-alpha", "bounty": true, "archived": true}
+        ]),
+    );
     let (code, payload) = repo_check(&t, "org-alpha/sample");
-    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(code, 1, "{}", payload);
 }
 
 fn gate_events(directory: &Path) -> Vec<u8> {

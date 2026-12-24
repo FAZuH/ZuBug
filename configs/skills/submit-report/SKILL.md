@@ -36,8 +36,8 @@ Record the evidence, not a memory of it:
 
 - Program is public, open and paid: exact page, date, and the state string
   ("In progress", "Open", "accepting submissions").
-- Scope is @zubug-scope: quote the exact tested-asset row and its
-  vulnerability class.
+- Scope is @zubug-scope: quote the exact tested asset, the scope row that
+  covers it and the vulnerability class.
 - Read the vendor's rules **and** the platform's disclosure guidelines. Note
   anything that changes the report: one-vuln rule, attachment limits, banned
   test classes, AI-report clauses, required fields.

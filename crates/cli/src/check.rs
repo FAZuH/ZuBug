@@ -18,6 +18,7 @@ const REQUIRED_KEYS: &[&str] = &["target", "asset", "weakness", "cwe", "severity
 
 const PLACEHOLDER_TOKENS: &[&str] = &[
     "<hackerone | bugcrowd>",
+    "<covering scope row, as written>",
     "<program scope row, exact>",
     "<asset>",
     "<weakness picker entry (HackerOne) | VRT node (Bugcrowd)>",
@@ -1294,11 +1295,14 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             if let Some(target) = &form_target {
                 match &finding_asset {
                     Some(asset) => {
-                        if target != asset {
+                        if !crate::price::target_fits(&scope_rows, target, asset) {
                             warn(
                                 &mut warnings,
                                 "B9",
-                                format!("FORM target '{}' != finding asset '{}'", target, asset),
+                                format!(
+                                    "FORM target '{}' != finding asset '{}' and is no scope row covering it",
+                                    target, asset
+                                ),
                             );
                         }
                         let row_asset = row_for(&finding_asset);
