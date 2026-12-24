@@ -1874,8 +1874,11 @@ row with `submission: false` and, on HackerOne, on a program that is not
 a row added since the last `policy fetch` BLOCKs until the record has it.
 
 The `live` object of the output and the `gate_check` event is the dated
-evidence: `status`, `source`, `fetched_at`, `tested_asset`, `match`,
-`covering_row`, `rows` and, when unverified, `check_by_hand`. The result is
+evidence. It always has `status`, `fetched_at` and `tested_asset`. `source`
+and `rows` appear when the fetch returned a scope; `match` (`none` when no row
+covers the asset) when those rows were judged, so not for an empty or
+truncated list; `covering_row` when a row covers the asset; `check_by_hand`
+when `status` is `by_hand`. The result is
 `BY_HAND` (exit 2, `gate.state` `by_hand`) when nothing else blocks and the
 live scope could not be judged: another platform, a failed or unparseable
 request, an empty scope, a Bugcrowd brief with no target for the asset, or a
@@ -1931,8 +1934,9 @@ test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
 it is tested with the gate's own matcher, so both pick the same rows, but it
 does not match scope rows written as `git@` or `ssh://`. It also
-BLOCKs on `submission: false` and on an `archived: true` row for the repository
-or its owner, which `gate check` does not. Exit 0
+BLOCKs on `submission: false`, which `gate check` does only with `--live`, and
+on an `archived: true` row for the repository or its owner, which alone never
+blocks `gate check`. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub
 reports it public and live), 1 `ineligible` (archived scope row or repo,
 `excluded_assets`, `submission: false`, a row without `bounty: true`, or a

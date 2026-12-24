@@ -221,8 +221,8 @@ Four gates, in order:
    the tested asset recorded in `DRAFT.md` (source, date, exact tested
    asset, covering row, bounty value, row instruction if any). The finding's own `asset`
    must be non-null and equal to the asset rechecked in that evidence
-   (`run_gate(program: <program>, assetFrom: "finding:<ref>")` blocks on an
-   empty asset). Without
+   (`run_gate(program: <program>, assetFrom: "finding:<ref>", live: true)`
+   blocks on an empty asset). Without
    it the finding is not ready: do not answer payout-band or submit-link
    questions for it beyond naming the missing recheck.
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,

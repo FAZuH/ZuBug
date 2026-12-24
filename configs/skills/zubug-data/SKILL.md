@@ -62,7 +62,8 @@ lists page with `limit` and `offset`.
   gate, scope, payout).
 - `run_gate(program: "example", assetFrom: "finding:<slug>")`: bound to
   the finding's asset in code; an empty asset BLOCKS first; records PASS,
-  BLOCKED or RULED_OUT.
+  BLOCKED or RULED_OUT. With `live: true` (submission day, @zubug-scope) it
+  also reads the live scope and may record `BY_HAND`, which is not a pass.
 - `search_records(query: "cache poisoning")`: prior work (ledger, finding
   metadata, hunt summaries). Lists and searches return one page: follow
   `next_offset`. A long record continues from `offset`.

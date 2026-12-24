@@ -25,8 +25,10 @@ for that platform.
   `github.com` owners and repositories the URL scheme, a trailing slash and
   `.git` do not matter.
 - The matched row must have `bounty: true`; where `run_gate` finds several
-  rows at that level, each must. A row with `bounty: false`, or
-  no matching row at all, means BLOCKED: not a candidate, not reportable.
+  rows at that level, each must. A row with `bounty: false` or
+  `submission: false`, or no matching row at all, means BLOCKED: not a
+  candidate, not reportable. `run_gate` reads `submission` only with
+  `live: true`; otherwise read it yourself.
 - There is no implicit inheritance: a listed parent (`example.com`) never
   covers an unlisted child (`sub.example.com`) on its own. Only an explicit
   wildcard row, the org-level row or, for repositories, a bare
@@ -92,14 +94,17 @@ On submission day, before the packet is called ready:
 1. Run the live gate: `run_gate(program: <program>,
    assetFrom: "finding:<ref>", live: true)`. For HackerOne and Bugcrowd it
    fetches the live scope, leaves the saved rows alone and applies their
-   `excluded_assets` and `exclude_archived`. `BY_HAND` is not a pass (another
+   `excluded_assets`, `exclude_archived` and `archived: true` rows.
+   `BY_HAND` is not a pass (another
    platform, or the live scope could not be read): the user then checks the
    live scope list from the platform-defined source by steps 2 and 3.
 2. Find the row that covers the exact tested-asset string by the rule above:
    its exact row, a wildcard or bare owner row, or the org-level row.
-3. Require the covering row to be live with `bounty: true` and not to exclude
-   the asset. No covering row, no bounty or an exclusion means BLOCKED; stop
-   and report, do not substitute another asset.
+3. Require the covering row to be live with `bounty: true`, without
+   `submission: false`, and not to exclude the asset; on HackerOne the program
+   must also be open and offer bounties. No covering row, no bounty, no
+   submission, an exclusion or such a program means BLOCKED; stop and report,
+   do not substitute another asset.
 4. Record the dated evidence (source, date, exact tested asset, covering row,
    bounty value, row instruction if any) in the finding's `DRAFT.md`, from the
    gate's `live` field or the user's check. On `BY_HAND`, record what to check
