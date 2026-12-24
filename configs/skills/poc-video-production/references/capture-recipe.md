@@ -53,13 +53,14 @@ the newline is kept, so the terminal shows `>` continuation lines.
 | Directive | Meaning |
 |---|---|
 | `size 1920x1080` | Frame size (default 1920x1080). |
-| `font <px> <face>` | Xft font size and face (default `14 monospace`). |
+| `font <size> <face>` | Xft font size in points and face (default `14 monospace`). |
 | `shared <dir>` | Directory for prompt sentinels and rc files. Required when a pane runs as another account; must be mode 1777. Default: `<out>/state`. |
 | `pane <name> <geometry> [<command>]` | A pane. Geometry: `left`, `right`, `full` or `WxH+X+Y`. The command starts the pane's shell; `{rc}` in it is replaced with the pane's rc file. Default: `bash --noprofile --rcfile {rc} -i`. |
 | `color <name> <hex>` | Prompt colour for a pane. |
 | `prompt <name> <text>` | Prompt text (default `<name>@lab:\W\$ `). |
 | `setup <name> <command>` | Off camera, before recording. Disclose it. |
-| `run <name> <command>` | On camera: paste, pause, Enter, wait for the prompt. |
+| `run <name> <command>` | On camera: paste, pause, Enter, wait for the prompt. A non-zero exit status stops the take. |
+| `run-fail <name> <command>` | Like `run`, for a command that must fail (a denied request, a control case). Exit status 0 stops the take. |
 | `send <name> <command>` | On camera: paste, pause, Enter, fixed pause. For a shell without the sentinel: inside a container, an interactive program. |
 | `pause <seconds>` | Hold the frame. |
 
@@ -75,19 +76,58 @@ run victim ./service --listen 0.0.0.0:8080 &
 # <target-address>: the target's address only, never a list of the host's.
 run victim echo '<target-address>' | tee addr.txt
 run attacker echo '=== CASE 1: read a file the service can read ==='
-run attacker curl -s "http://$(cut -d' ' -f1 addr.txt):8080/import" \
+run attacker curl -s \
+  "http://$(cut -d' ' -f1 addr.txt):8080/import" \
   -d 'url=file:///srv/lab/marker.txt' | jq .
 pause 3
 ```
+
+## Failed commands
+
+`run` and `run-fail` read the exit status the shell reports at the next
+prompt. A take that stops leaves no `final.mp4` from that run and no take
+line. Read the pane (`--dry-run` shows the same stop), fix the lab or the
+command, and record again. Use `run-fail` only when the failure is what the
+case shows.
+
+- A pipeline reports its last command. Add `setup <name> set -o pipefail`
+  when an earlier command must count, and disclose it.
+- `curl` exits 0 on an HTTP error status unless given `-f` or
+  `--fail-with-body`.
+- `setup` and `send` steps are not checked. Read their output in the dry run.
+
+## Line width
+
+`zb video record --check` (and every recording) rejects a typed `run`,
+`run-fail` or `send` line wider than its pane. It counts the prompt and the
+display width of each line:
+
+- A column is the font size x 0.92 px, rounded up (13 px at size 14), so a
+  half pane at 1920 wide holds 73 columns and a full one 147.
+- `\W` and `\w` in a prompt come from the pane's last `cd`. Without one, 16
+  columns are reserved, so give each pane a `setup <name> cd <dir>`.
+- A `send` line is measured after the pane's prompt, even when an inner shell
+  prints its own. Check a longer inner prompt in the dry run.
+- Split a long command with ` \` in `FORM.md` and in the video event alike.
+
+Output is not checked; format it to fit (`jq .`, `column`, `fold -w`).
+
+## Terminal replies
+
+A program that draws spinners or progress bars can ask the terminal about its
+colours or cursor. The answer arrives as typed input and corrupts the next
+command. Turn that output off with the program's own option (`--quiet`,
+`--no-progress`, `--progress=plain`), or pipe it through `cat`
+(`<command> 2>&1 | cat`), with `set -o pipefail` as above.
 
 ## Choreography
 
 `zb video record` implements these rules:
 
 - Prompt sentinel: each pane's rc sets
-  `PROMPT_COMMAND` to write the time into `<shared>/.zb-<run>-<pane>.prompt`. After Enter, the
-  driver waits for the file to change instead of sleeping. Never type into
-  a busy shell.
+  `PROMPT_COMMAND` to write the last exit status and the time into
+  `<shared>/.zb-<run>-<pane>.prompt`. After Enter, the driver waits for the
+  file to change instead of sleeping. Never type into a busy shell.
 - Input: `xdotool windowfocus --sync`, then
   `xdotool type --clearmodifiers --delay 1`, pause, Enter.
 - Every action is logged with a wall-clock time to `capture.log`.

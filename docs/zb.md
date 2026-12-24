@@ -291,13 +291,14 @@ zb import records .scratch/old-workspace.jsonl --dry-run
 zb import records .scratch/old-workspace.jsonl --update
 zb import records .scratch/old-workspace.jsonl --json
 
-zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps; exit 1 on a bad plan
+zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps, line width; exit 1 on a bad plan
 zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
 zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
 zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
 zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2 --scale 2
 #   ^ resumable: finished frames are kept; --scale 1 scans at native resolution
 zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
+#   video record: a failed `run` step, or a `run-fail` step that exits 0, stops the take
 
 zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
 zb lane list [--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]
@@ -1309,8 +1310,8 @@ Three behaviors deserve a second look:
 - The video block (`video` in the finding record, written via `zb video set` /
   `set_video`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (`zb video record` directives; pane commands may contain `{rc}`) and
-  `40_VIDEO_RECEIPT.md`. Run/send commands are validated against FORM.md
-  steps at write/generate time (scripted exceptions cover vendor
+  `40_VIDEO_RECEIPT.md`. Run, run-fail and send commands are validated against
+  FORM.md steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
   incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
   forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
