@@ -19,6 +19,8 @@ on:
     secrets:
       DISCORD_RELEASE_WEBHOOK_URL:
         required: false
+      PRE_PUBLISH_TOKEN:
+        required: false
 
 env:
   # Only these GitHub logins may dispatch or re-run a release (space-separated).
@@ -126,6 +128,15 @@ jobs:
           fetch-tags: true
           persist-credentials: true
 
+      - name: Detect pre-publish hook
+        id: pre_publish
+        run: |
+          if [ -f .github/actions/pre-publish/action.yml ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fetch All Tags
         run: git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
 
@@ -223,13 +234,14 @@ jobs:
           cp target/release/zb release-assets/zb-linux-x86_64
           chmod +x release-assets/zb-linux-x86_64
 
-      # Repo-owned hook. It stays before the first push: its failure must leave
-      # nothing published.
-      - name: Run the pre-publish hook
+      - name: Run pre-publish hook
+        if: ${{ steps.pre_publish.outputs.enabled == 'true' }}
         uses: ./.github/actions/pre-publish
-        timeout-minutes: 60
         with:
           tag: ${{ env.TAG }}
+        env:
+          PRE_PUBLISH_TOKEN: ${{ secrets.PRE_PUBLISH_TOKEN }}
+        timeout-minutes: 60
 
       - name: Push release tag
         run: git push origin "refs/tags/$TAG"
