@@ -464,3 +464,9 @@ DISCORD_README
     fi
   fi
 fi
+
+# 8. A running OpenCode caches the plugin's resolved path, so after a release
+# swap it drops the plugin without logging until it restarts.
+if [ -n "$PREV_CURRENT" ]; then
+  printf '\nupgraded: restart OpenCode to load the new plugin (background service: opencode service restart; restart any other OpenCode server yourself)\n'
+fi

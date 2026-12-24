@@ -2541,6 +2541,15 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
+Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
+plugin path does not change between releases, but its target does, and a
+running OpenCode keeps the old resolution: it drops the `zubug` plugin
+without logging, and `opencode reload` does not bring it back. Run
+`opencode service restart` for the background service, restart any other
+OpenCode server yourself, then check that `zubug` is listed by
+`/api/plugin`. `install.sh` prints this reminder when it replaces an
+existing release.
+
 Every workspace gets the full pipeline: all agents, commands, plugins and
 skills from `configs/` are linked. `zb init` reconciles the managed links with
 the installed release (stale managed links removed, unmanaged files left
