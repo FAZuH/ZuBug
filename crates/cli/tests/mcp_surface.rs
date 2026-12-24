@@ -423,6 +423,21 @@ fn every_tool_and_mode_works_end_to_end() {
         "set_poc",
         json!({"ref": "leak", "part": "section", "section": "steps", "text": "rerun"}),
     );
+    for section in [
+        "scope",
+        "rules_sources_hashes",
+        "observed_output",
+        "negative_control",
+        "fresh_rerun",
+        "hashes",
+        "residual_risk",
+        "compliance_statement",
+    ] {
+        s.ok(
+            "set_poc",
+            json!({"ref": "leak", "part": "section", "section": section, "text": "rerun"}),
+        );
+    }
     for (verdict, tier) in [
         ("BLOCKED", "B"),
         ("NEEDS_APPROVAL", "needs_validation"),
@@ -629,6 +644,19 @@ fn every_tool_and_mode_works_end_to_end() {
         json!({"agent": "tester", "machine": "box", "state": "busy"}),
     );
     s.ok("poll_events", json!({"agent": "tester"}));
+
+    for state in [
+        "open",
+        "blocked",
+        "closed-positive",
+        "closed-negative",
+        "closed-duplicate",
+    ] {
+        s.ok(
+            "add_hunt",
+            json!({"slug": state, "program": "hackerone/acme", "state": state}),
+        );
+    }
 
     s.assert_complete();
 }

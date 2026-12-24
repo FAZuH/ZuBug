@@ -324,8 +324,8 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         ),
         (
             "set_poc",
-            json!({"ref": "f", "part": "section", "section": "s", "text": "t"}),
-            vec!["poc section f --section s --text t"],
+            json!({"ref": "f", "part": "section", "section": "steps", "text": "t"}),
+            vec!["poc section f --section steps --text t"],
         ),
         (
             "set_poc",
@@ -977,5 +977,60 @@ fn a_failure_after_a_write_says_the_write_stayed() {
     assert_eq!(
         out["content"][0]["text"],
         json!("no such finding\n[earlier changes in this call were applied]")
+    );
+}
+
+fn property(tool: &str, name: &str) -> Value {
+    let tools = tools_json(&all());
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!(tool))
+        .unwrap();
+    tool["inputSchema"]["properties"][name].clone()
+}
+
+#[test]
+fn add_hunt_lists_the_hunt_states() {
+    assert_eq!(
+        property("add_hunt", "state")["enum"],
+        json!([
+            "open",
+            "blocked",
+            "closed-positive",
+            "closed-negative",
+            "closed-duplicate"
+        ])
+    );
+}
+
+#[test]
+fn set_poc_lists_the_section_names() {
+    assert_eq!(
+        property("set_poc", "section")["enum"],
+        json!([
+            "scope",
+            "rules_sources_hashes",
+            "steps",
+            "observed_output",
+            "negative_control",
+            "fresh_rerun",
+            "hashes",
+            "residual_risk",
+            "compliance_statement"
+        ])
+    );
+}
+
+#[test]
+fn set_poc_describes_the_two_record_files() {
+    assert_eq!(
+        property("set_poc", "sectionsFile")["description"],
+        json!("JSON object with one non-empty string for every name listed under section")
+    );
+    assert_eq!(
+        property("set_poc", "checklistFile")["description"],
+        json!("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}")
     );
 }

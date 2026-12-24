@@ -327,7 +327,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -342,9 +342,13 @@ fn group_help(group: &str) -> String {
         }
     }
     let subs = subs.join(", ");
+    let mut about = format!("{} subcommands: {}", group, subs);
+    if group == "finding" {
+        about.push_str("\n\nstage records: zb {report,compliance,poc,video,receipt,stages}");
+    }
     help_text(
         &format!("{} [-h] {{subcommand}} ...", group),
-        &format!("{} subcommands: {}", group, subs),
+        &about,
         &format!("  {} subcommands: {}\n", group, subs),
     )
 }
@@ -812,7 +816,13 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("program", "show") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "ref", ""))?;
+            // The output is always JSON; --json is accepted like on `program list`.
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "ref [--json]", ""))?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_program(
                 store,
@@ -2654,10 +2664,22 @@ error.
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "--vector VECTOR [--version VERSION]", ""),
+                leaf_help(
+                    &cmd_path,
+                    "(VECTOR | --vector VECTOR) [--version VERSION]",
+                    "",
+                ),
             )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            let vector = req_opt(&parsed, "vector")?;
+            check_pos_count(&parsed, 0, Some(1), &["vector"])?;
+            let vector = match parsed.pos.first() {
+                Some(_) if parsed.get("vector").is_some() => {
+                    return Err(ParseErr::Error(
+                        "argument VECTOR: not allowed with argument --vector".to_string(),
+                    ));
+                }
+                Some(vector) => vector.clone(),
+                None => req_opt(&parsed, "vector")?,
+            };
             zb(cmd_cvss(vector, parsed.get("version")))
         }
         ("config", "show") => {

@@ -43,6 +43,20 @@ pub fn force_rmtree(path: &Path) {
     let _ = fs::remove_dir_all(path);
 }
 
+/// Put an executable at `dst` for a test to run. A child process does the
+/// writing: had this process held `dst` open, a child forked by a parallel test
+/// could inherit the handle and running `dst` would fail with "Text file busy".
+pub fn install_executable(src: &Path, dst: &Path) {
+    let status = Command::new("cp")
+        .arg("--")
+        .arg(src)
+        .arg(dst)
+        .status()
+        .expect("run cp");
+    assert!(status.success(), "cp {:?} {:?} failed", src, dst);
+    fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 pub fn run_git(repo: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")

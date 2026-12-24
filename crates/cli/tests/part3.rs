@@ -838,6 +838,21 @@ fn spawn_policy_stub() -> (String, Arc<Mutex<Vec<String>>>) {
             agents2.lock().unwrap().push(ua);
             let (status, body): (&str, Vec<u8>) = if path == "/policy" {
                 ("200 OK", b"<html><head><style>p{color:red}</style></head><body><h1>Acme Policy</h1><p>Only test accounts.</p><script>alert(1)</script></body></html>".to_vec())
+            } else if path == "/empty" {
+                ("200 OK", b"<html><body><script>load()</script></body></html>".to_vec())
+            } else if path == "/login" {
+                let filler = "Sign in to continue to your account. ".repeat(10);
+                ("200 OK", format!("<html><body><p>{}</p><input type=\"password\" name=\"pw\"></body></html>", filler).into_bytes())
+            } else if path == "/long" {
+                let filler = "Test only your own accounts. ".repeat(20);
+                ("200 OK", format!("<html><body><p>{}</p></body></html>", filler).into_bytes())
+            } else if path == "/v1/engagements" {
+                ("200 OK", br#"{"data":[{"id":"1","code":"acme"}]}"#.to_vec())
+            } else if path == "/v1/engagements/1/scope" {
+                ("200 OK", br#"{"in_scope":[{"value":"api.example.com","target_group_name":"Core"}],"out_of_scope":[]}"#.to_vec())
+            } else if path == "/v1/engagements/1/brief" {
+                let filler = "Only test accounts you own. ".repeat(20);
+                ("200 OK", format!("{{\"description\":\"{}\"}}", filler).into_bytes())
             } else {
                 ("404 Not Found", b"not found".to_vec())
             };
@@ -915,6 +930,108 @@ fn test_policy_fetch_with_url_then_failure_keeps_snapshot() {
     assert_eq!(events.last().unwrap()["event"], "policy_fetch_failed");
 }
 
+fn policy_fetch_stderr(path: &str) -> String {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.program("bugcrowd/acme", &[]);
+    let (code, _out, err) = t.run_env(
+        &[
+            "policy",
+            "fetch",
+            "acme",
+            "--url",
+            &format!("{}{}", url, path),
+        ],
+        &[("no_proxy", "127.0.0.1"), ("NO_PROXY", "127.0.0.1")],
+    );
+    assert_eq!(code, 0, "{}", err);
+    err
+}
+
+#[test]
+fn test_policy_fetch_warns_when_the_page_has_no_text() {
+    let err = policy_fetch_stderr("/empty");
+    assert!(
+        err.contains("warning: the fetched policy text is empty"),
+        "{}",
+        err
+    );
+}
+
+#[test]
+fn test_policy_fetch_warns_when_the_page_is_a_login_form() {
+    let err = policy_fetch_stderr("/login");
+    assert!(err.contains("password field"), "{}", err);
+}
+
+#[test]
+fn test_policy_fetch_is_quiet_for_a_readable_page() {
+    assert_eq!(policy_fetch_stderr("/long"), "");
+}
+
+#[test]
+fn test_policy_fetch_lists_removed_and_changed_scope_rows() {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.program("bugcrowd/acme", &[]);
+    let program_path = t.root.join("programs/bugcrowd/acme/program.json");
+    let mut program = t.read_json(&program_path);
+    program["scope"] = json!([
+        {"asset": "api.example.com", "bounty": true, "submission": true, "excluded_assets": ["old.example.com"]},
+        {"asset": "gone.example.com", "bounty": true, "submission": true},
+    ]);
+    t.write_json(&program_path, &program);
+    let (code, _out, err) = t.run_env(
+        &["policy", "fetch", "acme"],
+        &[
+            ("no_proxy", "127.0.0.1"),
+            ("NO_PROXY", "127.0.0.1"),
+            ("ZB_BUGCROWD_API_TOKEN", "stub-token"),
+            ("ZB_BUGCROWD_API_BASE", &url),
+        ],
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert!(
+        err.contains("warning: scope row removed: gone.example.com\n"),
+        "{}",
+        err
+    );
+    assert!(
+        err.contains("warning: scope row changed: api.example.com ("),
+        "{}",
+        err
+    );
+    assert!(err.contains("excluded_assets"), "{}", err);
+}
+
+#[test]
+fn test_top_help_lists_every_command() {
+    let help = T::new().zb_ok(&["--help"]);
+    let listed: Vec<&str> = help
+        .split_once('{')
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(names, _)| names.split(',').collect())
+        .unwrap_or_default();
+    let missing: Vec<&str> = zb_cli::CLI_LEAVES
+        .iter()
+        .map(|leaf| leaf[0])
+        .filter(|command| !listed.contains(command))
+        .collect();
+    assert_eq!(missing, Vec::<&str>::new());
+}
+
+#[test]
+fn test_finding_help_points_to_the_stage_record_commands() {
+    let help = T::new().zb_ok(&["finding", "--help"]);
+    assert!(
+        help.contains("stage records: zb {report,compliance,poc,video,receipt,stages}"),
+        "{}",
+        help
+    );
+}
+
 #[test]
 fn test_config_show_defaults_and_set() {
     let t = T::new();
@@ -934,4 +1051,15 @@ fn test_config_show_defaults_and_set() {
     let (code, _o, err) = t.run(&["config", "set", "installed=x"]);
     assert_eq!(code, 1);
     assert!(err.contains("cannot set"), "{}", err);
+}
+
+#[test]
+fn test_program_show_accepts_json() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    assert_eq!(
+        t.zb_ok(&["program", "show", "acme", "--json"]),
+        t.zb_ok(&["program", "show", "acme"])
+    );
 }

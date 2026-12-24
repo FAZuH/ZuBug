@@ -944,3 +944,26 @@ fn import_rejects_record_with_derived_severity_keys() {
     assert!(err.contains("severity_score"), "{}", err);
     assert!(!t.record_exists(&t.root.join("findings/hackerone/acme/y")));
 }
+
+#[test]
+fn cvss_score_takes_the_vector_as_a_positional_argument() {
+    let t = T::new();
+    let vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H";
+    assert_eq!(
+        t.zb_ok(&["cvss", "score", vector]),
+        t.zb_ok(&["cvss", "score", "--vector", vector])
+    );
+}
+
+#[test]
+fn cvss_score_refuses_two_vectors() {
+    let t = T::new();
+    let vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H";
+    let (code, _out, err) = t.run(&["cvss", "score", vector, "--vector", vector]);
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        err.contains("argument VECTOR: not allowed with argument --vector"),
+        "{}",
+        err
+    );
+}
