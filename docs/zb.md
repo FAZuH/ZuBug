@@ -1287,7 +1287,9 @@ Three behaviors deserve a second look:
   `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
   `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
   `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
-  all present views. Compliance stores version + rule numbers only (statuses
+  all present views. A `poc.view_sha256` of the layout used up to 0.6
+  (checklist inside Steps) stays valid; `zb stages generate` replaces it.
+  Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
   stores judgment fields plus a snapshot captured at receipt time (FORM pin
