@@ -269,7 +269,11 @@ For a fresh snapshot first:
     docker compose restart board
 
 Restore. This replaces everything on the board with the backup. The file is
-unpacked and checked first: if the command fails, the old data is still there.
+unpacked and checked first: if the unpack or the check fails, the old data is
+still there. Only then is it removed and the backup copied into place. A failure
+from there on (a full disk, say) leaves the board without the old data and with
+none or only part of the backup. So if the command fails, do not start the board:
+fix the cause and run the restore again. `board-backup.tar` is not changed.
 
     docker compose stop board
     docker compose run --rm --no-deps -T --entrypoint sh board -c \

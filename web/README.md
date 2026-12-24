@@ -43,8 +43,8 @@ normally and 404s static routes.
     # severity/overview/events unit tests ported from the retired API crate
     CARGO_TARGET_DIR=$PWD/target cargo test --workspace --manifest-path Cargo.toml
 
-    # TypeScript: bun adapter suite (needs bun on PATH)
-    cd web && npm run test:tear
+    # TypeScript: every web test, tear property tests included (needs bun on PATH)
+    cd web && npm run test:tear   # bun test src
 
 Failures are saved under .tear-failures/ (gitignored) with replay commands.
 
@@ -125,4 +125,22 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
 router library; views are Overview, Board, Active, Agents, Programs,
-Findings, Hunts, Events and Settings.
+Findings, Hunts, Events and Settings. Overview and Active live in src/views/,
+the other views in src/App.tsx.
+
+Active shows each agent in one state of a state machine (idle, busy, working,
+holding, paused, offline), derived in the browser from /api/agents and the
+work (src/lib/agent-machine.ts). The sidebar and Active share one poller
+(src/lib/live.ts); claim history is in src/lib/history.ts.
+
+Work comes from two places, added together: the lanes (/api/lanes and the
+lane_* events) and the tasks of the board at /board/api (channel hunts/).
+src/lib/work.ts says what both mean; src/lib/board.ts makes the board's
+requests. A server without a board answers /board/api with the web app's own
+page, and the views then show lanes alone. A board that fails leaves the lanes
+on screen with a note. A board task keeps only its newest claim, so the
+timeline shows no earlier ones.
+
+The pixel font is [Departure Mono](https://departuremono.com/), SIL Open Font
+License 1.1, bundled from the @fontsource/departure-mono package; the licence
+is in the font's own metadata.

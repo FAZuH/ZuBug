@@ -27,6 +27,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": { target: serveTarget },
+      "/board": { target: serveTarget },
     },
   },
 });
