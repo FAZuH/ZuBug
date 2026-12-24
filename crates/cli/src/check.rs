@@ -1300,7 +1300,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                                 &mut warnings,
                                 "B9",
                                 format!(
-                                    "FORM target '{}' != finding asset '{}' and is no scope row covering it",
+                                    "FORM target '{}' != finding asset '{}' and is no scope row the gate passes the asset on",
                                     target, asset
                                 ),
                             );
