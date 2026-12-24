@@ -574,19 +574,24 @@ object) `severity_derived` added to each record, plus `price` with
 
 One resolver serves `list --with-price`, `finding price` and the
 submission snapshot; `gate check` and `check finding` (B9) share its
-scope-row matching. The asset is matched against the program's scope
+scope-row matching. B9 accepts a `FORM.md` `target` that is the finding's
+asset, in any form, or a scope row `gate check` passes that asset on; any other
+target warns. The asset is matched against the program's scope
 rows in this order:
 exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`, or a bare
 `github.com/<owner>` row, which means `github.com/<owner>/*`), then an
-org-level row (`*` or an empty asset); the first row at a level wins,
-matching is case-insensitive, and there are no fuzzy matches.
+org-level row (`*` or an empty asset). Matching is case-insensitive, and there
+are no fuzzy matches. The price is read from the best level's row that is
+written like the tested asset (same scheme and suffix), a glob before a bare
+owner row, then in row order.
 
 For `github.com` owners and repositories the scheme (`https://`, `http://` or
 none) does not matter, nor do a trailing slash or a repository's `.git`; a glob
 row only ignores the scheme. Other assets (domains, apps, other hosts) match as
-written. When rows written in different forms, or a glob and a bare owner row,
-apply at one level, the first of each applies, and `gate check` and
-`repo-check` need all of them to allow the asset. A row with
+written. Rows written in one form keep "first row at a level wins". When rows
+written in different forms, or a glob and a bare owner row, apply at one level,
+the first of each applies, and `gate check` and `repo-check` need all of them
+to allow the asset. A row with
 `bounty` or `submission` false is not eligible (band 0); `null` counts as
 eligible with a warning. `gate check` and `check finding` apply the
 same exact -> wildcard -> org precedence. Archived rows
@@ -1886,7 +1891,8 @@ fetch — otherwise set `archived: true` rows manually or use
 `zb program repo-check <repo> --program <ref>` is the same eligibility
 test for a GitHub repository before a lane is spawned on it. The repo
 reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested with the gate's own matcher, so both pick the same rows. It also
+it is tested with the gate's own matcher, so both pick the same rows, but it
+does not match scope rows written as `git@` or `ssh://`. It also
 BLOCKs on `submission: false` and on an `archived: true` row for the repository
 or its owner, which `gate check` does not. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub

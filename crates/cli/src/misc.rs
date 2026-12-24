@@ -996,12 +996,15 @@ fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
         "http://github.com/",
         "github.com/",
     ] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest;
+        if s.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            s = &s[prefix.len()..];
             break;
         }
     }
-    let s = s.strip_suffix(".git").unwrap_or(s).trim_end_matches('/');
+    let s = s.trim_end_matches('/');
+    let s = s.strip_suffix(".git").unwrap_or(s);
     let mut parts = s.split('/');
     let owner = parts.next().unwrap_or("");
     let repo = parts.next().unwrap_or("");
@@ -1012,9 +1015,8 @@ fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         if !ok {
             return zb_err(format!(
-                "invalid {} in repository reference: {:?} (expected owner/repo or a github.com URL)",
-                label,
-                raw.trim()
+                "invalid {} in repository reference (expected owner/repo or a github.com URL)",
+                label
             ));
         }
     }
