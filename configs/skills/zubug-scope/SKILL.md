@@ -18,22 +18,30 @@ for that platform.
 ## The rule
 
 - The tested asset is matched against scope rows in this order: the exact
-  asset string, then a wildcard row (`*` glob, e.g. `*.example.com`), then
-  the org-level row (`*` or an empty asset). The first matching row decides;
-  matching is case-insensitive, and nothing else is a match.
-- The matched row must have `bounty: true`. A row with `bounty: false`, or
+  asset string, then a wildcard row (`*` glob, e.g. `*.example.com`, or a
+  bare `github.com/<owner>` row, which means `github.com/<owner>/*`), then
+  the org-level row (`*` or an empty asset). The first matching level decides;
+  matching is case-insensitive, and nothing else is a match. For
+  `github.com` owners and repositories the URL scheme, a trailing slash and
+  `.git` do not matter.
+- The matched row must have `bounty: true`; where `run_gate` finds several
+  rows at that level, each must. A row with `bounty: false`, or
   no matching row at all, means BLOCKED: not a candidate, not reportable.
 - There is no implicit inheritance: a listed parent (`example.com`) never
   covers an unlisted child (`sub.example.com`) on its own. Only an explicit
-  wildcard row or the org-level row covers it, and the exact row wins first.
+  wildcard row, the org-level row or, for repositories, a bare
+  `github.com/<owner>` row covers it, and the exact row wins first.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
 - The matched row can exclude the tested asset, in `run_gate`
-  only: an `excluded_assets` entry on the matched row matching it,
+  only: an `excluded_assets` entry on the matched row matching it (or the
+  repository or owner it sits under),
   or `exclude_archived: true` on the matched row (typically the
   org/wildcard row) when the tested asset's own exact row is
   `archived: true`. The exact archived row supplies the archived
-  fact only — alone it never blocks. Exclusion BLOCKs with the
+  fact only — alone it never blocks. A repository named in the
+  catch-all row's `excluded_assets` stays excluded even when a
+  better row covers it. Exclusion BLOCKs with the
   reason recorded on the event, with no fall-through to another
   row. Translate a row instruction that excludes assets into these
   fields with `zb program set` (`scope=[...]`) instead of relying on
@@ -72,16 +80,16 @@ For every scope decision, record:
 
 ## Submission-day live recheck
 
-On submission day, before the packet is called ready (intentionally stricter
-than `run_gate`, which also matches a wildcard or org-level row):
+On submission day, before the packet is called ready:
 
 1. Fetch the live scope list from the platform-defined source.
-2. Search it for the exact tested-asset string.
-3. Require that exact row to be present with `bounty: true`, even when the
-   gate passed via a wildcard or org-level row. Absent or not bounty means
-   BLOCKED; stop and report, do not substitute another asset.
-4. Record the dated evidence (source, date, exact tested asset, bounty
-   value, row instruction if any) in the finding's `DRAFT.md`.
+2. Find the row that covers the exact tested-asset string by the rule above:
+   its exact row, a wildcard or bare owner row, or the org-level row.
+3. Require the covering row to be live with `bounty: true` and not to exclude
+   the asset. No covering row, no bounty or an exclusion means BLOCKED; stop
+   and report, do not substitute another asset.
+4. Record the dated evidence (source, date, exact tested asset, covering row,
+   bounty value, row instruction if any) in the finding's `DRAFT.md`.
 
 ## Stage ownership
 
@@ -93,4 +101,4 @@ than `run_gate`, which also matches a wildcard or org-level row):
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |
 | drafter | Submission-day live recheck; record the evidence in `DRAFT.md`. |
 | review-desk | Readiness includes a passed, current live recheck; no payout band or submit-link answer for a finding until then. |
-| orchestrator | GateTest and GateMission consume these verdicts; a parent row never inherits, only an explicit wildcard or org row matches. |
+| orchestrator | GateTest and GateMission consume these verdicts; a parent row never inherits, only an explicit wildcard, bare repository owner or org row matches. |

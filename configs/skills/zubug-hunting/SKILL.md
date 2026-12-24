@@ -55,7 +55,7 @@ target down and pivot: do not re-search the same repo, product or class.
 
 ## 3. Program and authorization
 
-- Scope eligibility is @zubug-scope. Hunter duty: quote the exact row for
+- Scope eligibility is @zubug-scope. Hunter duty: quote the covering row for
   the tested asset (and the exact vulnerability class) in the package.
 - Read the rules before testing: `get_record(kind: "program", ref: <ref>)` and
   `get_path(program: <ref>)` (`policy.md`, `notes.md`), then the bound gate check:
