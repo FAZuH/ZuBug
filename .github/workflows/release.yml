@@ -269,7 +269,26 @@ jobs:
           PROXY_IMAGE: ${{ steps.board.outputs.proxy_image }}
         run: |
           set -euo pipefail
-          docker push "$IMAGE"
+          push_image() {
+            local image="$1"
+            local attempt rc delay
+            local delays=(5 10 20)
+            for attempt in 1 2 3 4; do
+              rc=0
+              docker push "$image" || rc=$?
+              if [ "$rc" -eq 0 ]; then
+                return 0
+              fi
+              if [ "$attempt" -ge 4 ]; then
+                echo "docker push $image failed on attempt $attempt/4 (exit $rc); giving up"
+                return "$rc"
+              fi
+              delay="${delays[$((attempt - 1))]}"
+              echo "docker push $image failed on attempt $attempt/4 (exit $rc); retrying in ${delay}s"
+              sleep "$delay"
+            done
+          }
+          push_image "$IMAGE"
           DIGEST="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
           if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::unexpected image digest: '$DIGEST'"
@@ -277,7 +296,7 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "pushed $IMAGE digest=$DIGEST"
-          docker push "$BOARD_IMAGE"
+          push_image "$BOARD_IMAGE"
           BOARD_DIGEST="$(docker buildx imagetools inspect "$BOARD_IMAGE" --format '{{.Manifest.Digest}}')"
           if ! [[ "$BOARD_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::unexpected image digest: '$BOARD_DIGEST'"
@@ -285,7 +304,7 @@ jobs:
           fi
           echo "board_digest=$BOARD_DIGEST" >> "$GITHUB_OUTPUT"
           echo "pushed $BOARD_IMAGE digest=$BOARD_DIGEST"
-          docker push "$PROXY_IMAGE"
+          push_image "$PROXY_IMAGE"
           PROXY_DIGEST="$(docker buildx imagetools inspect "$PROXY_IMAGE" --format '{{.Manifest.Digest}}')"
           if ! [[ "$PROXY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::unexpected image digest: '$PROXY_DIGEST'"
