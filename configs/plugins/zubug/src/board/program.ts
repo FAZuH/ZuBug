@@ -58,20 +58,23 @@ const remember = (ring: string[], id: string): void => {
 export function createPrograms({ front, save, watcher, now, log }: ProgramContext) {
   const client = (): BoardClient => watcher().client
 
-  /** The channels of the tasks this session holds now, by the claims it saved and what the board says. */
-  const held = async (session: FrontSession, entry: SessionState, tasks: Message[] = []): Promise<Set<string>> => {
-    const channels = new Set<string>()
-    if (!involved(session)) return channels
+  /** The tasks this session holds now, by the claims it saved and what the board says, with their channel. */
+  const heldTasks = async (session: FrontSession, entry: SessionState, tasks: Message[] = []) => {
+    const found: Array<{ task: Message; channel: string }> = []
+    if (!involved(session)) return found
     for (const claim of [...entry.claims]) {
       if (claim.lapsed || Date.parse(claim.until) <= now()) continue
       let task = tasks.find((one) => one.id === claim.task)
       // The list of this round may be older than the claim.
       if (!task || holderOf(task) !== entry.name) task = await readTask(client(), entry.name, claim.task)
       const program = holderOf(task) === entry.name ? label(task, "program") : undefined
-      if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) channels.add(programChannel(program))
+      if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) found.push({ task, channel: programChannel(program) })
     }
-    return channels
+    return found
   }
+
+  const held = async (session: FrontSession, entry: SessionState, tasks?: Message[]): Promise<Set<string>> =>
+    new Set((await heldTasks(session, entry, tasks)).map(({ channel }) => channel))
 
   const latest = async (as: string, channel: string): Promise<ProgramPost[]> => {
     const { messages } = await client().get<{ messages: Message[] }>(as, "/messages", { channel, limit: CATCH_UP })
@@ -152,6 +155,7 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
   return {
     sync,
     held,
+    heldTasks,
 
     /** Runs a task action. No poll joins meanwhile, so its answer is what carries the last posts. */
     async during<T>(as: string, action: () => Promise<T>): Promise<T> {
@@ -226,7 +230,7 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
           key: `program:${randomUUID()}`,
           description: `${total} program post${total === 1 ? "" : "s"}`,
           text: [
-            "News from your program channel. It needs no answer.",
+            'News from your program channel. If a question is for you or you know the answer, reply with zboard_post({"reply_to":"<number>","text":"..."}); otherwise carry on.',
             ...(shown.length > 0 ? [fence(shown.map(line).join("\n"))] : []),
             ...(count
               ? [`${count} more program post${count === 1 ? " was" : "s were"} not shown. See zboard_inbox({"all":true}).`]
