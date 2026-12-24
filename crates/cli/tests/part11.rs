@@ -886,7 +886,7 @@ fn report_block_with_hash(hash: &str) -> Value {
 fn report_view_renders_template_sections_with_form() {
     let t = T::new();
     let dir = plant(&t, "x");
-    t.write_text(&dir.join("evidence/note.txt"), "ev");
+    t.write_text(&dir.join(".scratch/evidence/note.txt"), "ev");
     t.zb_ok(&[
         "report",
         "set",

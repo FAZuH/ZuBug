@@ -286,7 +286,7 @@ fn form_expected_actual_markers(text: &str) -> Vec<String> {
 }
 
 fn evidence_package_lines(dir: &Path) -> String {
-    let ev = dir.join("evidence");
+    let ev = dir.join(".scratch").join("evidence");
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     match std::fs::read_dir(&ev) {
         Ok(rd) => {

@@ -284,3 +284,40 @@ fn record_dry_run_stills_unchanged_by_raw_rule() {
         "dry run must not log a raw removal"
     );
 }
+
+// `-displayfd` makes Xvfb skip its lock file and start at :0, where it replaces
+// the socket of a server that has no lock, so the number is always explicit.
+#[test]
+fn record_without_display_names_each_number_and_moves_on_when_xvfb_exits() {
+    let case = setup_case();
+    let calls = case.out.join("xvfb.calls");
+    write_exe(
+        &case.bin.join("Xvfb"),
+        "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$ZB_TEST_XVFB_CALLS\"\nexit 1\n",
+    );
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["video", "record", "--dry-run"])
+        .arg(&case.plan)
+        .arg(&case.out);
+    let path_env = format!(
+        "{}:{}",
+        case.bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    isolate_zb_env(&mut cmd, &case.t.home);
+    cmd.env("PATH", path_env).env("ZB_TEST_XVFB_CALLS", &calls);
+
+    cmd.output().expect("run zb video record");
+
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(!calls.contains("-displayfd"), "{calls}");
+    let numbers: Vec<u32> = calls
+        .lines()
+        .map(|line| {
+            let first = line.split(' ').next().unwrap();
+            first.strip_prefix(':').unwrap().parse().unwrap()
+        })
+        .collect();
+    assert!(numbers.len() > 1, "{calls}");
+    assert!(numbers[0] >= 99 && numbers[1] > numbers[0], "{calls}");
+}

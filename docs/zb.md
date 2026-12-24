@@ -139,9 +139,10 @@ a root moves.
 
 X11 capture limitation: Xvfb's display socket and lock are fixed by the X11
 display-number convention at `/tmp/.X11-unix/X<n>` and `/tmp/.X<n>-lock`;
-there is no override for those two paths. Other capture outputs go to the
-caller-provided out-dir (for example `zb video record <plan> [<out-dir>]`),
-not necessarily under the configured store/cache roots.
+there is no override for those two paths. Without `--display`, `zb video
+record` takes the first number from `:99` that has neither. Other capture
+outputs go to the caller-provided out-dir (for example `zb video record <plan>
+[<out-dir>]`), not necessarily under the configured store/cache roots.
 
 Old store markers `{"version": 1}` are still read as stores. `zb init`
 creates the root, the store marker, the artifact directories and
@@ -454,10 +455,11 @@ records as a JSON array. `--with-report-id` / `--without-report-id` filter
 
 `finding attach <ref> <file>...` creates `attachments/` in the finding
 directory and links each file in as a relative symlink
-(`attachments/<basename>`). Re-running with the same files is a no-op; a
-basename already linked elsewhere, a duplicate basename, or a missing
-source file is an error before anything is created. The symlinks are
-gitignored.
+(`attachments/<basename>`). The basename is that of the path given: attaching
+the symlink `POC.mp4` makes `attachments/POC.mp4`, pointing at its target.
+Re-running with the same files is a no-op; a basename already linked
+elsewhere, a duplicate basename, or a missing source file is an error before
+anything is created. The symlinks are gitignored.
 
 `zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
 and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
@@ -616,9 +618,10 @@ block and `FORM.md` are the source; the generated view is a cache of that
 render, and `finding show` renders on demand instead of reading the view
 back (`finding search --in reports` is the reader of the generated view).
 The body is returned whole, never truncated: it is the report, so budget
-for its token cost. Rendering hashes every file under the finding's
-`evidence/` directory (streamed with a fixed buffer, so memory stays
-constant), which costs time in proportion to the evidence size. A finding
+for its token cost. Rendering hashes every file directly in the finding's
+`.scratch/evidence/` directory, not in subfolders (streamed with a fixed
+buffer, so memory stays constant), which costs time in proportion to the
+evidence size. A finding
 without a report block is unchanged, and `finding search` never adds
 `report_body`.
 

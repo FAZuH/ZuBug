@@ -391,6 +391,25 @@ fn attach_creates_relative_symlinks_and_is_idempotent() {
 }
 
 #[test]
+fn attach_of_a_symlink_keeps_the_given_name() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    let directory = t.root.join("findings/hackerone/acme/x");
+    t.write_text(&directory.join(".scratch/video/final.mp4"), "video\n");
+    let poc = directory.join("POC.mp4");
+    std::os::unix::fs::symlink(".scratch/video/final.mp4", &poc).unwrap();
+
+    t.zb_ok(&["finding", "attach", "x", &poc.display().to_string()]);
+
+    assert_eq!(
+        fs::read_link(directory.join("attachments/POC.mp4")).unwrap(),
+        std::path::PathBuf::from("../.scratch/video/final.mp4")
+    );
+}
+
+#[test]
 fn attach_conflicting_basename_errors_and_keeps_original() {
     let t = T::new();
     t.init();

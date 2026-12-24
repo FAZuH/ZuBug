@@ -1306,15 +1306,94 @@ impl Drop for Recorder {
     }
 }
 
-/// The X11 socket and display-lock paths are fixed by the X server/display
-/// number convention: Xvfb always listens on /tmp/.X11-unix/Xn and writes
-/// /tmp/.Xn-lock; they are not configurable.
-fn x11_socket_path(display: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/.X11-unix/X{}", display))
+/// The X server fixes its lock files and sockets under /tmp; they are not
+/// configurable.
+const X11_ROOT: &str = "/tmp";
+
+fn x11_socket_path(root: &Path, display: u32) -> PathBuf {
+    root.join(format!(".X11-unix/X{}", display))
 }
 
-fn x11_lock_path(display: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/.X{}-lock", display))
+fn x11_lock_path(root: &Path, display: u32) -> PathBuf {
+    root.join(format!(".X{}-lock", display))
+}
+
+/// The PID of the process serving a display. The lock file cannot say: every
+/// Xvfb writes it through one temporary name, so starts that race can leave a
+/// loser's PID in it.
+#[cfg(target_os = "linux")]
+fn server_pid(root: &Path, display: u32) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let socket = x11_socket_path(root, display);
+    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let status = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::addr_of_mut!(cred).cast(),
+            &mut len,
+        )
+    };
+    (status == 0).then_some(cred.pid as u32)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn server_pid(root: &Path, display: u32) -> Option<u32> {
+    let lock = fs::read_to_string(x11_lock_path(root, display)).ok()?;
+    lock.trim().parse().ok()
+}
+
+/// Starts Xvfb on the first number from :99 with no lock file and no socket.
+/// The start counts only once this child serves the display; if it exits or
+/// another process serves it, the next number is tried. `-displayfd` is not
+/// used: it skips the lock file and starts at :0.
+fn start_xvfb(
+    xvfb: impl Fn() -> Command,
+    root: &Path,
+    screen: &str,
+    log: &fs::File,
+) -> Res<(Child, u32)> {
+    for n in 99..=199u32 {
+        let sock = x11_socket_path(root, n);
+        let lock = x11_lock_path(root, n);
+        if fs::symlink_metadata(&sock).is_ok() || fs::symlink_metadata(&lock).is_ok() {
+            continue;
+        }
+        let mut child = xvfb()
+            .arg(format!(":{}", n))
+            .args(["-screen", "0", screen, "-nolisten", "tcp"])
+            .stdout(log.try_clone().map_err(|e| os_error_text(&e))?)
+            .stderr(log.try_clone().map_err(|e| os_error_text(&e))?)
+            .spawn()
+            .map_err(|e| os_error_text(&e))?;
+        let mut server = None;
+        let mut exited = false;
+        for _ in 0..250 {
+            server = server_pid(root, n);
+            exited = child.try_wait().map_err(|e| os_error_text(&e))?.is_some();
+            if server.is_some() || exited {
+                break;
+            }
+            sleep_s(0.02);
+        }
+        if server == Some(child.id()) {
+            return Ok((child, n));
+        }
+        // SIGKILL, so a loser cannot remove the winner's lock or socket.
+        let _ = child.kill();
+        let _ = child.wait();
+        if server.is_none() && !exited {
+            return Err("Xvfb did not start".to_string());
+        }
+    }
+    Err("Xvfb did not start on any free display in :99-:199".to_string())
 }
 
 impl Recorder {
@@ -1329,42 +1408,17 @@ impl Recorder {
     }
 
     fn start_display(&mut self) -> Res<()> {
-        let mut chosen = None;
-        for n in 99..=199u32 {
-            let sock = x11_socket_path(n);
-            let lock = x11_lock_path(n);
-            if !sock.exists() && !lock.exists() {
-                chosen = Some(n);
-                break;
-            }
-        }
-        let n = chosen.ok_or_else(|| "no free display number in :99-:199".to_string())?;
-        self.disp = format!(":{}", n);
         let log = fs::File::create(self.out.join("xvfb.log")).map_err(|e| os_error_text(&e))?;
-        let child = Command::new("Xvfb")
-            .arg(&self.disp)
-            .args([
-                "-screen",
-                "0",
-                &format!("{}x24", self.size_text()),
-                "-nolisten",
-                "tcp",
-            ])
-            .stdout(log.try_clone().map_err(|e| os_error_text(&e))?)
-            .stderr(log)
-            .spawn()
-            .map_err(|e| os_error_text(&e))?;
+        let (child, n) = start_xvfb(
+            || Command::new("Xvfb"),
+            Path::new(X11_ROOT),
+            &format!("{}x24", self.size_text()),
+            &log,
+        )
+        .map_err(|e| format!("{}; see {}/xvfb.log", e, self.out.display()))?;
         self.xvfb = Some(child);
-        for _ in 0..50 {
-            if x11_socket_path(n).exists() {
-                return Ok(());
-            }
-            sleep_s(0.1);
-        }
-        Err(format!(
-            "Xvfb did not start; see {}/xvfb.log",
-            self.out.display()
-        ))
+        self.disp = format!(":{}", n);
+        Ok(())
     }
 
     fn write_rc(&self, name: &str, rc: &Path) -> Res<()> {
@@ -1984,6 +2038,59 @@ mod tests {
         assert_eq!(p.panes[0].geometry, "800x600+0+0");
         assert_eq!(p.panes[0].color.as_deref(), Some("#112233"));
         assert_eq!(p.panes[0].prompt.as_deref(), Some("lab$ "));
+    }
+
+    #[test]
+    fn xvfb_start_skips_taken_numbers_and_leaves_a_lost_race_to_the_winner() {
+        // A stand-in for /tmp, relative to keep the socket paths short. :99 has
+        // a socket and :100 a lock file. On :101 another process serves while
+        // the lock names the fake, which stays alive. On :102 the fake serves
+        // while the lock names another process.
+        let root = Path::new("../../target/zb-tests").join(format!("xvfb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".X11-unix")).unwrap();
+        fs::write(root.join(".X11-unix/X99"), "desktop").unwrap();
+        fs::write(root.join(".X100-lock"), "1\n").unwrap();
+        let script = root.join("xvfb.py");
+        fs::write(
+            &script,
+            r#"import os, socket, sys, time
+root = os.path.dirname(sys.argv[0])
+n = sys.argv[1][1:]
+with open(f"{root}/calls", "a") as calls:
+    calls.write(f":{n}\n")
+with open(f"{root}/.X{n}-lock", "w") as lock:
+    lock.write(f"{os.getpid() if n == '101' else 1}\n")
+if n == "101" and os.fork() != 0:
+    time.sleep(30)
+server = socket.socket(socket.AF_UNIX)
+server.bind(f"{root}/.X11-unix/X{n}")
+server.listen()
+time.sleep(2)
+"#,
+        )
+        .unwrap();
+        let log = fs::File::create(root.join("xvfb.log")).unwrap();
+        let fake = || {
+            let mut command = Command::new("python3");
+            command.arg("-I").arg(&script);
+            command
+        };
+
+        let (mut child, n) = start_xvfb(fake, &root, "64x64x24", &log).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(n, 102);
+        assert_eq!(
+            fs::read_to_string(root.join("calls")).unwrap(),
+            ":101\n:102\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".X11-unix/X99")).unwrap(),
+            "desktop"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
