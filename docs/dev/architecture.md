@@ -105,7 +105,10 @@ Behaviour:
   server and own protocol+api and the required range, exits nonzero, and
   never forwards a `tools/list` or tool call after rejection. It tracks
   the `Mcp-Session-Id` issued at initialize and presents it on later
-  requests (a re-initialize replaces it). A malformed initialize
+  requests (a re-initialize replaces it). When the server no longer knows
+  the session (a restart), the proxy replays the accepted initialize, checks
+  the version again and resends the refused request once; the refusal comes
+  before dispatch, so nothing runs twice. A malformed initialize
   response with no verdict also fails closed the same way. Each
   request has one 120 s total deadline across DNS resolve, connect,
   write and read; every transport or HTTP failure answers with a

@@ -1,7 +1,8 @@
 mod common;
 use common::*;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,6 +29,9 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
     def do_GET(self):
         self._send(404, b"")
+    def _initialize(self, rid, protocol, sid):
+        zb_api = {"protocol": protocol, "api": "__ZB_API_VERSION__", "min_protocol": protocol, "max_protocol": protocol}
+        self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"capabilities": {"zb_api": zb_api}}}), extra={"Mcp-Session-Id": sid})
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
@@ -43,6 +47,14 @@ class H(BaseHTTPRequestHandler):
             self._send(500, "server error", "text/plain")
         elif mode == "unauthorized":
             self._send(401, "unauthorized", "text/plain")
+        elif method == "initialize" and mode.startswith("lost_"):
+            with open(count_file) as f:
+                nth = f.read().split().count("initialize")
+            protocol = 99 if mode == "lost_upgraded" and nth > 1 else 1
+            self._initialize(rid, protocol, "session-%d" % nth)
+        elif mode.startswith("lost_"):
+            message = "Invalid params" if mode == "lost_other_error" else "zb api version negotiation required: stub"
+            self._send(200, json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": message}}))
         elif method == "initialize" and mode == "garbage":
             self._send(200, "not json", "text/plain")
         elif method == "initialize":
@@ -338,4 +350,105 @@ fn proxy_connect_failure_echoes_request_ids_and_skips_notifications() {
             line
         );
     }
+}
+#[test]
+fn proxy_replays_a_rejected_request_only_once() {
+    let (success, stdout, stderr, counts) = run_proxy_mode("lost_always");
+    assert!(success, "stderr: {stderr}");
+    assert_eq!(counts, ["initialize", "tools/list", "initialize", "tools/list"]);
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(lines.len(), 2, "the replayed initialize stays internal: {stdout}");
+    assert_eq!(lines[1]["id"], json!(2));
+    assert_eq!(lines[1]["error"]["code"], json!(-32602));
+}
+
+#[test]
+fn proxy_fails_closed_when_the_restarted_server_is_incompatible() {
+    let (success, stdout, stderr, counts) = run_proxy_mode("lost_upgraded");
+    assert!(!success, "stderr: {stderr}");
+    assert!(stderr.contains("server protocol 99"), "stderr: {stderr}");
+    assert_eq!(counts, ["initialize", "tools/list", "initialize"]);
+    let lines = proxy_stdout_lines(&stdout);
+    assert_eq!(lines[1]["id"], json!(2), "stdout: {stdout}");
+    assert!(
+        lines[1]["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("server api version mismatch"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn proxy_does_not_replay_after_an_unrelated_error() {
+    let (success, _stdout, stderr, counts) = run_proxy_mode("lost_other_error");
+    assert!(success, "stderr: {stderr}");
+    assert_eq!(counts, ["initialize", "tools/list"]);
+}
+
+fn spawn_serve(t: &T, port: u16, token_file: &str) -> Stub {
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["--root", t.root.to_str().unwrap(), "serve"]);
+    cmd.args(["--port", &port.to_string(), "--token-file", token_file]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let server = Stub {
+        child: cmd
+            .current_dir(&t.tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn zb serve"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "zb serve did not listen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    server
+}
+
+#[test]
+fn proxy_runs_a_write_call_once_after_a_server_restart() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://127.0.0.1:{port}");
+    let tok = t.tmp.join("tok");
+    fs::write(&tok, "proxy-restart-token\n").unwrap();
+    fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
+    let tok = tok.to_str().unwrap();
+    t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok]);
+
+    let server = spawn_serve(&t, port, tok);
+    let mut cmd = Command::new(zb_bin());
+    cmd.args(["mcp", "proxy", "--url", &url]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut proxy = Stub {
+        child: cmd
+            .current_dir(&t.tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn zb mcp proxy"),
+    };
+    let mut stdin = proxy.child.stdin.take().expect("proxy stdin");
+    let mut stdout = BufReader::new(proxy.child.stdout.take().expect("proxy stdout"));
+    let mut call = |request: serde_json::Value| -> serde_json::Value {
+        writeln!(stdin, "{request}").unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("proxy line JSON")
+    };
+    call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "restart-test", "version": "0"}}}));
+
+    drop(server);
+    let _server = spawn_serve(&t, port, tok);
+    let reply = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "add_ledger_entry", "arguments": {"target": "acme/api", "verdict": "rejected", "reason": "token review", "program": "hackerone/acme"}}}));
+
+    assert_eq!(reply["id"], json!(2), "{reply}");
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    assert_eq!(t.ledger_len(), 1);
 }
