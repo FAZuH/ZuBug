@@ -2,14 +2,15 @@
 import { PixelIcon } from "@/components/pixel-icon";
 import type { ClaimSpan } from "@/lib/work";
 
-import { CHIP } from "./timeline-layout";
+import { CHIP, endsInBlock } from "./timeline-layout";
 
 export function OutcomeMark({ outcome }: { outcome: ClaimSpan["outcome"] }) {
   if (outcome === "done") return <PixelIcon name="tick" className="text-state-idle" />;
-  if (outcome === "blocked" || outcome === "lapsed") {
+  if (outcome === "canceled") return <PixelIcon name="hollow" className="text-zinc-500" />;
+  if (endsInBlock(outcome)) {
     return (
       <span aria-hidden="true" className="tl-chip !static shrink-0" data-outcome={outcome} style={{ width: CHIP, height: CHIP }}>
-        <PixelIcon name={outcome === "blocked" ? "cross" : "clock"} />
+        <PixelIcon name={outcome === "lapsed" ? "clock" : "cross"} />
       </span>
     );
   }

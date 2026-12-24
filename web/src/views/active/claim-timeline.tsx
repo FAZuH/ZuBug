@@ -46,7 +46,7 @@ export interface ClaimTimelineProps {
 const SHOWN = 8;
 /** Below this the names stand above the bars. */
 const STACK_UNDER = 560;
-const OUTCOMES = ["done", "blocked", "lapsed", "open", "unknown"] as const;
+const OUTCOMES = ["done", "blocked", "failed", "canceled", "lapsed", "open", "unknown"] as const;
 
 /** The numbers of the window; the signs beside them are the key to the bars. */
 function Summary({ counts }: { counts: Tally }) {
@@ -221,6 +221,11 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
       {history.error && history.spans !== null && (
         <p role="status" className="text-sm text-destructive">
           Couldn't refresh the claims. Showing data from {clock(history.at)}.
+        </p>
+      )}
+      {days === 7 && history.boardError && (
+        <p role="status" className="text-sm text-amber-200">
+          Couldn't read older work from the board. Some of this week may be missing.
         </p>
       )}
       <PixelPanel className="tl-frame px-3 pb-2 pt-3">

@@ -52,6 +52,24 @@ export async function getLanes(signal?: AbortSignal): Promise<AnyObj> {
   return (await r.json()) as AnyObj;
 }
 
+export interface BoardReply {
+  body: AnyObj;
+  /** The board's clock as it answered, NaN if it did not say. */
+  date: number;
+}
+
+/**
+ * One call to the board, on this origin. A server without a board answers its
+ * paths with the web app's own page: that is null, not an error.
+ */
+export async function getBoard(path: string, signal: AbortSignal): Promise<BoardReply | null> {
+  const r = await fetch(path, { signal, credentials: "same-origin" });
+  if (r.status === 401) notifyUnauthenticated();
+  if (r.ok && (r.headers.get("content-type") ?? "").startsWith("text/html")) return null;
+  if (!r.ok) throw new Error(r.status + " from the board");
+  return { body: (await r.json()) as AnyObj, date: Date.parse(r.headers.get("date") ?? "") };
+}
+
 export function s(v: unknown): string {
   if (v == null) return "";
   if (typeof v === "object") return JSON.stringify(v);

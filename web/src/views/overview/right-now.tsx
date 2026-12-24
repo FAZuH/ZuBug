@@ -44,7 +44,7 @@ function useNudge(): CSSProperties {
 
 export function RightNow() {
   const nudge = useNudge();
-  const { agents, work, agentsError, workError, agentsAt } = useLive();
+  const { agents, work, agentsError, workError, boardError, boardAt, agentsAt } = useLive();
   const [ref, width] = useWidth<HTMLUListElement>();
   const room = Math.max(0, width - NAME - COUNT - 22);
 
@@ -119,6 +119,11 @@ export function RightNow() {
             </span>
           ))}
           {workError && <span className="basis-full text-amber-200">Couldn't refresh the work.</span>}
+          {boardError && (
+            <span className="basis-full text-amber-200">
+              {boardAt ? "Work from the board is old." : "Work from the board is missing."}
+            </span>
+          )}
         </p>
       )}
     </section>

@@ -11,11 +11,15 @@
 // The clock alone does not say that a lease ran out, it may have been renewed
 // just before: at its end the server is asked, the claim stands until the
 // answer is there, and only when that request fails the clock decides.
+//
+// Work is the lanes and the board's tasks, asked together. A failing board does
+// not fail the work: `lib/board.ts` answers with what it had, and why.
 import { useEffect, useSyncExternalStore } from "react";
 
 import { deriveAgents, movesBetween, type AgentMove, type LiveAgent } from "./agent-machine";
 import { applyPresenceOverrides, type PresenceOverride } from "./agents";
-import { getJSON, getLanes, type AnyObj } from "./api";
+import { getBoard, getJSON, getLanes, type AnyObj } from "./api";
+import { BoardSource, openWork, type BoardAnswer } from "./board";
 import { Job, PollStore, browserHost, withTimeLimit, type PollHost } from "./poller";
 import { expireWork, holders, workFromLanes, type WorkItem } from "./work";
 
@@ -26,6 +30,10 @@ export interface LiveSnapshot {
   work: WorkItem[] | null;
   agentsError: string;
   workError: string;
+  /** Why the board's work is old or missing, else "". */
+  boardError: string;
+  /** Time of the board's work, 0 while none has been read. */
+  boardAt: number;
   /** Time of the last successful fetch, 0 before the first. */
   agentsAt: number;
   workAt: number;
@@ -36,6 +44,8 @@ export interface LiveSnapshot {
 export interface LiveDeps extends PollHost {
   fetchAgents(signal: AbortSignal): Promise<unknown>;
   fetchWork(signal: AbortSignal): Promise<unknown>;
+  /** The board's work; never rejects and has its own time limit. */
+  fetchBoard?(): Promise<BoardAnswer>;
 }
 
 const PACE = { fast: { agents: 5_000, work: 10_000 }, slow: { agents: 30_000, work: 60_000 } };
@@ -52,6 +62,8 @@ const EMPTY: LiveSnapshot = {
   work: null,
   agentsError: "",
   workError: "",
+  boardError: "",
+  boardAt: 0,
   agentsAt: 0,
   workAt: 0,
   moves: [],
@@ -96,6 +108,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
   private agentsAnswer: Answer<AnyObj[]> | null = null;
   private workAnswer: Answer<WorkItem[]> | null = null;
   private readonly errors: Record<Side, string> = { agents: "", work: "" };
+  private board = { boardError: "", boardAt: 0 };
   /** When each request still waiting for its response was made. */
   private readonly out: Partial<Record<Side, number>> = {};
   /** Sides whose last answer would move an agent and is not shown yet. */
@@ -173,6 +186,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
   private async load(side: Side): Promise<void> {
     const askedAt = (this.out[side] = this.host.now());
     if (side === "work") this.workAsked = askedAt;
+    const board = side === "work" ? this.deps.fetchBoard?.() : undefined;
     try {
       const request = side === "agents" ? this.deps.fetchAgents : this.deps.fetchWork;
       const body = await withTimeLimit(this.host, LIMIT_MS, request);
@@ -183,7 +197,9 @@ export class LiveStore extends PollStore<LiveSnapshot> {
       } else {
         const list = listOf(body, "lanes");
         const at = this.host.now();
-        this.workAnswer = { data: this.readWork(list, askedAt, at), askedAt, at };
+        const tasks = board && (await board);
+        if (tasks) this.board = { boardError: tasks.error, boardAt: tasks.at };
+        this.workAnswer = { data: this.readWork([...workFromLanes(list, at), ...(tasks?.items ?? [])], askedAt, at), askedAt, at };
       }
     } catch (e) {
       delete this.out[side];
@@ -198,12 +214,10 @@ export class LiveStore extends PollStore<LiveSnapshot> {
     this.answered(side);
   }
 
-  private readWork(rows: unknown, askedAt: number, at: number): WorkItem[] {
+  private readWork(items: WorkItem[], askedAt: number, at: number): WorkItem[] {
     const asked = new Set(this.workAnswer?.data.filter((w) => endsBy(w, askedAt)).map((w) => w.id));
     // Asked about its end and still claimed: from here on the server says when.
-    return workFromLanes(rows, at).map((w) =>
-      asked.has(w.id) && endsBy(w, at + REPEAT_MS) ? { ...w, leaseEndsAt: null } : w,
-    );
+    return items.map((w) => (asked.has(w.id) && endsBy(w, at + REPEAT_MS) ? { ...w, leaseEndsAt: null } : w));
   }
 
   /** The list as far as the clock may change it: see the head of this file. */
@@ -273,6 +287,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
       workError: this.errors.work,
       agentsAt: this.agentsAnswer?.at ?? 0,
       workAt: this.workAnswer?.at ?? 0,
+      ...this.board,
     }, clockDecides);
     this.settled();
   }
@@ -294,7 +309,9 @@ export class LiveStore extends PollStore<LiveSnapshot> {
     if (this.derived && prev.agents && agents) {
       // A claim picture that is failing or just came back must not make anyone
       // walk, so then only changes in presence count.
-      const workSteady = prev.work !== null && !prev.workError && (!patch.workError || clockDecides);
+      // A board that comes back brings claims that are not news.
+      const boardBack = !!prev.boardError && patch.boardError === "";
+      const workSteady = prev.work !== null && !prev.workError && !boardBack && (!patch.workError || clockDecides);
       const before = workSteady ? prev.agents : deriveAgents(this.derived, work, now);
       const made = movesBetween(before, agents, now, work).map((m) => ({ ...m, id: ++this.moveId }));
       if (made.length) moves = [...moves, ...made].slice(-MOVE_LIMIT);
@@ -309,10 +326,13 @@ export class LiveStore extends PollStore<LiveSnapshot> {
   }
 }
 
+const boardWork = new BoardSource(browserHost, openWork(browserHost, getBoard));
+
 export const liveStore = new LiveStore({
   ...browserHost,
   fetchAgents: (signal) => getJSON("/api/agents", signal),
   fetchWork: (signal) => getLanes(signal),
+  fetchBoard: () => boardWork.read(),
 });
 
 export function useLive(): LiveSnapshot {

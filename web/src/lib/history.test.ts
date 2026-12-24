@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { HistoryStore, finishedSince, spansOf } from "./history";
 import type { LiveSnapshot } from "./live";
 import { fakeHost, flush } from "./test-host";
-import { workFromLanes, type ClaimSpan } from "./work";
+import { workFromBoard, workFromLanes, type ClaimSpan } from "./work";
 
 const START = Date.parse("2026-12-23T12:00:00Z");
 const MIN = 60_000;
@@ -19,7 +19,7 @@ const log = (count: number, every: number, first = 1, end = START) =>
 function setup(work: LiveSnapshot["work"] = [], events: object[] = log(1, MIN)) {
   const clock = fakeHost(START);
   const listeners = new Set<() => void>();
-  let snapshot: LiveSnapshot = { agents: [], work, agentsError: "", workError: "", agentsAt: 0, workAt: 0, moves: [] };
+  let snapshot: LiveSnapshot = { agents: [], work, agentsError: "", workError: "", boardError: "", boardAt: 0, agentsAt: 0, workAt: 0, moves: [] };
   const live = {
     subscribe: (fn: () => void) => {
       listeners.add(fn);
@@ -355,5 +355,68 @@ describe("span helpers", () => {
 
   test("both accept spans that are not loaded", () => {
     expect([finishedSince(null, 0), spansOf(null, "a")]).toEqual([[], []]);
+  });
+});
+
+describe("HistoryStore with a board", () => {
+  const ended = (id: string, daysAgo: number) =>
+    workFromBoard(
+      {
+        tasks: [{ message: { id, channel: "hunts/h", text: "Record the steps", labels: { "ended-by": "b", "ended-at": new Date(START - daysAgo * DAY).toISOString() }, task: { state: "completed" } } }],
+        events: [],
+      },
+      START,
+    )[0];
+
+  function withBoard(work: LiveSnapshot["work"] = []) {
+    const clock = fakeHost(START);
+    const week = { items: [ended("5", 4)], error: "", at: START, calls: 0 };
+    const snapshot: LiveSnapshot = { agents: [], work, agentsError: "", workError: "", boardError: "", boardAt: 0, agentsAt: 0, workAt: 0, moves: [] };
+    const store = new HistoryStore({
+      ...clock.host,
+      live: { subscribe: () => () => {}, getSnapshot: () => snapshot },
+      fetchEvents: async () => ({ events: [] }),
+      fetchWeek: async () => {
+        week.calls++;
+        return { items: week.items, error: week.error, at: week.at };
+      },
+    });
+    const listen = async (days: 1 | 7) => {
+      store.reach(days);
+      store.subscribe(() => {});
+      await flush();
+    };
+    const ids = () => store.getSnapshot().spans?.map((s) => s.workId);
+    return { clock, week, store, listen, ids };
+  }
+
+  test("the day view does not ask for the week", async () => {
+    const t = withBoard();
+    await t.listen(1);
+    expect(t.week.calls).toBe(0);
+  });
+
+  test("the week view adds older endings, once each", async () => {
+    const t = withBoard([ended("6", 0.5)]);
+    t.week.items = [ended("5", 4), ended("6", 0.5)];
+    await t.listen(7);
+    expect(t.ids()).toEqual(["#5", "#6"]);
+  });
+
+  test("reads the week again only after some minutes", async () => {
+    const t = withBoard();
+    await t.listen(7);
+    await t.clock.advance(4 * MIN);
+    const early = t.week.calls;
+    await t.clock.advance(2 * MIN);
+    expect([early, t.week.calls]).toEqual([1, 2]);
+  });
+
+  test("says why the week is incomplete", async () => {
+    const t = withBoard();
+    t.week.items = [];
+    t.week.error = "502 from the board";
+    await t.listen(7);
+    expect(t.store.getSnapshot().boardError).toBe("502 from the board");
   });
 });

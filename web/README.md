@@ -129,11 +129,17 @@ Findings, Hunts, Events and Settings. Overview and Active live in src/views/,
 the other views in src/App.tsx.
 
 Active shows each agent in one state of a state machine (idle, busy, working,
-holding, paused, offline), derived in the browser from /api/agents and
-/api/lanes (src/lib/agent-machine.ts). The sidebar and Active share one poller
-(src/lib/live.ts); claim history comes from the lane_* events
-(src/lib/history.ts). src/lib/work.ts is the only file that knows where work
-comes from.
+holding, paused, offline), derived in the browser from /api/agents and the
+work (src/lib/agent-machine.ts). The sidebar and Active share one poller
+(src/lib/live.ts); claim history is in src/lib/history.ts.
+
+Work comes from two places, added together: the lanes (/api/lanes and the
+lane_* events) and the tasks of the board at /board/api (channel hunts/).
+src/lib/work.ts says what both mean; src/lib/board.ts makes the board's
+requests. A server without a board answers /board/api with the web app's own
+page, and the views then show lanes alone. A board that fails leaves the lanes
+on screen with a note. A board task keeps only its newest claim, so the
+timeline shows no earlier ones.
 
 The pixel font is [Departure Mono](https://departuremono.com/), SIL Open Font
 License 1.1, bundled from the @fontsource/departure-mono package; the licence

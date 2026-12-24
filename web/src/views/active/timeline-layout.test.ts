@@ -189,7 +189,31 @@ describe("tally", () => {
       [],
       day,
     );
-    expect(tally(rows)).toEqual({ total: 5, done: 1, blocked: 1, lapsed: 1, open: 1, unknown: 1 });
+    expect(tally(rows)).toEqual({ total: 5, done: 1, blocked: 1, failed: 0, canceled: 0, lapsed: 1, open: 1, unknown: 1 });
+  });
+});
+
+describe("failed and canceled claims", () => {
+  const rows = timelineRows([span("a", 9, 8, { outcome: "failed" }), span("a", 7, 6, { outcome: "canceled" })], [], day);
+
+  test("are counted under their own words", () => {
+    expect([tally(rows).failed, tally(rows).canceled]).toEqual([1, 1]);
+  });
+
+  // The kind fits a plain bar of this width, but not beside the warm end block.
+  test.each([
+    ["failed", false],
+    ["canceled", true],
+  ] as const)("%s: room for the kind is %p on a short bar", (outcome, label) => {
+    const bar = rows[0].bars[0];
+    const wide = { ...bar, from: at(2.6), to: at(1), span: { ...bar.span, outcome } };
+    expect(barGeometry(wide, null, day, 600).label).toBe(label);
+  });
+
+  test("say their reason", () => {
+    expect(spanSentence(span("a", 2, 1, { outcome: "failed", note: "target is gone" }), NOW, "")).toBe(
+      "poc, 14:20 to 15:20, 1 h, failed, note: target is gone",
+    );
   });
 });
 

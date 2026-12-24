@@ -89,6 +89,14 @@
 .tl-fill[data-narrow][data-outcome="done"] {
   border-right-width: 0;
 }
+/* Called off: grey, with nothing that asks to be looked at. */
+.tl-fill[data-outcome="canceled"] {
+  background: #27272a;
+  border-right: 3px solid #71717a;
+}
+.tl-fill[data-narrow][data-outcome="canceled"] {
+  background: #52525b;
+}
 .tl-fill[data-outcome="open"] {
   --r: 0px;
   background: color-mix(in srgb, var(--state-working) 48%, #0c0c0f);
@@ -155,6 +163,9 @@
 }
 .tl-chip[data-outcome="blocked"] {
   background: var(--sev-critical);
+}
+.tl-chip[data-outcome="failed"] {
+  background: var(--sev-high);
 }
 .tl-chip[data-outcome="lapsed"] {
   background: var(--state-paused);

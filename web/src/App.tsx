@@ -2499,7 +2499,7 @@ const ROUTE_TITLES: Record<RouteName, string> = {
 // The sidebar and the phone bar read the live store on their own, so a poll
 // re-renders them and not the whole page.
 function SidebarLive() {
-  const { agents, work, agentsError, workError } = useLive();
+  const { agents, work, agentsError, workError, boardError, boardAt } = useLive();
   const count = (state: string) => (work ?? []).filter((w) => w.state === state).length;
   const online = (agents ?? [])
     .filter((a) => a.state !== "offline")
@@ -2534,6 +2534,11 @@ function SidebarLive() {
               </div>
             ))}
           </dl>
+        )}
+        {boardError && (
+          <p role="status" className="mt-1.5 text-xs text-muted-foreground">
+            {boardAt ? "Work from the board is old." : "Work from the board is missing."}
+          </p>
         )}
       </div>
       <div className="flex flex-col gap-1.5">
