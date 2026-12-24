@@ -3,6 +3,9 @@
 //! falsifiable" and a new predicate is proved against both an idle tree
 //! and an injected-violation fixture below.
 
+mod common;
+
+use common::force_rmtree;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -958,7 +961,7 @@ impl FixtureDir {
 
 impl Drop for FixtureDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        force_rmtree(&self.path);
     }
 }
 
