@@ -134,6 +134,6 @@ on-camera step. The results are recorded in `CAPTURE-NOTES.md`.
 `zb video record` stops the panes and the display it started. Then stop the
 service and the container, and ask the environment session (through the
 orchestrator) to remove the role accounts and the shared directory. Check
-with `pgrep -x Xvfb`, `pgrep -x xterm`, `docker ps -a`, `ss -ltn 'sport = :<port>'`,
+with `pgrep -x Xvfb`, `pgrep -x xterm`, `docker ps -a`, `ss -ltn`,
 `id attacker`, `id victim` and `ls -ld <shared>`, and record the results in
 `CAPTURE-NOTES.md`. `pgrep -af <pattern>` matches its own shell.
