@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use crate::github;
+
 fn row_asset(row: &Value) -> String {
     row.get("asset")
         .and_then(|v| v.as_str())
@@ -47,18 +49,14 @@ pub fn row_is_archived(row: &Value) -> bool {
     row.get("archived") == Some(&Value::Bool(true))
 }
 
-/// The github.com owner or repository `asset` names, without the URL scheme,
-/// trailing slashes or a repository `.git`; None for every other asset. A
-/// pattern only loses its scheme: dropping a suffix would widen it. Input is
-/// lowercased.
+/// The github.com owner or repository `asset` names, as `github.com/<path>`
+/// without trailing slashes or a repository `.git`; None for every other asset.
+/// A pattern only has its host normalised: dropping a suffix would widen it.
+/// Input is lowercased.
 fn repo_key(asset: &str) -> Option<String> {
-    let rest = asset
-        .strip_prefix("https://")
-        .or_else(|| asset.strip_prefix("http://"))
-        .unwrap_or(asset);
-    let path = rest.strip_prefix("github.com/")?;
+    let path = github::path(asset)?;
     if path.contains('*') {
-        return Some(rest.to_string());
+        return Some(format!("github.com/{path}"));
     }
     let path = path.trim_end_matches('/');
     if path.is_empty() {
@@ -77,12 +75,8 @@ fn repo_key(asset: &str) -> Option<String> {
 /// `https://` and `http://`, both with and without its suffix.
 fn spellings(asset: &str) -> Vec<String> {
     let mut all = vec![asset.to_string()];
-    if let Some(key) = repo_key(asset) {
-        let bare = asset
-            .strip_prefix("https://")
-            .or_else(|| asset.strip_prefix("http://"))
-            .unwrap_or(asset);
-        for body in [bare, key.as_str()] {
+    if let (Some(path), Some(key)) = (github::path(asset), repo_key(asset)) {
+        for body in [format!("github.com/{path}"), key] {
             all.extend(["", "https://", "http://"].map(|scheme| format!("{scheme}{body}")));
         }
     }
@@ -203,12 +197,14 @@ pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
         if key.is_none() {
             return Default::default();
         }
-        repo_key(text)
-            .and_then(|k| {
-                text.split_once(k.as_str())
-                    .map(|(a, b)| (a.into(), b.into()))
-            })
-            .unwrap_or_else(|| (text.into(), String::new()))
+        match (github::path(text), repo_key(text)) {
+            (Some(path), Some(named)) => {
+                let host = &text[..text.len() - path.len()];
+                let suffix = path.strip_prefix(&named["github.com/".len()..]);
+                (host.into(), suffix.unwrap_or("").into())
+            }
+            _ => (text.into(), String::new()),
+        }
     };
     let live = || rows.iter().filter(|row| !row_is_archived(row));
     let mut catch_all: Vec<&Value> = live()
@@ -1014,5 +1010,69 @@ mod tests {
             "github.com/org-alpha/*",
             "github.com/org-alpha"
         ));
+    }
+
+    /// Every host spelling `gate check` recognises.
+    const GITHUB_HOSTS: [&str; 8] = [
+        "github.com/",
+        "https://GitHub.com/",
+        "www.github.com/",
+        "https://www.github.com/",
+        "github.com:443/",
+        "http://www.github.com:443/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ];
+
+    /// The pairs of host spellings for which `verdict` is not `want`.
+    fn unlike(
+        want: bool,
+        verdict: impl Fn(&str, &str) -> bool,
+    ) -> Vec<(&'static str, &'static str)> {
+        GITHUB_HOSTS
+            .iter()
+            .flat_map(|row| GITHUB_HOSTS.iter().map(move |asset| (*row, *asset)))
+            .filter(|(row, asset)| verdict(row, asset) != want)
+            .collect()
+    }
+
+    #[test]
+    fn a_row_covers_a_repository_however_the_host_is_written() {
+        for name in ["org-alpha", "org-alpha/*", "org-alpha/sample"] {
+            let differing = unlike(true, |row, asset| {
+                let scope = rows(json!([{"asset": format!("{row}{name}"), "bounty": true}]));
+                passes(&scope, &format!("{asset}org-alpha/sample"))
+            });
+            assert_eq!(differing, vec![], "row {name}");
+        }
+    }
+
+    #[test]
+    fn an_exclusion_holds_however_the_host_is_written() {
+        let differing = unlike(false, |entry, asset| {
+            let scope = rows(json!([{"asset": "*", "bounty": true,
+                "excluded_assets": [format!("{entry}org-alpha/sample")]}]));
+            passes(&scope, &format!("{asset}org-alpha/sample"))
+        });
+        assert_eq!(differing, vec![]);
+    }
+
+    #[test]
+    fn a_look_alike_host_is_not_github() {
+        let scope = rows(json!([{"asset": "github.com/org-alpha/*", "bounty": true}]));
+        assert_eq!(
+            passing(
+                &scope,
+                &[
+                    "github.com.example.net/org-alpha/sample",
+                    "www.github.company/org-alpha/sample",
+                    "github.com:8443/org-alpha/sample",
+                    "github.com:4430/org-alpha/sample",
+                    "gist.github.com/org-alpha/sample",
+                    "git@www.github.com:org-alpha/sample",
+                ]
+            ),
+            Vec::<&str>::new()
+        );
     }
 }

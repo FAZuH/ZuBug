@@ -2,6 +2,7 @@ pub mod cvss;
 pub mod dirs;
 pub mod evidence;
 pub mod git;
+pub mod github;
 pub mod price;
 pub mod scope;
 pub mod secrets;

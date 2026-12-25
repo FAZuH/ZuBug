@@ -213,3 +213,20 @@ fn check_finding_warns_about_an_excluded_asset() {
         err
     );
 }
+
+#[test]
+fn repo_check_reads_a_www_repository_argument() {
+    let t = ready_program(json!([{"asset": "github.com/org-alpha/*", "bounty": true}]));
+
+    let (code, out, err) = t.run(&[
+        "program",
+        "repo-check",
+        "www.github.com:443/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(out.starts_with("github.com/org-alpha/sample\n"), "{}", out);
+}

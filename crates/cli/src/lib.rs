@@ -34,7 +34,7 @@ use zb_core::store::*;
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
 pub use zb_core::{
-    cvss, dirs, evidence, git, price, scope, secrets, severity, stages, store, util, video,
+    cvss, dirs, evidence, git, github, price, scope, secrets, severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
 use zb_core::cvss::*;
