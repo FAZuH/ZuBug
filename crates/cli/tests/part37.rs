@@ -1,0 +1,142 @@
+//! Overlapping wildcard scope rows: the narrowest decides on every surface.
+
+mod common;
+use common::*;
+use serde_json::json;
+use serde_json::Value;
+
+const HOST: &str = "x.corp.example.com";
+
+fn broad(bounty: bool) -> Value {
+    json!({"asset": "*.example.com", "bounty": bounty})
+}
+
+fn narrow(bounty: bool) -> Value {
+    json!({"asset": "*.corp.example.com", "bounty": bounty})
+}
+
+/// A program that passes every gate check but the scope one.
+fn ready_program(scope: Value) -> T {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/org-alpha", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "org-alpha",
+        "offers_bounties=true",
+        &format!("scope={}", scope),
+    ]);
+    let directory = t.root.join("programs/hackerone/org-alpha");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
+    t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", policy)]);
+    t
+}
+
+fn gate(scope: Value) -> i32 {
+    let t = ready_program(scope);
+    t.run(&["gate", "check", "org-alpha", "--asset", HOST]).0
+}
+
+#[test]
+fn gate_blocks_a_host_under_a_narrower_row_without_bounty() {
+    let codes = [
+        json!([broad(true), narrow(false)]),
+        json!([narrow(false), broad(true)]),
+    ]
+    .map(gate);
+
+    assert_eq!(codes, [2, 2]);
+}
+
+#[test]
+fn gate_passes_a_host_under_a_narrower_paying_row() {
+    let codes = [
+        json!([broad(false), narrow(true)]),
+        json!([narrow(true), broad(false)]),
+    ]
+    .map(gate);
+
+    assert_eq!(codes, [0, 0]);
+}
+
+#[test]
+fn finding_price_does_not_price_what_the_narrower_row_refuses() {
+    let t = ready_program(json!([broad(true), narrow(false)]));
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/leak",
+        "--title",
+        "Leak",
+        "--asset",
+        HOST,
+    ]);
+
+    let price: Value =
+        serde_json::from_str(&t.zb_ok(&["finding", "price", "leak", "--json"])).unwrap();
+
+    assert_eq!(price["status"], "not-eligible", "{}", price);
+}
+
+fn repo_check(scope: Value) -> i32 {
+    let t = ready_program(scope);
+    t.run(&[
+        "program",
+        "repo-check",
+        "org-alpha/lab-one",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ])
+    .0
+}
+
+#[test]
+fn repo_check_follows_the_narrower_row_in_either_order() {
+    let open = json!({"asset": "github.com/org-alpha/*", "bounty": true});
+    let closed =
+        json!({"asset": "github.com/org-alpha/lab-*", "bounty": true, "submission": false});
+    let unpaid = json!({"asset": "github.com/org-alpha/*", "bounty": false});
+    let paying = json!({"asset": "github.com/org-alpha/lab-*", "bounty": true});
+
+    let codes = [
+        json!([open, closed]),
+        json!([closed, open]),
+        json!([unpaid, paying]),
+        json!([paying, unpaid]),
+    ]
+    .map(repo_check);
+
+    assert_eq!(codes, [1, 1, 0, 0]);
+}
+
+#[test]
+fn finding_new_refuses_a_host_a_narrower_row_rules_out_of_the_hunt_asset() {
+    let t = ready_program(json!([broad(true), narrow(false)]));
+    t.zb_ok(&[
+        "hunt",
+        "add",
+        "lane1",
+        "--program",
+        "org-alpha",
+        "--asset",
+        "*.example.com",
+    ]);
+
+    let (code, _, err) = t.run(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/leak",
+        "--title",
+        "Leak",
+        "--hunt",
+        "lane1",
+        "--asset",
+        HOST,
+    ]);
+
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicts with hunt asset"), "{}", err);
+}
