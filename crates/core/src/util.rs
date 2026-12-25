@@ -2,6 +2,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,17 +86,94 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Hash a file in fixed-size chunks: O(file bytes) time, O(1) memory.
 pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
+    sha256_reader_hex(&mut File::open(path)?).map(|(_, hash)| hash)
+}
+
+/// The length and hash of everything left in a reader, in fixed-size chunks.
+pub fn sha256_reader_hex(reader: &mut impl Read) -> std::io::Result<(u64, String)> {
+    let mut writer = Sha256Writer::new(std::io::sink());
+    let len = std::io::copy(reader, &mut writer)?;
+    Ok((len, writer.finish().1))
+}
+
+/// Hashes what is written through it.
+pub struct Sha256Writer<W> {
+    inner: W,
+    hash: Sha256,
+}
+
+impl<W: Write> Sha256Writer<W> {
+    pub fn new(inner: W) -> Self {
+        Sha256Writer {
+            inner,
+            hash: Sha256::new(),
         }
-        h.update(&buf[..n]);
     }
-    Ok(hex_lower(&h.finalize()))
+
+    pub fn finish(self) -> (W, String) {
+        (self.inner, hex_lower(&self.hash.finalize()))
+    }
+}
+
+impl<W: Write> Write for Sha256Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Percent-decoded bytes, and whether every `%` started a valid escape. An
+/// invalid one is kept as it is.
+pub fn percent_decode_bytes(input: &str, plus_as_space: bool) -> (Vec<u8>, bool) {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut valid = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let digit = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+                match (digit(i + 1), digit(i + 2)) {
+                    (Some(high), Some(low)) => {
+                        out.push((high * 16 + low) as u8);
+                        i += 3;
+                    }
+                    _ => {
+                        valid = false;
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    (out, valid)
+}
+
+/// Percent-encode everything but unreserved characters and `/`.
+pub fn percent_encode_path(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
 }
 
 pub fn policy_text_sha256(text: &str) -> String {
@@ -145,73 +224,96 @@ pub fn atomic_write(path: &Path, text: &str) -> Res<()> {
     atomic_write_bytes(path, text.as_bytes())
 }
 
-pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Res<()> {
+pub fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "file name contained an unexpected NUL byte",
+        )
+    })
+}
+
+/// A new file under a temporary name, removed on drop unless it was renamed
+/// into place. Every atomic write goes through one.
+pub struct TempFile {
+    /// The folder `name` is relative to; without one it is a plain path.
+    dir: Option<File>,
+    name: std::ffi::CString,
+    pub file: File,
+    kept: bool,
+}
+
+impl TempFile {
+    pub fn create(dir: Option<File>, parent: &Path) -> std::io::Result<TempFile> {
+        let name = c_path(&parent.join(format!(".zb-tmp-{}", rand_hex(8))))?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+        // SAFETY: `name` is NUL-terminated and the descriptor is checked
+        // before `File` takes ownership of it.
+        let fd = unsafe { libc::openat(at(&dir), name.as_ptr(), flags, 0o644 as libc::c_uint) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(TempFile {
+            // SAFETY: a new descriptor that nothing else owns.
+            file: unsafe { File::from_raw_fd(fd) },
+            dir,
+            name,
+            kept: false,
+        })
+    }
+
+    /// Flush to disk and rename over `dest`, relative to the same folder.
+    pub fn persist(mut self, dest: &Path) -> std::io::Result<()> {
+        self.file.sync_all()?;
+        let dest = c_path(dest)?;
+        let dir = at(&self.dir);
+        // SAFETY: both names are NUL-terminated.
+        if unsafe { libc::renameat(dir, self.name.as_ptr(), dir, dest.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.kept = true;
+        Ok(())
+    }
+}
+
+fn at(dir: &Option<File>) -> RawFd {
+    dir.as_ref().map_or(libc::AT_FDCWD, |d| d.as_raw_fd())
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.kept {
+            // SAFETY: `name` is NUL-terminated.
+            unsafe { libc::unlinkat(at(&self.dir), self.name.as_ptr(), 0) };
+        }
+    }
+}
+
+fn temp_beside(path: &Path) -> Res<TempFile> {
     ensure_parent(path)?;
     let parent = path
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let tmp = parent.join(format!(".zb-tmp-{}", rand_hex(8)));
-    let result = (|| -> Res<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&tmp)
-            .map_err(|e| os_error_text(&e))?;
-        f.write_all(data).map_err(|e| os_error_text(&e))?;
-        f.sync_all().map_err(|e| os_error_text(&e))?;
-        drop(f);
-        std::fs::rename(&tmp, path).map_err(|e| os_error_text(&e))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    TempFile::create(None, &parent).map_err(|e| os_error_text(&e))
+}
+
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Res<()> {
+    let mut temp = temp_beside(path)?;
+    temp.file.write_all(data).map_err(|e| os_error_text(&e))?;
+    temp.persist(path).map_err(|e| os_error_text(&e))
 }
 
 pub fn atomic_copy(dest: &Path, data: &[u8], atime_ns: i64, mtime_ns: i64) -> Res<()> {
-    ensure_parent(dest)?;
-    let parent = dest
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let tmp = parent.join(format!(".zb-tmp-{}", rand_hex(8)));
-    let result = (|| -> Res<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o644)
-            .open(&tmp)
-            .map_err(|e| os_error_text(&e))?;
-        f.write_all(data).map_err(|e| os_error_text(&e))?;
-        f.sync_all().map_err(|e| os_error_text(&e))?;
-        drop(f);
-        // set times best-effort via utimensat through std? Use filetime-free approach:
-        // we set via `touch` is not available; use libc-free: open and use std fs with
-        // File::set_times (stable in recent Rust).
-        {
-            let file = OpenOptions::new()
-                .write(true)
-                .open(&tmp)
-                .map_err(|e| os_error_text(&e))?;
-            let atime =
-                SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(atime_ns.max(0) as u64);
-            let mtime =
-                SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64);
-            let times = std::fs::FileTimes::new()
-                .set_accessed(atime)
-                .set_modified(mtime);
-            let _ = file.set_times(times);
-        }
-        std::fs::rename(&tmp, dest).map_err(|e| os_error_text(&e))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    let mut temp = temp_beside(dest)?;
+    temp.file.write_all(data).map_err(|e| os_error_text(&e))?;
+    let atime = SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(atime_ns.max(0) as u64);
+    let mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64);
+    let times = std::fs::FileTimes::new()
+        .set_accessed(atime)
+        .set_modified(mtime);
+    let _ = temp.file.set_times(times);
+    temp.persist(dest).map_err(|e| os_error_text(&e))
 }
 
 pub fn append_jsonl(path: &Path, record: &Value) -> Res<()> {

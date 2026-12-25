@@ -54,6 +54,10 @@ const fn bool_flag(name: &'static str, flag: &'static str) -> Field {
     }
 }
 
+/// Set by the server for a client that cannot name its folders.
+pub(crate) const IN_FINDING: &str = "inFinding";
+const IN_FINDING_FLAG: Field = bool_flag(IN_FINDING, "--in-finding");
+
 const fn str_multi(name: &'static str, flag: &'static str) -> Field {
     Field {
         name,
@@ -95,6 +99,13 @@ pub(crate) struct Op {
     pub(crate) prefix: &'static [&'static str],
     pub(crate) fields: &'static [Field],
     pub(crate) force_json: bool,
+}
+
+impl Op {
+    /// Whether an argument of this operation names a file of a finding.
+    pub(crate) fn takes_files(&self) -> bool {
+        self.fields.iter().any(|f| f.name == IN_FINDING)
+    }
 }
 
 const fn op(
@@ -581,6 +592,7 @@ pub(crate) static OPS: &[Op] = &[
             str_pos("ref", true),
             kv_field("files", true),
             bool_flag("ownFiles", "--own-files"),
+            IN_FINDING_FLAG,
         ],
         false,
     ),
@@ -681,8 +693,11 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("versionDigest", "--version-digest", false),
             str_opt("sectionsFile", "--sections-file", false),
             str_opt("checklistFile", "--checklist-file", false),
+            str_opt("sections", "--sections-json", false),
+            str_opt("checklist", "--checklist-json", false),
             str_multi("evidence", "--evidence"),
             str_multi("deviations", "--deviation"),
+            IN_FINDING_FLAG,
         ],
         false,
     ),
@@ -694,6 +709,7 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("section", "--section", true),
             str_opt("text", "--text", false),
             str_opt("file", "--file", false),
+            IN_FINDING_FLAG,
         ],
         false,
     ),
@@ -754,8 +770,10 @@ pub(crate) static OPS: &[Op] = &[
         &[
             str_pos("ref", true),
             str_opt("fromFile", "--from-file", false),
+            str_opt("script", "--script-json", false),
             int_opt("durationS", "--duration-s"),
             int_opt("frameCount", "--frame-count"),
+            IN_FINDING_FLAG,
         ],
         false,
     ),

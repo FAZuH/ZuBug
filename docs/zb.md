@@ -1098,7 +1098,40 @@ bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
 
-The MCP and git routes require the same bearer token, including on
+`/files/` moves the files of a record between machines; `<kind>` is `finding`,
+`hunt` or `program`, `<ref>` is any ref of an existing record, and `<path>` is
+relative to its folder and percent-encoded:
+
+| Request | Answer |
+|---|---|
+| `GET /files/<kind>/<ref>` | JSON array of `{path, size, sha256}` |
+| `GET /files/<kind>/<ref>?path=<path>` | the file's bytes |
+| `PUT /files/<kind>/<ref>?path=<path>` | store the body; `201` new, `200` replaced, with `{path, size, sha256}` |
+
+A `PUT` sends `Content-Length` (no chunked encoding, at most 256 MiB),
+`X-Content-SHA256`, and either `If-None-Match: *` for a new file or
+`If-Match: <sha256 of the server copy>`. A server copy that differs answers
+`412` and stays as it is. A body with another hash answers `422`. A transfer
+may take any length of time but stops after 30 s without data.
+
+| Record | Upload | Download only |
+|---|---|---|
+| finding | `FORM.md`, `NOTES.md`, `.scratch/**` | `.scratch/stages/**`, `.scratch/video/video-commands.txt`, `attachments/<name>` |
+| hunt | every path with no dot-prefixed part | |
+| program | `notes.md` | `policy.md` |
+
+A path through a symlink is refused and not listed; an `attachments/` link is
+served when it leads to a file inside the same finding. `.git`, `.gitignore`,
+`..` and control characters are refused. Uploading `.scratch/video/final.mp4`
+creates the `POC.mp4` link.
+
+Over HTTP, a file named in a tool argument (`attach`, `evidence`, `file`,
+`sectionsFile`, `checklistFile`, `fromFile`) is read from the finding folder
+when relative, and must be inside it. Over stdio it is any file the server can
+read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
+`script`, as JSON text. One value holds at most 131071 bytes.
+
+The MCP, file and git routes require the same bearer token, including on
 loopback; there is no unauthenticated MCP endpoint and no separate MCP
 OAuth layer. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
@@ -1112,7 +1145,7 @@ file must be mode
 `0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401` with an empty body. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
-there is no CORS surface for MCP or git. Rotate by replacing the file and
+there is no CORS surface for MCP, files or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
