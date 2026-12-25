@@ -986,26 +986,10 @@ pub fn cmd_import_policies(store: &Store, dir: String, platform: String) -> Res<
     Ok(if failed { 1 } else { 0 })
 }
 
-const GITHUB_PREFIXES: [&str; 5] = [
-    "git@github.com:",
-    "ssh://git@github.com/",
-    "https://github.com/",
-    "http://github.com/",
-    "github.com/",
-];
-
 /// owner/repo from owner/repo, github.com/owner/repo or a GitHub URL.
 fn parse_repo_ref(raw: &str) -> Res<(String, String)> {
-    let mut s = raw.trim();
-    for prefix in GITHUB_PREFIXES {
-        if s.get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-        {
-            s = &s[prefix.len()..];
-            break;
-        }
-    }
-    let s = s.trim_end_matches('/');
+    let s = raw.trim();
+    let s = crate::github::path(s).unwrap_or(s).trim_end_matches('/');
     let s = s.strip_suffix(".git").unwrap_or(s);
     let mut parts = s.split('/');
     let owner = parts.next().unwrap_or("");
@@ -1034,38 +1018,19 @@ fn rate_limit_hint(error: &str) -> &'static str {
     }
 }
 
-/// A lowercased `asset` with the host written `www.github.com` or
-/// `github.com:443` as plain `github.com`.
-fn plain_github_host(asset: &str) -> String {
-    let (scheme, rest) = ["https://", "http://"]
-        .iter()
-        .find_map(|scheme| Some((*scheme, asset.strip_prefix(scheme)?)))
-        .unwrap_or(("", asset));
-    let rest = match rest.strip_prefix("www.") {
-        Some(bare) if bare.starts_with("github.com") => bare,
-        _ => rest,
-    };
-    match rest.strip_prefix("github.com:443/") {
-        Some(path) => format!("{scheme}github.com/{path}"),
-        None => format!("{scheme}{rest}"),
-    }
-}
-
 /// Whether GitHub reports the repository `asset` names as archived; Err says
 /// why that cannot be told. None when `asset` is not a GitHub repository.
 pub fn github_archived(asset: &str) -> Option<Result<bool, String>> {
-    let lower = plain_github_host(&asset.trim().to_lowercase());
-    let lower = lower.trim_end_matches('/');
-    let path = GITHUB_PREFIXES
-        .iter()
-        .find_map(|prefix| lower.strip_prefix(prefix))?;
+    let lower = asset.trim().to_lowercase();
     // An owner alone or a glob names no single repository.
-    let mut parts = path.split('/');
+    let mut parts = crate::github::path(&lower)?
+        .trim_end_matches('/')
+        .split('/');
     let (owner, repo) = (parts.next()?, parts.next()?);
     if owner.contains('*') || repo.contains('*') {
         return None;
     }
-    Some(match parse_repo_ref(lower) {
+    Some(match parse_repo_ref(&lower) {
         Ok((owner, repo)) => repo_archived(&owner, &repo),
         Err(_) => Err(format!("cannot read a repository from '{}'", asset)),
     })
@@ -1106,46 +1071,26 @@ pub fn cmd_repo_check(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    // The gate's matcher, so both agree on which rows apply.
-    let hits = crate::price::scope_hits(&rows, &asset);
-    let owner_asset = format!("github.com/{}", owner.to_lowercase());
+    // The gate's verdict, so both agree on which rows apply and why they refuse.
+    let verdict = crate::scope::judge(&rows, &asset);
+    let hits = &verdict.hits;
     let mut blockers: Vec<String> = vec![];
     let mut notes: Vec<String> = vec![];
     // The matcher skips archived rows, so an archived row for the repository
     // or its owner is checked separately: it still means ineligible.
-    for row in &rows {
-        if crate::price::row_is_archived(row)
-            && [&asset, &owner_asset]
-                .iter()
-                .any(|tested| crate::price::row_names(row, tested))
-        {
-            let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            let blocker = format!("scope row {} is archived", name);
-            if !blockers.contains(&blocker) {
-                blockers.push(blocker);
-            }
+    for row in crate::scope::archived_rows(&rows, &asset) {
+        let blocker = format!("scope row {} is archived", crate::scope::row_name(row));
+        if !blockers.contains(&blocker) {
+            blockers.push(blocker);
         }
     }
     for row in &hits.deciding {
-        let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
+        let name = crate::scope::row_name(row);
         notes.push(format!("scope row {} matched ({})", name, hits.level));
-        if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, &asset) {
-            blockers.push(reason);
-        }
-        if row.get("submission").and_then(|v| v.as_bool()) == Some(false) {
-            blockers.push(format!(
-                "scope row {} is out of scope (submission=false)",
-                name
-            ));
-        }
-        if row.get("bounty") != Some(&Value::Bool(true)) {
-            blockers.push(format!("scope row {} does not have bounty true", name));
-        }
     }
-    for row in &hits.shadowed {
-        if let Some(reason) = crate::price::scope_row_exclusion(row, &rows, &asset) {
-            blockers.push(reason);
-        }
+    // No row at all is `unknown`, not `ineligible`.
+    if !hits.deciding.is_empty() {
+        blockers.extend(verdict.reasons());
     }
     let matched_any = !hits.deciding.is_empty();
     let row_asset = hits

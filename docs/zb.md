@@ -588,20 +588,23 @@ contains another matching row is overridden by it. With `*.example.com` paying
 and `*.corp.example.com` `bounty: false`, `x.corp.example.com` is not
 eligible; with those two values swapped it is. Rows where neither contains the
 other, or that match the same assets (duplicate rows too), all decide, and
-`gate check` and `repo-check` need all of them to allow the asset. The price
-is read from a deciding row with `bounty` or `submission` false, else one with
+`gate check` and `repo-check` need all of them to allow the asset. A row with
+`bounty: false` or `submission: false` refuses it; so, for the gate and
+`repo-check`, does a row that does not say `bounty: true`. The price is read
+from a deciding row with `bounty` or `submission` false, else one with
 `bounty` null or missing, if there is one; otherwise from the row written like
-the tested asset (same scheme and suffix), a glob before a bare owner row,
-then in row order.
+the tested asset (same host spelling and suffix), a glob before a bare owner
+row, then in row order.
 
-For `github.com` owners and repositories the scheme (`https://`, `http://` or
-none) does not matter, nor do a trailing slash or a repository's `.git`; a
-glob row only ignores the scheme. Other assets (domains, apps, other hosts)
-match as written. A row with `bounty` or `submission` false is not eligible
-(band 0); `null` counts as eligible with a warning. `gate check` and `check
-finding` apply the same exact -> wildcard -> org precedence. Archived rows
-(`archived: true`) never match; they stay in the record only so `gate check`
-exclusions can see the asset is archived.
+For `github.com` owners and repositories the way the host is written does not
+matter: `https://`, `http://` or no scheme, `www.`, `:443`, `git@github.com:`
+and `ssh://git@github.com/`. Nor do a trailing slash or a repository's `.git`;
+a glob row only ignores how the host is written. Other assets (domains, apps,
+other hosts) match as written. A row with `bounty` or `submission` false is
+not eligible (band 0); `null` counts as eligible with a warning. `gate check`
+and `check finding` apply the same exact -> wildcard -> org precedence.
+Archived rows (`archived: true`) never match; they stay in the record only so
+`gate check` exclusions can see the asset is archived.
 
 `effective_severity = min(derived severity level, row max_severity)`: the
 cap wins when it is less severe, with a warning. The band is
@@ -1865,15 +1868,14 @@ any event is written, naming both values. Without `--asset-from`,
 `run_gate` tool mirrors this with its `assetFrom` argument
 (`finding:<ref>` or `hunt:<ref>`).
 
-Live mode: `--live` (`run_gate` with `live: true`) is the submission-day
-check and needs an asset. It runs the checks above and also fetches the
-platform's scope as it is now, with the same requests as `policy fetch`:
-HackerOne's GraphQL API, or for Bugcrowd the official API when a token is set
-and else the public brief. It saves no scope rows, payout or policy. The asset
-must also pass on the live rows, matched like saved rows, carrying the
-`excluded_assets` and `exclude_archived` of the saved rows with the same
-asset, plus the saved `archived: true` rows. It also BLOCKs on a covering live
-row with `submission: false` and, on HackerOne, on a program that is not
+Live mode: `--live` (`run_gate` with `live: true`) is the submission-day check
+and needs an asset. It runs the checks above and also fetches the platform's
+scope as it is now, with the same requests as `policy fetch`: HackerOne's
+GraphQL API, or for Bugcrowd the official API when a token is set and else the
+public brief. It saves no scope rows, payout or policy. The asset must also
+pass on the live rows, matched like saved rows, carrying the `excluded_assets`
+and `exclude_archived` of the saved rows with the same asset, plus the saved
+`archived: true` rows. It also BLOCKs, on HackerOne, on a program that is not
 `open` or has `offers_bounties: false`. Because the saved checks still apply,
 a row added since the last `policy fetch` BLOCKs until the record has it.
 
@@ -1895,61 +1897,59 @@ and the submission snapshot (not eligible, with the reason in `warnings`) and
 to `check finding` (a B9 warning), after precedence selects the row: an
 `excluded_assets` entry on that row matching the tested asset
 (case-insensitive exact or `*` glob, in any form), or `exclude_archived: true`
-on that row when the tested asset has an `archived: true` scope row, BLOCKs
-the check with a reason naming the row and the matched exclusion. An entry
-that names a repository or owner also excludes everything under it. There is
-no fall-through to another row, but three kinds of overridden row still
-exclude: a wildcard row that a narrower one outranks, a row written in another
-form than the exact match, and the catch-all row, whatever kind of asset is
-tested. Rows without these fields behave as before; an unbound check likewise
-counts only live rows with `bounty: true`. Set the fields with `program set
-<ref> scope=[...]` (the `update_program` tool takes the same pairs in `set`);
-clear by omitting a field or setting it null. The exact `archived: true` row
-supplies only the archived fact — alone it never blocks; `exclude_archived:`
-`true` itself must sit on the precedence-selected row (typically the org or
-wildcard row that matched) or on an overridden row that still excludes. A
-tested repo with no exact scope row of its own: name it in the selected row's
-`excluded_assets`, or add its exact `archived: true` row and set
-`exclude_archived: true` on the selected row. A HackerOne policy fetch records
-`archived: true` from `archived_at` and keeps those rows; derivation of
-`offers_bounties` ignores them. Only the HackerOne fetch populates `archived`;
-Bugcrowd brief/official fetches produce none, and existing records gain
-archived rows only on their next policy fetch — otherwise set `archived: true`
-rows manually or use `excluded_assets`.
+on that row when the tested asset, or the repository or owner it sits under,
+has an `archived: true` scope row, BLOCKs the check with a reason naming the
+row and the matched exclusion. An entry that names a repository or owner also
+excludes everything under it. There is no fall-through to another row, but
+three kinds of overridden row still exclude: a wildcard row that a narrower
+one outranks, a row written in another form than the exact match, and the
+catch-all row, whatever kind of asset is tested. Rows without these fields
+behave as before; an unbound check likewise counts only live rows with
+`bounty: true` that do not say `submission: false`. Set the fields with
+`program set <ref> scope=[...]` (the `update_program` tool takes the same
+pairs in `set`); clear by omitting a field or setting it null. The exact
+`archived: true` row supplies only the archived fact — alone it never blocks;
+`exclude_archived:` `true` itself must sit on the precedence-selected row
+(typically the org or wildcard row that matched) or on an overridden row that
+still excludes. A tested repo with no exact scope row of its own: name it in
+the selected row's `excluded_assets`, or add its exact `archived: true` row
+and set `exclude_archived: true` on the selected row. A HackerOne policy fetch
+records `archived: true` from `archived_at` and keeps those rows; derivation
+of `offers_bounties` ignores them. Only the HackerOne fetch populates
+`archived`; Bugcrowd brief/official fetches produce none, and existing records
+gain archived rows only on their next policy fetch — otherwise set `archived:
+true` rows manually or use `excluded_assets`.
 
-An asset-bound `gate check` also asks GitHub whether the tested repository
-is archived, with the same call as `program repo-check` (below). The lookup
-also reads the hosts `www.github.com` and `github.com:443`; scope rows still
-match the asset as written. It and the live mode's scope fetch run before the
-program record is read for the verdict, so a change made while they wait is
-kept and judged. An archived repository is always listed in `warnings`
-(`warning:` lines in text output, and on the `gate_check` event). It also
-BLOCKs when a covering row has `exclude_archived: true`, with or without an
-`archived: true` scope row. When the state of a `github.com` repository cannot
-be told (GitHub unreachable or rate limiting, repository not found, or an
-unreadable reference), the warning says `archived state not checked: <why>`;
-that alone never blocks. Any other asset (a domain, an app, another host, an
-owner or a glob), an unbound check and a `RULED_OUT` program ask nothing.
+An asset-bound `gate check` also asks GitHub whether the tested repository is
+archived, with the same call as `program repo-check` (below). The lookup reads
+the host in the same forms as scope rows do. It and the live mode's scope
+fetch run before the program record is read for the verdict, so a change made
+while they wait is kept and judged. An archived repository is always listed in
+`warnings` (`warning:` lines in text output, and on the `gate_check` event).
+It also BLOCKs when a covering row has `exclude_archived: true`, with or
+without an `archived: true` scope row. When the state of a `github.com`
+repository cannot be told (GitHub unreachable or rate limiting, repository not
+found, or an unreadable reference), the warning says `archived state not
+checked: <why>`; that alone never blocks. Any other asset (a domain, an app,
+another host, an owner or a glob), an unbound check and a `RULED_OUT` program
+ask nothing.
 
-`zb program repo-check <repo> --program <ref>` is the same eligibility
-test for a GitHub repository before a lane is spawned on it. The repo
-reference may be `owner/repo`, `github.com/owner/repo` or a GitHub URL;
-it is tested with the gate's own matcher, so both pick the same rows, but it
-does not match scope rows written as `git@` or `ssh://`. It also
-BLOCKs on `submission: false`, which `gate check` does only with `--live`, and
-on an `archived: true` row for the repository or its owner, which alone never
-blocks `gate check`. Exit 0
+`zb program repo-check <repo> --program <ref>` is the same eligibility test
+for a GitHub repository before a lane is spawned on it. The repo reference may
+be `owner/repo`, `github.com/owner/repo` or a GitHub URL; it is judged by the
+gate's own verdict, so both pick the same rows and refuse for the same
+reasons. Unlike `gate check`, it also BLOCKs on an `archived: true` row for
+the repository or its owner, which alone never blocks `gate check`. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub
 reports it public and live), 1 `ineligible` (archived scope row or repo,
 `excluded_assets`, `submission: false`, a row without `bounty: true`, or a
-private/disabled/missing repo), 2 `unknown`
-(no scope row matches, or GitHub was unreachable - read the printed policy
-mentions, never treat it as eligible). The GitHub call is
-`https://api.github.com/repos/<owner>/<repo>`; `GITHUB_TOKEN` or
-`GH_TOKEN` raises its rate limit, `ZB_GITHUB_API_BASE` overrides the base
-URL, and `--offline` skips it. Any line of the program's `policy.md` that
-mentions `owner/repo` is printed with its line number (the prose
-out-of-scope lists are not judged). `--json` prints the result object.
+private/disabled/missing repo), 2 `unknown` (no scope row matches, or GitHub
+was unreachable - read the printed policy mentions, never treat it as
+eligible). The GitHub call is `https://api.github.com/repos/<owner>/<repo>`;
+`GITHUB_TOKEN` or `GH_TOKEN` raises its rate limit, `ZB_GITHUB_API_BASE`
+overrides the base URL, and `--offline` skips it. Any line of the program's
+`policy.md` that mentions `owner/repo` is printed with its line number (the
+prose out-of-scope lists are not judged). `--json` prints the result object.
 
 ## Garbage collection (`zb gc`)
 
@@ -2271,13 +2271,15 @@ Fields (any field without data is omitted, never fabricated):
 - **Severity** — only from a stored CVSS vector:
   `<score> <Severity> (CVSS <version>)` plus the canonical vector line.
   Text-severity findings have no score/version, so this field is omitted.
-- **Band** — `<Band>; $<amount>` where the band is the derived CVSS band
-  (or the stored text severity when it is exactly
-  `low|medium|high|critical`) and the amount is that band's value in the
-  selected payout row. Row selection, in order: (1) the scope row
+- **Band** — `<Band>; $<amount>` where the band is the derived CVSS
+  band (or the stored text severity when it is exactly
+  `low|medium|high|critical`) and the amount is that band's value in
+  the selected payout row. Row selection, in order: (1) the scope row
   matching `finding.asset` names its row via `payout_row`, when that
   row exists in `payout.rows`; (2) otherwise, when `payout.rows` has
-  exactly one row, that row; (3) otherwise the estimate is omitted. `offers_bounties: false` (VDP) always omits the estimate.
+  exactly one row, that row; (3) otherwise the estimate is omitted. A
+  scope row that refuses the asset (`bounty` or `submission` false, or
+  an exclusion) omits it too, as does `offers_bounties: false` (VDP).
   In v1 the amount is only selectable through a band key, so a present
   Band field always carries its band name.
 - **Finding** — the first ~300 characters (ellipsis when truncated) of

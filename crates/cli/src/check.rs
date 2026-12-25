@@ -739,7 +739,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
 
     let row_for = |asset: &Option<String>| -> Option<&Value> {
         let a = asset.as_deref()?;
-        crate::price::match_scope_row(&scope_rows, a).0
+        crate::scope::match_scope_row(&scope_rows, a).0
     };
     let b1_row = row_for(&finding_asset)
         .or_else(|| row_for(&form_target))
@@ -1292,16 +1292,15 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             ),
         ),
         (Some(_), Some(_)) => {
-            let exclusion = finding_asset
-                .as_deref()
-                .and_then(|asset| crate::price::scope_exclusion(&scope_rows, asset));
-            if let Some(reason) = exclusion {
-                warn(&mut warnings, "B9", reason);
+            if let Some(asset) = &finding_asset {
+                for reason in crate::scope::judge(&scope_rows, asset).exclusions() {
+                    warn(&mut warnings, "B9", reason);
+                }
             }
             if let Some(target) = &form_target {
                 match &finding_asset {
                     Some(asset) => {
-                        if !crate::price::target_fits(&scope_rows, target, asset) {
+                        if !crate::scope::target_fits(&scope_rows, target, asset) {
                             warn(
                                 &mut warnings,
                                 "B9",

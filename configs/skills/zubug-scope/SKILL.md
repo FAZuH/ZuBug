@@ -17,23 +17,22 @@ for that platform.
 
 ## The rule
 
-- The tested asset is matched against scope rows in this order: the exact
-  asset string, then a wildcard row (`*` glob, e.g. `*.example.com`, or a
-  bare `github.com/<owner>` row, which means `github.com/<owner>/*`), then
-  the org-level row (`*` or an empty asset). The first matching level decides;
-  matching is case-insensitive, and nothing else is a match. For
-  `github.com` owners and repositories the URL scheme, a trailing slash and
-  `.git` do not matter.
+- The tested asset is matched against scope rows in this order: the
+  exact asset string, then a wildcard row (`*` glob, e.g.
+  `*.example.com`, or a bare `github.com/<owner>` row, which means
+  `github.com/<owner>/*`), then the org-level row (`*` or an empty
+  asset). The first matching level decides; matching is
+  case-insensitive, and nothing else is a match. For `github.com`
+  owners and repositories the URL scheme, `www.`, `:443`, the `git@`
+  and `ssh://` clone forms, a trailing slash and `.git` do not matter.
 - Among wildcard rows the narrowest decides, in any row order: with
   `*.example.com` paying and `*.corp.example.com` `bounty: false`,
   `x.corp.example.com` is BLOCKED; with the values swapped it passes. Where
   neither row contains the other, or both match the same assets (duplicate
   rows too), each decides.
-- The matched row must have `bounty: true`; where several rows decide, each
-  must. A row with `bounty: false` or
-  `submission: false`, or no matching row at all, means BLOCKED: not a
-  candidate, not reportable. `run_gate` reads `submission` only with
-  `live: true`; otherwise read it yourself.
+- The matched row must have `bounty: true`; where several rows decide,
+  each must. A row with `bounty: false` or `submission: false`, or no
+  matching row at all, means BLOCKED: not a candidate, not reportable.
 - There is no implicit inheritance: a listed parent (`example.com`) never
   covers an unlisted child (`sub.example.com`) on its own. Only an explicit
   wildcard row, the org-level row or, for repositories, a bare
@@ -41,22 +40,21 @@ for that platform.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
 - The matched row can exclude the tested asset, which `run_gate`
-  blocks on: an `excluded_assets` entry on the matched row matching it (or the
-  repository or owner it sits under),
-  or `exclude_archived: true` on the matched row (typically the
-  org/wildcard row) when the tested asset, or the repository a
-  tested path sits in, has a row with `archived: true` in any
-  form, or GitHub reports the repository archived. The archived
-  row supplies the archived fact only — alone it never
-  blocks. The catch-all row's `excluded_assets` and
-  `exclude_archived` apply to every asset, of every kind, even when
-  a better row covers it: a domain, app or repository named there is
-  excluded. A broader wildcard row that a narrower one outranks
-  still excludes. Exclusion BLOCKs with the
-  reason recorded on the event, with no fall-through to another
-  row. Translate a row instruction that excludes assets into these
-  fields with `zb program set` (`scope=[...]`) instead of relying on
-  reading the instruction at gate time.
+  blocks on: an `excluded_assets` entry on the matched row matching it
+  (or the repository or owner it sits under), or `exclude_archived:
+  true` on the matched row (typically the org/wildcard row) when the
+  tested asset, or the repository or owner it sits under, has a row
+  with `archived: true` in any form, or GitHub reports the repository
+  archived. The archived row supplies the archived fact only — alone
+  it never blocks. The catch-all row's `excluded_assets` and
+  `exclude_archived` apply to every asset, of every kind, even when a
+  better row covers it: a domain, app or repository named there is
+  excluded. A broader wildcard row that a narrower one outranks still
+  excludes. Exclusion BLOCKs with the reason recorded on the event,
+  with no fall-through to another row. Translate a row instruction
+  that excludes assets into these fields with `zb program set`
+  (`scope=[...]`) instead of relying on reading the instruction at
+  gate time.
 
 - Read the `warnings` of `run_gate`, also on PASS. It always names an
   archived GitHub repository. `archived state not checked` means unknown,
@@ -109,11 +107,12 @@ On submission day, before the packet is called ready:
    its exact row, else the narrowest wildcard or bare owner rows, else the
    org-level row.
 3. Require the covering row to be live with `bounty: true`, without
-   `submission: false`, and neither it nor the org-level row to exclude the
-   asset; on HackerOne the program
-   must also be open and offer bounties. No covering row, no bounty, no
-   submission, an exclusion or such a program means BLOCKED; stop and report,
-   do not substitute another asset.
+   `submission: false`, and no row that applies to the asset to
+   exclude it (the covering row, a row it overrides or the org-level
+   row); on HackerOne the program must also be open and offer
+   bounties. No covering row, no bounty, no submission, an exclusion
+   or such a program means BLOCKED; stop and report, do not substitute
+   another asset.
 4. Record the dated evidence (source, date, exact tested asset, covering row,
    bounty value, row instruction if any) in the finding's `DRAFT.md`, from the
    gate's `live` field or the user's check. On `BY_HAND`, record what to check

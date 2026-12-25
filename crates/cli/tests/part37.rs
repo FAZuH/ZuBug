@@ -213,3 +213,41 @@ fn check_finding_warns_about_an_excluded_asset() {
         err
     );
 }
+
+#[test]
+fn gate_blocks_a_row_closed_to_submission_without_live() {
+    let code = gate(json!([{"asset": HOST, "bounty": true, "submission": false}]));
+
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn gate_without_an_asset_does_not_count_a_row_closed_to_submission() {
+    let t = ready_program(json!([{"asset": HOST, "bounty": true, "submission": false}]));
+
+    let (code, out, err) = t.run(&["gate", "check", "org-alpha", "--json"]);
+
+    let payload: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{} {}", out, err));
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(
+        payload["reasons"],
+        json!(["no scope row with bounty true that takes submissions"])
+    );
+}
+
+#[test]
+fn repo_check_reads_a_www_repository_argument() {
+    let t = ready_program(json!([{"asset": "github.com/org-alpha/*", "bounty": true}]));
+
+    let (code, out, err) = t.run(&[
+        "program",
+        "repo-check",
+        "www.github.com:443/org-alpha/sample",
+        "--program",
+        "hackerone/org-alpha",
+        "--offline",
+    ]);
+
+    assert_eq!(code, 0, "{} {}", out, err);
+    assert!(out.starts_with("github.com/org-alpha/sample\n"), "{}", out);
+}
