@@ -6,6 +6,7 @@ pub mod files;
 pub mod git;
 pub mod github;
 pub mod price;
+pub mod record_files;
 pub mod scope;
 pub mod secrets;
 pub mod severity;

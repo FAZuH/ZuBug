@@ -280,6 +280,16 @@ fn at(dir: &Option<File>) -> RawFd {
     dir.as_ref().map_or(libc::AT_FDCWD, |d| d.as_raw_fd())
 }
 
+impl Write for TempFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 impl Drop for TempFile {
     fn drop(&mut self) {
         if !self.kept {
@@ -513,12 +523,22 @@ fn break_stale_lock(path: &Path, stale_secs: u64) -> Res<bool> {
 }
 
 pub fn acquire_file_lock(path: &Path, label: &str, stale_secs: u64) -> Res<FileLock> {
+    acquire_file_lock_retrying(path, label, stale_secs, FILE_LOCK_RETRIES)
+}
+
+/// [`acquire_file_lock`] for a lock whose holder may take longer.
+pub fn acquire_file_lock_retrying(
+    path: &Path,
+    label: &str,
+    stale_secs: u64,
+    retries: u32,
+) -> Res<FileLock> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
         }
     }
-    for _ in 0..FILE_LOCK_RETRIES {
+    for _ in 0..retries {
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut f) => {
                 // Hold the flock for the lock's whole life: a peer can only

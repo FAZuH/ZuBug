@@ -123,6 +123,28 @@ impl FileEntry {
     }
 }
 
+/// The `ETag` of a file with this hash.
+pub fn etag(sha256: &str) -> String {
+    format!("\"{sha256}\"")
+}
+
+/// What a writer last saw of a file, so nothing changed since then is
+/// overwritten.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Precondition {
+    Absent,
+    Sha256(String),
+}
+
+impl Precondition {
+    pub fn holds(&self, current: Option<&str>) -> bool {
+        match self {
+            Precondition::Absent => current.is_none(),
+            Precondition::Sha256(hash) => current == Some(hash),
+        }
+    }
+}
+
 /// The hash in an `If-Match` value, quoted or bare.
 pub fn parse_etag(value: &str) -> Option<&str> {
     let hash = value

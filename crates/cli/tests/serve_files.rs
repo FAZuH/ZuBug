@@ -576,6 +576,74 @@ fn uploading_the_final_video_links_poc_mp4() {
     assert_eq!(fs::read(&link).unwrap(), b"a real file");
 }
 
+fn etag(body: &[u8]) -> String {
+    format!("\"{}\"", sha256_hex(body))
+}
+
+#[test]
+fn a_file_answers_with_its_hash_as_etag() {
+    let s = Files::start();
+    let target = format!("{FINDING}?path=NOTES.md");
+    let created = s.create(&target, b"one");
+    assert_eq!(created.header("etag"), Some(etag(b"one").as_str()));
+    let got = s.get(&target);
+    assert_eq!(got.header("etag"), Some(etag(b"one").as_str()));
+    let replaced = s.put(&target, b"two", ("If-Match", &etag(b"one")));
+    assert_eq!(replaced.status, 200, "{}", replaced.text());
+    assert_eq!(replaced.header("etag"), Some(etag(b"two").as_str()));
+}
+
+#[test]
+fn a_failed_precondition_names_the_current_hash() {
+    let s = Files::start();
+    let target = format!("{FINDING}?path=NOTES.md");
+    assert_eq!(s.create(&target, b"current").status, 201);
+    for condition in [("If-Match", etag(b"stale")), ("If-None-Match", "*".into())] {
+        let put = s.put(&target, b"new", (condition.0, &condition.1));
+        assert_eq!(put.status, 412, "{}", put.text());
+        assert_eq!(put.json()["sha256"], json!(sha256_hex(b"current")));
+        assert_eq!(put.header("etag"), Some(etag(b"current").as_str()));
+    }
+    let gone = s.put(
+        &format!("{FINDING}?path=FORM.md"),
+        b"new",
+        ("If-Match", &etag(b"stale")),
+    );
+    assert_eq!((gone.status, &gone.json()["sha256"]), (412, &Value::Null));
+    assert_eq!(gone.header("etag"), None);
+}
+
+/// Open an upload and leave its body unsent, once the server wants it.
+fn stalled_upload(s: &Files, number: usize) -> (TcpStream, u16) {
+    let mut stream = connect(s.serve.port);
+    write!(
+        stream,
+        "PUT {FINDING}?path=.scratch/stalled-{number} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {SERVE_TOKEN}\r\nIf-None-Match: *\r\nX-Content-SHA256: {}\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n",
+        sha256_hex(b"x")
+    )
+    .unwrap();
+    let status = read_status(&mut stream);
+    (stream, status)
+}
+
+#[test]
+fn open_transfers_do_not_take_request_slots() {
+    let s = Files::start();
+    // As many as there are request slots, so one held slot would show.
+    let held: Vec<TcpStream> = (0..64)
+        .map(|n| {
+            let (stream, status) = stalled_upload(&s, n);
+            assert_eq!(status, 100, "upload {n}");
+            stream
+        })
+        .collect();
+    let health = http_request(s.serve.port, "GET", "/api/health", &[], None);
+    assert_eq!(health.status, 200);
+    // The transfer budget is bounded too.
+    assert_eq!(stalled_upload(&s, 64).1, 503);
+    drop(held);
+}
+
 /// One MCP session over HTTP.
 struct Mcp<'a> {
     files: &'a Files,

@@ -1111,8 +1111,14 @@ relative to its folder and percent-encoded:
 A `PUT` sends `Content-Length` (no chunked encoding, at most 256 MiB),
 `X-Content-SHA256`, and either `If-None-Match: *` for a new file or
 `If-Match: <sha256 of the server copy>`. A server copy that differs answers
-`412` and stays as it is. A body with another hash answers `422`. A transfer
-may take any length of time but stops after 30 s without data.
+`412` and stays as it is; the answer's `sha256` is the current hash (`null` if
+there is no file). A `PUT` without either header is `428`. A body with another
+hash answers `422`. A file `GET` and a stored `PUT` carry
+`ETag: "<sha256>"`. A transfer may take any length of time but stops after 30 s
+without data.
+
+Uploads, `evidence package` and `lane submit` write a record's files one at a
+time, under a lock in `<store>/.locks/`.
 
 | Record | Upload | Download only |
 |---|---|---|
@@ -1252,9 +1258,9 @@ value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
-64 concurrent requests and 128 concurrent SSE streams (`503` beyond each;
-streams have their own budget so they cannot starve requests), 15 s SSE
-keepalive, and
+64 concurrent requests, 128 concurrent SSE streams and 64 concurrent file
+transfers (`503` beyond each; streams and transfers have their own budgets so
+they cannot starve requests), 15 s SSE keepalive, and
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.

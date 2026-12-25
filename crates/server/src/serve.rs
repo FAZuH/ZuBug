@@ -16,6 +16,9 @@ const MAX_CONNECTIONS: usize = 64;
 /// Long-lived SSE streams have their own budget, so open streams can never
 /// take the connection slots short requests need (web app, API, MCP posts).
 const MAX_STREAMS: usize = 128;
+/// File transfers last as long as their bytes take, so they have their own
+/// budget too.
+const MAX_TRANSFERS: usize = 64;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Total budget for reading one request head and body, so a slow-drip client
 /// cannot pin a connection by staying under the per-read timeout forever.
@@ -126,10 +129,10 @@ struct ServerState {
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
     streams: Arc<AtomicUsize>,
+    transfers: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
     /// Version-accepted MCP session ids issued at initialize; in-memory only.
     mcp_sessions: Arc<Mutex<HashSet<String>>>,
-    record_locks: crate::files::RecordLocks,
     web: Arc<crate::web::WebState>,
     auth: crate::webauth::AuthDb,
 }
@@ -265,46 +268,25 @@ impl Read for DeadlineReader {
     }
 }
 
-struct ConnectionSlot {
-    conns: Arc<AtomicUsize>,
+/// One unit of a bounded budget: short requests, open event streams and file
+/// transfers each have one, so none can starve another.
+struct Slot {
+    used: Arc<AtomicUsize>,
 }
 
-impl ConnectionSlot {
-    fn acquire(conns: Arc<AtomicUsize>) -> Option<Self> {
-        if conns.fetch_add(1, Ordering::SeqCst) + 1 > MAX_CONNECTIONS {
-            conns.fetch_sub(1, Ordering::SeqCst);
+impl Slot {
+    fn acquire(used: Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        if used.fetch_add(1, Ordering::SeqCst) + 1 > max {
+            used.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(ConnectionSlot { conns })
+        Some(Slot { used })
     }
 }
 
-impl Drop for ConnectionSlot {
+impl Drop for Slot {
     fn drop(&mut self) {
-        self.conns.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Budget for an open SSE stream, held for as long as the stream lives.
-/// Separate from `ConnectionSlot` so a stream never competes with short
-/// requests for their capacity.
-struct StreamSlot {
-    streams: Arc<AtomicUsize>,
-}
-
-impl StreamSlot {
-    fn acquire(streams: Arc<AtomicUsize>) -> Option<Self> {
-        if streams.fetch_add(1, Ordering::SeqCst) + 1 > MAX_STREAMS {
-            streams.fetch_sub(1, Ordering::SeqCst);
-            return None;
-        }
-        Some(StreamSlot { streams })
-    }
-}
-
-impl Drop for StreamSlot {
-    fn drop(&mut self) {
-        self.streams.fetch_sub(1, Ordering::SeqCst);
+        self.used.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -370,9 +352,9 @@ fn run(
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
         streams: Arc::new(AtomicUsize::new(0)),
+        transfers: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
         mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
-        record_locks: Default::default(),
     });
     let watcher = {
         let root = store.root.clone();
@@ -384,7 +366,8 @@ fn run(
     eprintln!("zb serve: shutting down");
     state.stop.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while (state.conns.load(Ordering::SeqCst) > 0 || state.streams.load(Ordering::SeqCst) > 0)
+    let open = |used: &AtomicUsize| used.load(Ordering::SeqCst) > 0;
+    while (open(&state.conns) || open(&state.streams) || open(&state.transfers))
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
@@ -400,7 +383,7 @@ fn serve_loop(listener: TcpListener, state: Arc<ServerState>) {
     while !state.stop.load(Ordering::SeqCst) && !SIGNAL_STOP.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                let Some(slot) = ConnectionSlot::acquire(state.conns.clone()) else {
+                let Some(slot) = Slot::acquire(state.conns.clone(), MAX_CONNECTIONS) else {
                     let mut stream = stream;
                     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
                     let _ = httpd::write_response(&mut stream, &httpd::Response::empty(503));
@@ -417,7 +400,7 @@ fn serve_loop(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: ConnectionSlot) {
+fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
     let mut writer = stream;
@@ -430,25 +413,29 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
         Ok(None) => return,
         Err(e) => return read_failed(&mut writer, &e),
     };
-    // File routes are gated before the body, which they stream; every other
-    // route reads it here, within the small limit.
-    if route_realm(request.path(), false) == RouteRealm::GatedFiles {
-        if !token_ok(&state, request.bearer_token()) {
-            let failure = crate::files::unauthorized();
-            return crate::files::refuse(&mut writer, &mut reader, &request, failure);
+    // Transfer routes are gated before the body, which they stream; every
+    // other route reads it here, within the small limit.
+    let early_realm = route_realm(request.path(), false);
+    if early_realm.is_transfer() {
+        let refusal = |status, message: &str| crate::web::err_response(status, message);
+        let denied = if !token_ok(&state, request.bearer_token()) {
+            Some(refusal(401, "unauthorized"))
+        } else if request.has_origin() {
+            Some(refusal(403, "requests with an Origin header are refused"))
+        } else {
+            None
+        };
+        if let Some(response) = denied {
+            return crate::files::refuse(&mut writer, &mut reader, &request, response);
         }
-        if request.has_origin() {
-            let failure = crate::files::forbidden_origin();
-            return crate::files::refuse(&mut writer, &mut reader, &request, failure);
-        }
+        let Some(_transfer) = Slot::acquire(state.transfers.clone(), MAX_TRANSFERS) else {
+            let response = refusal(503, "too many file transfers");
+            return crate::files::refuse(&mut writer, &mut reader, &request, response);
+        };
+        // The transfer lives on its own budget from here.
+        drop(slot);
         reader.get_mut().idle_only();
-        return crate::files::handle(
-            &mut writer,
-            &mut reader,
-            &request,
-            state.root.as_deref(),
-            &state.record_locks,
-        );
+        return crate::files::handle(&mut writer, &mut reader, &request, state.root.as_deref());
     }
     if let Err(e) = httpd::read_body(&mut reader, &mut request, httpd::MAX_BODY_BYTES) {
         return read_failed(&mut writer, &e);
@@ -478,7 +465,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
         }
         match (request.method.as_str(), request.path()) {
             ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-            ("GET", "/mcp") => match StreamSlot::acquire(state.streams.clone()) {
+            ("GET", "/mcp") => match Slot::acquire(state.streams.clone(), MAX_STREAMS) {
                 Some(_stream_slot) => {
                     // The stream lives on the stream budget from here, so
                     // give the request slot back: open streams must not
@@ -562,6 +549,14 @@ enum RouteRealm {
     Api,
     Reserved,
     Static,
+}
+
+impl RouteRealm {
+    /// Whether the route moves file bytes, however it is guarded: it then
+    /// takes a transfer slot and times out only on silence.
+    fn is_transfer(self) -> bool {
+        matches!(self, RouteRealm::GatedFiles)
+    }
 }
 
 fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
@@ -1570,9 +1565,9 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            transfers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
-            record_locks: Default::default(),
         });
 
         fn run_reset(state: Arc<ServerState>) -> String {
@@ -1662,9 +1657,9 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(AtomicUsize::new(0)),
             streams: Arc::new(AtomicUsize::new(0)),
+            transfers: Arc::new(AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
-            record_locks: Default::default(),
         })
     }
 
@@ -1720,24 +1715,24 @@ mod tests {
     fn stream_budget_is_separate_from_the_connection_budget() {
         let streams = Arc::new(AtomicUsize::new(0));
         let conns = Arc::new(AtomicUsize::new(0));
-        let held_streams: Vec<StreamSlot> = (0..MAX_STREAMS)
-            .map(|_| StreamSlot::acquire(streams.clone()).expect("stream slot"))
+        let held_streams: Vec<Slot> = (0..MAX_STREAMS)
+            .map(|_| Slot::acquire(streams.clone(), MAX_STREAMS).expect("stream slot"))
             .collect();
         assert!(
-            StreamSlot::acquire(streams.clone()).is_none(),
+            Slot::acquire(streams.clone(), MAX_STREAMS).is_none(),
             "stream budget is bounded"
         );
         // A full stream budget leaves the whole request budget free.
-        let held_conns: Vec<ConnectionSlot> = (0..MAX_CONNECTIONS)
-            .map(|_| ConnectionSlot::acquire(conns.clone()).expect("connection slot"))
+        let held_conns: Vec<Slot> = (0..MAX_CONNECTIONS)
+            .map(|_| Slot::acquire(conns.clone(), MAX_CONNECTIONS).expect("connection slot"))
             .collect();
         assert!(
-            ConnectionSlot::acquire(conns.clone()).is_none(),
+            Slot::acquire(conns.clone(), MAX_CONNECTIONS).is_none(),
             "connection budget is bounded"
         );
         drop(held_streams);
         assert!(
-            StreamSlot::acquire(streams).is_some(),
+            Slot::acquire(streams, MAX_STREAMS).is_some(),
             "a closed stream returns its slot"
         );
         drop(held_conns);
