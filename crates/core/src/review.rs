@@ -7,7 +7,7 @@ use crate::confined::Dir;
 use crate::util::*;
 
 pub const VIDEO_REVIEWS: &str = ".scratch/video/review";
-const CRITIC_REVIEWS: &str = ".scratch/critic";
+pub const CRITIC_REVIEWS: &str = ".scratch/critic";
 /// A verdict file is a page of text.
 const MAX_VERDICT_BYTES: u64 = 1024 * 1024;
 

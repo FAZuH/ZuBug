@@ -136,6 +136,24 @@ pub fn commit_new_finding(store: &Store, dir: &Path, reference: &str) -> Res<()>
     repo.commit(&staged, "create: new finding", &body)
 }
 
+/// Whether the finding's ignore file leaves `path` out of its history.
+pub fn git_ignored(dir: &Path, path: &str) -> bool {
+    // Exit 0 means ignored. `./` keeps a leading `:` from being pathspec magic.
+    git_line(dir, &["check-ignore", "-q", "--", &format!("./{path}")]).is_ok()
+}
+
+/// Whether `path` is untracked or differs from the finding's last commit.
+pub fn uncommitted_file(dir: &Path, path: &str) -> Res<bool> {
+    let status = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        &format!("./{path}"),
+    ];
+    Ok(!git_line(dir, &status)?.trim().is_empty())
+}
+
 /// Commit one file of a finding as it is on disk; whatever else is staged or
 /// changed stays that way. Nothing to commit is not an error.
 pub fn commit_file(
@@ -149,8 +167,7 @@ pub fn commit_file(
     if !repo.has_git() {
         init_finding(store, repo)?;
     }
-    // Exit 0 means ignored. `./` keeps a leading `:` from being pathspec magic.
-    if git_line(dir, &["check-ignore", "-q", "--", &format!("./{path}")]).is_ok() {
+    if git_ignored(dir, path) {
         return zb_err("not in the finding's history: its .gitignore leaves this file out");
     }
     let staged = repo.stage(&[path])?;

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::confined::{read_within, require_inside};
@@ -210,6 +211,25 @@ struct EvidenceLayout {
     sidecar_path: PathBuf,
 }
 
+fn slug_of(finding_dir: &Path) -> String {
+    finding_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn layout_of(finding_dir: PathBuf) -> EvidenceLayout {
+    let zip_path = finding_dir
+        .join(".scratch")
+        .join(format!("{}-evidence.zip", slug_of(&finding_dir)));
+    let sidecar_path = PathBuf::from(format!("{}.sha256", zip_path.display()));
+    EvidenceLayout {
+        finding_dir,
+        zip_path,
+        sidecar_path,
+    }
+}
+
 fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
     let finding_dir = store.resolve_finding(reference)?;
     if !finding_dir.is_dir() {
@@ -218,28 +238,73 @@ fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
             finding_dir.display()
         ));
     }
-    let slug = finding_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let zip_path = finding_dir
-        .join(".scratch")
-        .join(format!("{}-evidence.zip", slug));
-    let sidecar_path = PathBuf::from(format!("{}.sha256", zip_path.display()));
-    Ok(EvidenceLayout {
-        finding_dir,
-        zip_path,
-        sidecar_path,
-    })
+    Ok(layout_of(finding_dir))
 }
 
-fn require_evidence_dir(finding_dir: &Path) -> Res<PathBuf> {
+/// What one evidence package wrote.
+#[derive(Debug)]
+pub struct PackagedEvidence {
+    /// The zip's path relative to the finding folder.
+    pub path: String,
+    /// Bytes of the zip.
+    pub size: usize,
+    pub sha256: String,
+    /// The line written to the `.sha256` file beside the zip.
+    pub sidecar: String,
+}
+
+/// Why a package did not write anything.
+#[derive(Debug)]
+pub enum PackageError {
+    /// No `.scratch/evidence` folder.
+    NoEvidence(String),
+    /// A link leads the evidence folder out of the finding.
+    Outside(String),
+    /// The zip or its checksum is itself a link.
+    Symlink(String),
+    /// The evidence or the zip is over the limit.
+    TooLarge { bytes: u64, limit: u64 },
+    /// Another writer holds the record lock.
+    Locked(String),
+    /// Reading or writing failed.
+    Failed(String),
+}
+
+impl fmt::Display for PackageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoEvidence(why)
+            | Self::Outside(why)
+            | Self::Symlink(why)
+            | Self::Locked(why)
+            | Self::Failed(why) => write!(f, "{why}"),
+            Self::TooLarge { bytes, limit } => write!(
+                f,
+                "evidence zip: {bytes} bytes is over the limit of {limit} bytes"
+            ),
+        }
+    }
+}
+
+/// The evidence zip beside the evidence folder, as the page lists it.
+#[derive(Debug)]
+pub struct EvidenceZipStatus {
+    /// Relative to the finding folder.
+    pub path: String,
+    /// Missing, a link, or not what packaging writes now.
+    pub stale: bool,
+}
+
+fn evidence_dir(finding_dir: &Path) -> Result<PathBuf, PackageError> {
     let scratch = finding_dir.join(".scratch");
     let evidence = scratch.join("evidence");
     if !evidence.is_dir() {
-        return zb_err(format!("no evidence directory: {}", evidence.display()));
+        return Err(PackageError::NoEvidence(format!(
+            "no evidence directory: {}",
+            evidence.display()
+        )));
     }
-    require_inside_finding(finding_dir)?;
+    require_inside_finding(finding_dir).map_err(PackageError::Outside)?;
     Ok(evidence)
 }
 
@@ -295,13 +360,35 @@ fn collect_evidence_files(evidence: &Path) -> Res<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-fn evidence_entries(finding_dir: &Path) -> Res<Vec<(String, Vec<u8>)>> {
-    let evidence = require_evidence_dir(finding_dir)?;
-    let files = collect_evidence_files(&evidence)?;
+fn check_limit(total: u64, limit: Option<u64>) -> Result<(), PackageError> {
+    match limit {
+        Some(limit) if total >= limit => Err(PackageError::TooLarge {
+            bytes: total,
+            limit,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn evidence_entries(
+    finding_dir: &Path,
+    limit: Option<u64>,
+) -> Result<Vec<(String, Vec<u8>)>, PackageError> {
+    let evidence = evidence_dir(finding_dir)?;
+    let files = collect_evidence_files(&evidence).map_err(PackageError::Failed)?;
     let mut sums = String::new();
     let mut payloads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total: u64 = 0;
     for (rel, path) in files {
-        let data = std::fs::read(&path).map_err(|e| os_error_text(&e))?;
+        let size = std::fs::metadata(&path)
+            .map_err(|e| PackageError::Failed(os_error_text(&e)))?
+            .len();
+        total = total.saturating_add(size);
+        check_limit(total, limit)?;
+        let data = std::fs::read(&path).map_err(|e| PackageError::Failed(os_error_text(&e)))?;
+        // The file may have grown since it was measured.
+        total = total.saturating_add((data.len() as u64).saturating_sub(size));
+        check_limit(total, limit)?;
         sums.push_str(&format!("{}  ./{}\n", sha256_hex(&data), rel));
         payloads.push((rel, data));
     }
@@ -312,20 +399,100 @@ fn evidence_entries(finding_dir: &Path) -> Res<Vec<(String, Vec<u8>)>> {
     Ok(entries)
 }
 
-fn build_zip_bytes(finding_dir: &Path) -> Res<Vec<u8>> {
-    write_stored_zip(&evidence_entries(finding_dir)?)
+fn build_zip_bytes(finding_dir: &Path, limit: Option<u64>) -> Result<Vec<u8>, PackageError> {
+    let entries = evidence_entries(finding_dir, limit)?;
+    let bytes = write_stored_zip(&entries).map_err(PackageError::Failed)?;
+    if let Some(limit) = limit {
+        if bytes.len() as u64 > limit {
+            return Err(PackageError::TooLarge {
+                bytes: bytes.len() as u64,
+                limit,
+            });
+        }
+    }
+    Ok(bytes)
+}
+
+/// Build and write the evidence zip and its checksum, under the record lock.
+/// `refuse_links` refuses a zip or `.sha256` that is a link; `limit` caps the
+/// zip in bytes. Nothing is committed.
+pub fn package_evidence(
+    store: &Store,
+    finding_dir: &Path,
+    refuse_links: bool,
+    limit: Option<u64>,
+) -> Result<PackagedEvidence, PackageError> {
+    let layout = layout_of(finding_dir.to_path_buf());
+    // A client may be uploading the evidence, or an older package.
+    let _lock = lock_record(store, &layout.finding_dir).map_err(PackageError::Locked)?;
+    // Refused before anything is read or written.
+    evidence_dir(&layout.finding_dir)?;
+    if refuse_links {
+        for path in [&layout.zip_path, &layout.sidecar_path] {
+            if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(PackageError::Symlink(format!(
+                    "a link is in the way of the evidence package: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    let bytes = build_zip_bytes(&layout.finding_dir, limit)?;
+    let sha256 = sha256_hex(&bytes);
+    let sidecar = format!("{}  {}\n", sha256, layout.zip_path.display());
+    atomic_write_bytes(&layout.zip_path, &bytes).map_err(PackageError::Failed)?;
+    atomic_write_bytes(&layout.sidecar_path, sidecar.as_bytes()).map_err(PackageError::Failed)?;
+    Ok(PackagedEvidence {
+        path: format!(".scratch/{}-evidence.zip", slug_of(finding_dir)),
+        size: bytes.len(),
+        sha256,
+        sidecar,
+    })
 }
 
 pub fn cmd_evidence_package(store: &Store, reference: &str) -> Res<i32> {
     let layout = evidence_layout(store, reference)?;
-    // A client may be uploading the evidence, or an older package.
-    let _lock = lock_record(store, &layout.finding_dir)?;
-    let bytes = build_zip_bytes(&layout.finding_dir)?;
-    atomic_write_bytes(&layout.zip_path, &bytes)?;
-    let sidecar = format!("{}  {}\n", sha256_hex(&bytes), layout.zip_path.display());
-    atomic_write_bytes(&layout.sidecar_path, sidecar.as_bytes())?;
-    print!("{}bytes: {}\n", sidecar, bytes.len());
+    let packaged =
+        package_evidence(store, &layout.finding_dir, false, None).map_err(|e| e.to_string())?;
+    println!("{}bytes: {}", packaged.sidecar, packaged.size);
     Ok(0)
+}
+
+/// The evidence zip of a finding folder as the page lists it: `None` without
+/// an evidence folder inside the finding. `stale` is true when the zip or its
+/// checksum is missing, is a link, or differs from what packaging writes now.
+pub fn evidence_zip_status(finding_dir: &Path, limit: u64) -> Option<EvidenceZipStatus> {
+    let layout = layout_of(finding_dir.to_path_buf());
+    evidence_dir(finding_dir).ok()?;
+    let read = |path: &Path| -> Option<Vec<u8>> {
+        if std::fs::symlink_metadata(path)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+        let rel = path.strip_prefix(finding_dir).ok()?.to_str()?;
+        read_within(finding_dir, rel).ok()
+    };
+    let stale = match (read(&layout.zip_path), read(&layout.sidecar_path)) {
+        (Some(zip), Some(sidecar)) => match build_zip_bytes(finding_dir, Some(limit)) {
+            Ok(expected) => {
+                let hash = sha256_hex(&expected);
+                let recorded = String::from_utf8_lossy(&sidecar)
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_string);
+                expected != zip || recorded.as_deref() != Some(hash.as_str())
+            }
+            Err(_) => true,
+        },
+        _ => true,
+    };
+    Some(EvidenceZipStatus {
+        path: format!(".scratch/{}-evidence.zip", slug_of(finding_dir)),
+        stale,
+    })
 }
 
 pub fn cmd_evidence_check(store: &Store, reference: &str) -> Res<i32> {
@@ -385,7 +552,8 @@ pub fn cmd_evidence_check(store: &Store, reference: &str) -> Res<i32> {
             layout.zip_path.display()
         ));
     }
-    let expected_entries = evidence_entries(&layout.finding_dir)?;
+    let expected_entries =
+        evidence_entries(&layout.finding_dir, None).map_err(|e| e.to_string())?;
     let expected_sums = &expected_entries[0].1;
     if sums_data != expected_sums.as_slice() {
         return zb_err(format!(

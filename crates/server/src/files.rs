@@ -133,6 +133,12 @@ pub(crate) fn precondition(request: &httpd::Request) -> Result<Precondition, htt
     }
 }
 
+impl From<FileError> for httpd::Response {
+    fn from(error: FileError) -> Self {
+        file_error(error)
+    }
+}
+
 pub(crate) fn file_error(error: FileError) -> httpd::Response {
     match error {
         FileError::NotFound(message) => err_response(404, message),

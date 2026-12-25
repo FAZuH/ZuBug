@@ -11,18 +11,26 @@ use std::io::Write;
 use std::io::{self};
 use std::net::TcpStream;
 use std::os::unix::fs::MetadataExt;
+use std::path::Component;
 use std::path::Path;
+use std::path::PathBuf;
 
 use serde_json::json;
 use serde_json::Value;
 use zb_core::confined::open_inside;
+use zb_core::evidence::PackageError;
 use zb_core::files::*;
 use zb_core::git::Repo;
 use zb_core::history::commit_file;
+use zb_core::history::git_ignored;
+use zb_core::history::uncommitted_file;
+use zb_core::history::Track;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::FileError;
 use zb_core::record_files::RecordFiles;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
+use zb_core::review::CRITIC_REVIEWS;
+use zb_core::review::VIDEO_REVIEWS;
 use zb_core::stages::STAGE_VIEWS;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
@@ -113,18 +121,149 @@ fn may_create(path: &str) -> bool {
         .is_some_and(|nn| nn.len() == 2 && nn != "00" && nn.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Top-level text files only, and none that zb generates. Files reached
-/// through `attachments/` stay read only until the page can edit them.
-fn may_write(path: &str, kind: &str, attached: &BTreeSet<String>) -> bool {
-    let view_only = [".log", ".zip", ".sha256"];
+/// Logs, zips and checksums of the finding, whatever their extension's case.
+fn view_only(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".log", ".zip", ".sha256"]
+        .iter()
+        .any(|end| lower.ends_with(end))
+}
+
+/// Names of the generated reports that came before the stage views.
+const LEGACY_VIEWS: [&str; 3] = ["POC.md", "POC-RECEIPT.md", "DRAFT-RECEIPT.md"];
+
+/// Views and reports zb generates, at their stage paths and at the legacy
+/// names they replaced.
+fn is_generated_view(path: &str) -> bool {
+    let legacy_name = match path.strip_prefix(".scratch/") {
+        Some(name) if !name.contains('/') => name,
+        _ => path,
+    };
+    STAGE_VIEWS.iter().any(|view| view.file == path)
+        || path.starts_with(".scratch/stages/")
+        || path == ".scratch/video/video-commands.txt"
+        || LEGACY_VIEWS.contains(&legacy_name)
+}
+
+/// Where the verdicts `zb` reads for the page live. None of it is editable.
+fn is_review_verdict(path: &str) -> bool {
+    [VIDEO_REVIEWS, CRITIC_REVIEWS].iter().any(|folder| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Video feedback briefs are create only; the ones that exist stay read only.
+fn is_video_brief(path: &str) -> bool {
+    path.starts_with(".scratch/video/feedback/")
+}
+
+/// Top-level text files, and none that zb generates or that is only logged or
+/// packaged.
+fn may_write_top(path: &str, kind: &str) -> bool {
     kind == "text"
         && !path.contains('/')
         && !path.starts_with('.')
-        && !view_only
+        && !view_only(path)
+        && !is_generated_view(path)
+}
+
+/// A path the page may show: not a dot name (except the `.scratch` folder),
+/// not in a build folder, and within the path limits. The caller still checks
+/// the folders for a nested repository.
+fn visible_path(path: &str) -> bool {
+    let Ok(segments) = check_file_path(path) else {
+        return false;
+    };
+    let Some((_, folders)) = segments.split_last() else {
+        return false;
+    };
+    let hidden = segments.iter().enumerate().any(|(at, name)| {
+        name.starts_with('.') && !(at == 0 && *name == ".scratch" && !folders.is_empty())
+    });
+    !hidden
+        && !folders
             .iter()
-            .any(|end| path.to_ascii_lowercase().ends_with(end))
-        && !attached.contains(path)
-        && !STAGE_VIEWS.iter().any(|view| view.file == path)
+            .any(|folder| BUILD_DIR_NAMES.contains(folder))
+}
+
+/// Whether a direct `attachments/` link leads to `path`, which is text the page
+/// may replace: not a log, zip, checksum, generated view, verdict or brief.
+fn may_write_attached(path: &str, kind: &str, direct: &BTreeSet<String>) -> bool {
+    kind == "text"
+        && direct.contains(path)
+        && !is_attachment(path)
+        && visible_path(path)
+        && !view_only(path)
+        && !is_generated_view(path)
+        && !is_review_verdict(path)
+        && !is_video_brief(path)
+}
+
+/// Folder kinds that are never written through a link inside the finding that
+/// gives them another path name.
+const PROTECTED_DIRS: [&str; 4] = [
+    ".scratch/stages",
+    ".scratch/video/review",
+    ".scratch/critic",
+    ".scratch/video/feedback",
+];
+
+/// Whether a protected view, verdict or brief folder or file has another name
+/// inside the finding, such as a linked `.scratch/stages` folder.
+fn protected_by_alias(dir: &Path, path: &str) -> bool {
+    let Ok(base) = std::fs::canonicalize(dir) else {
+        return false;
+    };
+    for folder in PROTECTED_DIRS {
+        let Ok(real) = std::fs::canonicalize(dir.join(folder)) else {
+            continue;
+        };
+        let Ok(rel) = real.strip_prefix(&base) else {
+            continue;
+        };
+        if let Some(prefix) = rel.to_str().filter(|prefix| !prefix.is_empty()) {
+            if path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+            {
+                return true;
+            }
+        }
+    }
+    let Ok(target) = std::fs::canonicalize(dir.join(path)) else {
+        return false;
+    };
+    let stage_files = STAGE_VIEWS.iter().map(|view| view.file.to_string());
+    let legacy_short = LEGACY_VIEWS.iter().map(|name| format!(".scratch/{name}"));
+    let legacy_long = LEGACY_VIEWS.iter().map(|name| name.to_string());
+    let commands = std::iter::once(".scratch/video/video-commands.txt".to_string());
+    stage_files
+        .chain(legacy_short)
+        .chain(legacy_long)
+        .chain(commands)
+        .any(|file| std::fs::canonicalize(dir.join(file)).is_ok_and(|real| real == target))
+}
+
+/// Whether the page may replace `path`: a top-level text file of its own, or an
+/// attachment target while the finding's history keeps documents and leaves the
+/// file in.
+fn may_write(dir: &Path, path: &str, kind: &str, targets: &Targets, documents: bool) -> bool {
+    let attached = targets.all.contains(path);
+    if !path.contains('/') && !path.starts_with('.') && !attached {
+        return may_write_top(path, kind);
+    }
+    may_write_attached(path, kind, &targets.direct)
+        && !protected_by_alias(dir, path)
+        && documents
+        && !git_ignored(dir, path)
+}
+
+/// Whether edits to attached targets are kept: only with
+/// `history.track=documents` and a finding repository of its own.
+fn attachment_history(store: &Store, dir: &Path) -> bool {
+    Track::of_store(store).is_ok_and(|track| track == Track::Documents)
+        && std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|meta| meta.is_dir())
 }
 
 /// Where the attachment link at `path` leads, relative to the finding folder,
@@ -138,6 +277,56 @@ fn link_target(dir: &Path, path: &str) -> Option<String> {
 
 fn is_attachment(path: &str) -> bool {
     path.starts_with("attachments/")
+}
+
+/// Where the finding's attachment links lead, and which of those lead there
+/// directly, with no link on the way.
+#[derive(Default)]
+struct Targets {
+    all: BTreeSet<String>,
+    direct: BTreeSet<String>,
+}
+
+impl Targets {
+    fn add(&mut self, dir: &Path, link_path: &str, target: String) {
+        if link_is_direct(dir, link_path, &target) {
+            self.direct.insert(target.clone());
+        }
+        self.all.insert(target);
+    }
+}
+
+/// Whether the symlink at `link_path` names `target` itself, without another
+/// link between: the link target as written, resolved only for `.` and `..`.
+fn link_is_direct(dir: &Path, link_path: &str, target: &str) -> bool {
+    let Ok(raw) = std::fs::read_link(dir.join(link_path)) else {
+        return false;
+    };
+    let joined = if raw.is_absolute() {
+        match raw.strip_prefix(dir) {
+            Ok(rel) => rel.to_path_buf(),
+            Err(_) => return false,
+        }
+    } else {
+        Path::new(link_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(&raw)
+    };
+    let mut out = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::Normal(name) => out.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    out.to_str() == Some(target)
 }
 
 fn media_type(path: &str) -> Option<&'static str> {
@@ -178,10 +367,10 @@ fn entry(path: &str, size: u64, kind: &str, target: Option<&str>, outside: bool)
            "target": target, "outside": outside})
 }
 
-fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
+fn listing(store: &Store, record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
     let read = |segments: &[&str]| may_read(dir, segments);
     let mut entries = vec![];
-    let mut attached = BTreeSet::new();
+    let mut targets = Targets::default();
     for path in record.paths(&read)? {
         let target = if is_attachment(&path) {
             // Anything else in that folder was not made by `finding attach`.
@@ -192,7 +381,7 @@ fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
                 entries.push(entry(&path, 0, "other", None, true));
                 continue;
             };
-            attached.insert(target.clone());
+            targets.add(dir, &path, target.clone());
             Some(target)
         } else {
             None
@@ -208,10 +397,17 @@ fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
         let kind = kind_of(shown, &mut file, size)?;
         entries.push(entry(&path, size, kind, target.as_deref(), false));
     }
+    let documents = attachment_history(store, dir);
     for value in &mut entries {
         let writable = value["target"].is_null()
             && value["kind"].as_str().is_some_and(|kind| {
-                may_write(value["path"].as_str().unwrap_or(""), kind, &attached)
+                may_write(
+                    dir,
+                    value["path"].as_str().unwrap_or(""),
+                    kind,
+                    &targets,
+                    documents,
+                )
             });
         value["write"] = Value::Bool(writable);
     }
@@ -264,11 +460,19 @@ fn respond(
     }
     match (access.record, route.path) {
         (record, None) => {
-            let entries = match record {
-                Some(record) => listing(&record, record.dir()).map_err(file_error)?,
-                None => vec![],
+            let (entries, evidence_zip) = match record {
+                Some(record) => {
+                    let entries = listing(&store, &record, record.dir()).map_err(file_error)?;
+                    let evidence_zip =
+                        zb_core::evidence::evidence_zip_status(record.dir(), MAX_FILE_BYTES)
+                            .map(|zip| json!({"path": zip.path, "stale": zip.stale}))
+                            .unwrap_or(Value::Null);
+                    (entries, evidence_zip)
+                }
+                None => (vec![], Value::Null),
             };
-            let response = httpd::Response::json(200, &json!({ "files": entries }));
+            let body = json!({"files": entries, "evidence_zip": evidence_zip});
+            let response = httpd::Response::json(200, &body);
             let _ = httpd::write_response(stream, &response);
             Ok(())
         }
@@ -356,15 +560,19 @@ fn download(
     Ok(())
 }
 
-/// Where the finding's attachment links lead.
-fn attached(record: &RecordFiles, dir: &Path) -> Result<BTreeSet<String>, FileError> {
+/// Every file some `attachments/` link resolves to, and the direct ones.
+fn linked(record: &RecordFiles, dir: &Path) -> Result<Targets, FileError> {
     let read = |segments: &[&str]| segments[0] == "attachments" && may_read(dir, segments);
-    Ok(record
-        .paths(&read)?
-        .iter()
-        .filter(|path| dir.join(path).is_symlink())
-        .filter_map(|path| link_target(dir, path))
-        .collect())
+    let mut targets = Targets::default();
+    for path in record.paths(&read)? {
+        if !dir.join(&path).is_symlink() {
+            continue;
+        }
+        if let Some(target) = link_target(dir, &path) {
+            targets.add(dir, &path, target);
+        }
+    }
+    Ok(targets)
 }
 
 /// Replace one file with the body, if it is still the version the page saw, or
@@ -406,11 +614,13 @@ fn save(
         Err(FileError::NotFound(_)) => ("text", None),
         Err(e) => return Err(file_error(e)),
     };
-    let attached = attached(record, dir).map_err(file_error)?;
+    let targets = linked(record, dir).map_err(file_error)?;
+    let documents = attachment_history(store, dir);
     let allowed = match expected {
         Precondition::Absent => may_create(path),
-        Precondition::Sha256(_) => may_write(path, kind, &attached),
+        Precondition::Sha256(_) => may_write(dir, path, kind, &targets, documents),
     };
+    let attached_save = allowed && targets.all.contains(path);
     let mut upload = record
         .begin_write(path, |_| allowed, expected)
         .map_err(file_error)?;
@@ -431,14 +641,19 @@ fn save(
     if let Some(permissions) = permissions {
         upload.set_permissions(permissions).map_err(broken)?;
     }
-    // Taken before the record lock that `finish_then` takes: a commit of the
+    // Taken before the record lock that `finish_between` takes: a commit of the
     // server that runs long must not hold up other writers of the record.
     let repo = Repo::lock(store, dir);
-    let (written, committed) = upload
-        .finish_then(&sha256_hex(&content), || {
-            commit(store, repo, dir, &access.reference, path)
-        })
-        .map_err(file_error)?;
+    let (written, committed) = upload.finish_between(
+        &sha256_hex(&content),
+        || -> Result<(), httpd::Response> {
+            if attached_save {
+                keep_original(store, &repo, dir, &access.reference, path)?;
+            }
+            Ok(())
+        },
+        || commit(store, &repo, dir, &access.reference, path),
+    )?;
 
     let status = if written.created { 201 } else { 200 };
     let mut body = json!({"sha256": written.entry.sha256, "committed": committed.is_ok()});
@@ -451,18 +666,9 @@ fn save(
     Ok(())
 }
 
-/// Commit the saved file. The error is for the page, so without server paths.
-fn commit(
-    store: &Store,
-    repo: Res<Repo>,
-    dir: &Path,
-    reference: &str,
-    path: &str,
-) -> Result<(), String> {
-    let (kind, subject) = match path {
-        "FORM.md" => ("form", "form: update FORM.md".to_string()),
-        _ => ("notes", format!("notes: update {path}")),
-    };
+/// The body of a web commit: what file, what finding, the form pin when there
+/// is one, and that the page made it.
+fn web_commit_body(dir: &Path, reference: &str, kind: &str, path: &str) -> String {
     let mut body = vec![format!("kind: {kind}"), format!("finding: {reference}")];
     // The pin is read by name, and a link could lead anywhere.
     let form = dir.join("FORM.md");
@@ -474,21 +680,78 @@ fn commit(
     }
     body.push(format!("files: {path}"));
     body.push("via: web".to_string());
-    let repo = repo.map_err(|why| {
+    body.join("\n")
+}
+
+/// Git's own words for a failed commit, without the command line and the
+/// server's folders.
+fn git_failure_why(dir: &Path, why: String) -> String {
+    let ran_in = format!(" failed in {}: ", dir.display());
+    let why = why
+        .split_once(&ran_in)
+        .map_or(why.as_str(), |(_, said)| said);
+    why.replace(&format!("{}/", dir.display()), "")
+        .replace(&dir.display().to_string(), "the finding folder")
+}
+
+/// Commit the saved file. The error is for the page, so without server paths.
+fn commit(
+    store: &Store,
+    repo: &Res<Repo>,
+    dir: &Path,
+    reference: &str,
+    path: &str,
+) -> Result<(), String> {
+    let (kind, subject) = match path {
+        "FORM.md" => ("form", "form: update FORM.md".to_string()),
+        _ => ("notes", format!("notes: update {path}")),
+    };
+    let body = web_commit_body(dir, reference, kind, path);
+    let repo = repo.as_ref().map_err(|why| {
         eprintln!("zb serve: saved but not committed: {why}");
         // Why it could not be locked names the server's folders.
         "the finding's repository is busy or cannot be locked".to_string()
     })?;
-    commit_file(store, &repo, dir, path, &subject, &body.join("\n")).map_err(|why| {
+    commit_file(store, repo, dir, path, &subject, &body).map_err(|why| {
         eprintln!("zb serve: saved but not committed: {why}");
-        // Git's own words, without the command line and the server's folders.
-        let ran_in = format!(" failed in {}: ", dir.display());
-        let why = why
-            .split_once(&ran_in)
-            .map_or(why.as_str(), |(_, said)| said);
-        why.replace(&format!("{}/", dir.display()), "")
-            .replace(&dir.display().to_string(), "the finding folder")
+        git_failure_why(dir, why)
     })
+}
+
+/// Keep the original of an attached target before the page overwrites it: an
+/// untracked or changed file would otherwise be gone from the history.
+fn keep_original(
+    store: &Store,
+    repo: &Res<Repo>,
+    dir: &Path,
+    reference: &str,
+    path: &str,
+) -> Result<(), httpd::Response> {
+    let repo = repo.as_ref().map_err(|why| {
+        eprintln!("zb serve: not saved: {why}");
+        err_response(503, "the finding's repository is busy; nothing was written")
+    })?;
+    let not_kept = |why: String| {
+        eprintln!("zb serve: not saved: {why}");
+        let why = git_failure_why(dir, why);
+        err_response(
+            409,
+            format!("the original was not committed; nothing was written: {why}"),
+        )
+    };
+    if !uncommitted_file(dir, path).map_err(not_kept)? {
+        return Ok(());
+    }
+    let body = web_commit_body(dir, reference, "history", path);
+    commit_file(
+        store,
+        repo,
+        dir,
+        path,
+        &format!("history: keep {path} before a web save"),
+        &body,
+    )
+    .map_err(not_kept)
 }
 
 /// A strong validator from `stat` alone: a file put in place by a rename has
@@ -527,6 +790,50 @@ fn byte_range(value: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
         Some(end) if first <= end => Ok((first, last.min(end))),
         _ => Err(()),
     })
+}
+
+/// `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip`: rebuild the
+/// evidence zip and its checksum from `.scratch/evidence/`. Nothing is
+/// committed.
+pub(crate) fn evidence_zip(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> httpd::Response {
+    let store = Store::new(st.root.clone());
+    let access = match finding_access(st, &store, &format!("{platform}/{handle}/{slug}")) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let Some(record) = &access.record else {
+        return err_response(404, "no evidence directory");
+    };
+    match zb_core::evidence::package_evidence(&store, record.dir(), true, Some(MAX_FILE_BYTES)) {
+        Ok(packaged) => httpd::Response::json(
+            200,
+            &json!({"path": packaged.path, "size": packaged.size, "sha256": packaged.sha256}),
+        ),
+        Err(PackageError::NoEvidence(_)) => err_response(404, "no evidence directory"),
+        Err(PackageError::Outside(why) | PackageError::Symlink(why)) => {
+            eprintln!("zb serve: evidence zip not rebuilt: {why}");
+            err_response(
+                409,
+                "a link is in the way of the evidence zip; nothing was rebuilt",
+            )
+        }
+        Err(PackageError::TooLarge { .. }) => {
+            err_response(413, "the evidence is too large to zip here")
+        }
+        Err(PackageError::Locked(why)) => {
+            eprintln!("zb serve: evidence zip not rebuilt: {why}");
+            err_response(503, "the finding is busy; try again")
+        }
+        Err(PackageError::Failed(why)) => {
+            eprintln!("zb serve: evidence zip not rebuilt: {why}");
+            err_response(500, "the evidence zip could not be built")
+        }
+    }
 }
 
 /// `GET /api/findings/<platform>/<handle>/<slug>/review`.
@@ -643,5 +950,98 @@ mod tests {
             ]
         );
         assert_eq!(parse_checks(""), Vec::<Value>::new());
+    }
+
+    /// The static allowlist never passes a path the rest of zb treats as not
+    /// plain text, not inside the finding, or not writable.
+    #[tear_pbt::test]
+    fn an_accepted_attached_path_is_plain_text_the_page_may_replace() {
+        use tear_pbt::prelude::*;
+        let part = gens::constant_from([
+            "a",
+            "b.md",
+            ".",
+            "..",
+            "",
+            "/",
+            "\\",
+            ".git",
+            ".gitignore",
+            ".scratch",
+            "attachments",
+            "evidence",
+            "stages",
+            "video",
+            "review",
+            "critic",
+            "feedback",
+            "01",
+            "01.md",
+            "REVIEW.md",
+            "CRITIQUE.md",
+            "30_POC.md",
+            "POC.md",
+            "run.log",
+            "run.LOG",
+            "run.zip",
+            "run.sha256",
+            "MODEL",
+            "\0",
+            "\n",
+            "é",
+        ]);
+        let path_gen = gens::vec(part, 0..=6).map(|parts: Vec<&str>| parts.concat());
+        property(
+            gens::tuple((path_gen, gens::constant_from(["text", "other"]))),
+            |_cx, (path, kind): (String, &str)| {
+                let direct: BTreeSet<String> = [path.clone()].into();
+                if !may_write_attached(&path, kind, &direct) {
+                    return;
+                }
+                prop_assert_eq!(kind, "text");
+                prop_assert!(check_file_path(&path).is_ok());
+                prop_assert!(!path.starts_with('/'));
+                prop_assert!(!path.contains('\\'));
+                prop_assert!(!path.chars().any(char::is_control));
+                prop_assert!(!path.split('/').any(|s| s == ".." || s == "."));
+                prop_assert!(!path.starts_with("attachments/"));
+                let lower = path.to_ascii_lowercase();
+                for end in [".log", ".zip", ".sha256"] {
+                    prop_assert!(!lower.ends_with(end));
+                }
+                for protected in [
+                    ".scratch/stages",
+                    ".scratch/video/review",
+                    ".scratch/critic",
+                    ".scratch/video/feedback",
+                ] {
+                    prop_assert!(path != protected && !path.starts_with(&format!("{protected}/")));
+                }
+                prop_assert!(path != ".scratch/video/video-commands.txt");
+                prop_assert!(!path.split('/').any(
+                    |s| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".gitignore")
+                ));
+                let folders: Vec<&str> = path.split('/').collect();
+                prop_assert!(!folders[..folders.len() - 1]
+                    .iter()
+                    .any(|name| BUILD_DIR_NAMES.contains(name)));
+                for view in STAGE_VIEWS {
+                    prop_assert!(
+                        path != view.file && path != format!(".scratch/stages/{}", view.file)
+                    );
+                }
+                for legacy in ["POC.md", "POC-RECEIPT.md", "DRAFT-RECEIPT.md"] {
+                    prop_assert!(path != legacy && path != format!(".scratch/{legacy}"));
+                }
+                // Only the `.scratch` dot folder may appear in a target path.
+                for (at, name) in path.split('/').enumerate() {
+                    prop_assert!(!name.starts_with('.') || (at == 0 && name == ".scratch"));
+                }
+            },
+        )
+        .example((".scratch/evidence/run.sh".to_string(), "text"))
+        .example((".scratch/stages/30_POC.md".to_string(), "text"))
+        .example(("attachments/run.sh".to_string(), "text"))
+        .check();
     }
 }

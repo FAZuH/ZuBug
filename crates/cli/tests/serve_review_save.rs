@@ -562,7 +562,6 @@ fn a_video_comment_is_saved_as_a_new_brief_and_touches_nothing_of_the_video() {
     let web = Web::start();
     web.write(".scratch/video/final.mp4", "take one");
     web.write(".scratch/video/takes.log", "1\n");
-    web.commit_all();
     let commits = web.commits();
     let brief = b"- 0:12 the token is off screen\n";
 
@@ -765,4 +764,468 @@ fn a_new_brief_is_text_of_at_most_one_mebibyte() {
     }
     let left = web.finding.join(".scratch/video/feedback");
     assert!(fs::read_dir(left).map_or(true, |mut names| names.next().is_none()));
+}
+
+/// A finding served with `history.track=documents`, once the server's first
+/// commit is made, so that what a test writes afterwards stays uncommitted.
+fn documents() -> Web {
+    let web = Web::start_with(|t| {
+        t.zb_ok(&["config", "set", "history.track=documents"]);
+        t.init();
+        let finding = t.root.join("findings/hackerone/acme/leak");
+        fs::write(finding.join(".scratch/before-serve"), "").unwrap();
+    });
+    let waited = std::time::Instant::now();
+    while !web
+        .git(&["status", "--porcelain", "--untracked-files=all"])
+        .is_empty()
+        || !web
+            .git(&["log", "--all", "--name-only"])
+            .contains("before-serve")
+    {
+        assert!(waited.elapsed().as_secs() < 30, "no first commit");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    web
+}
+
+impl Web {
+    /// What `finding attach` leaves: a relative link in `attachments/`.
+    fn attach(&self, name: &str, target: &str) {
+        let attachments = self.finding.join("attachments");
+        fs::create_dir_all(&attachments).unwrap();
+        symlink(format!("../{target}"), attachments.join(name)).unwrap();
+    }
+
+    fn listing(&self) -> Value {
+        let response = http_request(
+            self.serve.port,
+            "GET",
+            FILES,
+            &[("Cookie", &self.cookie)],
+            None,
+        );
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.json()
+    }
+
+    /// Whether the listing marks this entry as one a save takes.
+    fn writable(&self, path: &str) -> bool {
+        let listing = self.listing();
+        let entries = listing["files"].as_array().unwrap();
+        entries
+            .iter()
+            .any(|entry| entry["path"] == path && entry["write"] == true)
+    }
+
+    fn rebuild(&self, headers: &[(&str, &str)]) -> HttpResponse {
+        http_request(self.serve.port, "POST", ZIP, headers, Some(b""))
+    }
+
+    /// The request of the page's button.
+    fn rebuild_zip(&self) -> HttpResponse {
+        self.rebuild(&[("Cookie", &self.cookie), ("Origin", &self.origin)])
+    }
+}
+
+const ZIP: &str = "/api/findings/hackerone/acme/leak/evidence-zip";
+const SCRIPT: &str = ".scratch/evidence/run.sh";
+
+#[test]
+fn an_attached_file_is_saved_after_its_original_is_committed() {
+    let web = documents();
+    web.write(SCRIPT, "#!/bin/sh\nid\n");
+    fs::set_permissions(web.finding.join(SCRIPT), fs::Permissions::from_mode(0o755)).unwrap();
+    web.attach("run.sh", SCRIPT);
+    assert!(web.writable(SCRIPT));
+    assert!(!web.writable("attachments/run.sh"));
+    let commits = web.commits();
+
+    let response = web.put(SCRIPT, b"#!/bin/sh\nwhoami\n", b"#!/bin/sh\nid\n");
+
+    assert_eq!(
+        response.json(),
+        json!({"sha256": sha256_hex(b"#!/bin/sh\nwhoami\n"), "committed": true}),
+        "{}",
+        response.text()
+    );
+    assert_eq!(web.read(SCRIPT), b"#!/bin/sh\nwhoami\n");
+    let mode = fs::metadata(web.finding.join(SCRIPT))
+        .unwrap()
+        .permissions();
+    assert_eq!(mode.mode() & 0o777, 0o755);
+    assert_eq!(web.commits(), commits + 2);
+    assert_eq!(
+        web.git(&["show", &format!("HEAD~1:{SCRIPT}")]),
+        "#!/bin/sh\nid"
+    );
+    assert_eq!(
+        web.git(&["log", "-1", "--skip=1", "--format=%s%n%b"]),
+        format!(
+            "history: keep {SCRIPT} before a web save\nkind: history\n\
+             finding: hackerone/acme/leak\nfiles: {SCRIPT}\nvia: web"
+        )
+    );
+    assert_eq!(web.git(&["show", "--name-only", "--format="]), SCRIPT);
+    assert_eq!(
+        web.git(&["log", "-1", "--format=%s%n%b"]),
+        format!(
+            "notes: update {SCRIPT}\nkind: notes\nfinding: hackerone/acme/leak\n\
+             files: {SCRIPT}\nvia: web"
+        )
+    );
+}
+
+#[test]
+fn an_original_that_is_already_committed_adds_only_the_save() {
+    let web = documents();
+    web.write(SCRIPT, "id\n");
+    web.attach("run.sh", SCRIPT);
+    web.commit_all();
+    let commits = web.commits();
+
+    let response = web.put(SCRIPT, b"whoami\n", b"id\n");
+
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(web.commits(), commits + 1);
+}
+
+#[test]
+fn an_attached_file_takes_no_save_unless_the_history_keeps_documents() {
+    let web = Web::start();
+    web.write(SCRIPT, "id\n");
+    web.write("run.py", "id\n");
+    web.write("NOTES.md", "id\n");
+    web.attach("run.sh", SCRIPT);
+    web.attach("run.py", "run.py");
+    web.attach("NOTES.md", "NOTES.md");
+    let commits = web.commits();
+
+    for path in [SCRIPT, "run.py", "NOTES.md"] {
+        assert!(!web.writable(path), "{path}");
+        let response = web.put(path, b"whoami\n", b"id\n");
+        assert_eq!(response.status, 403, "{path}: {}", response.text());
+        assert_eq!(web.read(path), b"id\n", "{path}");
+    }
+    assert_eq!(web.commits(), commits);
+}
+
+#[test]
+fn an_attachment_link_does_not_open_more_than_text_of_the_finding() {
+    let web = documents();
+    let big = vec![b'a'; 1024 * 1024 + 1];
+    let outside = web.t.tmp.join("mail.txt");
+    fs::write(&outside, "old\n").unwrap();
+    let targets = [
+        ".scratch/evidence/run.log",
+        ".scratch/evidence/run.LOG",
+        ".scratch/evidence/all.zip",
+        ".scratch/evidence/all.sha256",
+        ".scratch/evidence/run.tmp",
+        ".scratch/evidence/shot.png",
+        ".scratch/evidence/build/out.txt",
+        ".scratch/stages/30_POC.md",
+        ".scratch/video/video-commands.txt",
+        ".scratch/video/feedback/01.md",
+        ".scratch/video/review/01/REVIEW.md",
+        ".scratch/critic/01/CRITIQUE.md",
+        ".scratch/POC.md",
+        ".scratch/POC-RECEIPT.md",
+        ".scratch/DRAFT-RECEIPT.md",
+        "30_POC.md",
+        "repo/a.py",
+        ".env",
+        "attachments/plain.txt",
+    ];
+    for (number, target) in targets.iter().enumerate() {
+        web.write(target, "old\n");
+        web.attach(&format!("a{number}"), target);
+    }
+    fs::create_dir_all(web.finding.join("repo/.git")).unwrap();
+    web.write(".scratch/evidence/blob.bin", "old\0");
+    web.attach("blob", ".scratch/evidence/blob.bin");
+    web.write(".scratch/evidence/big.txt", &big);
+    web.attach("big", ".scratch/evidence/big.txt");
+    symlink(&outside, web.finding.join("attachments/mail")).unwrap();
+    web.write(".scratch/evidence/loose.txt", "old\n");
+    // A link through `.git` itself, and one through a link that leaves the finding.
+    web.attach("config", ".git/config");
+    web.attach("stages", ".scratch/stages/30_POC.md");
+    web.attach("review", ".scratch/video/review/01/REVIEW.md");
+    web.attach("critic", ".scratch/critic/01/CRITIQUE.md");
+    web.attach("brief", ".scratch/video/feedback/01.md");
+    web.attach("legacy", ".scratch/POC.md");
+    web.attach("nested", "repo/a.py");
+    web.attach("ignored", ".scratch/evidence/run.tmp");
+    web.attach("out", ".scratch/evidence/escape");
+    symlink(&outside, web.finding.join(".scratch/evidence/escape")).unwrap();
+    // Symlinked targets and folders are not written through.
+    web.write(".scratch/evidence/real.md", "old\n");
+    symlink("real.md", web.finding.join(".scratch/evidence/alias.md")).unwrap();
+    web.attach("alias", ".scratch/evidence/alias.md");
+    fs::create_dir_all(web.finding.join(".scratch/keeper")).unwrap();
+    symlink("../evidence", web.finding.join(".scratch/keeper/evidence")).unwrap();
+    let gitignore = web.read(".gitignore");
+    let git_config = web.read(".git/config");
+
+    let old: &[u8] = b"old\n";
+    let others = [
+        (".scratch/evidence/blob.bin", b"old\0".as_slice()),
+        (".scratch/evidence/big.txt", big.as_slice()),
+        (".scratch/evidence/loose.txt", old),
+        (".scratch/evidence/alias.md", old),
+        (".scratch/evidence/escape", old),
+        (".scratch/keeper/evidence/real.md", old),
+        (".git/config", git_config.as_slice()),
+        (".gitignore", gitignore.as_slice()),
+        ("attachments/a0", old),
+        ("attachments/out", old),
+        ("attachments/mail", old),
+        ("..%2F..%2F..%2F..%2Fmail.txt", old),
+    ];
+    for (path, seen) in targets.iter().map(|path| (*path, old)).chain(others) {
+        assert!(!web.writable(path), "{path}");
+        let response = web.put(path, b"new\n", seen);
+        assert!(
+            matches!(response.status, 400 | 403),
+            "{path}: {} {}",
+            response.status,
+            response.text()
+        );
+    }
+    for target in targets {
+        assert_eq!(web.read(target), old, "{target}");
+    }
+    for (path, seen) in others[..others.len() - 1].iter() {
+        assert_eq!(web.read(path), *seen, "{path}");
+    }
+    assert_eq!(web.read(".gitignore"), gitignore);
+    assert_eq!(fs::read(&outside).unwrap(), old);
+    let over = vec![b'a'; 1024 * 1024 + 1];
+    assert_eq!(
+        web.put(".scratch/evidence/real.md", &over, b"old\n").status,
+        413
+    );
+}
+
+#[test]
+fn a_verdict_stays_view_only_when_its_folder_is_a_link() {
+    for folder in [
+        ".scratch/critic",
+        ".scratch/video/review",
+        ".scratch/video/feedback",
+        ".scratch/stages",
+    ] {
+        let web = documents();
+        web.write("kept/01.md", "old\n");
+        let at = web.finding.join(folder);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&at);
+        symlink(web.finding.join("kept"), &at).unwrap();
+        web.attach("verdict", &format!("{folder}/01.md"));
+        // Also reach the same file directly, with no link on the way.
+        web.attach("direct", "kept/01.md");
+
+        assert!(!web.writable("kept/01.md"), "{folder}");
+        let response = web.put("kept/01.md", b"new\n", b"old\n");
+
+        assert_eq!(response.status, 403, "{folder}: {}", response.text());
+        assert_eq!(web.read("kept/01.md"), b"old\n", "{folder}");
+    }
+}
+
+#[test]
+fn nothing_is_written_when_the_original_cannot_be_committed() {
+    let web = documents();
+    web.write(SCRIPT, "id\n");
+    web.attach("run.sh", SCRIPT);
+    web.write(".git/index.lock", "");
+
+    let response = web.put(SCRIPT, b"whoami\n", b"id\n");
+
+    assert_eq!(response.status, 409, "{}", response.text());
+    let why = response.text();
+    assert!(why.contains("nothing was written"), "{why}");
+    assert!(why.contains("index.lock"), "{why}");
+    assert!(!why.contains(web.t.root.to_str().unwrap()), "{why}");
+    assert_eq!(web.read(SCRIPT), b"id\n");
+}
+
+#[test]
+fn an_attached_file_takes_no_save_without_a_repository_of_the_finding() {
+    let web = documents();
+    web.write(SCRIPT, "id\n");
+    web.attach("run.sh", SCRIPT);
+    fs::remove_dir_all(web.finding.join(".git")).unwrap();
+
+    assert!(!web.writable(SCRIPT));
+    let response = web.put(SCRIPT, b"whoami\n", b"id\n");
+
+    assert_eq!(response.status, 403, "{}", response.text());
+    assert_eq!(web.read(SCRIPT), b"id\n");
+    assert!(!web.finding.join(".git").exists());
+}
+
+#[test]
+fn a_save_of_an_attached_file_keeps_the_checks_of_any_save() {
+    let web = documents();
+    web.write(SCRIPT, "id\n");
+    web.attach("run.sh", SCRIPT);
+    let tag = format!("\"{}\"", sha256_hex(b"id\n"));
+    let session = ("Cookie", web.cookie.as_str());
+    let origin = ("Origin", web.origin.as_str());
+    let seen = ("If-Match", tag.as_str());
+    for (headers, status) in [
+        (vec![origin, seen], 401),
+        (vec![session, seen], 403),
+        (vec![session, ("Origin", "https://evil.example"), seen], 403),
+        (vec![session, origin], 428),
+        (vec![session, origin, ("If-None-Match", "*")], 403),
+    ] {
+        let response = web.put_with(SCRIPT, b"whoami\n", &headers);
+        assert_eq!(response.status, status, "{headers:?}: {}", response.text());
+    }
+    let stale = web.put(SCRIPT, b"whoami\n", b"other\n");
+    assert_eq!(stale.status, 412, "{}", stale.text());
+    assert_eq!(web.read(SCRIPT), b"id\n");
+}
+
+#[test]
+fn the_listing_says_when_the_evidence_zip_is_older_than_the_evidence() {
+    let web = documents();
+    let zip = ".scratch/leak-evidence.zip";
+    assert_eq!(web.listing()["evidence_zip"], Value::Null);
+    web.write(SCRIPT, "id\n");
+    web.attach("run.sh", SCRIPT);
+    let stale = |stale: bool| json!({"path": zip, "stale": stale});
+    assert_eq!(web.listing()["evidence_zip"], stale(true));
+
+    let response = web.rebuild_zip();
+
+    assert_eq!(response.status, 200, "{}", response.text());
+    let bytes = web.read(zip);
+    assert_eq!(
+        response.json(),
+        json!({"path": zip, "size": bytes.len(), "sha256": sha256_hex(&bytes)})
+    );
+    web.t.zb_ok(&["evidence", "check", "leak"]);
+    assert_eq!(web.listing()["evidence_zip"], stale(false));
+
+    web.put(SCRIPT, b"whoami\n", b"id\n");
+
+    assert_eq!(web.listing()["evidence_zip"], stale(true));
+    assert_eq!(web.read(zip), bytes);
+}
+
+#[test]
+fn a_rebuild_adds_no_commit() {
+    let web = documents();
+    web.write(SCRIPT, "id\n");
+    web.commit_all();
+    let commits = web.commits();
+
+    assert_eq!(web.rebuild_zip().status, 200);
+
+    assert_eq!(web.commits(), commits);
+    assert_eq!(web.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_rebuild_needs_the_session_and_the_own_origin() {
+    let web = Web::start();
+    web.write(SCRIPT, "id\n");
+    let session = ("Cookie", web.cookie.as_str());
+    let origin = ("Origin", web.origin.as_str());
+    for (headers, status) in [
+        (vec![origin], 401),
+        (vec![session], 403),
+        (vec![session, ("Origin", "https://evil.example")], 403),
+        (vec![session, ("Origin", "null")], 403),
+    ] {
+        let response = web.rebuild(&headers);
+        assert_eq!(response.status, status, "{headers:?}: {}", response.text());
+    }
+    // The route is matched by its decoded name, and so is the Origin rule.
+    let encoded = http_request(
+        web.serve.port,
+        "POST",
+        &ZIP.replace("evidence-zip", "evidence%2Dzip"),
+        &[session],
+        Some(b""),
+    );
+    assert_eq!(encoded.status, 403, "{}", encoded.text());
+    let get = http_request(web.serve.port, "GET", ZIP, &[session], None);
+    assert_eq!(get.status, 405, "{}", get.text());
+    assert!(!web.finding.join(".scratch/leak-evidence.zip").exists());
+}
+
+#[test]
+fn a_rebuild_without_a_finding_or_evidence_is_not_found() {
+    let web = Web::start();
+    let headers = [("Cookie", web.cookie.as_str()), ("Origin", &web.origin)];
+
+    let no_evidence = web.rebuild_zip();
+    let no_finding = http_request(
+        web.serve.port,
+        "POST",
+        &ZIP.replace("leak", "gone"),
+        &headers,
+        Some(b""),
+    );
+
+    assert_eq!(no_evidence.status, 404, "{}", no_evidence.text());
+    assert_eq!(no_finding.status, 404, "{}", no_finding.text());
+}
+
+#[test]
+fn a_rebuild_does_not_go_through_a_link() {
+    for link in [
+        ".scratch/leak-evidence.zip",
+        ".scratch/leak-evidence.zip.sha256",
+        ".scratch/evidence",
+        ".scratch",
+    ] {
+        let web = Web::start();
+        let outside = web.t.tmp.join("outside");
+        fs::create_dir_all(outside.join("evidence")).unwrap();
+        fs::write(outside.join("sentinel"), "old\n").unwrap();
+        web.write(SCRIPT, "id\n");
+        let at = web.finding.join(link);
+        let to = match link {
+            ".scratch" => outside.clone(),
+            ".scratch/evidence" => outside.join("evidence"),
+            _ => outside.join("sentinel"),
+        };
+        let _ = fs::remove_dir_all(&at);
+        symlink(&to, &at).unwrap();
+        let before = tree_snapshot(&outside);
+
+        let response = web.rebuild_zip();
+
+        assert_eq!(response.status, 409, "{link}: {}", response.text());
+        let root = web.t.root.to_str().unwrap();
+        assert!(!response.text().contains(root), "{}", response.text());
+        assert_eq!(tree_snapshot(&outside), before, "{link}");
+        assert!(at.is_symlink(), "{link}");
+    }
+}
+
+#[test]
+fn a_rebuild_of_too_much_evidence_is_refused() {
+    let web = Web::start();
+    web.write(SCRIPT, "id\n");
+    // Sparse: nothing is written, and nothing may be read either.
+    fs::File::create(web.finding.join(".scratch/evidence/dump"))
+        .unwrap()
+        .set_len(256 * 1024 * 1024)
+        .unwrap();
+
+    let response = web.rebuild_zip();
+
+    assert_eq!(response.status, 413, "{}", response.text());
+    assert!(!web.finding.join(".scratch/leak-evidence.zip").exists());
+    assert_eq!(
+        web.listing()["evidence_zip"],
+        json!({"path": ".scratch/leak-evidence.zip", "stale": true})
+    );
 }

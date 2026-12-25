@@ -1141,7 +1141,7 @@ store, not only what `finding commit` records. It is meant for a store that
 | Repository | Holds | Committed by |
 |---|---|---|
 | each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding new` once, then `finding commit` and the web save |
-| each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep` |
+| each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep`; a web save commits an attached target and its original |
 | store root | `hunts/`, `programs/`, `archive/`, `wiki-notes/` | `zb serve`, `zb init`, `zb gc sweep` |
 
 - A finding's ignore file lets in everything but cache and the evidence zip.
@@ -1350,13 +1350,14 @@ the cookie also carries `Secure`; the server cannot see the TLS itself. Every
 page of the app is sent with `Content-Security-Policy: script-src 'self';
 frame-ancestors 'none'; object-src 'none'; base-uri 'none'`.
 
-Four routes serve the review of one finding, all behind the web session:
+Five routes serve the review of one finding, all behind the web session:
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/files/finding/<platform>/<handle>/<slug>` | `{"files":[{"path","size","kind","write","target","outside"}]}` |
+| `GET /api/files/finding/<platform>/<handle>/<slug>` | `{"files":[{"path","size","kind","write","target","outside"}],"evidence_zip":{"path","stale"} or null}` |
 | the same with `?path=<path>` | the bytes of one file |
 | `PUT` the same with `?path=<path>` | save one file: `{"sha256","committed","commit_error"?}` |
+| `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` | rebuild the evidence zip: `{"path","size","sha256"}` |
 | `GET /api/findings/<platform>/<handle>/<slug>/review` | `{"verdicts":[{"name","result","at"}],"checks":[{"code","level","message"}]}` |
 
 The finding is looked up in the database the other endpoints read, the live
@@ -1372,11 +1373,19 @@ is a link out of the store's record folders is `500` (see
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
 - `write` marks what `PUT` can replace: top-level text files other than dot
-  files, `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment
-  targets.
+  files and generated views, and text files that an `attachments/` link leads
+  to directly. Attachment targets are marked only with
+  `history.track=documents`, a `.git` directory of the finding, and a
+  `.gitignore` that leaves them in. Logs, zips, checksums, generated views,
+  review verdicts, video briefs, links, dot names, build folders and files
+  reached through another link are never marked.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
+- `evidence_zip` is `null` without `.scratch/evidence/`. Otherwise `path` is
+  `.scratch/<slug>-evidence.zip` and `stale` is true when the zip or its
+  `.sha256` is missing, is a link, or differs from what `zb evidence package`
+  would write now.
 - File bytes carry an `ETag`, `nosniff` and `Content-Security-Policy: sandbox`,
   and answer one `Range` with `206`. Text is sent as
   `text/plain; charset=utf-8`, images and videos as their type, anything else
@@ -1404,6 +1413,13 @@ A save:
   of `If-Match: "<sha256>"` of the version that was read, or `If-None-Match: *`
   for a new file (`428` with neither, `400` with both).
 - With `If-Match` it replaces a file that `write` marks. It never creates one.
+- An attached target keeps every limit of a top-level save and also needs a
+  link under `attachments/` that names it directly, inside the finding. If the
+  target is untracked or changed since the last commit, the server first
+  commits the original (`history: keep <path> before a web save`, body
+  `kind: history`, `files: <path>`, `via: web`). A failed keep answers `409`
+  and writes nothing; a busy repository answers `503`. Then the saved file is
+  committed alone with `files: <path>` and `via: web`.
 - With `If-None-Match: *` it creates one kind of file, a video brief:
   `.scratch/video/feedback/<NN>.md`, the user's comments on the video. `NN` is
   two digits, `01` to `99`. Any other path is `403`. A number that is taken is
@@ -1422,11 +1438,24 @@ A save:
   repository for too long. So a new brief is committed only with
   `history.track=documents`.
 
+Rebuilding the evidence zip:
+
+- `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` builds
+  `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from
+  `.scratch/evidence/` as `zb evidence package` does, under the record lock.
+  It needs the session and an `Origin` header that matches `Host` (`401`, `403`
+  without it).
+- It answers `200` with `{"path","size","sha256"}`; `404` when the finding
+  folder or `.scratch/evidence/` is missing; `409` when a link leads the
+  evidence folder out of the finding or when the zip or `.sha256` path is a
+  link; `413` when the evidence or the zip would be over 256 MiB; `503` when
+  another writer holds the finding. It writes nothing else and commits nothing.
+
 Limits:
 
 - `zb check finding`, and so the page, does not read an attachment that leads
   outside the finding; a B8 warning names it.
-- The answer has no evidence zip check and no PoC verdict.
+- `/review` has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It

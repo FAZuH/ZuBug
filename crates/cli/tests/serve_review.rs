@@ -194,7 +194,7 @@ fn listing_names_what_the_page_may_show_and_what_it_may_edit() {
             entry("out.log", 4, "text", false),
             entry("run.sh", 3, "text", true),
             entry("shot.png", 5, "image", false),
-        ]})
+        ], "evidence_zip": {"path": ".scratch/leak-evidence.zip", "stale": true}})
     );
 }
 
@@ -204,7 +204,7 @@ fn a_finding_without_documents_lists_nothing() {
     let _ = fs::remove_dir_all(&web.finding);
     let response = web.get(FILES);
     assert_eq!(response.status, 200, "{}", response.text());
-    assert_eq!(response.json(), json!({"files": []}));
+    assert_eq!(response.json(), json!({"files": [], "evidence_zip": null}));
     assert_eq!(web.file("FORM.md").status, 404);
     for missing in [
         "/api/files/finding/hackerone/acme/nothing",

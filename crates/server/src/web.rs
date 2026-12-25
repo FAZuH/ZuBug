@@ -2843,6 +2843,7 @@ pub fn dispatch_api(
             | ["api", "findings", "by-id", _]
             | ["api", "findings", _, _, _]
             | ["api", "findings", _, _, _, "review"]
+            | ["api", "findings", _, _, _, "evidence-zip"]
     );
     let result: ApiResult<httpd::Response> = match seg.as_slice() {
         ["api", "stats"] if method == "GET" => stats(st),
@@ -2858,6 +2859,9 @@ pub fn dispatch_api(
         ["api", "findings", platform, handle, slug, "review"] if method == "GET" => {
             return crate::review::review(st, platform, handle, slug)
         }
+        ["api", "findings", platform, handle, slug, "evidence-zip"] if method == "POST" => {
+            return crate::review::evidence_zip(st, platform, handle, slug)
+        }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "agents"] if method == "GET" => list_agents(st),
         ["api", "agents", agent, "control"] if method == "POST" => {
@@ -2868,7 +2872,10 @@ pub fn dispatch_api(
         ["api", "values"] if method == "GET" => values(st, query),
         ["api", "health"] if method == "GET" => return health(st),
         _ => {
-            let allow = if matches!(seg.as_slice(), ["api", "agents", _, "control"]) {
+            let allow = if matches!(
+                seg.as_slice(),
+                ["api", "agents", _, "control"] | ["api", "findings", _, _, _, "evidence-zip"]
+            ) {
                 "POST"
             } else {
                 "GET"
