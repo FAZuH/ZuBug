@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use zb_core::record_files::require_own_git_dir;
+use zb_core::record_files::GIT_DIR_NOT_OWN;
 use crate::auth;
 use crate::httpd;
 use crate::util::*;
@@ -1130,6 +1132,17 @@ fn handle_git(
             return;
         }
     };
+    if require_own_git_dir(&repo).is_err() {
+        // git shows a plain text body to the user.
+        let response = httpd::Response {
+            status: 403,
+            content_type: Some("text/plain; charset=utf-8"),
+            extra_headers: vec![],
+            body: format!("this finding's {GIT_DIR_NOT_OWN}\n").into_bytes(),
+        };
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
     if !repo.join(".git").exists() {
         git_error(stream, 404);
         return;

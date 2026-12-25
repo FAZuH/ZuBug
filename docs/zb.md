@@ -1116,6 +1116,15 @@ workspace around the current folder, else from the workspace that the store's
   stops after 30 s without data. The client waits up to 300 s for an answer to
   start, because the server hashes what it lists.
 
+### A finding's repository
+
+A finding's `.git` must be a directory in the finding, as `git init` makes it.
+When it is a symlink or a `gitdir:` file, `finding commit`, `finding
+git-init`, `finding sync-setup`, the web save and the `/git/` routes refuse,
+`check finding` warns (B16), and a FORM pin is the file's hash, not a commit.
+To fix it, put the repository itself at `.git`, or remove `.git` and run `zb
+finding git-init` to start a new history.
+
 ### Record folders and links
 
 A record folder that is itself a link must lead to a record folder of the
@@ -1132,7 +1141,8 @@ read when links lead it out of its record folder; `zb doctor` names such a
 `FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
 such a `FORM.md`. Entries in `attachments/` are the exception: `finding
 attach` without `--own-files` may link any file on the machine, and draft
-receipts and checks read through those links.
+receipts read through those links. `check finding` does not: it warns (B8)
+that such a file was not scanned.
 
 ### HTTP endpoint (zb serve)
 
@@ -1355,8 +1365,8 @@ A save:
 
 Limits:
 
-- `zb check finding` follows `attachments/` links, also out of the finding, so
-  a warning can quote a private string from a file the page does not show.
+- `zb check finding`, and so the page, does not read an attachment that leads
+  outside the finding; a B8 warning names it.
 - The answer has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
@@ -2001,6 +2011,10 @@ migrates an old workspace. One JSON object per line:
   (relative to `--src-root` or absolute). Allowed destinations: finding
   `FORM.md`, `NOTES.md`, `.scratch/**`; program `policy.md`, `notes.md`,
   `archive/**`; `archive` entries anywhere under `<store>/archive/**`.
+  A destination may not lead out of the record folder through a link, and
+  neither its name nor the place it leads to may be `.gitignore` or be in
+  `.git`. It also may not hold control characters, a name that starts with
+  `.zb-tmp-`, a name over 200 bytes or a path over 1024 bytes.
 
 Every line is validated first: shape, schema, enums, refs to the store or an
 earlier line, and file sources. Any invalid line reports every error with its

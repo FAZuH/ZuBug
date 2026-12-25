@@ -5,6 +5,7 @@ use crate::confined::{open_inside, read_text_within, read_within};
 use crate::files::{FINAL_VIDEO, VIDEO_LINK};
 use crate::confined::require_inside;
 use crate::git::git_line;
+use crate::record_files::require_own_git_dir;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
 
@@ -1307,15 +1308,17 @@ pub fn form_pin(dir: &Path) -> Res<Value> {
             os_error_text(&e)
         )
     })?;
-    if let Ok(status) = git_line(dir, &["status", "--porcelain", "--", "FORM.md"]) {
-        if status.is_empty() {
-            if let Ok(short) = git_line(dir, &["log", "-1", "--format=%h", "--", "FORM.md"]) {
-                if !short.is_empty() {
-                    return Ok(make_obj(vec![
-                        ("kind", Value::String("commit".to_string())),
-                        ("value", Value::String(short)),
-                    ]));
-                }
+    // A pin names a commit only of the finding's own repository.
+    let committed = require_own_git_dir(dir).is_ok()
+        && git_line(dir, &["status", "--porcelain", "--", "FORM.md"])
+            .is_ok_and(|status| status.is_empty());
+    if committed {
+        if let Ok(short) = git_line(dir, &["log", "-1", "--format=%h", "--", "FORM.md"]) {
+            if !short.is_empty() {
+                return Ok(make_obj(vec![
+                    ("kind", Value::String("commit".to_string())),
+                    ("value", Value::String(short)),
+                ]));
             }
         }
     }
@@ -1334,7 +1337,7 @@ pub fn stale_form_pin(dir: &Path, stored: &Value) -> Res<Option<Value>> {
     let matches = match stored.get("kind").and_then(|v| v.as_str()) {
         Some("sha256") => form.is_ok_and(|bytes| sha256_hex(&bytes) == value),
         // git would follow a link out of the finding.
-        Some("commit") if form.is_ok() => {
+        Some("commit") if form.is_ok() && require_own_git_dir(dir).is_ok() => {
             let pinned = git_line(
                 dir,
                 &[

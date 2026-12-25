@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::record_files::require_own_git_dir;
 use crate::util::*;
 
 pub fn git_line(repo: &Path, args: &[&str]) -> Res<String> {
@@ -40,6 +41,7 @@ pub fn git_line(repo: &Path, args: &[&str]) -> Res<String> {
 pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
 
 pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
+    require_own_git_dir(directory)?;
     let mut notes: Vec<String> = vec![];
     let ignore = directory.join(".gitignore");
     if !ignore.exists() {
@@ -92,6 +94,7 @@ pub fn zubug_commit(dir: &Path, subject: &str, body: &str, only: &[&str]) -> Res
 /// Commit one file of a finding as it is on disk; whatever else is staged or
 /// changed stays that way. Nothing to commit is not an error.
 pub fn commit_file(dir: &Path, path: &str, subject: &str, body: &str) -> Res<()> {
+    require_own_git_dir(dir)?;
     if !dir.join(".git").exists() {
         finding_git_init(dir)?;
     }

@@ -1145,6 +1145,55 @@ fn check_finding_b8_attachments_symlink_dir_warns_without_scanning() {
 }
 
 #[test]
+fn check_finding_b8_does_not_read_an_attachment_outside_the_finding() {
+    let t = T::new();
+    let dir = plant(&t, Plant::default());
+    let attachments = dir.join("attachments");
+    fs::create_dir_all(&attachments).unwrap();
+    t.write_text(&t.tmp.join("mail.txt"), "jane@example.com\n");
+    std::os::unix::fs::symlink(t.tmp.join("mail.txt"), attachments.join("mail.txt")).unwrap();
+    // One that stays in the finding is still read.
+    t.write_text(&dir.join(".scratch/run.txt"), "john@example.com\n");
+    std::os::unix::fs::symlink("../.scratch/run.txt", attachments.join("run.txt")).unwrap();
+    let (code, out, _err) = check(&t, "x");
+    assert_ne!(code, 0, "{}", out);
+    let lines = lines_with(&out, "B8");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("attachments/mail.txt was not scanned")),
+        "{}",
+        out
+    );
+    assert!(!out.contains("jane@example.com"), "{}", out);
+    assert!(
+        lines.iter().any(|l| l.contains("john@example.com")),
+        "{}",
+        out
+    );
+    assert!(!out.contains(&t.tmp.display().to_string()), "{}", out);
+}
+
+#[test]
+fn check_finding_b8_says_when_an_attachment_name_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = T::new();
+    let dir = plant(&t, Plant::default());
+    fs::create_dir_all(dir.join("attachments")).unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"mail\xff.txt");
+    t.write_text(&dir.join("attachments").join(name), "jane@example.com\n");
+    let (code, out, _err) = check(&t, "x");
+    assert_ne!(code, 0, "{}", out);
+    assert!(
+        lines_with(&out, "B8")
+            .iter()
+            .any(|l| l.contains("not UTF-8") && l.contains("not scanned")),
+        "{}",
+        out
+    );
+}
+
+#[test]
 fn check_finding_b8_attachments_unreadable_dir_warns_without_scanning() {
     if std::env::var("USER").map(|v| v == "root").unwrap_or(false) {
         return;

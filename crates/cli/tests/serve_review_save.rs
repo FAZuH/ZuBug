@@ -490,3 +490,46 @@ fn a_finding_folder_linked_out_of_the_store_takes_no_save() {
     assert!(!elsewhere.join(".git").exists());
     assert!(!elsewhere.join(".gitignore").exists());
 }
+
+#[test]
+fn a_finding_whose_git_is_not_its_own_directory_takes_no_save() {
+    for symlinked in [true, false] {
+        let web = Web::start();
+        web.write("FORM.md", "old\n");
+        web.commit_all();
+        let elsewhere = web.t.tmp.join("elsewhere.git");
+        fs::rename(web.finding.join(".git"), &elsewhere).unwrap();
+        if symlinked {
+            symlink(&elsewhere, web.finding.join(".git")).unwrap();
+        } else {
+            let pointer = format!("gitdir: {}\n", elsewhere.display());
+            fs::write(web.finding.join(".git"), pointer).unwrap();
+        }
+        let before = tree_snapshot(&elsewhere);
+
+        let response = web.put("FORM.md", b"new\n", b"old\n");
+
+        assert_eq!(response.status, 409, "{}", response.text());
+        assert!(response.text().contains(".git is a symlink or a file"));
+        assert_eq!(web.read("FORM.md"), b"old\n");
+        assert_eq!(tree_snapshot(&elsewhere), before);
+    }
+}
+
+#[test]
+fn the_page_does_not_quote_an_attachment_outside_the_finding() {
+    let web = Web::start();
+    web.write("FORM.md", "form\n");
+    let outside = web.t.tmp.join("mail.txt");
+    fs::write(&outside, "jane@example.com\n").unwrap();
+    fs::create_dir_all(web.finding.join("attachments")).unwrap();
+    symlink(&outside, web.finding.join("attachments/mail.txt")).unwrap();
+
+    let warnings = web.checks("B8").join("\n");
+
+    assert!(
+        warnings.contains("attachments/mail.txt was not scanned"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("jane@example.com"), "{warnings}");
+}
