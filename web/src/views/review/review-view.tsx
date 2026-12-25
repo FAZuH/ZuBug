@@ -636,10 +636,11 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
                     </Button>
                   ))}
                 </div>
-                <span className="flex-1" />
-                {showsMarkdown(doc) && <ModeToggle mode={mode} onMode={setMode} />}
-                {editable(list, docPath(doc)) && <EditButton editor={editor} path={docPath(doc)} />}
-                <CopyBodyButton form={form} copied={copied} copy={copy} />
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  {showsMarkdown(doc) && <ModeToggle mode={mode} onMode={setMode} />}
+                  {editable(list, docPath(doc)) && <EditButton editor={editor} path={docPath(doc)} />}
+                  <CopyBodyButton form={form} copied={copied} copy={copy} />
+                </div>
               </div>
               {doc === "form" ? formBody() : doc === "notes" ? notesBody() : openedBody()}
               </>
