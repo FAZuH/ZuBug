@@ -18,7 +18,10 @@ fn finding_with_program(t: &T) -> PathBuf {
     t.init();
     t.program("hackerone/acme", &[]);
     t.zb_ok(&["finding", "new", REF, "--title", "Gc bug"]);
-    setup_finding(t, REF)
+    let dir = setup_finding(t, REF);
+    // Dedup counts files in `.git` too, and these tests count their own bytes.
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    dir
 }
 
 fn terminate_finding(t: &T, reference: &str) {

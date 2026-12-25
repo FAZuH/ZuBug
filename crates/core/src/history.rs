@@ -120,6 +120,22 @@ fn init_finding(store: &Store, repo: &Repo) -> Res<Vec<&'static str>> {
     Ok(done)
 }
 
+/// The message line that marks the commit made with a new finding. It holds
+/// starting text that nobody chose to record.
+const CREATION_MARK: &str = "kind: create";
+
+/// Commit the files a new finding starts with, in the repository made for it.
+/// A history of those files that is already there gets nothing added.
+pub fn commit_new_finding(store: &Store, dir: &Path, reference: &str) -> Res<()> {
+    let repo = Repo::lock(store, dir)?;
+    if has_commit_of_files(dir, &[]) {
+        return Ok(());
+    }
+    let staged = repo.stage(&FINDING_FILES)?;
+    let body = format!("{CREATION_MARK}\nfinding: {reference}");
+    repo.commit(&staged, "create: new finding", &body)
+}
+
 /// Commit one file of a finding as it is on disk; whatever else is staged or
 /// changed stays that way. Nothing to commit is not an error.
 pub fn commit_file(
@@ -141,16 +157,25 @@ pub fn commit_file(
     repo.commit(&staged, subject, body)
 }
 
+/// Whether FORM.md, NOTES.md or POC.mp4 is in a commit that `filter` lets
+/// through.
+fn has_commit_of_files(dir: &Path, filter: &[&str]) -> bool {
+    let log = ["log", "-1", "--format=%h"];
+    let args = [&log[..], filter, &["--"], &FINDING_FILES[1..]].concat();
+    git_line(dir, &args).is_ok_and(|commit| !commit.is_empty())
+}
+
 /// How many of [`FINDING_FILES`] are changed since they were last committed. A
-/// finding without a commit of them has none: the server's commits do not count.
+/// finding where nobody chose to commit them has none: neither the creation
+/// commit nor the server's commits count.
 pub fn uncommitted_files(dir: &Path) -> usize {
-    let committed = ["log", "-1", "--format=%h", "--"];
-    let status = ["status", "--porcelain", "--"];
-    let run = |args: &[&str], files: &[&str]| git_line(dir, &[args, files].concat());
-    if !run(&committed, &FINDING_FILES[1..]).is_ok_and(|commit| !commit.is_empty()) {
+    let creation = format!("--grep=^{CREATION_MARK}$");
+    if !has_commit_of_files(dir, &["--invert-grep", &creation]) {
         return 0;
     }
-    run(&status, &FINDING_FILES).map_or(0, |status| status.lines().count())
+    let status = ["status", "--porcelain", "--"];
+    git_line(dir, &[&status[..], &FINDING_FILES].concat())
+        .map_or(0, |status| status.lines().count())
 }
 
 /// With `history.track=documents`: set up the repositories of the store and
