@@ -1,8 +1,9 @@
 # zb web
 
-Local read-only web UI over the zb store. Programs, findings, hunts and stats
+Local web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; work is read from the board
-at /board/api.
+at /board/api. The only finding files it writes are the ones saved on the
+review page.
 
 The standalone axum API binary from an earlier layout is retired. One
 zb serve process now serves everything on one address: MCP (/mcp), git
@@ -59,7 +60,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 ## Architecture
 
 - Direct SQLite reads (RO). The web handlers in zb serve open the store
-  read-only per request. The one write path is agent control: it goes
+  read-only per request. Besides saving a finding's files (the review page, above),
+  the write path is agent control: it goes
   through the Store (never the read-only web connection) and only appends
   an agent event, an audit row and a presence mark. If that fails at startup (WAL restrictions), serve
   takes a backup-API snapshot (temp file 0600, required tables validated,
@@ -105,6 +107,9 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings?state=&severity=&program=&limit=&offset= | session | Projected list; severity matches the normalized bucket (400 {error} for an unrecognized severity filter) |
 | GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
+| GET /api/findings/{platform}/{handle}/{slug}/review | session | Review verdicts and check results: {verdicts[{name, result, at}], checks[{code, level, message}]} |
+| GET /api/files/finding/{platform}/{handle}/{slug} | session | The finding's files: {files[{path, size, kind, write, target, outside}]}; with ?path= the bytes of one file |
+| PUT /api/files/finding/{platform}/{handle}/{slug}?path= | session, same Origin | Save one file the list marks `write`: If-Match names the version read; {sha256, committed, commit_error?}; 412 if it changed, 503 if another writer holds the finding |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
 | GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
 | POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message, command_id, text?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release a claim |
@@ -124,8 +129,14 @@ work (src/lib/agent-machine.ts). The sidebar and Active share one poller
 (src/lib/live.ts); claim history is in src/lib/history.ts.
 
 /findings/{platform}/{handle}/{slug}/review (src/views/review/) is a
-read-only review of one finding. All its calls are in src/lib/review-api.ts;
+review of one finding. All its calls are in src/lib/review-api.ts;
 a server without /api/files/finding/ or .../review gets a plain message.
+Files the server marks `write` can be edited (CodeMirror, loaded on first
+use). A save is `PUT` with `If-Match`; line endings and a BOM are kept
+(src/lib/line-endings.ts); unsaved text is kept in localStorage until it is
+saved, cancelled or logged out (src/lib/drafts.ts), in any tab. An expired
+session keeps it. Drafts are tied to the browser and the page's origin, not to a
+particular store behind it.
 Documents come from the target: src/components/safe-markdown.tsx renders them
 with raw HTML as text, no images, and only http, https and mailto links.
 

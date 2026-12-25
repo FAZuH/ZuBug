@@ -100,6 +100,17 @@ export function viewerKind(file: ReviewFile): ViewerKind {
   return /\.(md|markdown)$/i.test(file.path) ? "markdown" : "source";
 }
 
+/** FORM.md and NOTES.md are read into the page only within the limits of any other text file. */
+export function shownDocument(
+  files: ReviewFile[],
+  path: string,
+): { kind: "absent" } | { kind: "text" } | { kind: "download"; file: ReviewFile } {
+  const entry = files.find((f) => f.path === path);
+  const file = entry && openTarget(entry, files);
+  if (!file) return { kind: "absent" };
+  return file.kind === "text" && file.size <= MAX_TEXT_BYTES ? { kind: "text" } : { kind: "download", file };
+}
+
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";

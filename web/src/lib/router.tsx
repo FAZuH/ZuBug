@@ -90,10 +90,26 @@ function saveScroll() {
   window.history.replaceState(state, "", window.location.href);
 }
 
+let guard: { allow: () => boolean; url: string; state: unknown } | null = null;
+
+/** Ask before the current page is left. Returns the function that removes the guard. */
+export function setLeaveGuard(allow: () => boolean): () => void {
+  const own = { allow, url: window.location.href, state: window.history.state as unknown };
+  guard = own;
+  return () => {
+    if (guard === own) guard = null;
+  };
+}
+
 function ensurePopListener() {
   if (popRegistered || typeof window === "undefined") return;
   popRegistered = true;
   window.addEventListener("popstate", () => {
+    // The address has already changed: put the guarded one back.
+    if (guard && !guard.allow()) {
+      window.history.pushState(guard.state, "", guard.url);
+      return;
+    }
     saveScroll();
     lastNav = "pop";
     notify();
@@ -115,6 +131,7 @@ export function useLocation(): LocationState {
 }
 
 export function navigate(to: string, opts?: { state?: Record<string, unknown> }) {
+  if (guard && !guard.allow()) return;
   saveScroll();
   window.history.pushState({ ...(opts?.state ?? {}) }, "", to);
   lastNav = "push";

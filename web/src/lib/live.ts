@@ -283,7 +283,7 @@ export class LiveStore extends PollStore<LiveSnapshot> {
     }
     this.work = this.workAnswer?.data ?? null;
     this.derive({
-      noBoard: this.workAnswer?.data === null,
+      noBoard: this.workAnswer?.data === null && !this.errors.work,
       agentsError: this.errors.agents,
       workError: this.errors.work,
       agentsAt: this.agentsAnswer?.at ?? 0,

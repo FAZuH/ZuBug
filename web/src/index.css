@@ -356,3 +356,15 @@
     margin-right: 0.4rem;
   }
 }
+
+/* The editor: 16px where a smaller font would make a phone zoom on focus. */
+@layer components {
+  .review-editor .cm-content {
+    font-size: 16px;
+  }
+  @media (min-width: 1024px) and (pointer: fine) {
+    .review-editor .cm-content {
+      font-size: 13.5px;
+    }
+  }
+}

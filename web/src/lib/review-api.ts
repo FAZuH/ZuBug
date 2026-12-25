@@ -1,6 +1,7 @@
 // Every call the review page makes. The file and review routes are newer than the
 // rest of the API, so an older server answers them with 404.
 import { enc, notifyUnauthenticated, type AnyObj } from "./api";
+import type { ServerDoc } from "./edit-session";
 import { QUEUE_STATE, type FindingRef, type ReviewFile } from "./review";
 
 /** null: the server does not have this. */
@@ -66,6 +67,59 @@ export async function getFileText(f: FindingRef, path: string, signal?: AbortSig
   return r && r.text();
 }
 
+/** A file to edit: every byte of it, and the version a save must name. null: gone. */
+export async function getDocument(f: FindingRef, path: string, signal?: AbortSignal): Promise<Maybe<ServerDoc>> {
+  const r = await get(fileUrl(f, path), signal);
+  if (!r) return null;
+  const sha = (r.headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, "");
+  if (!sha) throw new Error("the server sent no version for this file, so it cannot be saved");
+  // r.text() would drop the byte-order mark and replace bytes that are not UTF-8.
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await r.arrayBuffer());
+  return { raw, sha };
+}
+
+export type SaveResult =
+  | { kind: "saved"; sha: string; committed: boolean; commitError: string }
+  | { kind: "changed" }
+  | { kind: "failed"; message: string };
+
+const REFUSALS: Record<number, string> = {
+  401: "You are logged out. Log in, then save again.",
+  403: "Saving this file is not allowed.",
+  404: "The file was not found on the server.",
+  405: "This server cannot save files. It may be older than this page.",
+  413: "The file is too large to save.",
+  422: "The text is not valid UTF-8 or has a NUL character, so it was not saved.",
+  428: "The server did not get the file's version. Reload the page, then save again.",
+  503: "The server is busy with this file. Save again in a moment.",
+};
+
+export async function saveFile(f: FindingRef, path: string, raw: string, sha: string): Promise<SaveResult> {
+  const failed = (message: string): SaveResult => ({ kind: "failed", message });
+  let r: Response;
+  try {
+    r = await fetch(fileUrl(f, path), {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${sha}"` },
+      body: raw,
+    });
+  } catch {
+    return failed("Couldn't reach the server.");
+  }
+  if (r.status === 401) notifyUnauthenticated();
+  if (r.status === 412) return { kind: "changed" };
+  if (!r.ok) return failed(REFUSALS[r.status] ?? `The server refused the save (${r.status}).`);
+  const body = (await r.json().catch(() => null)) as AnyObj | null;
+  if (!str(body?.sha256)) return failed("The server's answer was not understood. Reload to see what was saved.");
+  return {
+    kind: "saved",
+    sha: str(body?.sha256),
+    committed: body?.committed === true,
+    commitError: str(body?.commit_error),
+  };
+}
+
 export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Maybe<Review>> {
   const body = await getObject(recordUrl(f) + "/review", signal);
   if (!body) return null;
@@ -75,15 +129,30 @@ export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Ma
   };
 }
 
-export async function getQueue(signal?: AbortSignal): Promise<FindingRef[]> {
-  const body = await getObject(`/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc`, signal);
-  return objects(body?.findings)
+/** The largest page the server gives. */
+const QUEUE_PAGE = 5000;
+
+export async function getQueue(signal?: AbortSignal): Promise<Maybe<FindingRef[]>> {
+  const rows: AnyObj[] = [];
+  for (;;) {
+    const url = `/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc&limit=${QUEUE_PAGE}&offset=${rows.length}`;
+    const body = await getObject(url, signal);
+    if (!body) return null;
+    const page = objects(body.findings);
+    rows.push(...page);
+    if (!page.length || !(typeof body.total === "number" && rows.length < body.total)) break;
+  }
+  return rows
     .map((f) => ({ platform: str(f.platform), handle: str(f.handle), slug: str(f.slug) }))
     .filter((f) => f.platform && f.handle && f.slug);
 }
 
 /** A <video> or <img> cannot say why it failed: ask once, so a 401 is handled. */
 export async function probeFile(url: string): Promise<void> {
-  const r = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
-  if (r.status === 401) notifyUnauthenticated();
+  try {
+    const r = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
+    if (r.status === 401) notifyUnauthenticated();
+  } catch {
+    // Unreachable: the element that failed already shows it.
+  }
 }
