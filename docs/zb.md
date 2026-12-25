@@ -593,8 +593,8 @@ other, or that match the same assets (duplicate rows too), all decide, and
 `repo-check`, does a row that does not say `bounty: true`. The price is read
 from a deciding row with `bounty` or `submission` false, else one with
 `bounty` null or missing, if there is one; otherwise from the row written like
-the tested asset (same scheme and suffix), a glob before a bare owner row,
-then in row order.
+the tested asset (same host spelling and suffix), a glob before a bare owner
+row, then in row order.
 
 For `github.com` owners and repositories the way the host is written does not
 matter: `https://`, `http://` or no scheme, `www.`, `:443`, `git@github.com:`
@@ -2271,13 +2271,15 @@ Fields (any field without data is omitted, never fabricated):
 - **Severity** — only from a stored CVSS vector:
   `<score> <Severity> (CVSS <version>)` plus the canonical vector line.
   Text-severity findings have no score/version, so this field is omitted.
-- **Band** — `<Band>; $<amount>` where the band is the derived CVSS band
-  (or the stored text severity when it is exactly
-  `low|medium|high|critical`) and the amount is that band's value in the
-  selected payout row. Row selection, in order: (1) the scope row
+- **Band** — `<Band>; $<amount>` where the band is the derived CVSS
+  band (or the stored text severity when it is exactly
+  `low|medium|high|critical`) and the amount is that band's value in
+  the selected payout row. Row selection, in order: (1) the scope row
   matching `finding.asset` names its row via `payout_row`, when that
   row exists in `payout.rows`; (2) otherwise, when `payout.rows` has
-  exactly one row, that row; (3) otherwise the estimate is omitted. `offers_bounties: false` (VDP) always omits the estimate.
+  exactly one row, that row; (3) otherwise the estimate is omitted. A
+  scope row that refuses the asset (`bounty` or `submission` false, or
+  an exclusion) omits it too, as does `offers_bounties: false` (VDP).
   In v1 the amount is only selectable through a band key, so a present
   Band field always carries its band name.
 - **Finding** — the first ~300 characters (ellipsis when truncated) of

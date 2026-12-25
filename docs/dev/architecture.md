@@ -9,7 +9,7 @@ members only, resolver 2). The `zb` binary is the `zb-cli` package in
 | Path | What |
 | --- | --- |
 | `crates/cli/` | Package `zb-cli`: library plus `[[bin]] zb`. CLI leaves live here, plus the wiring into the other crates (mcp executor, serve config resolution, hook registration in `run()`). |
-| `crates/core/` | Package `zb-core`: domain modules with no CLI/MCP/HTTP knowledge (util, cvss, severity, git, secrets, video, store, stages, evidence, price). |
+| `crates/core/` | Package `zb-core`: domain modules with no CLI/MCP/HTTP knowledge (util, cvss, severity, git, github, secrets, video, store, stages, evidence, scope, price). |
 | `crates/mcp/` | Package `zb-mcp`: MCP tool table, JSON-RPC dispatch, stdio loop. Dispatch goes through a `ToolExecutor` supplied by cli. |
 | `crates/server/` | Package `zb-server`: HTTP transport, `zb serve` routes/handlers, web UI API + embedded assets, web auth. |
 | `web/` | Vite/React frontend (package `zb-web`). `npm run build` emits into `crates/cli/web-dist/`, embedded by rust-embed. |

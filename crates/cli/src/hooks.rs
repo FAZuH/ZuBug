@@ -712,7 +712,8 @@ fn estimate_amount(finding: &Value, program: Option<&Value>, band_key: &str) -> 
     let verdict = get_str(finding, "asset")
         .filter(|s| !s.trim().is_empty())
         .map(|asset| crate::scope::judge(scope, &asset));
-    // No estimate for an asset the price lookup would not pay.
+    // No estimate when a scope row refuses the asset. One that no row covers
+    // still falls back to a single payout row.
     if verdict.iter().any(|v| v.stated_reasons().next().is_some()) {
         return None;
     }

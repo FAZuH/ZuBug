@@ -408,3 +408,43 @@ fn a_dot_segment_is_not_an_owner_or_repository() {
     assert_eq!(code, 1);
     assert!(err.contains("invalid repository"), "{}", err);
 }
+
+#[test]
+fn gate_reports_the_archived_exclusion_beside_a_row_closed_to_submission() {
+    let t = T::new();
+    ready_program(
+        &t,
+        json!([{"asset": "github.com/org-alpha/*", "bounty": true, "submission": false,
+                "exclude_archived": true}]),
+    );
+
+    let (code, payload) = gate(&t, &archived_repo(), REPO);
+
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(
+        texts(&payload["reasons"]),
+        [
+            "row 'github.com/org-alpha/*' is not eligible for submission",
+            "scope row 'github.com/org-alpha/*' excludes archived repositories (exclude_archived) and 'github.com/org-alpha/sample' is archived on GitHub"
+        ]
+    );
+}
+
+#[test]
+fn gate_gives_the_archived_exclusion_once_when_a_scope_row_records_it() {
+    let t = T::new();
+    ready_program(
+        &t,
+        json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true, "exclude_archived": true},
+            {"asset": REPO, "bounty": true, "archived": true}
+        ]),
+    );
+
+    let (_, payload) = gate(&t, &archived_repo(), REPO);
+
+    assert_eq!(
+        texts(&payload["reasons"]),
+        ["scope row 'github.com/org-alpha/*' excludes archived tested asset 'github.com/org-alpha/sample' via exclude_archived"]
+    );
+}

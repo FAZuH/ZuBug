@@ -3744,8 +3744,8 @@ pub fn cmd_gate(
         .unwrap_or_default();
     if let Some(tested) = &asset {
         reasons.extend(crate::scope::judge(&scope, tested).reasons());
-    } else if !scope.iter().any(crate::scope::row_pays) {
-        reasons.push("no scope row with bounty true".to_string());
+    } else if let Some(reason) = crate::scope::unbound_refusal(&scope) {
+        reasons.push(reason.to_string());
     }
     let live_check = fetched
         .zip(asset.as_deref())
@@ -3763,8 +3763,8 @@ pub fn cmd_gate(
             Ok(false) => {}
             Ok(true) => {
                 warnings.push(format!("repository {} is archived on GitHub", tested));
-                // A scope row that already blocks has given its own reason.
-                if crate::scope::judge(&scope, tested).allows() {
+                // With an archived row the verdict reports the exclusion itself.
+                if crate::scope::archived_rows(&scope, tested).next().is_none() {
                     let excluding = crate::scope::archived_excluding_row(&scope, tested)
                         .or_else(|| crate::scope::archived_excluding_row(live_rows, tested));
                     if let Some(row) = excluding {

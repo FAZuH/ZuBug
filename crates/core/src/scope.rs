@@ -53,22 +53,44 @@ pub fn row_is_archived(row: &Value) -> bool {
     row.get("archived") == Some(&Value::Bool(true))
 }
 
-/// What the row says about paying, if it says.
-fn bounty(row: &Value) -> Option<bool> {
-    row.get("bounty").and_then(Value::as_bool)
+/// What a row itself says against the assets it covers.
+struct Terms {
+    /// Set when the row does not say `bounty: true`.
+    unpaid: Option<Cause>,
+    /// Whether it says `submission: false`.
+    closed: bool,
 }
 
-fn closed_to_submission(row: &Value) -> bool {
-    row.get("submission").and_then(Value::as_bool) == Some(false)
+impl Terms {
+    /// The one reading of a row's `bounty` and `submission`: the verdict, the
+    /// row order and the unbound gate check all go through it.
+    fn of(row: &Value) -> Self {
+        Terms {
+            unpaid: match row.get("bounty").and_then(Value::as_bool) {
+                Some(true) => None,
+                Some(false) => Some(Cause::SaysNo),
+                None => Some(Cause::Unstated),
+            },
+            closed: row.get("submission").and_then(Value::as_bool) == Some(false),
+        }
+    }
+
+    fn allow(&self) -> bool {
+        self.unpaid.is_none() && !self.closed
+    }
 }
 
 pub fn excludes_archived(row: &Value) -> bool {
     row.get("exclude_archived") == Some(&Value::Bool(true))
 }
 
-/// Whether the row is a live one that pays and takes submissions.
-pub fn row_pays(row: &Value) -> bool {
-    !row_is_archived(row) && bounty(row) == Some(true) && !closed_to_submission(row)
+/// The scope half of a `gate check` without an asset: why no asset can pass,
+/// or None when some live row allows what it covers.
+pub fn unbound_refusal(rows: &[Value]) -> Option<&'static str> {
+    let open = rows
+        .iter()
+        .any(|row| !row_is_archived(row) && Terms::of(row).allow());
+    (!open).then_some("no scope row with bounty true that takes submissions")
 }
 
 /// The github.com owner or repository `asset` names, as `github.com/<path>`
@@ -164,9 +186,10 @@ fn is_narrower(inner: &str, outer: &str) -> bool {
 /// Orders the rows that refuse the asset first, so the row read for a price is
 /// never a paying one while another deciding row refuses.
 fn standing(row: &Value) -> u8 {
-    if bounty(row) == Some(false) || closed_to_submission(row) {
+    let terms = Terms::of(row);
+    if terms.closed || terms.unpaid == Some(Cause::SaysNo) {
         0
-    } else if bounty(row) != Some(true) {
+    } else if terms.unpaid.is_some() {
         1
     } else {
         2
@@ -179,7 +202,7 @@ pub struct ScopeHits<'a> {
     /// must allow the asset.
     pub deciding: Vec<&'a Value>,
     /// Rows a better match overrides, whose exclusions still apply.
-    pub shadowed: Vec<&'a Value>,
+    shadowed: Vec<&'a Value>,
     /// `exact`, `wildcard`, `org` or `none`.
     pub level: &'static str,
 }
@@ -195,7 +218,7 @@ const LEVELS: [&str; 3] = ["exact", "wildcard", "org"];
 /// `.git` or a trailing slash, and an exact row hides the wildcard rows written
 /// its way. Archived rows (archived: true) never match: they stay in the record
 /// only so gate exclusions can see that the asset is archived.
-pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
+fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
     let asset = asset.trim().to_lowercase();
     let mut hits = ScopeHits {
         deciding: vec![],
@@ -351,7 +374,7 @@ fn row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<String> {
 
 /// What a refusal rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cause {
+enum Cause {
     /// No row covers the asset, or a deciding row does not say it pays.
     Unstated,
     /// A deciding row says it pays no bounty or takes no submission.
@@ -361,9 +384,9 @@ pub enum Cause {
 }
 
 /// One reason the scope rows do not let an asset be tested.
-pub struct Refusal {
-    pub reason: String,
-    pub cause: Cause,
+struct Refusal {
+    reason: String,
+    cause: Cause,
 }
 
 /// What the scope rows say about one asset: the answer behind the gate, its
@@ -371,11 +394,11 @@ pub struct Refusal {
 pub struct Verdict<'a> {
     pub hits: ScopeHits<'a>,
     /// Empty when the asset may be tested.
-    pub refusals: Vec<Refusal>,
+    refusals: Vec<Refusal>,
 }
 
 impl Verdict<'_> {
-    pub fn allows(&self) -> bool {
+    fn allows(&self) -> bool {
         self.refusals.is_empty()
     }
 
@@ -415,14 +438,22 @@ pub fn judge<'a>(rows: &'a [Value], asset: &str) -> Verdict<'a> {
             Cause::Unstated,
         );
     }
-    if hits.deciding.iter().any(|row| bounty(row) != Some(true)) {
-        let said = hits.deciding.iter().any(|row| bounty(row) == Some(false));
+    let unpaid: Vec<Cause> = hits
+        .deciding
+        .iter()
+        .filter_map(|row| Terms::of(row).unpaid)
+        .collect();
+    if !unpaid.is_empty() {
         refuse(
             format!("scope row for asset '{}' does not have bounty true", asset),
-            if said { Cause::SaysNo } else { Cause::Unstated },
+            if unpaid.contains(&Cause::SaysNo) {
+                Cause::SaysNo
+            } else {
+                Cause::Unstated
+            },
         );
     }
-    for row in hits.deciding.iter().filter(|row| closed_to_submission(row)) {
+    for row in hits.deciding.iter().filter(|row| Terms::of(row).closed) {
         refuse(
             format!("row '{}' is not eligible for submission", row_name(row)),
             Cause::SaysNo,
@@ -1179,5 +1210,18 @@ mod tests {
                           "excluded_assets": ["api.example.com"]})),
             [Cause::Excluded]
         );
+    }
+
+    #[test]
+    fn a_wildcard_closed_to_submission_is_not_stood_in_for() {
+        let scope = rows(json!([
+            {"asset": "*.example.com", "bounty": true, "submission": false}
+        ]));
+        assert!(!covered_by_wildcard(
+            &scope,
+            "*.example.com",
+            "api.example.com"
+        ));
+        assert!(!target_fits(&scope, "*.example.com", "api.example.com"));
     }
 }

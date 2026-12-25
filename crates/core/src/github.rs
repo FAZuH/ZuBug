@@ -23,3 +23,50 @@ fn strip<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         .then(|| &text[prefix.len()..])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_recognised_form_leaves_the_path() {
+        for host in [
+            "github.com/",
+            "https://github.com/",
+            "http://github.com/",
+            "www.github.com/",
+            "github.com:443/",
+            "HTTPS://WWW.GitHub.com:443/",
+            "git@github.com:",
+            "ssh://git@github.com/",
+        ] {
+            let text = format!("{host}Org-Alpha/Sample.git/");
+            assert_eq!(path(&text), Some("Org-Alpha/Sample.git/"), "{text}");
+        }
+    }
+
+    #[test]
+    fn other_text_is_not_a_github_reference() {
+        for text in [
+            "",
+            "org-alpha/sample",
+            "github.com",
+            "github.com:443",
+            "github.com:8443/org-alpha/sample",
+            "github.com.example.net/org-alpha/sample",
+            "gist.github.com/org-alpha/sample",
+            "git://github.com/org-alpha/sample",
+            "git+https://github.com/org-alpha/sample",
+            "https://user@github.com/org-alpha/sample",
+            "git@www.github.com:org-alpha/sample",
+            "wwwé.github.com/org-alpha/sample",
+        ] {
+            assert_eq!(path(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_host_with_nothing_after_it_has_an_empty_path() {
+        assert_eq!(path("https://github.com/"), Some(""));
+    }
+}

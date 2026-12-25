@@ -107,11 +107,12 @@ On submission day, before the packet is called ready:
    its exact row, else the narrowest wildcard or bare owner rows, else the
    org-level row.
 3. Require the covering row to be live with `bounty: true`, without
-   `submission: false`, and neither it nor the org-level row to exclude the
-   asset; on HackerOne the program
-   must also be open and offer bounties. No covering row, no bounty, no
-   submission, an exclusion or such a program means BLOCKED; stop and report,
-   do not substitute another asset.
+   `submission: false`, and no row that applies to the asset to
+   exclude it (the covering row, a row it overrides or the org-level
+   row); on HackerOne the program must also be open and offer
+   bounties. No covering row, no bounty, no submission, an exclusion
+   or such a program means BLOCKED; stop and report, do not substitute
+   another asset.
 4. Record the dated evidence (source, date, exact tested asset, covering row,
    bounty value, row instruction if any) in the finding's `DRAFT.md`, from the
    gate's `live` field or the user's check. On `BY_HAND`, record what to check

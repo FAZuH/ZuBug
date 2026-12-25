@@ -225,9 +225,14 @@ fn gate_blocks_a_row_closed_to_submission_without_live() {
 fn gate_without_an_asset_does_not_count_a_row_closed_to_submission() {
     let t = ready_program(json!([{"asset": HOST, "bounty": true, "submission": false}]));
 
-    let code = t.run(&["gate", "check", "org-alpha"]).0;
+    let (code, out, err) = t.run(&["gate", "check", "org-alpha", "--json"]);
 
-    assert_eq!(code, 2);
+    let payload: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{} {}", out, err));
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(
+        payload["reasons"],
+        json!(["no scope row with bounty true that takes submissions"])
+    );
 }
 
 #[test]
