@@ -72,6 +72,15 @@ def lane_rows(db):
     return found
 
 
+def read_member(path, name):
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        return Member(name, b"", os.readlink(path))
+    if stat.S_ISREG(mode):
+        return Member(name, path.read_bytes())
+    raise Refused(f"{path} is neither a file nor a link")
+
+
 def lane_files(root):
     lanes = root / "lanes"
     if lanes.is_symlink():
@@ -87,14 +96,7 @@ def lane_files(root):
         links = [name for name in folders if Path(folder, name).is_symlink()]
         for name in names + links:
             path = Path(folder, name)
-            relative = path.relative_to(root).as_posix()
-            mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode):
-                members.append(Member(relative, b"", os.readlink(path)))
-            elif stat.S_ISREG(mode):
-                members.append(Member(relative, path.read_bytes()))
-            else:
-                raise Refused(f"{path} is neither a file nor a link")
+            members.append(read_member(path, path.relative_to(root).as_posix()))
     return sorted(members)
 
 
@@ -159,17 +161,29 @@ def delete_rows(db, rows):
             )
 
 
+def put_back(aside, path):
+    """Give a kept file its name back, never replacing a newer one; say where it is."""
+    try:
+        os.link(aside, path, follow_symlinks=False)
+    except OSError:
+        return aside
+    aside.unlink()
+    return path
+
+
 def delete_files(root, files):
     """Delete the archived files and the folders left empty, nothing else."""
-    lanes = root / "lanes"
-    aside = lanes / f".archiving-{time.time_ns()}"
+    stamp = time.time_ns()
     for member in files:
         path = root / member.name
         # Move it before comparing: a writer that opens the path from now on makes a new file.
+        # The new name says which file a killed run left behind, cut so that it still fits.
+        aside = path.with_name(f"{path.name[:40]}.archiving-{stamp}")
         path.rename(aside)
-        if member.link is None and aside.read_bytes() != member.data:
-            raise Refused(f"{path} was written during the run and is kept as {aside}; run again")
+        if read_member(aside, member.name) != member:
+            raise Refused(f"{path} was written during the run and is kept as {put_back(aside, path)}; run again")
         aside.unlink()
+    lanes = root / "lanes"
     if not lanes.exists():
         return
     for folder, _, _ in os.walk(lanes, topdown=False):

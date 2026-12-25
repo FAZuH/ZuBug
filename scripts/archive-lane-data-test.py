@@ -306,7 +306,63 @@ class Verification(Case):
             code = self.apply()
 
         self.assertEqual(code, 1)
-        self.assertIn("late", self.lane_texts())
+        self.assertEqual(record.read_text(), "late")
+
+    def apply_writing_before_the_delete(self, write):
+        real = tool.delete_rows
+
+        def write_late(db, rows):
+            real(db, rows)
+            write()
+
+        with mock.patch.object(tool, "delete_rows", write_late), mock.patch("sys.stderr"), \
+                mock.patch("sys.stdout"):
+            return self.apply()
+
+    def test_a_newer_file_at_the_name_does_not_replace_the_kept_one(self):
+        self.seed()
+        record = self.root / "lanes" / "2026-12-20-madeup-web" / "video.json"
+        real = os.link
+
+        def write_then_link(source, name, **kwargs):
+            record.write_text("newer")
+            real(source, name, **kwargs)
+
+        with mock.patch.object(os, "link", write_then_link):
+            code = self.apply_writing_before_the_delete(lambda: record.write_text("late"))
+
+        self.assertEqual(code, 1)
+        self.assertEqual(record.read_text(), "newer")
+        [kept] = record.parent.glob("video.json.archiving-*")
+        self.assertEqual(kept.read_text(), "late")
+
+    def test_a_link_pointed_elsewhere_after_the_last_compare_is_kept(self):
+        self.seed()
+        link = self.root / "lanes" / "link"
+        link.symlink_to("first")
+
+        def retarget():
+            link.unlink()
+            link.symlink_to("second")
+
+        code = self.apply_writing_before_the_delete(retarget)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(os.readlink(link), "second")
+
+    def test_a_file_that_replaced_a_link_after_the_last_compare_is_kept(self):
+        self.seed()
+        link = self.root / "lanes" / "link"
+        link.symlink_to("first")
+
+        def replace():
+            link.unlink()
+            link.write_text("late")
+
+        code = self.apply_writing_before_the_delete(replace)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(link.read_text(), "late")
 
     def test_a_file_written_anew_while_it_is_deleted_is_kept(self):
         self.seed()
