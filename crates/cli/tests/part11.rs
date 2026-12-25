@@ -1324,6 +1324,17 @@ fn report_view_is_flagged_when_an_empty_evidence_folder_gets_a_file() {
 }
 
 #[test]
+fn report_view_is_flagged_when_both_folders_held_the_same_file() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    t.write_text(&dir.join("evidence/run.txt"), "ev");
+    t.write_text(&dir.join(".scratch/evidence/run.txt"), "ev");
+    set_report(&t);
+    t.write_text(&dir.join(".scratch/evidence/second.txt"), "ev");
+    assert_report_view_stale(&t);
+}
+
+#[test]
 fn report_view_is_flagged_when_the_evidence_list_changes() {
     let t = T::new();
     let dir = plant(&t, "x");

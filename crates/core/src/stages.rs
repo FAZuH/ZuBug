@@ -305,8 +305,15 @@ impl EvidenceFolder {
         }
     }
 
-    // The two layouts word these differently, so a view saved now with no
-    // files cannot pass for a 0.6 view once files are added.
+    // The two layouts word every case differently, so a view saved now cannot
+    // pass for a 0.6 view of `<finding>/evidence`.
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Scratch => "Files in .scratch/evidence:\n\n",
+            Self::Finding => "",
+        }
+    }
+
     fn missing(self) -> &'static str {
         match self {
             Self::Scratch => "No .scratch/evidence directory.\n",
@@ -347,7 +354,7 @@ fn evidence_package_lines(dir: &Path, folder: EvidenceFolder) -> String {
     if entries.is_empty() {
         return folder.empty().to_string();
     }
-    let mut out = String::new();
+    let mut out = folder.heading().to_string();
     for (name, path) in &entries {
         match sha256_file_hex(path) {
             Ok(hash) => out.push_str(&format!("- {} {}\n", name, hash)),
