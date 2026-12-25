@@ -84,6 +84,7 @@ import { useAgentControl } from "@/lib/use-agent-control";
 import { ActiveView } from "@/views/active/active-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
+import { BoardTimesSection } from "@/views/settings/board-times";
 import { reviewPath } from "@/lib/review";
 import { drafts } from "@/lib/drafts";
 
@@ -2050,6 +2051,7 @@ function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
   return (
     <div className="space-y-6">
       <ViewTitle>Settings</ViewTitle>
+      <BoardTimesSection />
       <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">MCP bearer token</h2>
         <p className="text-sm text-muted-foreground">
