@@ -91,6 +91,7 @@ import { ActiveView } from "@/views/active/active-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
 import { reviewPath } from "@/lib/review";
+import { drafts } from "@/lib/drafts";
 
 function pageOf(search: string): number {
   const raw = parseInt(new URLSearchParams(search).get("page") ?? "1", 10);
@@ -2331,6 +2332,7 @@ function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
     } catch {
       // The server-side session is dropped either way on next check.
     }
+    drafts.clear();
     onLoggedOut();
   }
 

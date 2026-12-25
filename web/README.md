@@ -1,6 +1,6 @@
 # zb web
 
-Local read-only web UI over the zb store. Programs, findings, hunts and stats
+Local web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; the work Board (lanes) is
 never derived here: it comes from the in-process `zb lane list` operation.
 
@@ -59,7 +59,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 ## Architecture
 
 - Direct SQLite reads (RO). The web handlers in zb serve open the store
-  read-only per request. The one write path is agent control: it goes
+  read-only per request. Besides saving a finding's files (the review page, above),
+  the write path is agent control: it goes
   through the Store (never the read-only web connection) and only appends
   an agent event, an audit row and a presence mark. If that fails at startup (WAL restrictions), serve
   takes a backup-API snapshot (temp file 0600, required tables validated,
@@ -134,8 +135,12 @@ work (src/lib/agent-machine.ts). The sidebar and Active share one poller
 (src/lib/live.ts); claim history is in src/lib/history.ts.
 
 /findings/{platform}/{handle}/{slug}/review (src/views/review/) is a
-read-only review of one finding. All its calls are in src/lib/review-api.ts;
+review of one finding. All its calls are in src/lib/review-api.ts;
 a server without /api/files/finding/ or .../review gets a plain message.
+Files the server marks `write` can be edited (CodeMirror, loaded on first
+use). A save is `PUT` with `If-Match`; line endings and a BOM are kept
+(src/lib/line-endings.ts); unsaved text is kept in localStorage until it is
+saved, cancelled or logged out (src/lib/drafts.ts).
 Documents come from the target: src/components/safe-markdown.tsx renders them
 with raw HTML as text, no images, and only http, https and mailto links.
 

@@ -1,5 +1,5 @@
-// Read-only review of one finding. The laptop page is a grid of two columns, so an
-// editor can take a document's place and an Ask panel can join the right column.
+// Review of one finding, and editing its text files. The laptop page is a grid of two
+// columns: the editor takes a document's place and an Ask panel can join the right column.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { enc, getJSON, s, type AnyObj } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import {
+  MAX_TEXT_BYTES,
   fileGroups,
   openTarget,
   parseForm,
@@ -24,6 +25,7 @@ import {
   type FormDoc,
   type ReviewFile,
 } from "@/lib/review";
+import { drafts } from "@/lib/drafts";
 import { getFiles, getQueue, getReview, recordUrl, type Review } from "@/lib/review-api";
 import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
@@ -40,6 +42,8 @@ import {
   useFileText,
   type Mode,
 } from "./documents";
+import { FullScreenEditor, InlineEditor } from "./editor-panel";
+import { useEditor, type Editor } from "./use-editor";
 import { useLoad, type Load } from "./use-load";
 
 type Doc = "form" | "notes" | "file";
@@ -314,6 +318,71 @@ function Panel({ label, children, className }: { label: string; children: ReactN
   );
 }
 
+// ------- editing -------
+
+/** The server says which files may be written; the web keeps no list of its own. */
+function editable(files: ReviewFile[] | null, path: string): boolean {
+  const entry = files?.find((f) => f.path === path);
+  const file = entry && openTarget(entry, files!);
+  return !!file && file.write && !file.outside && file.kind === "text" && file.size <= MAX_TEXT_BYTES;
+}
+
+function EditButton({ editor, path, label = "Edit", className }: { editor: Editor; path: string; label?: string; className?: string }) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className={cn(TOUCH, className)}
+      aria-label={label + " " + path}
+      disabled={editor.opening === path}
+      onClick={() => void editor.start(path)}
+    >
+      {label}
+    </Button>
+  );
+}
+
+function EditNotices({ editor, finding, files, copy }: { editor: Editor; finding: FindingRef; files: ReviewFile[] | null; copy: Copy }) {
+  const unsaved = drafts.paths(finding).filter((path) => path !== editor.editing?.path);
+  const { notice } = editor;
+  return (
+    <>
+      {notice && (
+        <div
+          role={notice.tone === "bad" ? "alert" : "status"}
+          className={cn(
+            "flex items-center gap-3 rounded-md border px-3 py-1 text-sm",
+            notice.tone === "good" ? "border-emerald-500/40 bg-emerald-500/10" : "border-amber-500/40 bg-amber-500/10",
+          )}
+        >
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{notice.text}</span>
+          <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={editor.dismissNotice}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {unsaved.map((path) => (
+        <div key={path} className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">Unsaved text for {path} is kept in this browser.</span>
+          {files && editable(files, path) ? (
+            <EditButton editor={editor} path={path} label="Continue editing" />
+          ) : (
+            files && (
+              <Button type="button" variant="outline" size="sm" className={TOUCH} onClick={() => copy("draft", drafts.get(finding, path)?.text ?? "")}>
+                Copy text
+              </Button>
+            )
+          )}
+          <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={() => editor.discardDraft(path)}>
+            Discard
+          </Button>
+        </div>
+      ))}
+    </>
+  );
+}
+
 // ------- the page -------
 
 export function ReviewView({ platform, handle, slug }: FindingRef) {
@@ -390,7 +459,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
     opened && (
       <>
         <h2 className="font-mono text-xs [overflow-wrap:anywhere]">{opened.path}</h2>
-        <FileViewer key={opened.path} finding={finding} file={opened} mode={mode} />
+        <FileViewer key={opened.path + ":" + version} finding={finding} file={opened} mode={mode} />
       </>
     );
 
@@ -399,7 +468,33 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
     (d === "notes" && has("NOTES.md")) ||
     ((d === "file" || d === "files") && !!opened && viewerKind(opened) === "markdown");
 
+  // A save can change what the checks say: load the file, the fields and the checks again.
+  const [version, setVersion] = useState(0);
+  const editor = useEditor(finding, () => {
+    setVersion((v) => v + 1);
+    retryFiles();
+    retryForm();
+    retryNotes();
+    retryReview();
+  });
+  const { editing } = editor;
+  const scrolled = useRef(0);
+  useEffect(() => {
+    if (wide) return;
+    if (editing) scrolled.current = scrolled.current || window.scrollY;
+    else if (scrolled.current) {
+      window.scrollTo(0, scrolled.current);
+      scrolled.current = 0;
+    }
+  }, [wide, !!editing]);
+
+  const docPath = (d: Doc | Part) => (d === "form" ? "FORM.md" : d === "notes" ? "NOTES.md" : (opened?.path ?? ""));
+
   const open = (file: ReviewFile) => {
+    if (editing) {
+      if (!editor.mayLeave()) return;
+      editor.close();
+    }
     setOpened(file);
     setDoc("file");
     if (wide) requestAnimationFrame(() => documentRef.current?.scrollIntoView({ block: "nearest" }));
@@ -448,13 +543,20 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
     );
 
   return (
-    <div className={cn("flex min-w-0 flex-col gap-4", !wide && "pb-32")}>
+    <>
+    {!wide && editing && <FullScreenEditor editor={editor} editing={editing} />}
+    <div className={cn("flex min-w-0 flex-col gap-4", !wide && "pb-32", !wide && editing && "hidden")}>
       {header}
+      <EditNotices editor={editor} finding={finding} files={list} copy={copy} />
 
       {wide ? (
         <div className="grid grid-cols-[minmax(0,1fr)_360px] items-start gap-4">
           <div ref={documentRef} className="flex min-w-0 flex-col gap-4">
-            <Panel label="Documents">
+            <Panel label="Documents" className={editing ? "overflow-visible" : undefined}>
+              {editing ? (
+                <InlineEditor editor={editor} editing={editing} />
+              ) : (
+              <>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex min-w-0 flex-wrap gap-1" role="group" aria-label="Document">
                   {(["form", "notes", ...(opened ? (["file"] as const) : [])] as Doc[]).map((d) => (
@@ -465,9 +567,12 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
                 </div>
                 <span className="flex-1" />
                 {showsMarkdown(doc) && <ModeToggle mode={mode} onMode={setMode} />}
+                {editable(list, docPath(doc)) && <EditButton editor={editor} path={docPath(doc)} />}
                 <CopyBodyButton form={form} copied={copied} copy={copy} />
               </div>
               {doc === "form" ? formBody() : doc === "notes" ? notesBody() : openedBody()}
+              </>
+              )}
             </Panel>
             <Panel label="Video">
               <Eyebrow>PoC video</Eyebrow>
@@ -495,9 +600,12 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             {part === "files" &&
               (opened ? (
                 <>
-                  <Button type="button" variant="outline" size="sm" className={cn(TOUCH, "w-fit")} onClick={() => setOpened(null)}>
-                    <ChevronLeftIcon className="size-3.5" /> All files
-                  </Button>
+                  <div className="flex justify-between gap-2">
+                    <Button type="button" variant="outline" size="sm" className={cn(TOUCH, "w-fit")} onClick={() => setOpened(null)}>
+                      <ChevronLeftIcon className="size-3.5" /> All files
+                    </Button>
+                    {editable(list, opened.path) && <EditButton editor={editor} path={opened.path} />}
+                  </div>
                   {openedBody()}
                 </>
               ) : (
@@ -505,9 +613,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               ))}
           </Panel>
           <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
-            {part === "form" && form && (
-              <div className="border-b px-3 py-2">
-                <CopyBodyButton form={form} copied={copied} copy={copy} className="w-full" />
+            {((part === "form" && form) || (part === "notes" && editable(list, "NOTES.md"))) && (
+              <div className="flex gap-2 border-b px-3 py-2">
+                {editable(list, docPath(part)) && <EditButton editor={editor} path={docPath(part)} className="min-w-20" />}
+                {part === "form" && <CopyBodyButton form={form} copied={copied} copy={copy} className="flex-1" />}
               </div>
             )}
             <nav aria-label="Parts" className="flex">
@@ -534,5 +643,6 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
       </p>
       <ManualCopy text={manual} onClose={closeManual} />
     </div>
+    </>
   );
 }

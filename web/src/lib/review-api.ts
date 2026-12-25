@@ -1,6 +1,7 @@
 // Every call the review page makes. The file and review routes are newer than the
 // rest of the API, so an older server answers them with 404.
 import { enc, notifyUnauthenticated, type AnyObj } from "./api";
+import type { ServerDoc } from "./edit-session";
 import { QUEUE_STATE, type FindingRef, type ReviewFile } from "./review";
 
 /** null: the server does not have this. */
@@ -64,6 +65,58 @@ export async function getFiles(f: FindingRef, signal?: AbortSignal): Promise<May
 export async function getFileText(f: FindingRef, path: string, signal?: AbortSignal): Promise<Maybe<string>> {
   const r = await get(fileUrl(f, path), signal);
   return r && r.text();
+}
+
+/** A file to edit: every byte of it, and the version a save must name. null: gone. */
+export async function getDocument(f: FindingRef, path: string, signal?: AbortSignal): Promise<Maybe<ServerDoc>> {
+  const r = await get(fileUrl(f, path), signal);
+  if (!r) return null;
+  const sha = (r.headers.get("etag") ?? "").replace(/^W\//, "").replace(/"/g, "");
+  if (!sha) throw new Error("the server sent no version for this file, so it cannot be saved");
+  // r.text() would drop the byte-order mark and replace bytes that are not UTF-8.
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await r.arrayBuffer());
+  return { raw, sha };
+}
+
+export type SaveResult =
+  | { kind: "saved"; sha: string; committed: boolean; commitError: string }
+  | { kind: "changed" }
+  | { kind: "failed"; message: string };
+
+const REFUSALS: Record<number, string> = {
+  401: "You are logged out. Log in, then save again.",
+  403: "Saving this file is not allowed.",
+  404: "The file was not found on the server.",
+  405: "This server cannot save files. It may be older than this page.",
+  413: "The file is too large to save.",
+  428: "The server did not get the file's version. Reload the page, then save again.",
+  503: "The server is busy with this file. Save again in a moment.",
+};
+
+export async function saveFile(f: FindingRef, path: string, raw: string, sha: string): Promise<SaveResult> {
+  const failed = (message: string): SaveResult => ({ kind: "failed", message });
+  let r: Response;
+  try {
+    r = await fetch(fileUrl(f, path), {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${sha}"` },
+      body: raw,
+    });
+  } catch {
+    return failed("Couldn't reach the server.");
+  }
+  if (r.status === 401) notifyUnauthenticated();
+  if (r.status === 412) return { kind: "changed" };
+  if (!r.ok) return failed(REFUSALS[r.status] ?? `The server refused the save (${r.status}).`);
+  const body = (await r.json().catch(() => null)) as AnyObj | null;
+  if (!str(body?.sha256)) return failed("The server's answer was not understood. Reload to see what was saved.");
+  return {
+    kind: "saved",
+    sha: str(body?.sha256),
+    committed: body?.committed === true,
+    commitError: str(body?.commit_error),
+  };
 }
 
 export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Maybe<Review>> {

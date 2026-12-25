@@ -31,7 +31,7 @@ export function Source({ text }: { text: string }) {
 }
 
 // A document can be built to break the parser, and the parser chunk can fail to load.
-class RenderGuard extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+export class RenderGuard extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
