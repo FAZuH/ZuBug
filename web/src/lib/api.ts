@@ -1,7 +1,7 @@
 // Same-origin JSON calls against zb serve, and the two tiny string helpers every view uses.
 export const UNAUTH_EVENT = "zb-unauthenticated";
 
-function notifyUnauthenticated() {
+export function notifyUnauthenticated() {
   window.dispatchEvent(new Event(UNAUTH_EVENT));
 }
 
