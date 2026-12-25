@@ -48,6 +48,7 @@ import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocatio
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
 import { Bug } from "@/components/bug";
+import { NavDrawer } from "@/components/nav-drawer";
 import {
   ActiveIcon,
   AgentsIcon,
@@ -224,7 +225,7 @@ function linkify(text: string): ReactNode {
         href={part}
         target="_blank"
         rel="noreferrer"
-        className="break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+        className="break-all text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary pointer-coarse:inline-block pointer-coarse:py-3.5"
       >
         {part}
       </a>
@@ -233,6 +234,12 @@ function linkify(text: string): ReactNode {
     ),
   );
 }
+
+/** A name that opens its page: a finger can hit it. */
+const TITLE_LINK =
+  "[overflow-wrap:anywhere] underline-offset-2 hover:text-primary hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center";
+const REF_LINK =
+  "font-mono text-xs break-all text-primary underline-offset-2 hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center";
 
 function MetaRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -273,7 +280,7 @@ function EmptyFiltersRow({
 }) {
   return (
     <TableRow>
-      <TableCell colSpan={colSpan} className="py-8 text-center text-muted-foreground">
+      <TableCell colSpan={colSpan} className="py-8 text-center text-muted-foreground max-sm:basis-full">
         <p>{filtered ? filteredText : emptyText}</p>
         {filtered && (
           <Button type="button" variant="outline" size="sm" className="mt-3" onClick={onClear}>
@@ -416,7 +423,7 @@ function ProgramsView({ search }: { search: string }) {
                       <Link
                         to={`/programs/${enc(s(p.platform))}/${enc(s(p.handle))}`}
                         title={s(p.name) || undefined}
-                        className="break-all hover:text-primary hover:underline underline-offset-2"
+                        className={TITLE_LINK}
                       >
                         {s(p.name)}
                       </Link>
@@ -584,9 +591,9 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
                   {scopeShown.map((entry, i) => {
                     const e = entry && typeof entry === "object" ? (entry as AnyObj) : null;
                     return (
-                      <li key={i} className="flex items-start justify-between gap-4 py-2.5">
+                      <li key={i} className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                         <span className="min-w-0 text-sm break-words">{e ? s(e.asset) || "—" : s(entry)}</span>
-                        <span className="flex shrink-0 flex-col items-end gap-1">
+                        <span className="flex shrink-0 flex-wrap items-center gap-1 sm:flex-col sm:items-end">
                           {e && e.bounty != null && (
                             <Badge
                               variant="outline"
@@ -606,7 +613,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
                             </Badge>
                           )}
                           {e && s(e.payout_row) && (
-                            <span className="block max-w-48 font-mono text-[11px] break-all text-right text-muted-foreground">{s(e.payout_row)}</span>
+                            <span className="block font-mono text-[11px] break-all text-muted-foreground sm:max-w-48 sm:text-right">{s(e.payout_row)}</span>
                           )}
                         </span>
                       </li>
@@ -762,13 +769,13 @@ function FindingsView({ search }: { search: string }) {
       ) : (
         <>
           <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Findings table">
-            <Table>
+            <Table className="stack-table">
               <TableHeader>
                 <TableRow>
                   <SortableHead column="severity" defaultDir="desc" sort={sort}>Severity</SortableHead>
                   <SortableHead column="state" sort={sort}>State</SortableHead>
                   <SortableHead column="title" sort={sort}>Title</SortableHead>
-                  <SortableHead column="program" sort={sort} className="hidden sm:table-cell">Program</SortableHead>
+                  <SortableHead column="program" sort={sort}>Program</SortableHead>
                   <TableHead className="hidden sm:table-cell">CWE</TableHead>
                   <SortableHead column="submitted" defaultDir="desc" sort={sort} className="hidden md:table-cell">Submitted</SortableHead>
                 </TableRow>
@@ -791,12 +798,12 @@ function FindingsView({ search }: { search: string }) {
                           {s(f.state)}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[420px] font-medium whitespace-normal">
-                        <Link to={href.to} state={href.state} className="break-all hover:text-primary hover:underline underline-offset-2">
+                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full">
+                        <Link to={href.to} state={href.state} className={TITLE_LINK}>
                           {s(f.title ?? f.id)}
                         </Link>
                       </TableCell>
-                      <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
+                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
                         {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
@@ -1043,7 +1050,7 @@ function FindingDetailView({
               </MetaRow>
               {progRef && (
                 <MetaRow label="Program">
-                  <Link to={progTo} className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline">
+                  <Link to={progTo} className={REF_LINK}>
                     {progRef}
                   </Link>
                 </MetaRow>
@@ -1060,7 +1067,7 @@ function FindingDetailView({
               )}
               {s(detail.hunt) && (
                 <MetaRow label="Hunt">
-                  <Link to={"/hunts?q=" + enc(s(detail.hunt))} className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline">
+                  <Link to={"/hunts?q=" + enc(s(detail.hunt))} className={REF_LINK}>
                     {s(detail.hunt)}
                   </Link>
                 </MetaRow>
@@ -1097,7 +1104,7 @@ function FindingDetailView({
               )}
               {duplicateOf && (
                 <MetaRow label="Duplicate of">
-                  <Link to={"/findings/by-id/" + enc(duplicateOf)} className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline">
+                  <Link to={"/findings/by-id/" + enc(duplicateOf)} className={REF_LINK}>
                     {duplicateOf}
                   </Link>
                 </MetaRow>
@@ -1296,7 +1303,7 @@ function HuntsView({ search }: { search: string }) {
       ) : (
         <>
           <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Hunts table">
-            <Table>
+            <Table className="stack-table">
               <TableHeader>
                 <TableRow>
                   <SortableHead column="date" defaultDir="desc" sort={sort}>Hunt</SortableHead>
@@ -1310,7 +1317,7 @@ function HuntsView({ search }: { search: string }) {
                   const date = huntDate(h);
                   return (
                     <TableRow key={i}>
-                      <TableCell className="max-w-[340px] whitespace-normal">
+                      <TableCell className="max-w-[340px] whitespace-normal max-sm:flex-1">
                         <span className="font-medium break-words" title={s(h.name) || undefined}>
                           {huntSlug(h)}
                         </span>
@@ -1323,7 +1330,7 @@ function HuntsView({ search }: { search: string }) {
                           </span>
                         )}
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground">{s(h.program)}</TableCell>
+                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
                       <TableCell className="hidden max-w-[260px] font-mono text-xs whitespace-normal break-words text-muted-foreground sm:table-cell">
                         {s(h.asset) || "—"}
                       </TableCell>
@@ -1678,13 +1685,13 @@ function EventsView({ search }: { search: string }) {
     if (parts.filter(Boolean).length >= 3) {
       const to = "/findings/" + parts.slice(0, 3).map(enc).join("/");
       return (
-        <Link to={to} className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline">
+        <Link to={to} className={REF_LINK}>
           {ref}
         </Link>
       );
     }
     return (
-      <Link to={"/findings/by-id/" + enc(ref)} className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline">
+      <Link to={"/findings/by-id/" + enc(ref)} className={REF_LINK}>
         {ref}
       </Link>
     );
@@ -1753,7 +1760,7 @@ function EventsView({ search }: { search: string }) {
       ) : (
         <>
           <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Events table">
-            <Table>
+            <Table className="stack-table">
               <TableHeader>
                 <TableRow>
                   <SortableHead column="seq" defaultDir="desc" sort={sort}>Time</SortableHead>
@@ -1780,8 +1787,8 @@ function EventsView({ search }: { search: string }) {
                       </TableCell>
                       <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all sm:table-cell" title={s(ev.actor) || undefined}>{s(ev.actor) || "-"}</TableCell>
                       <TableCell className="hidden max-w-[220px] whitespace-normal md:table-cell">{programCell(s(ev.program))}</TableCell>
-                      <TableCell className="max-w-[260px] whitespace-normal">{findingCell(s(ev.finding))}</TableCell>
-                      <TableCell>
+                      <TableCell className={cn("max-w-[260px] whitespace-normal max-sm:grow max-sm:basis-2/3", !s(ev.finding) && "max-sm:invisible")}>{findingCell(s(ev.finding))}</TableCell>
+                      <TableCell className="max-sm:ml-auto">
                         <Button
                           type="button"
                           variant="outline"
@@ -1796,7 +1803,7 @@ function EventsView({ search }: { search: string }) {
                     </TableRow>,
                     expanded && (
                       <TableRow key={seq + "-payload"}>
-                        <TableCell colSpan={6} className="bg-zinc-900/40">
+                        <TableCell colSpan={6} className="bg-zinc-900/40 max-sm:basis-full">
                           <pre
                             tabIndex={0}
                             aria-label="Event payload"
@@ -2220,6 +2227,33 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   settings: "Settings · zb web",
 };
 
+function NavLinks({ route, onChoose }: { route: RouteName; onChoose?: () => void }) {
+  return (
+    <nav className="flex flex-col gap-1 px-3 py-2" aria-label="Views">
+      {NAV.map(({ id, label, to, Icon }) => {
+        const active = navMatches(id, route);
+        return (
+          <Link
+            key={id}
+            to={to}
+            data-nav-link
+            aria-current={active ? "page" : undefined}
+            onClick={onChoose}
+            className={cn(
+              buttonVariants({ variant: active ? "default" : "ghost", size: "sm" }),
+              "w-full justify-start",
+              !active && "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Icon className="size-4" />
+            {label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
 // The sidebar and the phone bar read the live store on their own, so a poll
 // re-renders them and not the whole page.
 function SidebarLive() {
@@ -2340,30 +2374,29 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
           route.name === "findingReview" && "hidden",
         )}
       >
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <Brand />
+        <div className="flex items-center gap-3 px-4 py-2">
+          <NavDrawer path={loc.pathname}>
+            {(close) => (
+              <>
+                <div className="px-4 pb-2">
+                  <Brand />
+                </div>
+                <NavLinks route={route.name} onChoose={close} />
+                <div className="flex-1" />
+                <div className="px-4 pt-4 pb-5">
+                  <Separator className="mb-4" />
+                  <SidebarLive />
+                  <SidebarVersion />
+                </div>
+              </>
+            )}
+          </NavDrawer>
+          <img src={zubugMark} alt="ZuBug" className="size-8 shrink-0 rounded-md" />
+          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
+            {NAV.find(({ id }) => navMatches(id, route.name))?.label}
+          </span>
           <ReadyCount />
         </div>
-        <nav className="flex gap-1 overflow-x-auto px-4 pb-3" aria-label="Views">
-          {NAV.map(({ id, label, to, Icon }) => {
-            const active = navMatches(id, route.name);
-            return (
-              <Link
-                key={id}
-                to={to}
-                data-nav-link
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  buttonVariants({ variant: active ? "default" : "ghost", size: "sm" }),
-                  !active && "text-muted-foreground",
-                )}
-              >
-                <Icon className="size-4" />
-                {label}
-              </Link>
-            );
-          })}
-        </nav>
       </header>
 
       {/* Sidebar (desktop) */}
@@ -2371,27 +2404,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         <div className="px-4 pt-5 pb-3">
           <Brand />
         </div>
-        <nav className="flex flex-col gap-1 px-3 py-2" aria-label="Views">
-          {NAV.map(({ id, label, to, Icon }) => {
-            const active = navMatches(id, route.name);
-            return (
-              <Link
-                key={id}
-                to={to}
-                data-nav-link
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  buttonVariants({ variant: active ? "default" : "ghost", size: "sm" }),
-                  "w-full justify-start",
-                  !active && "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <Icon className="size-4" />
-                {label}
-              </Link>
-            );
-          })}
-        </nav>
+        <NavLinks route={route.name} />
         <div className="flex-1" />
         <div className="px-4 pb-5">
           <Separator className="mb-4" />

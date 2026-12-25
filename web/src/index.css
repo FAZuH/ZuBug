@@ -284,6 +284,41 @@
   }
 }
 
+/* A table too wide for a phone: each row wraps into a few lines, and the header
+   keeps only the columns that sort. The roles in ui/table.tsx keep it a table. */
+@layer components {
+  @media (max-width: 639.98px) {
+    .stack-table,
+    .stack-table > thead,
+    .stack-table > tbody {
+      display: block;
+    }
+    .stack-table tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 4px;
+    }
+    .stack-table th,
+    .stack-table td {
+      display: block;
+      min-width: 0;
+    }
+    .stack-table th:not([aria-sort]) {
+      display: none;
+    }
+    .stack-table thead tr {
+      column-gap: 8px;
+    }
+  }
+}
+/* Outside the layers, so it wins over the cells' own padding. */
+@media (max-width: 639.98px) {
+  .stack-table td {
+    padding-block: 3px;
+  }
+}
+
 /* Rendered documents on the review page. */
 @layer components {
   .review-markdown {
