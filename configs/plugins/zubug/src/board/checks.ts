@@ -6,8 +6,16 @@ import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
 import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
-import { blockEnding, fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, wording } from "./settings.js"
-import { blockedKind, claimedBy, epochOf, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import {
+  assistantClaimEnding,
+  blockEnding,
+  fence,
+  IDLE_BEFORE_LEAVE_MS,
+  pausedClaimEnding,
+  UNTRUSTED,
+  wording,
+} from "./settings.js"
+import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 
 export interface CheckContext {
@@ -46,14 +54,19 @@ function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: 
 const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claimed-at")}`
 
 function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState, times: BoardTimes): MoreNotice[] {
-  const paused = pausedNames().has(front.sessions[sessionID]!.name)
+  const session = front.sessions[sessionID]!
+  const paused = pausedNames().has(session.name)
   const warnBefore = times.claimWarnMinutes * 60_000
   return entry.claims.flatMap((claim) => {
     const left = Date.parse(claim.until) - now()
     if (claim.lapsed || left <= 0 || left >= Math.min(warnBefore, (claim.lease * 1000) / 3)) return []
     // A renewal changes `until`, so the new end is warned again.
     const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
-    const said = paused ? pausedClaimEnding(claim) : wording.claimEnding(claim)
+    const said = paused
+      ? pausedClaimEnding(claim)
+      : isReviewAssistant(session)
+        ? assistantClaimEnding(claim)
+        : wording.claimEnding(claim)
     return [{ key, ...said, metadata: { threadID: claim.task, warning: true } }]
   })
 }
@@ -124,6 +137,7 @@ export function waitedFor(session: FrontSession, tasks: Message[], machine: stri
         (wait) => label(task, "kind") === wait.kind && (wait.hunt === undefined || label(task, "hunt") === wait.hunt),
       ),
     )
+    .filter((task) => !isReviewAssistant(session) || isOperatorAsk(task))
     .filter((task) => takeable(task, session.name, machine))
     .map((task) => ({ key: `${task.id}:${epochOf(task)}`, task }))
 }
@@ -138,6 +152,7 @@ async function kindNotices(context: CheckContext, session: FrontSession, tasks: 
     await context.save()
   }
   if (fresh.length === 0) return []
+  const ask = isReviewAssistant(session) && fresh.every(({ task }) => isOperatorAsk(task))
   return [
     {
       // `announced` decides what is news: a task blocked and unblocked keeps its epoch.
@@ -149,7 +164,7 @@ async function kindNotices(context: CheckContext, session: FrontSession, tasks: 
         `Take one with zboard_task({"action":"claim","id":"<number>"}).`,
         UNTRUSTED,
       ].join("\n"),
-      metadata: {},
+      metadata: ask ? { ask: true } : {},
     },
   ]
 }
