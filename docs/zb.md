@@ -1098,6 +1098,10 @@ workspace around the current folder, else from the workspace that the store's
 - `push` sends changed files with the hash it last saw. It never deletes on the
   server. A file deleted from the working copy is listed by `status`, stays on
   the server and comes back with the next `pull`.
+- Both follow the path rules of `/files/` (see HTTP endpoint). A path argument
+  may start with `./`, end with `/` or begin with the working copy's (or
+  `--from`) folder. After that is taken off, a path that breaks a rule is
+  refused. A file under such a path is left out without a message.
 - Neither moves symlinks or cache: build folders such as `target` and
   `node_modules` (kept under `evidence/`), folders holding `.git`, `raw.mp4` and
   `*.tmp`.
@@ -1193,9 +1197,18 @@ time, under a lock in `<store>/.locks/`.
 | program | `notes.md` | `policy.md` |
 
 A path through a symlink is refused and not listed; an `attachments/` link is
-served when it leads to a file inside the same finding. `.git`, `.gitignore`,
-`..` and control characters are refused. Uploading `.scratch/video/final.mp4`
-creates the `POC.mp4` link.
+served when it leads to a file inside the same finding. Uploading
+`.scratch/video/final.mp4` creates the `POC.mp4` link.
+
+A `<path>` that breaks one of these rules answers `400`, and a file under such a
+path is not listed:
+
+- It is relative, with `/` between names and no backslash.
+- No name is empty, `.` or `..`.
+- It has no control characters.
+- No name is `.git` or `.gitignore`, in any letter case.
+- No name starts with `.zb-tmp-`.
+- A name holds at most 200 bytes and the whole path at most 1024 bytes.
 
 Over HTTP, a file named in a tool argument (`attach`, `evidence`, `file`,
 `sectionsFile`, `checklistFile`, `fromFile`, and `attach_file`'s `files`) is read from the finding folder
