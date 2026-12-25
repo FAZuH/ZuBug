@@ -736,7 +736,9 @@ fn lane_submit_scopes_outputs_to_the_source_finding() {
         FINDING
     );
 
-    // A manifest naming another store area is refused before any write.
+    // A manifest naming another record is refused before any write.
+    let other = format!("hunts/{}/notes.md", hunt);
+    t.write_text(&t.root.join(&other), "kept\n");
     t.zb_ok(&[
         "lane",
         "open",
@@ -746,13 +748,12 @@ fn lane_submit_scopes_outputs_to_the_source_finding() {
         "--source-event",
         &source,
         "--output",
-        "lanes/events.jsonl",
+        &other,
     ]);
     let lane = format!("{}/video", hunt);
     let nonce = claim_lane(&t, &lane);
     let work = t.tmp.join("work");
-    t.write_text(&work.join("lanes/events.jsonl"), "tampered\n");
-    let before = std::fs::read(t.root.join("lanes/events.jsonl")).unwrap();
+    t.write_text(&work.join(&other), "tampered\n");
     let (code, _, err) = t.run(&[
         "lane",
         "submit",
@@ -765,9 +766,9 @@ fn lane_submit_scopes_outputs_to_the_source_finding() {
     assert_eq!(code, 1);
     assert!(err.contains("source_event.finding"), "{}", err);
     assert_eq!(
-        std::fs::read(t.root.join("lanes/events.jsonl")).unwrap(),
-        before,
-        "non-finding store state is untouched"
+        std::fs::read_to_string(t.root.join(&other)).unwrap(),
+        "kept\n",
+        "a file outside the finding is untouched"
     );
 
     // An output inside the finding directory is accepted.
@@ -879,7 +880,8 @@ fn lane_transfer_checks_symlinked_ancestors_before_creating() {
     let outside = t.tmp.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
 
-    // submit: a symlinked ancestor inside the store reaches outside it.
+    // submit: a symlinked ancestor inside the finding reaches outside it.
+    let output = format!("{}/escape/deep/file.txt", FINDING_DIR);
     t.zb_ok(&[
         "lane",
         "open",
@@ -887,13 +889,13 @@ fn lane_transfer_checks_symlinked_ancestors_before_creating() {
         "--kind",
         "video",
         "--output",
-        "escape/deep/file.txt",
+        &output,
     ]);
     let lane = format!("{}/video", hunt);
     let nonce = claim_lane(&t, &lane);
-    std::os::unix::fs::symlink(&outside, t.root.join("escape")).unwrap();
+    std::os::unix::fs::symlink(&outside, t.root.join(FINDING_DIR).join("escape")).unwrap();
     let work = t.tmp.join("work");
-    t.write_text(&work.join("escape/deep/file.txt"), "payload");
+    t.write_text(&work.join(&output), "payload");
     let (code, _, err) = t.run(&[
         "lane",
         "submit",

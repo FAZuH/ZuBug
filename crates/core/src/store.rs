@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::record_files::require_record_dir;
 use crate::secrets::refuse_secrets;
 use crate::util::*;
 
@@ -3365,7 +3366,11 @@ impl Store {
                 names.join(", ")
             ));
         }
-        Ok(candidates[0].clone())
+        let record = candidates[0].clone();
+        if let Some(dir) = record.parent() {
+            require_record_dir(self, dir)?;
+        }
+        Ok(record)
     }
 
     pub fn load_program(&self, reference: &str) -> Res<(PathBuf, Value)> {
@@ -3434,6 +3439,7 @@ impl Store {
                 names.join(", ")
             ));
         }
+        require_record_dir(self, &candidates[0])?;
         Ok(candidates[0].clone())
     }
 
@@ -3484,7 +3490,11 @@ impl Store {
                 names.join(", ")
             ));
         }
-        Ok(candidates[0].clone())
+        let record = candidates[0].clone();
+        if let Some(dir) = record.parent() {
+            require_record_dir(self, dir)?;
+        }
+        Ok(record)
     }
 
     pub fn load_hunt(&self, reference: &str) -> Res<(PathBuf, Value)> {

@@ -3,6 +3,8 @@ use zb_core::review::{latest_round, verdict_token, VIDEO_REVIEWS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::confined::{read_text_within, read_within};
+use crate::record_files::{make_record_dir, require_record_dir};
 use crate::commands::program_ref_matches;
 use crate::git::finding_git_init;
 use crate::git::git_line;
@@ -382,10 +384,11 @@ fn resolve_local_finding_dir(store: &Store, reference: &str) -> Res<(PathBuf, St
             Ok((dir, canonical))
         }
         Err(first) => match split_finding_path(reference) {
-            Ok((platform, handle, slug)) => Ok((
-                store.finding_dir(&platform, &handle, &slug)?,
-                reference.to_string(),
-            )),
+            Ok((platform, handle, slug)) => {
+                let dir = store.finding_dir(&platform, &handle, &slug)?;
+                require_record_dir(store, &dir)?;
+                Ok((dir, reference.to_string()))
+            }
             Err(_) => Err(first),
         },
     }
@@ -1175,13 +1178,13 @@ fn cmd_finding_search(
             continue;
         }
         let mut fields = matched_search_fields(&record, FINDING_SEARCH_FIELDS, &None, &needle);
-        if scope == "reports" {
+        if scope == "reports" && require_record_dir(store, path).is_ok() {
             let dir = path;
             for (name, rel) in [
                 ("NOTES.md", "NOTES.md"),
                 ("10_HUNTER_REPORT.md", ".scratch/stages/10_HUNTER_REPORT.md"),
             ] {
-                if let Ok(body) = std::fs::read_to_string(dir.join(rel)) {
+                if let Ok(body) = read_text_within(dir, rel) {
                     if body.to_lowercase().contains(&needle) {
                         fields.push(name.to_string());
                     }
@@ -1834,7 +1837,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 ("flags", Value::Array(vec![])),
             ]);
             validate_record("finding", &record)?;
-            std::fs::create_dir_all(&directory).map_err(|e| os_error_text(&e))?;
+            make_record_dir(store, &directory)?;
             store.write_record(&directory, &record)?;
             atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
             std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
@@ -2779,11 +2782,9 @@ fn notify_eligibility(
                     ));
                 }
             }
-            let review_path = dir
-                .join(".scratch/video/review")
-                .join(round_raw)
-                .join("REVIEW.md");
-            match std::fs::read_to_string(&review_path) {
+            let review_rel = format!("{}/{}/REVIEW.md", VIDEO_REVIEWS, round_raw);
+            let review_path = dir.join(&review_rel);
+            match read_text_within(dir, &review_rel) {
                 Ok(text) => match verdict_token(&text) {
                     Some(v) if v == "PASS" => {}
                     Some(v) if v == "REWORK" => blockers.push(format!(
@@ -3112,7 +3113,7 @@ pub fn cmd_policy(store: &Store, sub: &str, program_ref: String, url: Option<Str
                 "sha256: {}",
                 meta.get("sha256").and_then(|v| v.as_str()).unwrap_or(empty)
             );
-            match std::fs::read_to_string(&policy_path) {
+            match read_text_within(path.parent().unwrap(), "policy.md") {
                 Ok(snapshot) => {
                     let body = policy_snapshot_body(&normalize_policy_snapshot(&snapshot));
                     if !body.is_empty() {
@@ -3415,7 +3416,8 @@ fn policy_snapshot_body(normalized: &str) -> String {
 pub fn policy_snapshot_hashes(
     policy_path: &Path,
 ) -> (Option<String>, Option<String>, Option<&'static str>) {
-    let bytes = match std::fs::read(policy_path) {
+    let program_dir = policy_path.parent().unwrap_or(Path::new("."));
+    let bytes = match read_within(program_dir, "policy.md") {
         Ok(b) => b,
         Err(_) => return (None, None, Some("unreadable")),
     };

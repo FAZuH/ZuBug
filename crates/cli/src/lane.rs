@@ -1,9 +1,16 @@
 use serde_json::{Map, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::commands::program_ref_matches;
+use crate::confined::require_inside;
+use crate::files::record_dir;
+use crate::files::RecordKind;
 use crate::misc::load_config;
+use crate::record_files::check_lane_output;
+use crate::record_files::lane_record_dir;
 use crate::record_files::lock_records_of;
+use crate::record_files::open_lane_input;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
@@ -1083,47 +1090,6 @@ pub fn check_store_relative_path(value: &str) -> Res<String> {
     Ok(text.to_string())
 }
 
-fn store_rooted(store: &Store, rel: &str) -> Res<PathBuf> {
-    let rel = check_store_relative_path(rel)?;
-    let full = store.root.join(&rel);
-    if !is_relative_to(&full, &store.root) {
-        return zb_err(format!("path escapes the store: {}", mask_value_str(&rel)));
-    }
-    Ok(full)
-}
-
-fn require_within(path: &Path, base: &Path, label: &str) -> Res<()> {
-    let canon = path
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, path.display(), os_error_text(&e)))?;
-    let base = base
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, base.display(), os_error_text(&e)))?;
-    if !is_relative_to(&canon, &base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-/// Canonical form of the deepest existing ancestor of a path, without
-/// creating anything.
-fn existing_ancestor(path: &Path) -> Res<PathBuf> {
-    let mut current = path;
-    while !current.exists() {
-        current = current
-            .parent()
-            .ok_or_else(|| format!("no existing ancestor for {}", path.display()))?;
-    }
-    current
-        .canonicalize()
-        .map_err(|e| format!("{}: {}", current.display(), os_error_text(&e)))
-}
-
 /// Create a path's parent only after proving the intended location is inside
 /// the canonical base. A symlinked ancestor that points elsewhere is refused
 /// before any directory is created; the parent is checked again afterwards.
@@ -1131,26 +1097,9 @@ fn ensure_parent_within(path: &Path, base: &Path, label: &str) -> Res<()> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent: {}", label, path.display()))?;
-    if !is_relative_to(&existing_ancestor(parent)?, base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
+    require_inside(parent, base, label)?;
     ensure_parent(path)?;
-    let created = parent
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, parent.display(), os_error_text(&e)))?;
-    if !is_relative_to(&created, base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
+    require_inside(parent, base, label)?;
     Ok(())
 }
 
@@ -1176,15 +1125,16 @@ fn manifest_entry_hash(entry: &Value) -> Option<String> {
     get_str(entry, "sha256")
 }
 
+fn read_lane_input(store: &Store, rel: &str) -> Res<Vec<u8>> {
+    let mut data = vec![];
+    open_lane_input(store, rel)?
+        .read_to_end(&mut data)
+        .map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    Ok(data)
+}
+
 fn hash_store_file(store: &Store, rel: &str) -> Res<Value> {
-    let full = store_rooted(store, rel)?;
-    let md =
-        std::fs::metadata(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
-    if !md.is_file() {
-        return zb_err(format!("input is not a file: {}", rel));
-    }
-    require_within(&full, &store.root, "input")?;
-    let data = std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    let data = read_lane_input(store, rel)?;
     Ok(make_obj(vec![
         ("path", Value::String(rel.to_string())),
         ("sha256", Value::String(sha256_hex(&data))),
@@ -1261,6 +1211,7 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
     let mut outputs: Vec<Value> = vec![];
     for path in opts.outputs {
         let rel = check_store_relative_path(&path)?;
+        lane_record_dir(store, &rel)?;
         if outputs
             .iter()
             .any(|e| get_str(e, "path").as_deref() == Some(rel.as_str()))
@@ -2826,10 +2777,7 @@ pub fn cmd_lane_materialize(store: &Store, opts: MaterializeOpts) -> Res<i32> {
         let rel = manifest_entry_path(entry, "inputs")?;
         let expected = manifest_entry_hash(entry)
             .ok_or_else(|| format!("input {} has no sha256 in the record", rel))?;
-        let full = store_rooted(store, &rel)?;
-        require_within(&full, &store.root, "input")?;
-        let data =
-            std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+        let data = read_lane_input(store, &rel)?;
         let actual = sha256_hex(&data);
         if actual != expected {
             return zb_err(format!(
@@ -2918,28 +2866,14 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
         .canonicalize()
         .map_err(|e| format!("{}: {}", store.root.display(), os_error_text(&e)))?;
     // When the lane names the finding it serves, outputs may only land inside
-    // that finding's directory, so a manifest can never overwrite other store
-    // state (lanes, hunts, programs, another finding). Strict: an
-    // unresolvable finding refuses the submit instead of widening the scope,
-    // and the finding base must itself stay inside the store (it can be a
-    // symlink), so the two scopes are intersected, never swapped.
+    // that finding's directory, so a manifest can never overwrite another
+    // record. Strict: an unresolvable finding, or one whose folder is a link
+    // out of the findings, refuses the submit instead of widening the scope.
     let finding_base = match lane_finding(&record) {
-        Some(reference) => {
-            let path = store
-                .resolve_finding(&reference)
-                .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?;
-            let dir = path.clone();
-            let canon = dir
-                .canonicalize()
-                .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
-            if !is_relative_to(&canon, &store_root) {
-                return zb_err(format!(
-                    "cannot scope outputs to source_event.finding: {} resolves outside the store",
-                    mask_value_str(&reference)
-                ));
-            }
-            Some(canon)
-        }
+        Some(reference) => Some(
+            record_dir(store, RecordKind::Finding, &reference)
+                .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?,
+        ),
         None => None,
     };
     let from = PathBuf::from(&opts.from);
@@ -2976,7 +2910,8 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
-        let target = store_rooted(store, &rel)?;
+        let target = store.root.join(&rel);
+        lane_record_dir(store, &rel)?;
         if let Ok(md) = std::fs::symlink_metadata(&target) {
             if md.file_type().is_symlink() {
                 return zb_err(format!(
@@ -2991,6 +2926,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
+        check_lane_output(store, &rel)?;
         match &finding_base {
             Some(base) => {
                 ensure_parent_within(&target, base, "output outside source_event.finding")?

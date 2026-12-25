@@ -473,3 +473,20 @@ fn the_critic_warning_names_what_the_round_did_not_record() {
         ]
     );
 }
+
+#[test]
+fn a_finding_folder_linked_out_of_the_store_takes_no_save() {
+    let web = Web::start();
+    let elsewhere = web.t.tmp.join("outside-finding");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("FORM.md"), "old\n").unwrap();
+    fs::rename(&web.finding, web.t.tmp.join("moved-finding")).unwrap();
+    symlink(&elsewhere, &web.finding).unwrap();
+
+    let response = web.put("FORM.md", b"new\n", b"old\n");
+
+    assert_eq!(response.status, 500, "{}", response.text());
+    assert_eq!(fs::read(elsewhere.join("FORM.md")).unwrap(), b"old\n");
+    assert!(!elsewhere.join(".git").exists());
+    assert!(!elsewhere.join(".gitignore").exists());
+}

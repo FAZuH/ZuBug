@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::commands::link_finding;
+use crate::confined::require_inside;
+use crate::record_files::require_record_dir;
 use crate::net::*;
 use crate::secrets::{redact, scan_secrets, value_looks_secret};
 use crate::store::*;
@@ -238,20 +240,15 @@ fn import_dest(kind: &str, dest: &Value, base: &Path) -> Res<String> {
             path_text_str(dest_s)
         ));
     }
-    let target = base.join(&normalized);
-    let resolved_base = resolve_path(base);
-    for candidate in [
-        target.clone(),
-        target.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
-    ] {
-        if candidate.exists() && !is_relative_to(&resolve_path(&candidate), &resolved_base) {
-            return zb_err(format!(
-                "file destination escapes the record directory: \'{}\'",
-                path_text_str(dest_s)
-            ));
-        }
+    // Below a folder that is not there, there is no link to follow.
+    if base.exists()
+        && require_inside(&base.join(&normalized), base, "file destination").is_err()
+    {
+        return zb_err(format!(
+            "file destination escapes the record directory: \'{}\'",
+            path_text_str(dest_s)
+        ));
     }
-    let _ = &target;
     Ok(normalized)
 }
 
@@ -507,7 +504,18 @@ fn prepare_import_entries(
                     errors.push(format!("{}{}: {}", prefix, kind, hit));
                 }
                 match import_record_path(store, &kind, rec) {
-                    Ok(p) => item.path = p,
+                    Ok(p) => {
+                        // A finding record's path is its folder.
+                        let folder = match kind.as_str() {
+                            "finding" => p.as_deref(),
+                            "hunt" | "program" => p.as_deref().and_then(Path::parent),
+                            _ => None,
+                        };
+                        if let Some(Err(msg)) = folder.map(|f| require_record_dir(store, f)) {
+                            errors.push(format!("{}{}", prefix, msg));
+                        }
+                        item.path = p;
+                    }
                     Err(msg) => {
                         errors.push(format!("{}{}", prefix, msg));
                         record = None;
@@ -555,6 +563,11 @@ fn prepare_import_entries(
                                 name_text_str(&hunt_field)
                             )),
                             Ok(Some(hunt_found)) => {
+                                // Linking the finding writes to this hunt too.
+                                let hunt_dir = store.root.join("hunts").join(&hunt_found);
+                                if let Err(msg) = require_record_dir(store, &hunt_dir) {
+                                    errors.push(format!("{}{}", prefix, msg));
+                                }
                                 if let Some(obj) = rec.as_object_mut() {
                                     obj.insert(
                                         "hunt".to_string(),
@@ -661,8 +674,13 @@ fn prepare_import_entries(
                                 destination.display()
                             ));
                         }
-                        if destination.parent().map(|p| p.exists()).unwrap_or(false)
-                            && !destination.parent().map(|p| p.is_dir()).unwrap_or(false)
+                        // Nothing on the way may stand where a folder goes: a
+                        // file, or a link to nothing.
+                        if destination
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|dir| dir.starts_with(&base_path))
+                            .any(|dir| std::fs::symlink_metadata(dir).is_ok() && !dir.is_dir())
                         {
                             return zb_err(format!(
                                 "file destination parent is not a directory: {}",

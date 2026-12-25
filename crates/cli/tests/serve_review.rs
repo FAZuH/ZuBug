@@ -550,3 +550,26 @@ fn the_session_cookie_is_secure_only_when_set_so() {
         }
     }
 }
+
+#[test]
+fn a_finding_folder_linked_out_of_the_store_is_not_served() {
+    let web = Web::start();
+    let elsewhere = web.t.tmp.join("outside-finding");
+    write(&elsewhere, "FORM.md", "outside-marker");
+    fs::rename(&web.finding, web.t.tmp.join("moved-finding")).unwrap();
+    symlink(&elsewhere, &web.finding).unwrap();
+
+    for target in [
+        FILES.to_string(),
+        format!("{FILES}?path=FORM.md"),
+        REVIEW.into(),
+    ] {
+        let response = web.get(&target);
+        assert_eq!(response.status, 500, "{target} {}", response.text());
+        assert_eq!(
+            response.json(),
+            json!({"error": "cannot read the finding folder"}),
+            "{target}"
+        );
+    }
+}

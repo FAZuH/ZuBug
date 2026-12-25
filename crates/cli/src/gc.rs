@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::record_files::require_record_dir;
 use crate::git::git_line;
 use zb_core::files::BUILD_DIR_NAMES;
 use crate::misc::load_config;
@@ -348,6 +349,7 @@ fn load_one_record(
     } else {
         path.parent()?.to_path_buf()
     };
+    require_record_dir(store, &dir).ok()?;
     Some(RecordInfo {
         kind: kind.to_string(),
         record_ref,
