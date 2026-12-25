@@ -1420,7 +1420,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             "poc",
             "30_POC.md",
             &dir,
-            &crate::stages::render_poc(&record),
+            &crate::stages::saved_poc_view(&record),
             Some(stage_stored_hash(block)),
             &reference,
         );
@@ -1430,7 +1430,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             "poc receipt",
             "30_POC_RECEIPT.md",
             &dir,
-            &crate::stages::render_poc_receipt(&record),
+            &crate::stages::saved_poc_receipt(&record),
             None,
             &reference,
         );

@@ -631,6 +631,11 @@ pub fn saved_poc_view(record: &Value) -> String {
     })
 }
 
+/// The receipt has no hash of its own: it has the layout of the saved PoC view.
+pub fn saved_poc_receipt(record: &Value) -> String {
+    render_poc_receipt_layout(record, saved_poc_view(record) != render_poc(record))
+}
+
 fn render_poc_layout(record: &Value, checklist_in_steps: bool) -> String {
     let block = block_of(record, "poc");
     let mut out = header(record, "PoC record");
@@ -647,6 +652,10 @@ fn render_poc_layout(record: &Value, checklist_in_steps: bool) -> String {
 }
 
 pub fn render_poc_receipt(record: &Value) -> String {
+    render_poc_receipt_layout(record, false)
+}
+
+fn render_poc_receipt_layout(record: &Value, checklist_in_steps: bool) -> String {
     let block = block_of(record, "poc");
     let mut out = header(
         record,
@@ -693,7 +702,7 @@ pub fn render_poc_receipt(record: &Value) -> String {
         }
     }
     out.push_str("- **Submit was not clicked; the user performs the final submit.**\n\n");
-    out.push_str(&poc_ten_sections(block, false));
+    out.push_str(&poc_ten_sections(block, checklist_in_steps));
     out.push_str(&poc_deviations_section(block));
     out
 }
