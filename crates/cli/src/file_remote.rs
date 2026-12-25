@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use zb_core::files::*;
+use zb_core::secrets::redact;
 use zb_core::store::is_sha256_hex;
 
 use crate::client::{parse_url, saved_client, HttpClient, Transfer};
@@ -111,7 +112,7 @@ impl Remote {
         }
         let body = answer.json(transfer, MAX_ERROR_BYTES);
         match body.as_ref().and_then(|body| body["error"].as_str()) {
-            Some(reason) => format!("server: {} (HTTP {})", name_text_str(reason), answer.status),
+            Some(reason) => format!("server: {} (HTTP {})", server_text(reason), answer.status),
             // An old server answers these paths as its web app does.
             None => self.outdated(),
         }
@@ -133,9 +134,10 @@ impl Remote {
             .map(|value| percent_decode_bytes(value, false))
             .and_then(|(bytes, valid)| valid.then(|| String::from_utf8(bytes).ok())?)
             .ok_or_else(|| self.outdated())?;
-        let segments = kind
-            .parse_record_dir(&dir)
-            .ok_or_else(|| format!("the server named a record folder zb will not use: {dir:?}"))?;
+        let segments = kind.parse_record_dir(&dir).ok_or_else(|| {
+            let dir = server_text(&dir);
+            format!("the server named a record folder zb will not use: {dir}")
+        })?;
         let reference = kind.reference_of(&segments);
         let body = answer
             .json(&mut transfer, MAX_LISTING_BYTES)
@@ -223,6 +225,27 @@ impl Remote {
     }
 }
 
+/// Text a server sent, safe to print. What could move the cursor, or reorder or
+/// hide what is on the line, becomes `?`; a long text is not shown.
+fn server_text(text: &str) -> String {
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            )
+            || matches!(
+                c,
+                '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+            )
+    };
+    let plain: String = text
+        .chars()
+        .map(|c| if unseen(c) { '?' } else { c })
+        .collect();
+    redact(&path_text_str(&plain))
+}
+
 /// One entry of a listing. The path is about to name a local file, so only one
 /// a record of this kind can have is taken.
 fn listed_file(kind: RecordKind, value: &Value) -> Res<FileEntry> {
@@ -232,9 +255,9 @@ fn listed_file(kind: RecordKind, value: &Value) -> Res<FileEntry> {
     let allowed = check_file_path(&entry.path)
         .is_ok_and(|segments| may_access(kind, &segments, Access::Download));
     if !allowed {
+        let path = server_text(&entry.path);
         return zb_err(format!(
-            "the server listed a path zb will not write: {:?}",
-            entry.path
+            "the server listed a path zb will not write: {path}"
         ));
     }
     Ok(entry)

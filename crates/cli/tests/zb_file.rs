@@ -457,19 +457,22 @@ fn an_ssh_workspace_is_told_to_connect_over_http() {
     assert!(out.contains("zb mcp connect --http"), "{out}");
 }
 
-/// A server that answers every request with `response`.
-fn fake_server(response: String) -> String {
+/// A server that answers each request with what `respond` says for its first
+/// line.
+fn fake_server(respond: impl Fn(&str) -> String + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap() > 2 {
                 line.clear();
             }
-            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(respond(&request).as_bytes()).unwrap();
         }
     });
     url
@@ -484,7 +487,11 @@ fn answer(headers: &str, body: &str) -> String {
 
 /// A machine connected to a server that answers everything with `response`.
 fn facing(t: &T, response: String) -> Machine {
-    let url = fake_server(response);
+    facing_by(t, move |_| response.clone())
+}
+
+fn facing_by(t: &T, respond: impl Fn(&str) -> String + Send + 'static) -> Machine {
+    let url = fake_server(respond);
     let token = write_token(&t.tmp, 0o600);
     login(t, &url, &token);
     machine(t, "client", Some(server_entry(&url)))
@@ -529,6 +536,117 @@ fn a_server_cannot_make_a_pull_write_outside_the_working_copy() {
         assert!(out.contains(reason), "{headers}{body}: {out}");
         assert!(!client.cache.exists(), "{headers}{body}");
     }
+}
+
+#[test]
+fn a_refusal_shows_the_reason_the_server_gave() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+
+    let out = one.fails(&lab.t, &["file", "pull", "--finding", "nope"]);
+
+    assert_eq!(out, "zb: server: finding not found: nope (HTTP 404)\n");
+}
+
+/// The answer of a server that refuses with `reason`.
+fn refusing(reason: &str) -> String {
+    let body = json!({"error": reason}).to_string();
+    answer("Content-Type: application/json\r\n", &body).replacen("200 OK", "404 Not Found", 1)
+}
+
+#[test]
+fn a_reason_from_a_server_cannot_disguise_the_output() {
+    // Controls (C0, DEL, C1), a new line, a text direction override, a line
+    // separator, a zero-width space and an invisible tag character.
+    let hostile = "a\u{1b}[2J b\r\nc\u{7f}d\u{9b}31m e\u{202e}f\u{2028}g\u{200b}h\u{e0041}i";
+    for (reason, shown) in [
+        (
+            hostile.to_string(),
+            "a?[2J b??c?d?31m e?f?g?h?i".to_string(),
+        ),
+        ("\u{9b}ab ".repeat(100), "?ab ... (400 chars)".to_string()),
+    ] {
+        let t = T::new();
+        t.init();
+        let client = facing(&t, refusing(&reason));
+
+        let out = client.fails(&t, &["file", "pull", LEAK[0], LEAK[1]]);
+
+        assert_eq!(out, format!("zb: server: {shown} (HTTP 404)\n"));
+    }
+}
+
+#[test]
+fn one_file_the_server_cannot_give_does_not_end_a_pull() {
+    let t = T::new();
+    t.init();
+    let entry = |path: &str| json!({"path": path, "size": 4, "sha256": sha256_hex(b"good")});
+    let listing = json!([
+        entry(".scratch/big"),
+        entry(".scratch/broken"),
+        entry("NOTES.md")
+    ]);
+    let listing = answer(
+        "X-Record-Dir: findings/hackerone/acme/leak\r\n",
+        &listing.to_string(),
+    );
+    let etag = format!("ETag: \"{}\"\r\n", sha256_hex(b"good"));
+    let client = facing_by(&t, move |request| {
+        if request.contains("big") {
+            format!("HTTP/1.1 200 OK\r\n{etag}Content-Length: 300000000\r\n\r\n")
+        } else if request.contains("broken") {
+            refusing("file not found")
+        } else if request.contains("NOTES.md") {
+            answer(&etag, "good")
+        } else {
+            listing.clone()
+        }
+    });
+
+    let out = client.fails(&t, &["file", "pull", LEAK[0], LEAK[1]]);
+
+    assert!(
+        out.contains(
+            "failed: .scratch/big: the server sent a file of unknown or too large a size\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("failed: .scratch/broken: server: file not found (HTTP 404)\n"),
+        "{out}"
+    );
+    assert_eq!(read(&client.leak().join("NOTES.md")), "good");
+    assert!(!client.leak().join(".scratch/big").exists());
+}
+
+#[test]
+fn overwriting_a_folder_passes_over_the_files_with_nothing_to_send() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    write(&lab.finding.join(".scratch/d/changed"), "v1");
+    write(&lab.finding.join(".scratch/d/same"), "v1");
+    one.pull(&lab.t);
+    write(&lab.finding.join(".scratch/d/changed"), "theirs");
+    write(&one.leak().join(".scratch/d/changed"), "mine");
+    one.fails(&lab.t, &["file", "push", LEAK[0], LEAK[1]]);
+
+    let out = one.ok(
+        &lab.t,
+        &["file", "push", LEAK[0], LEAK[1], "--overwrite", ".scratch"],
+    );
+
+    assert_eq!(out, "sent: .scratch/d/changed\n1 sent, 0 not sent\n");
+}
+
+#[test]
+fn a_lock_left_by_a_killed_command_does_not_block_the_next() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    let name = sha256_hex(b"findings/hackerone/acme/leak");
+    // Nobody holds it: the process that made it is gone.
+    write(&one.work.join(format!(".locks/{name}.sync.lock")), "1\n");
+
+    one.pull(&lab.t);
 }
 
 #[test]

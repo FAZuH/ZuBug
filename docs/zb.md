@@ -1106,7 +1106,8 @@ workspace around the current folder, else from the workspace that the store's
   refused.
 - `pull` never overwrites a change that is not pushed. Files only the server
   writes (generated views, `video-commands.txt`, `policy.md`, attachments) are
-  always taken. It deletes nothing and creates the `POC.mp4` link.
+  always taken. It deletes nothing and creates the `POC.mp4` link. A file that
+  cannot be fetched is listed as `failed:` and the pull goes on, with exit 1.
 - `push` sends changed files with the hash it last saw. It never deletes on the
   server. A file deleted from the working copy is listed by `status`, stays on
   the server and comes back with the next `pull`.

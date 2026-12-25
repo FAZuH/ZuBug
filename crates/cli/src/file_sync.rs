@@ -130,7 +130,9 @@ impl<'a> WorkingCopy<'a> {
         let lock = acquire_file_lock_retrying(
             &work.root.join(LOCKS).join(name),
             "working copy lock",
-            FILE_LOCK_STALE_SECS,
+            // Every holder keeps a flock: a lock without one is left over from
+            // a killed command.
+            0,
             LOCK_RETRIES,
         )?;
         let manifest = match Manifest::load(&dir)? {
@@ -189,6 +191,13 @@ impl<'a> WorkingCopy<'a> {
             .insert(path.to_string(), server.to_string());
         if self.manifest.seen.remove(path).is_some() {
             let _ = std::fs::remove_file(self.conflicts.dir().join(path));
+        }
+    }
+
+    /// [`WorkingCopy::conflict`], for a caller that goes on to the next file.
+    fn report_conflict(&mut self, remote: &Remote, path: &str, server: Option<&str>) {
+        if let Err(e) = self.conflict(remote, path, server) {
+            println!("failed: {path}: {e}");
         }
     }
 
@@ -370,15 +379,20 @@ pub fn cmd_pull(store: &Store, kind: RecordKind, reference: &str, paths: &[Strin
                 copy.settle(path, &entry.sha256);
                 current += 1;
             }
-            PullStep::Take => {
-                let hash = fetch(&remote, &copy.route(path), &copy.files, path, local)?;
-                copy.settle(path, &hash);
-                println!("pulled: {path}");
-                pulled += 1;
-            }
+            PullStep::Take => match fetch(&remote, &copy.route(path), &copy.files, path, local) {
+                Ok(hash) => {
+                    copy.settle(path, &hash);
+                    println!("pulled: {path}");
+                    pulled += 1;
+                }
+                Err(e) => {
+                    println!("failed: {path}: {e}");
+                    problems += 1;
+                }
+            },
             PullStep::Keep => println!("kept: {path} has changes to push"),
             PullStep::Conflict => {
-                copy.conflict(&remote, path, Some(&entry.sha256))?;
+                copy.report_conflict(&remote, path, Some(&entry.sha256));
                 problems += 1;
             }
         }
@@ -460,10 +474,13 @@ pub fn cmd_push(
             continue;
         }
         let base = copy.manifest.base.get(path).map(String::as_str);
+        let step = push_step(&entry.sha256, base, server.get(path).copied());
         let expected = if overwrite {
             match copy.manifest.seen.get(path) {
                 Some(Some(hash)) => Precondition::Sha256(hash.clone()),
                 Some(None) => Precondition::Absent,
+                // A folder also names files with nothing to send.
+                None if step == PushStep::Unchanged => continue,
                 None => {
                     println!("failed: {path}: no conflict was recorded, so there is nothing to overwrite");
                     problems += 1;
@@ -471,7 +488,7 @@ pub fn cmd_push(
                 }
             }
         } else {
-            match push_step(&entry.sha256, base, server.get(path).copied()) {
+            match step {
                 PushStep::Unchanged => continue,
                 PushStep::Arrived => {
                     copy.settle(path, &entry.sha256);
@@ -489,7 +506,7 @@ pub fn cmd_push(
             }
             Ok(Put::Changed(Some(hash))) if hash == entry.sha256 => copy.settle(path, &hash),
             Ok(Put::Changed(current)) => {
-                copy.conflict(&remote, path, current.as_deref())?;
+                copy.report_conflict(&remote, path, current.as_deref());
                 problems += 1;
             }
             Err(e) => {
