@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
-import { ErrorAlert, Eyebrow, LoadingRows, SeverityBadge, findingStateClass } from "@/components/shared";
+import { ErrorAlert, Eyebrow, LoadingRows, PAGE_TITLE_CLASS, SeverityBadge, findingStateClass } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -548,7 +548,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
         </Link>
         {record.status !== "error" && <Queue finding={finding} />}
       </div>
-      <h1 tabIndex={-1} data-view-title className="text-lg font-semibold tracking-tight outline-none [overflow-wrap:anywhere] lg:text-2xl">
+      <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
         {title}
       </h1>
       {record.status === "ok" && (

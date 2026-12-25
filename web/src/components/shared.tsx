@@ -17,13 +17,12 @@ export function Eyebrow({ children, className }: { children: ReactNode; classNam
   return <div className={cn(EYEBROW_CLASS, className)}>{children}</div>;
 }
 
+/** A page's `<h1>`. A word breaks only when it alone is wider than the line. */
+export const PAGE_TITLE_CLASS = "min-w-0 font-pixel text-[22px] leading-[28px] break-words outline-none";
+
 export function ViewTitle({ children }: { children: ReactNode }) {
   return (
-    <h1
-      tabIndex={-1}
-      data-view-title
-      className="mt-1 text-2xl font-semibold tracking-tight outline-none"
-    >
+    <h1 tabIndex={-1} data-view-title className={cn("mt-1", PAGE_TITLE_CLASS)}>
       {children}
     </h1>
   );
