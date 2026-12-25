@@ -184,3 +184,32 @@ describe("agentControllable", () => {
     expect(agentControllable({ agent: "  " })).toBe(false);
   });
 });
+
+describe("applyPresenceOverrides", () => {
+  const row = { agent: "hunter-a", state: "busy", last_seen: "2026-12-17T10:00:00Z" };
+  const after = { agent: "hunter-a", state: "paused", last_control: { action: "pause" } };
+  const override = { agent: "hunter-a", before: JSON.stringify(row), after };
+
+  test("shows the command presence while the server row is unchanged", () => {
+    const applied = applyPresenceOverrides([row], [override]);
+
+    expect(applied.agents[0].state).toBe("paused");
+    expect(applied.agents[0].last_seen).toBe(row.last_seen);
+    expect(applied.overrides).toEqual([override]);
+  });
+
+  test("drops the override once the server row moves", () => {
+    const moved = { ...row, state: "paused" };
+    const applied = applyPresenceOverrides([moved], [override]);
+
+    expect(applied.agents[0]).toEqual(moved);
+    expect(applied.overrides).toEqual([]);
+  });
+
+  test("drops the override when the agent is no longer listed", () => {
+    const applied = applyPresenceOverrides([], [override]);
+
+    expect(applied.agents).toEqual([]);
+    expect(applied.overrides).toEqual([]);
+  });
+});

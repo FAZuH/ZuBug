@@ -6,6 +6,7 @@ import {
   parseForm,
   queuePosition,
   safeHref,
+  shownDocument,
   splitChecks,
   verdictTone,
   videoFiles,
@@ -210,4 +211,17 @@ describe("splitChecks", () => {
   test("warns about a level it does not know", () => {
     expect(splitChecks([item("B9", "new-level")]).warnings).toEqual([item("B9", "new-level")]);
   });
+});
+
+const MIB = 1024 * 1024;
+
+test.each([
+  ["a text file up to 1 MiB", [file("FORM.md", { size: MIB })], "text"],
+  ["one over 1 MiB", [file("FORM.md", { size: MIB + 1 })], "download"],
+  ["one that is not text", [file("FORM.md", { kind: "other" })], "download"],
+  ["a link to a huge file", [file("FORM.md", { target: "big.md" }), file("big.md", { size: MIB + 1 })], "download"],
+  ["a link out of the finding", [file("FORM.md", { outside: true })], "absent"],
+  ["no such file", [file("NOTES.md")], "absent"],
+])("FORM.md shown in the page: %s", (_name, files, kind) => {
+  expect(shownDocument(files, "FORM.md").kind).toBe(kind as "text");
 });

@@ -129,15 +129,30 @@ export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Ma
   };
 }
 
-export async function getQueue(signal?: AbortSignal): Promise<FindingRef[]> {
-  const body = await getObject(`/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc`, signal);
-  return objects(body?.findings)
+/** The largest page the server gives. */
+const QUEUE_PAGE = 5000;
+
+export async function getQueue(signal?: AbortSignal): Promise<Maybe<FindingRef[]>> {
+  const rows: AnyObj[] = [];
+  for (;;) {
+    const url = `/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc&limit=${QUEUE_PAGE}&offset=${rows.length}`;
+    const body = await getObject(url, signal);
+    if (!body) return null;
+    const page = objects(body.findings);
+    rows.push(...page);
+    if (!page.length || !(typeof body.total === "number" && rows.length < body.total)) break;
+  }
+  return rows
     .map((f) => ({ platform: str(f.platform), handle: str(f.handle), slug: str(f.slug) }))
     .filter((f) => f.platform && f.handle && f.slug);
 }
 
 /** A <video> or <img> cannot say why it failed: ask once, so a 401 is handled. */
 export async function probeFile(url: string): Promise<void> {
-  const r = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
-  if (r.status === 401) notifyUnauthenticated();
+  try {
+    const r = await fetch(url, { credentials: "same-origin", headers: { Range: "bytes=0-0" } });
+    if (r.status === 401) notifyUnauthenticated();
+  } catch {
+    // Unreachable: the element that failed already shows it.
+  }
 }

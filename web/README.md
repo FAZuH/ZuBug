@@ -107,6 +107,9 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings?state=&severity=&program=&limit=&offset= | session | Projected list; severity matches the normalized bucket (400 {error} for an unrecognized severity filter) |
 | GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
+| GET /api/findings/{platform}/{handle}/{slug}/review | session | Review verdicts and check results: {verdicts[{name, result, at}], checks[{code, level, message}]} |
+| GET /api/files/finding/{platform}/{handle}/{slug} | session | The finding's files: {files[{path, size, kind, write, target, outside}]}; with ?path= the bytes of one file |
+| PUT /api/files/finding/{platform}/{handle}/{slug}?path= | session, same Origin | Save one file the list marks `write`: If-Match names the version read; {sha256, committed, commit_error?}; 412 if it changed, 503 if another writer holds the finding |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
 | GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
 | POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message, command_id, text?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release a claim |

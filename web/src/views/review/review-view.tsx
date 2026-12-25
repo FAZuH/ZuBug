@@ -17,6 +17,7 @@ import {
   parseForm,
   queuePosition,
   reviewPath,
+  shownDocument,
   sizeText,
   splitChecks,
   verdictTone,
@@ -32,6 +33,7 @@ import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import {
+  Download,
   FileViewer,
   ModeToggle,
   Note,
@@ -222,7 +224,7 @@ function CheckList({ checks, codeClass }: { checks: Check[]; codeClass?: string 
 function Queue({ finding }: { finding: FindingRef }) {
   const [queue] = useLoad("queue", getQueue);
   if (queue.status === "loading") return null;
-  if (queue.status === "error") return <span className="text-xs text-muted-foreground">Queue not available</span>;
+  if (queue.status === "error" || !queue.data) return <span className="text-xs text-muted-foreground">Queue not available</span>;
   const at = queuePosition(queue.data, finding);
   const step = (to: FindingRef | null, label: string, children: ReactNode) =>
     to ? (
@@ -328,7 +330,7 @@ function Videos({ finding, files }: { finding: FindingRef; files: ReviewFile[] }
           ))}
         </div>
       )}
-      <Video finding={finding} file={file} />
+      <Video key={file.path} finding={finding} file={file} />
     </div>
   );
 }
@@ -424,9 +426,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
 
   const list = files.status === "ok" ? files.data : null;
-  const has = (path: string) => !!list?.some((f) => f.path === path && !f.outside);
-  const [formLoad, retryForm] = useFileText(finding, has("FORM.md") ? "FORM.md" : null);
-  const [notesLoad, retryNotes] = useFileText(finding, has("NOTES.md") ? "NOTES.md" : null);
+  const formDoc = shownDocument(list ?? [], "FORM.md");
+  const notesDoc = shownDocument(list ?? [], "NOTES.md");
+  const [formLoad, retryForm] = useFileText(finding, formDoc.kind === "text" ? "FORM.md" : null);
+  const [notesLoad, retryNotes] = useFileText(finding, notesDoc.kind === "text" ? "NOTES.md" : null);
   const formText = formLoad.status === "ok" ? formLoad.data : null;
   const form = formText === null ? null : parseForm(formText);
 
@@ -453,7 +456,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
 
   const formBody = () =>
     filesGate(() =>
-      has("FORM.md") ? (
+      formDoc.kind === "download" ? (
+        <Download finding={finding} file={formDoc.file} />
+      ) : formDoc.kind === "text" ? (
         <TextBody load={formLoad} retry={retryForm}>
           {(text) => (
             <div className="flex min-w-0 flex-col gap-3">
@@ -469,7 +474,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
 
   const notesBody = () =>
     filesGate(() =>
-      has("NOTES.md") ? (
+      notesDoc.kind === "download" ? (
+        <Download finding={finding} file={notesDoc.file} />
+      ) : notesDoc.kind === "text" ? (
         <TextBody load={notesLoad} retry={retryNotes}>
           {(text) => (mode === "rendered" ? <Rendered text={text} /> : <Source text={text} />)}
         </TextBody>
@@ -487,8 +494,8 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
     );
 
   const showsMarkdown = (d: Doc | Part) =>
-    (d === "form" && has("FORM.md")) ||
-    (d === "notes" && has("NOTES.md")) ||
+    (d === "form" && formDoc.kind === "text") ||
+    (d === "notes" && notesDoc.kind === "text") ||
     ((d === "file" || d === "files") && !!opened && viewerKind(opened) === "markdown");
 
   // A save can change what the checks say: load the file, the fields and the checks again.
@@ -533,7 +540,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
         >
           <ChevronLeftIcon className="size-3.5" /> Finding
         </Link>
-        <Queue finding={finding} />
+        {record.status !== "error" && <Queue finding={finding} />}
       </div>
       <h1 tabIndex={-1} data-view-title className="text-lg font-semibold tracking-tight outline-none [overflow-wrap:anywhere] lg:text-2xl">
         {title}
@@ -551,7 +558,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
           <Verdicts review={review} />
         </div>
       )}
-      <Warnings key={String(wide)} review={review} retry={retryReview} open={wide} />
+      {record.status === "ok" && <Warnings key={String(wide)} review={review} retry={retryReview} open={wide} />}
     </header>
   );
 

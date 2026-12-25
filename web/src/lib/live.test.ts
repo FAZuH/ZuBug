@@ -15,6 +15,8 @@ function setup(state = "busy") {
   const server = {
     agents: [{ agent: "a", state }] as Record<string, unknown>[],
     work: [] as Row[],
+    /** false: the server has no board. */
+    board: true,
     fail: { agents: "", work: "" },
     calls: { agents: 0, work: 0 },
     /** true: answers of this kind wait until `release`. */
@@ -47,7 +49,8 @@ function setup(state = "busy") {
     fetchWork: (signal) =>
       answer("work", signal, () => {
         const rows = [...server.work];
-        return () => rows.map((row) => row(clock.host.now()));
+        const board = server.board;
+        return () => (board ? rows.map((row) => row(clock.host.now())) : null);
       }),
   });
   const snap = () => store.getSnapshot();
@@ -99,6 +102,16 @@ describe("fetching", () => {
     t.server.fail.work = "502 from the board";
     await t.poll();
     expect([t.snap().work?.map((w) => w.id), t.snap().workError]).toEqual([["h/poc"], "502 from the board"]);
+  });
+
+  test("a failed read after \"no board\" shows the error, not \"no board\"", async () => {
+    const t = setup();
+    t.server.board = false;
+    await t.listen();
+    expect(t.snap().noBoard).toBe(true);
+    t.server.fail.work = "502 from the board";
+    await t.poll();
+    expect([t.snap().noBoard, t.snap().workError]).toEqual([false, "502 from the board"]);
   });
 
   test("a failure keeps the last data and the next success clears it", async () => {

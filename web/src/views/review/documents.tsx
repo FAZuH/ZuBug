@@ -128,7 +128,7 @@ export function Video({ finding, file }: { finding: FindingRef; file: ReviewFile
   );
 }
 
-function Download({ finding, file }: { finding: FindingRef; file: ReviewFile }) {
+export function Download({ finding, file }: { finding: FindingRef; file: ReviewFile }) {
   return (
     <div className="flex flex-col items-start gap-2">
       <Note>Not shown in the page ({sizeText(file.size)}).</Note>

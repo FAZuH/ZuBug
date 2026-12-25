@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { fileUrl, getDocument, getFiles, getReview, saveFile } from "./review-api";
+import { fileUrl, getDocument, getFiles, getQueue, getReview, probeFile, saveFile } from "./review-api";
 
 const finding = { platform: "demo", handle: "example", slug: "a b" };
 const realFetch = globalThis.fetch;
@@ -118,4 +118,30 @@ test("an unreachable server is a failure", async () => {
     throw new TypeError("fetch failed");
   }) as unknown as typeof fetch;
   expect((await saveFile(finding, "FORM.md", "a", "old")).kind).toBe("failed");
+});
+
+const row = (n: number) => ({ platform: "demo", handle: "example", slug: "f" + n });
+
+test("the queue is read past the server's page size", async () => {
+  const all = Array.from({ length: 5001 }, (_, n) => row(n));
+  globalThis.fetch = (async (url: string) => {
+    const q = new URL(url, "http://zb.test").searchParams;
+    const offset = Number(q.get("offset") ?? 0);
+    const limit = Math.min(Number(q.get("limit") ?? 500), 5000);
+    return Response.json({ total: all.length, findings: all.slice(offset, offset + limit) });
+  }) as unknown as typeof fetch;
+  const queue = await getQueue();
+  expect([queue?.length, queue?.[5000]?.slug]).toEqual([5001, "f5000"]);
+});
+
+test("a server without the findings list has no queue, not an empty one", async () => {
+  answer("{}", 404, "application/json");
+  expect(await getQueue()).toBeNull();
+});
+
+test("a file probe that cannot reach the server does not reject", async () => {
+  globalThis.fetch = (async () => {
+    throw new TypeError("network down");
+  }) as unknown as typeof fetch;
+  expect(await probeFile("/api/files/finding/demo/example/a?path=x.png")).toBeUndefined();
 });
