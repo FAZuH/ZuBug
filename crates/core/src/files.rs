@@ -17,6 +17,18 @@ pub const FINAL_VIDEO: &str = ".scratch/video/final.mp4";
 /// The link to [`FINAL_VIDEO`] at the top of a finding folder.
 pub const VIDEO_LINK: &str = "POC.mp4";
 
+/// Folders that hold build output or dependencies, not work.
+pub const BUILD_DIR_NAMES: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "virtualenv",
+    "__pycache__",
+];
+
 const MAX_NAME_BYTES: usize = 200;
 const MAX_PATH_BYTES: usize = 1024;
 

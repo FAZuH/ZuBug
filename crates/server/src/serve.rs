@@ -418,9 +418,14 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     let early_realm = route_realm(request.path(), false);
     if early_realm.is_transfer() {
         let refusal = |status, message: &str| crate::web::err_response(status, message);
-        let denied = if !token_ok(&state, request.bearer_token()) {
+        let web = early_realm == RouteRealm::SessionFiles;
+        let denied = if web && !session_valid(&state, &request) {
             Some(refusal(401, "unauthorized"))
-        } else if request.has_origin() {
+        } else if web && request.method != "GET" {
+            Some(refusal(405, "method not allowed").with_header("Allow", "GET"))
+        } else if !web && !token_ok(&state, request.bearer_token()) {
+            Some(refusal(401, "unauthorized"))
+        } else if !web && request.has_origin() {
             Some(refusal(403, "requests with an Origin header are refused"))
         } else {
             None
@@ -435,7 +440,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         // The transfer lives on its own budget from here.
         drop(slot);
         reader.get_mut().idle_only();
-        return crate::files::handle(&mut writer, &mut reader, &request, state.root.as_deref());
+        let root = state.root.as_deref();
+        return if web {
+            crate::review::files(&mut writer, &request, root)
+        } else {
+            crate::files::handle(&mut writer, &mut reader, &request, root)
+        };
     }
     if let Err(e) = httpd::read_body(&mut reader, &mut request, httpd::MAX_BODY_BYTES) {
         return read_failed(&mut writer, &e);
@@ -546,6 +556,8 @@ enum RouteRealm {
     GatedMcp,
     GatedGit,
     GatedFiles,
+    /// The web app's file reads, gated by its session.
+    SessionFiles,
     Api,
     Reserved,
     Static,
@@ -555,7 +567,7 @@ impl RouteRealm {
     /// Whether the route moves file bytes, however it is guarded: it then
     /// takes a transfer slot and times out only on silence.
     fn is_transfer(self) -> bool {
-        matches!(self, RouteRealm::GatedFiles)
+        matches!(self, RouteRealm::GatedFiles | RouteRealm::SessionFiles)
     }
 }
 
@@ -571,6 +583,9 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     {
         return RouteRealm::GatedFiles;
+    }
+    if path.starts_with("/api/files/") {
+        return RouteRealm::SessionFiles;
     }
     if path == "/api" || path.starts_with("/api/") {
         return RouteRealm::Api;
@@ -1472,6 +1487,7 @@ mod tests {
             "/git/",
             "/api",
             "/api/",
+            "/api/files/",
             "/files",
             "/files/",
             "/assets/",
@@ -1514,7 +1530,11 @@ mod tests {
                         "reserved-never-classifies-static"
                     );
                 }
-                if (path == "/api" || path.starts_with("/api/")) && !has_git {
+                let session_files = path.starts_with("/api/files/");
+                if session_files && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::SessionFiles, "api-files-transfer");
+                }
+                if (path == "/api" || path.starts_with("/api/")) && !session_files && !has_git {
                     prop_assert_eq!(realm, RouteRealm::Api, "api-prefix-classifies-api");
                 }
                 if !reserved && path != "/mcp" && !has_git {
@@ -1534,6 +1554,7 @@ mod tests {
         .example(("/git/", "x".to_string(), false, false))
         .example(("/api/", "stats".to_string(), false, false))
         .example(("/programs", "".to_string(), false, false))
+        .example(("/api/files/", "finding".to_string(), false, false))
         .example(("/mcp", "".to_string(), false, false))
         .example(("/git", "anything".to_string(), true, true))
         .check();

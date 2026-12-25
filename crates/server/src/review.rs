@@ -1,0 +1,437 @@
+//! The web review page's routes for one finding: its files, its verdicts and
+//! its check results. The caller has already checked the web session.
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::{self};
+use std::net::TcpStream;
+use std::path::Path;
+use std::path::PathBuf;
+
+use serde_json::json;
+use serde_json::Value;
+use zb_core::confined::open_inside;
+use zb_core::files::*;
+use zb_core::record_files::FileError;
+use zb_core::record_files::RecordFiles;
+use zb_core::util::os_error_text;
+use zb_core::util::percent_encode_path;
+
+use crate::httpd;
+use crate::web::err_response;
+use crate::web::WebState;
+
+/// The largest file shown and edited as text.
+const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+
+/// What one caller may do with the files of one finding. Every route here asks
+/// this, so that accounts and roles (#375) need no other place.
+struct FindingAccess {
+    reference: String,
+    /// `None` while the server has no folder for the finding.
+    dir: Option<PathBuf>,
+}
+
+fn finding_access(
+    store: &crate::store::Store,
+    parts: &str,
+) -> Result<FindingAccess, httpd::Response> {
+    let unknown = || err_response(404, "finding not found");
+    if parts.split('/').count() != 3 {
+        return Err(unknown());
+    }
+    let path = store.resolve_finding(parts).map_err(|_| unknown())?;
+    let dir = match std::fs::canonicalize(&path) {
+        Ok(dir) => Some(dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(err_response(500, os_error_text(&e))),
+    };
+    Ok(FindingAccess {
+        reference: parts.to_string(),
+        dir,
+    })
+}
+
+/// Everything but dot names, build folders and repositories cloned into the
+/// finding. `.scratch` is the one dot folder shown.
+fn may_read(dir: &Path, segments: &[&str]) -> bool {
+    let Some((_, folders)) = segments.split_last() else {
+        return false;
+    };
+    let hidden = segments.iter().enumerate().any(|(at, name)| {
+        name.starts_with('.') && !(at == 0 && *name == ".scratch" && !folders.is_empty())
+    });
+    !hidden
+        && !folders.iter().any(|f| BUILD_DIR_NAMES.contains(f))
+        && !(1..=folders.len()).any(|end| {
+            dir.join(folders[..end].join("/"))
+                .join(".git")
+                .symlink_metadata()
+                .is_ok()
+        })
+}
+
+/// Top-level text files only. Files reached through `attachments/` stay read
+/// only until the page can edit them.
+fn may_write(path: &str, kind: &str, attached: &BTreeSet<String>) -> bool {
+    let view_only = [".log", ".zip", ".sha256"];
+    kind == "text"
+        && !path.contains('/')
+        && !path.starts_with('.')
+        && !view_only
+            .iter()
+            .any(|end| path.to_ascii_lowercase().ends_with(end))
+        && !attached.contains(path)
+}
+
+/// Where the attachment link at `path` leads, relative to the finding folder,
+/// when that is a file the page may show.
+fn link_target(dir: &Path, path: &str) -> Option<String> {
+    let (target, _) = open_inside(dir, path).ok()?;
+    let target = target.strip_prefix(dir).ok()?.to_str()?;
+    let segments = check_file_path(target).ok()?;
+    may_read(dir, &segments).then(|| target.to_string())
+}
+
+fn is_attachment(path: &str) -> bool {
+    path.starts_with("attachments/")
+}
+
+fn media_type(path: &str) -> Option<&'static str> {
+    let (_, extension) = path.rsplit_once('.')?;
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        _ => return None,
+    })
+}
+
+/// `text`, `image`, `video` or `other`. Leaves the file at its start.
+fn kind_of(path: &str, file: &mut File, size: u64) -> io::Result<&'static str> {
+    if let Some(media) = media_type(path) {
+        return Ok(if media.starts_with("image/") {
+            "image"
+        } else {
+            "video"
+        });
+    }
+    if size > MAX_TEXT_BYTES {
+        return Ok("other");
+    }
+    let mut content = Vec::new();
+    file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut content)?;
+    file.rewind()?;
+    let text = !content.contains(&0) && std::str::from_utf8(&content).is_ok();
+    Ok(if text { "text" } else { "other" })
+}
+
+fn entry(path: &str, size: u64, kind: &str, target: Option<&str>, outside: bool) -> Value {
+    json!({"path": path, "size": size, "kind": kind, "write": false,
+           "target": target, "outside": outside})
+}
+
+fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
+    let read = |segments: &[&str]| may_read(dir, segments);
+    let mut entries = vec![];
+    let mut attached = BTreeSet::new();
+    for path in record.paths(&read)? {
+        let target = if is_attachment(&path) {
+            // Anything else in that folder was not made by `finding attach`.
+            if !dir.join(&path).is_symlink() {
+                continue;
+            }
+            let Some(target) = link_target(dir, &path) else {
+                entries.push(entry(&path, 0, "other", None, true));
+                continue;
+            };
+            attached.insert(target.clone());
+            Some(target)
+        } else {
+            None
+        };
+        let shown = target.as_deref().unwrap_or(&path);
+        let mut file = match record.open_unhashed(shown, &read) {
+            Ok(file) => file,
+            // A link, not to be followed, or gone.
+            Err(FileError::Refused(_) | FileError::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let size = file.metadata()?.len();
+        let kind = kind_of(shown, &mut file, size)?;
+        entries.push(entry(&path, size, kind, target.as_deref(), false));
+    }
+    for value in &mut entries {
+        let writable = value["target"].is_null()
+            && value["kind"].as_str().is_some_and(|kind| {
+                may_write(value["path"].as_str().unwrap_or(""), kind, &attached)
+            });
+        value["write"] = Value::Bool(writable);
+    }
+    Ok(entries)
+}
+
+fn file_error(error: FileError) -> httpd::Response {
+    match error {
+        FileError::NotFound(message) => err_response(404, message),
+        FileError::BadPath(message) => err_response(400, message),
+        FileError::Refused(message) => err_response(403, message),
+        FileError::Io(e) => err_response(500, os_error_text(&e)),
+        // Only writing answers these.
+        FileError::Changed { .. } | FileError::Damaged | FileError::Locked(_) => {
+            err_response(500, "server error")
+        }
+    }
+}
+
+/// `GET /api/files/finding/<platform>/<handle>/<slug>[?path=<rel>]`.
+pub(crate) fn files(stream: &mut TcpStream, request: &httpd::Request, root: Option<&str>) {
+    if let Err(response) = respond(stream, request, root) {
+        let _ = httpd::write_response(stream, &response);
+    }
+}
+
+fn respond(
+    stream: &mut TcpStream,
+    request: &httpd::Request,
+    root: Option<&str>,
+) -> Result<(), httpd::Response> {
+    let target = request.target.strip_prefix("/api").unwrap_or_default();
+    let route = FileRoute::parse(target).map_err(|reason| err_response(400, reason))?;
+    if route.kind != RecordKind::Finding {
+        return Err(err_response(404, "not found"));
+    }
+    let Some(root) = root else {
+        return Err(err_response(500, "no store"));
+    };
+    let store = crate::store::Store::new(PathBuf::from(root));
+    let access = finding_access(&store, &route.reference)?;
+    let record = match &access.dir {
+        Some(dir) => Some((
+            RecordFiles::resolve(&store, RecordKind::Finding, &access.reference)
+                .map_err(file_error)?,
+            dir,
+        )),
+        None => None,
+    };
+    match (record, route.path) {
+        (record, None) => {
+            let entries = match record {
+                Some((record, dir)) => listing(&record, dir).map_err(file_error)?,
+                None => vec![],
+            };
+            let response = httpd::Response::json(200, &json!({ "files": entries }));
+            let _ = httpd::write_response(stream, &response);
+            Ok(())
+        }
+        (None, Some(_)) => Err(err_response(404, "file not found")),
+        (Some((record, dir)), Some(path)) => download(stream, request, &record, dir, &path),
+    }
+}
+
+fn download(
+    stream: &mut TcpStream,
+    request: &httpd::Request,
+    record: &RecordFiles,
+    dir: &Path,
+    path: &str,
+) -> Result<(), httpd::Response> {
+    let segments = check_file_path(path).map_err(|reason| err_response(400, reason))?;
+    let refused = || err_response(403, "not a file of this finding that can be read");
+    if !may_read(dir, &segments) {
+        return Err(refused());
+    }
+    let shown = if is_attachment(path) {
+        if !dir.join(path).is_symlink() {
+            return Err(refused());
+        }
+        link_target(dir, path).ok_or_else(refused)?
+    } else {
+        path.to_string()
+    };
+    let read = |segments: &[&str]| may_read(dir, segments);
+    let (mut file, meta) = record.open_with(&shown, &read).map_err(file_error)?;
+    let broken = |e: io::Error| err_response(500, os_error_text(&e));
+    let kind = kind_of(&shown, &mut file, meta.size).map_err(broken)?;
+    let content_type = match kind {
+        "text" => "text/plain; charset=utf-8",
+        "image" | "video" => media_type(&shown).unwrap_or("application/octet-stream"),
+        _ => "application/octet-stream",
+    };
+    let tag = etag(&meta.sha256);
+    let mut headers = vec![
+        ("ETag".to_string(), tag.clone()),
+        ("Accept-Ranges".to_string(), "bytes".to_string()),
+        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+        ("Content-Security-Policy".to_string(), "sandbox".to_string()),
+    ];
+    if kind == "other" {
+        let name = shown.rsplit('/').next().unwrap_or(&shown);
+        headers.push((
+            "Content-Disposition".to_string(),
+            format!("attachment; filename*=UTF-8''{}", percent_encode_path(name)),
+        ));
+    }
+    let range = request
+        .header("range")
+        .filter(|_| request.header("if-range").is_none_or(|seen| seen == tag))
+        .and_then(|value| byte_range(value, meta.size));
+    let (status, first, length) = match range {
+        None => (200, 0, meta.size),
+        Some(Ok((first, last))) => {
+            let range = format!("bytes {first}-{last}/{}", meta.size);
+            headers.push(("Content-Range".to_string(), range));
+            (206, first, last - first + 1)
+        }
+        Some(Err(())) => {
+            let range = format!("bytes */{}", meta.size);
+            return Err(
+                err_response(416, "range past the end").with_header("Content-Range", &range)
+            );
+        }
+    };
+    file.seek(SeekFrom::Start(first)).map_err(broken)?;
+    // Once the head is out, a failure can only cut the body short, which the
+    // declared length shows.
+    if httpd::write_head(stream, status, length, Some(content_type), &headers).is_ok() {
+        let _ = io::copy(&mut file.take(length), stream);
+    }
+    Ok(())
+}
+
+/// The one byte range a `Range` header asks for, as first and last offset.
+/// `None`: not one byte range, so send it all. `Err`: it starts past the end.
+fn byte_range(value: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
+    let (first, last) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let end = size.checked_sub(1);
+    if first.is_empty() {
+        let tail: u64 = last.parse().ok()?;
+        return Some(match end {
+            Some(end) if tail > 0 => Ok((size - tail.min(size), end)),
+            _ => Err(()),
+        });
+    }
+    let first: u64 = first.parse().ok()?;
+    let last: u64 = match last {
+        "" => u64::MAX,
+        last => last.parse().ok()?,
+    };
+    if last < first {
+        return None;
+    }
+    Some(match end {
+        Some(end) if first <= end => Ok((first, last.min(end))),
+        _ => Err(()),
+    })
+}
+
+/// `GET /api/findings/<platform>/<handle>/<slug>/review`.
+pub(crate) fn review(st: &WebState, platform: &str, handle: &str, slug: &str) -> httpd::Response {
+    let store = crate::store::Store::new(st.root.clone());
+    let access = match finding_access(&store, &format!("{platform}/{handle}/{slug}")) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let verdicts: Vec<Value> = access
+        .dir
+        .as_deref()
+        .map(zb_core::review::verdicts)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| json!({"name": v.name, "result": v.result, "at": v.at}))
+        .collect();
+    let checks = checks(st, &access);
+    httpd::Response::json(200, &json!({"verdicts": verdicts, "checks": checks}))
+}
+
+fn check(code: &str, level: &str, message: &str) -> Value {
+    json!({"code": code, "level": level, "message": message})
+}
+
+/// What `zb check finding` says, or one `error` entry when it cannot run.
+fn checks(st: &WebState, access: &FindingAccess) -> Vec<Value> {
+    let not_run = |why: &str| vec![check("CHECK", "error", why)];
+    let Some(dir) = &access.dir else {
+        return not_run("FORM.md not found");
+    };
+    // The check reads both by name, and a link could lead anywhere.
+    if ["FORM.md", "NOTES.md"]
+        .iter()
+        .any(|name| dir.join(name).is_symlink())
+    {
+        return not_run("FORM.md or NOTES.md is a link; not checked");
+    }
+    if !dir.join("FORM.md").is_file() {
+        return not_run("FORM.md not found");
+    }
+    let args = [("ref".to_string(), json!(access.reference))]
+        .into_iter()
+        .collect();
+    let root = st.root.to_str();
+    let outcome = crate::mcp::run_op("check_finding", &args, root, &*st.executor);
+    let failed = |detail: &str| {
+        eprintln!("zb serve: check finding failed: {detail}");
+        not_run("the check could not run; see the server log")
+    };
+    match outcome {
+        // 1 is also the exit code of a failure, which prints no result.
+        Ok(out) if out.code == 0 || (out.code == 1 && !out.stdout.is_empty()) => {
+            parse_checks(&out.stdout)
+        }
+        Ok(out) => failed(&out.stderr),
+        Err(message) => failed(&message),
+    }
+}
+
+/// `<code> <justified|unjustified>: <message>` lines; any other line belongs
+/// to the message above it.
+fn parse_checks(stdout: &str) -> Vec<Value> {
+    let mut found: Vec<(&str, &str, String)> = vec![];
+    for line in stdout.lines() {
+        let parsed = line.split_once(' ').and_then(|(code, rest)| {
+            let (level, message) = rest.split_once(": ")?;
+            let is_code = code
+                .strip_prefix('B')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            (is_code && matches!(level, "justified" | "unjustified"))
+                .then_some((code, level, message))
+        });
+        match (parsed, found.last_mut()) {
+            (Some((code, level, message)), _) => found.push((code, level, message.to_string())),
+            (None, Some((_, _, message))) => {
+                message.push('\n');
+                message.push_str(line);
+            }
+            (None, None) => {}
+        }
+    }
+    found
+        .iter()
+        .map(|(code, level, message)| check(code, level, message))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_lines_keep_their_code_level_and_whole_message() {
+        let out = "B5 unjustified: title: too short\nB21 justified: command is\nnot in the steps\n";
+        assert_eq!(
+            parse_checks(out),
+            [
+                check("B5", "unjustified", "title: too short"),
+                check("B21", "justified", "command is\nnot in the steps"),
+            ]
+        );
+        assert_eq!(parse_checks(""), Vec::<Value>::new());
+    }
+}

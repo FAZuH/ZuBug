@@ -186,6 +186,7 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("OPENCODE_CONFIG_DIR", home.join(".config/opencode"))
         .env("ZUBUG_DATA", "")
         .env("ZUBUG_CACHE", "")
+        .env("ZUBUG_WEB_SECURE_COOKIE", "")
         .env("USER", "tester")
         // Nothing listens here: no test reaches the real GitHub API.
         .env("ZB_GITHUB_API_BASE", "http://127.0.0.1:9")
@@ -893,6 +894,10 @@ pub struct Serve {
 
 impl Serve {
     pub fn start(t: &T) -> Self {
+        Self::start_env(t, &[])
+    }
+
+    pub fn start_env(t: &T, env: &[(&str, &str)]) -> Self {
         let token = write_token(&t.tmp, 0o600);
         let mut cmd = Command::new(zb_bin());
         cmd.args([
@@ -907,6 +912,7 @@ impl Serve {
             &token.display().to_string(),
         ]);
         isolate_zb_env(&mut cmd, &t.home);
+        cmd.envs(env.iter().copied());
         let mut child = cmd
             .current_dir(&t.tmp)
             .stdin(Stdio::null())

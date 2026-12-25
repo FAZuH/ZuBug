@@ -111,12 +111,36 @@ impl<'a> RecordFiles<'a> {
     /// Every file that [`RecordFiles::open`] would hand out, by path.
     pub fn list(&self) -> Result<Vec<FileEntry>, FileError> {
         let mut out = vec![];
-        self.walk(&mut vec![], &mut out)?;
-        out.sort_by(|a, b| a.path.cmp(&b.path));
+        for path in self.paths(&self.download_list())? {
+            match self.open(&path) {
+                Ok((_, entry)) => out.push(entry),
+                // A link not to be followed, or gone.
+                Err(FileError::Refused(_) | FileError::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(out)
     }
 
-    fn walk(&self, above: &mut Vec<String>, out: &mut Vec<FileEntry>) -> Result<(), FileError> {
+    fn download_list(&self) -> impl Fn(&[&str]) -> bool {
+        let kind = self.kind;
+        move |segments| may_access(kind, segments, Access::Download)
+    }
+
+    /// Everything but folders that `may_read` allows, links included, unopened.
+    pub fn paths(&self, may_read: &dyn Fn(&[&str]) -> bool) -> Result<Vec<String>, FileError> {
+        let mut out = vec![];
+        self.walk(may_read, &mut vec![], &mut out)?;
+        out.sort();
+        Ok(out)
+    }
+
+    fn walk(
+        &self,
+        may_read: &dyn Fn(&[&str]) -> bool,
+        above: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) -> Result<(), FileError> {
         for entry in std::fs::read_dir(self.dir.join(above.join("/")))? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -128,16 +152,11 @@ impl<'a> RecordFiles<'a> {
                 if entry.file_type()?.is_dir() {
                     // Only walk into a folder that could hold a listed file.
                     segments.push("x");
-                    if may_access(self.kind, &segments, Access::Download) {
-                        self.walk(above, out)?;
+                    if may_read(&segments) {
+                        self.walk(may_read, above, out)?;
                     }
-                } else {
-                    match self.open(&path) {
-                        Ok((_, entry)) => out.push(entry),
-                        // Not to be read, a link not to be followed, or gone.
-                        Err(FileError::Refused(_) | FileError::NotFound(_)) => {}
-                        Err(e) => return Err(e),
-                    }
+                } else if may_read(&segments) {
+                    out.push(path.clone());
                 }
             }
             above.pop();
@@ -147,11 +166,16 @@ impl<'a> RecordFiles<'a> {
 
     /// A file opened for reading at its start, and what it holds.
     pub fn open(&self, path: &str) -> Result<(File, FileEntry), FileError> {
-        let segments = check_file_path(path).map_err(FileError::BadPath)?;
-        if !may_access(self.kind, &segments, Access::Download) {
-            return Err(self.not_allowed("read"));
-        }
-        let mut file = self.open_file(&segments)?;
+        self.open_with(path, &self.download_list())
+    }
+
+    /// [`RecordFiles::open`] with the caller's own list of what may be read.
+    pub fn open_with(
+        &self,
+        path: &str,
+        may_read: &dyn Fn(&[&str]) -> bool,
+    ) -> Result<(File, FileEntry), FileError> {
+        let mut file = self.open_unhashed(path, may_read)?;
         let (size, sha256) = sha256_reader_hex(&mut file)?;
         file.rewind()?;
         let entry = FileEntry {
@@ -160,6 +184,19 @@ impl<'a> RecordFiles<'a> {
             sha256,
         };
         Ok((file, entry))
+    }
+
+    /// [`RecordFiles::open_with`] without reading the content.
+    pub fn open_unhashed(
+        &self,
+        path: &str,
+        may_read: &dyn Fn(&[&str]) -> bool,
+    ) -> Result<File, FileError> {
+        let segments = check_file_path(path).map_err(FileError::BadPath)?;
+        if !may_read(&segments) {
+            return Err(self.not_allowed("read"));
+        }
+        self.open_file(&segments)
     }
 
     fn not_allowed(&self, verb: &str) -> FileError {
