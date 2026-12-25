@@ -6,6 +6,8 @@ import type { FindingRef } from "./review";
 export type DraftStorage = Pick<Storage, "length" | "key" | "getItem" | "setItem" | "removeItem">;
 
 const PREFIX = "zb-draft:";
+/** Changes at every logout, so that every tab can tell. */
+const LOGOUT = "zb-logout";
 
 const findingPrefix = (f: FindingRef) => PREFIX + JSON.stringify([f.platform, f.handle, f.slug]) + "\n";
 
@@ -29,7 +31,16 @@ export function draftStore(open: () => DraftStorage) {
       return otherwise;
     }
   };
+  let seen: string | undefined;
+  const epoch = (): string => {
+    const now = attempt((s) => s.getItem(LOGOUT), null) ?? "";
+    // What memory holds was typed before another tab logged out.
+    if (seen !== undefined && now !== seen) memory.clear();
+    seen = now;
+    return now;
+  };
   const keys = (prefix: string): string[] => {
+    epoch();
     const stored = attempt(
       (s) => Array.from({ length: s.length }, (_, i) => s.key(i)).filter((k): k is string => !!k),
       [],
@@ -41,18 +52,29 @@ export function draftStore(open: () => DraftStorage) {
     attempt((s) => s.removeItem(key), undefined);
   };
   return {
+    /** Read when editing starts, and given back with every write. */
+    epoch,
     get(f: FindingRef, path: string): Draft | null {
+      epoch();
       const key = findingPrefix(f) + path;
       return parse(memory.get(key) ?? attempt((s) => s.getItem(key), null));
     },
-    /** False: the browser could not keep it, so it is lost if the tab closes. */
-    put(f: FindingRef, path: string, draft: Draft): boolean {
+    /**
+     * False: nothing keeps it beyond this page, because storage refused it or
+     * someone logged out since `since`, which must not bring the text back.
+     */
+    put(f: FindingRef, path: string, draft: Draft, since: string): boolean {
+      if (epoch() !== since) return false;
       const key = findingPrefix(f) + path;
       const value = JSON.stringify(draft);
       const kept = attempt((s) => (s.setItem(key, value), true), false);
       if (kept) memory.delete(key);
       else memory.set(key, value);
       return kept;
+    },
+    /** False: the draft is in memory only. */
+    lasting(f: FindingRef, path: string): boolean {
+      return !memory.has(findingPrefix(f) + path);
     },
     remove(f: FindingRef, path: string) {
       drop(findingPrefix(f) + path);
@@ -65,6 +87,8 @@ export function draftStore(open: () => DraftStorage) {
     },
     clear() {
       keys(PREFIX).forEach(drop);
+      // Not randomUUID: it is missing on a plain-http page.
+      attempt((s) => s.setItem(LOGOUT, `${Date.now()}:${Math.random()}`), undefined);
     },
   };
 }

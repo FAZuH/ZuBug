@@ -134,7 +134,9 @@ a server without /api/files/finding/ or .../review gets a plain message.
 Files the server marks `write` can be edited (CodeMirror, loaded on first
 use). A save is `PUT` with `If-Match`; line endings and a BOM are kept
 (src/lib/line-endings.ts); unsaved text is kept in localStorage until it is
-saved, cancelled or logged out (src/lib/drafts.ts).
+saved, cancelled or logged out (src/lib/drafts.ts), in any tab. An expired
+session keeps it. Drafts are tied to the browser and the page's origin, not to a
+particular store behind it.
 Documents come from the target: src/components/safe-markdown.tsx renders them
 with raw HTML as text, no images, and only http, https and mailto links.
 

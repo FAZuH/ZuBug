@@ -1,5 +1,5 @@
 // The editor with its Save and Cancel: in place on a laptop, the whole screen on a phone.
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { LoadingRows } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ function Warnings({ editing }: { editing: Editing }) {
         <p role="alert" className={WARNING}>
           This file changed on the server since you started. Nothing was overwritten. Lines marked as removed are the
           server's, lines marked as added are yours. Edit your text, then save it over the server's version.
-          {session.text === theirs && " The two differ only in line endings."}
+          {session.text === theirs && " Your text now matches the server's."}
         </p>
       )}
       {editing.problem && (
@@ -35,7 +35,8 @@ function Warnings({ editing }: { editing: Editing }) {
       )}
       {!editing.kept && (
         <p role="alert" className={WARNING}>
-          This browser could not keep a copy of your text (storage is full or blocked). Save before you close the page.
+          No copy of your text is being kept (browser storage is full or blocked, or you logged out in another tab). Save
+          before you close the page.
         </p>
       )}
     </>
@@ -115,8 +116,11 @@ export function InlineEditor({ editor, editing }: { editor: Editor; editing: Edi
 
 export function FullScreenEditor({ editor, editing }: { editor: Editor; editing: Editing }) {
   const box = useVisibleBox();
+  const dialog = useRef<HTMLDivElement>(null);
+  // The page behind is hidden: a screen reader has to be taken along.
+  useEffect(() => dialog.current?.focus(), []);
   return (
-    <div role="dialog" aria-label={"Editing " + editing.path} className="fixed inset-x-0 z-50 flex flex-col bg-background" style={box}>
+    <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={"Editing " + editing.path} className="fixed inset-x-0 z-50 flex flex-col bg-background" style={box}>
       <h2 className="max-h-16 shrink-0 overflow-y-auto border-b px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]">
         Editing {editing.path}
       </h2>

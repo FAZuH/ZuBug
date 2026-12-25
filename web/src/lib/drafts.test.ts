@@ -30,24 +30,24 @@ beforeEach(() => {
 });
 
 test("a draft survives a new store over the same storage", () => {
-  draftStore(() => mem.storage).put(finding, "FORM.md", { base: "s1", text: "mine" });
+  draftStore(() => mem.storage).put(finding, "FORM.md", { base: "s1", text: "mine" }, "");
   expect(draftStore(() => mem.storage).get(finding, "FORM.md")).toEqual({ base: "s1", text: "mine" });
 });
 
 test("lists only the drafts of one finding", () => {
   const drafts = draftStore(() => mem.storage);
-  drafts.put(finding, "NOTES.md", { base: "s", text: "a" });
-  drafts.put(other, "FORM.md", { base: "s", text: "b" });
+  drafts.put(finding, "NOTES.md", { base: "s", text: "a" }, "");
+  drafts.put(other, "FORM.md", { base: "s", text: "b" }, "");
   expect(drafts.paths(finding)).toEqual(["NOTES.md"]);
 });
 
 test("clearing removes every draft and nothing else", () => {
   mem.map.set("unrelated", "kept");
   const drafts = draftStore(() => mem.storage);
-  drafts.put(finding, "NOTES.md", { base: "s", text: "a" });
-  drafts.put(other, "FORM.md", { base: "s", text: "b" });
+  drafts.put(finding, "NOTES.md", { base: "s", text: "a" }, "");
+  drafts.put(other, "FORM.md", { base: "s", text: "b" }, "");
   drafts.clear();
-  expect([[...mem.map.keys()], drafts.paths(finding), drafts.paths(other)]).toEqual([["unrelated"], [], []]);
+  expect([[...mem.map.keys()].sort(), drafts.paths(finding), drafts.paths(other)]).toEqual([["unrelated", "zb-logout"], [], []]);
 });
 
 test.each([
@@ -60,13 +60,42 @@ test.each([
   ],
 ])("with storage %s the text stays in memory and the caller is told", (_name, open) => {
   const drafts = draftStore(open);
-  const kept = drafts.put(finding, "FORM.md", { base: "s", text: "mine" });
+  const kept = drafts.put(finding, "FORM.md", { base: "s", text: "mine" }, "");
   expect([kept, drafts.get(finding, "FORM.md")?.text, drafts.paths(finding)]).toEqual([false, "mine", ["FORM.md"]]);
 });
 
 test("a stored value that is not a draft is ignored", () => {
   const drafts = draftStore(() => mem.storage);
-  drafts.put(finding, "FORM.md", { base: "s", text: "a" });
+  drafts.put(finding, "FORM.md", { base: "s", text: "a" }, "");
   mem.map.set([...mem.map.keys()][0], "{not json");
   expect(draftStore(() => mem.storage).get(finding, "FORM.md")).toBeNull();
+});
+
+test("after a logout in another tab, an open editor cannot bring its text back", () => {
+  const here = draftStore(() => mem.storage);
+  const since = here.epoch();
+  here.put(finding, "FORM.md", { base: "s", text: "mine" }, since);
+  draftStore(() => mem.storage).clear();
+  const kept = here.put(finding, "FORM.md", { base: "s", text: "mine, more" }, since);
+  expect([kept, here.get(finding, "FORM.md")]).toEqual([false, null]);
+});
+
+test("a file opened after a logout is kept again", () => {
+  const here = draftStore(() => mem.storage);
+  here.clear();
+  expect(here.put(finding, "FORM.md", { base: "s", text: "new" }, here.epoch())).toBe(true);
+});
+
+test("a logout in another tab also forgets what only memory held", () => {
+  const shared = mem.storage;
+  const here = draftStore(() => ({
+    ...shared,
+    setItem: () => {
+      throw new Error("QuotaExceededError");
+    },
+  }));
+  here.put(finding, "FORM.md", { base: "s", text: "mine" }, here.epoch());
+  expect(here.lasting(finding, "FORM.md")).toBe(false);
+  draftStore(() => shared).clear();
+  expect(here.paths(finding)).toEqual([]);
 });

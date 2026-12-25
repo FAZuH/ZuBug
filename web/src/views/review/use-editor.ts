@@ -9,13 +9,17 @@ import { setLeaveGuard } from "@/lib/router";
 
 export interface Editing {
   path: string;
+  /** Tells one opening of a file from the next. */
+  id: number;
+  /** From drafts.epoch(), when the file was opened. */
+  epoch: string;
   session: Session;
   /** Changes when the editor must be given new text. */
   revision: number;
   saving: boolean;
   /** Why the last save did not happen. */
   problem: string;
-  /** False: the browser could not keep a copy of the text. */
+  /** False: no copy of the text outlives this page. */
   kept: boolean;
 }
 
@@ -44,11 +48,12 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     timer.current = undefined;
     const e = current.current;
     if (!e) return;
-    if (!isDirty(e.session)) return drafts.remove(finding, e.path);
-    const kept = drafts.put(finding, e.path, { base: e.session.draftBase, text: e.session.text });
+    let kept = true;
+    if (!isDirty(e.session)) drafts.remove(finding, e.path);
+    else kept = drafts.put(finding, e.path, { base: e.session.draftBase, text: e.session.text }, e.epoch);
     if (kept !== e.kept) set({ ...e, kept });
   };
-  // Only what is still waiting: a logout in another tab must not be undone.
+  // Only what is still waiting to be written.
   const flush = () => {
     if (timer.current !== undefined) persist();
   };
@@ -58,11 +63,15 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     const mine = ++request.current;
     setOpening(path);
     setNotice(null);
+    const epoch = drafts.epoch();
     try {
       const doc = await getDocument(finding, path);
       if (mine !== request.current) return;
       if (!doc) return setNotice({ tone: "bad", text: `${path} is not on the server any more.` });
-      set({ path, session: openSession(doc, drafts.get(finding, path)), revision: mine, saving: false, problem: "", kept: true });
+      // What was typed into the open file while this one was loading.
+      persist();
+      const session = openSession(doc, drafts.get(finding, path));
+      set({ path, id: mine, epoch, session, revision: mine, saving: false, problem: "", kept: true });
       persist();
     } catch {
       if (mine === request.current) setNotice({ tone: "bad", text: `Couldn't open ${path} for editing.` });
@@ -79,30 +88,36 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     timer.current = setTimeout(persist, DRAFT_DELAY_MS);
   };
 
+  /** Closes the editor and leaves a file that is still loading to open. */
+  const shut = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    set(null);
+  };
+
   const close = () => {
     request.current++;
     setOpening("");
-    set(null);
+    shut();
   };
 
   const cancel = () => {
     const e = current.current;
     if (!e) return;
     if (isDirty(e.session) && !window.confirm(`Discard your changes to ${e.path}? This cannot be undone.`)) return;
-    clearTimeout(timer.current);
-    timer.current = undefined;
     drafts.remove(finding, e.path);
     close();
   };
 
   /** True when there is nothing to lose, or the owner chose to leave it. */
   const mayLeave = () => {
+    // Also drops the draft of a text that was edited back to the server's.
+    persist();
     const e = current.current;
     if (!e || !isDirty(e.session)) return true;
-    persist();
-    const kept = current.current?.kept
+    const kept = e.kept
       ? "They are kept in this browser until you save or log out."
-      : "This browser could not keep a copy: they are lost if you close the page.";
+      : "No copy of them is kept: they are lost if you close the page.";
     return window.confirm(`You have unsaved changes to ${e.path}. Leave? ${kept}`);
   };
 
@@ -110,18 +125,15 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     const e = current.current;
     if (!e || e.saving || !isDirty(e.session)) return;
     persist();
-    const mine = request.current;
-    const stillHere = () => mine === request.current && current.current !== null;
+    // Another file may be opening, or open, by the time the server answers.
+    const stillHere = () => current.current?.id === e.id;
     const update = (part: Partial<Editing>) => stillHere() && set({ ...current.current!, ...part });
     update({ saving: true, problem: "" });
     const result = await saveFile(finding, e.path, sessionRaw(e.session), e.session.server.sha);
     if (result.kind === "failed") return void update({ saving: false, problem: result.message });
     if (result.kind === "saved") {
-      clearTimeout(timer.current);
-      timer.current = undefined;
       drafts.remove(finding, e.path);
-      if (!stillHere()) return;
-      close();
+      if (stillHere()) shut();
       setNotice(
         result.committed
           ? { tone: "good", text: `${e.path} saved.` }
@@ -143,7 +155,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     const session = rebase(current.current!.session, doc);
     if (!isDirty(session)) {
       drafts.remove(finding, e.path);
-      close();
+      shut();
       setNotice({ tone: "good", text: `The server already has this text in ${e.path}.` });
       return onSaved();
     }
@@ -156,7 +168,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     clearTimeout(timer.current);
     timer.current = undefined;
     drafts.remove(finding, e.path);
-    set({ ...e, session: withServerText(e.session), revision: e.revision + 1, problem: "" });
+    set({ ...e, session: withServerText(e.session), revision: e.revision + 1, problem: "", kept: true });
   };
 
   const discardDraft = (path: string) => {

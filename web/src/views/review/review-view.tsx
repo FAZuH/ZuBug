@@ -389,7 +389,9 @@ function EditNotices({ editor, finding, files, copy }: { editor: Editor; finding
       )}
       {unsaved.map((path) => (
         <div key={path} className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
-          <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">Unsaved text for {path} is kept in this browser.</span>
+          <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">
+            Unsaved text for {path} is {drafts.lasting(finding, path) ? "kept in this browser." : "held only until this page is closed."}
+          </span>
           {files && editable(files, path) ? (
             <EditButton editor={editor} path={path} label="Continue editing" />
           ) : (
