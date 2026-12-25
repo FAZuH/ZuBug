@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::git::git_line;
+use zb_core::files::BUILD_DIR_NAMES;
 use crate::misc::load_config;
 use crate::store::*;
 use crate::util::*;
@@ -23,16 +24,6 @@ pub const GC_CATEGORIES: &[&str] = &[
 pub const GC_DEFAULT_RETENTION_DAYS: i64 = 14;
 pub const GC_DEFAULT_MIN_BYTES: u64 = 5_000_000;
 
-const BUILD_DIR_NAMES: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".venv",
-    "venv",
-    "virtualenv",
-    "__pycache__",
-];
 const PAYLOAD_DIR_NAMES: &[&str] = &["payload", "payloads", "rigs", "generators", "work"];
 const TEMP_DIR_NAMES: &[&str] = &[
     "captures",

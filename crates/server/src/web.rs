@@ -90,7 +90,7 @@ fn open(db_path: &str) -> ApiResult<Connection> {
 }
 
 pub struct WebState {
-    executor: Arc<dyn crate::mcp::ToolExecutor>,
+    pub(crate) executor: Arc<dyn crate::mcp::ToolExecutor>,
     pub db_path: String,
     pub store_mode: String,
     pub root: PathBuf,
@@ -2109,21 +2109,31 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
     v
 }
 
-fn finding_detail(
+/// The stored record of one finding, from the database the web app reads.
+pub(crate) fn finding_data(
     st: &WebState,
     platform: &str,
     handle: &str,
     slug: &str,
-) -> ApiResult<httpd::Response> {
+) -> ApiResult<String> {
     let conn = open_conn(st)?;
-    let data: String = detail_query(
+    detail_query(
         conn.query_row(
             "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
             params![platform, handle, slug],
             |r| r.get(0),
         ),
         "finding not found",
-    )?;
+    )
+}
+
+fn finding_detail(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> ApiResult<httpd::Response> {
+    let data = finding_data(st, platform, handle, slug)?;
     Ok(ok_json(
         200,
         finding_detail_value(&platform, &handle, &slug, &data),
@@ -3028,6 +3038,7 @@ pub fn dispatch_api(
             | ["api", "programs", _, _]
             | ["api", "findings", "by-id", _]
             | ["api", "findings", _, _, _]
+            | ["api", "findings", _, _, _, "review"]
     );
     let result: ApiResult<httpd::Response> = match seg.as_slice() {
         ["api", "stats"] if method == "GET" => stats(st),
@@ -3039,6 +3050,9 @@ pub fn dispatch_api(
         ["api", "findings", "by-id", id] if method == "GET" => finding_by_id(st, id),
         ["api", "findings", platform, handle, slug] if method == "GET" => {
             finding_detail(st, platform, handle, slug)
+        }
+        ["api", "findings", platform, handle, slug, "review"] if method == "GET" => {
+            return crate::review::review(st, platform, handle, slug)
         }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "lanes"] if method == "GET" => list_lanes(st),
@@ -3108,10 +3122,19 @@ fn asset_content_type(rel: &str) -> &'static str {
     }
 }
 
+/// What a page of the app may load and who may frame it. It shows text written
+/// by the target of a finding.
+const APP_CSP: &str =
+    "script-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+
 /// Serves one embedded frontend file, falling back to index.html for
 /// client routes. Lookups are exact keys in the embedded set, so there is
 /// no filesystem path traversal surface. An empty embed 404s.
 pub fn static_response(path: &str) -> httpd::Response {
+    embedded_response(path).with_header("Content-Security-Policy", APP_CSP)
+}
+
+fn embedded_response(path: &str) -> httpd::Response {
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
     if let Some(file) = WebAssets::get(rel) {

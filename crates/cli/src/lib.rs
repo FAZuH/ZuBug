@@ -1657,17 +1657,28 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("check", "finding") => {
+            let spec = Spec {
+                values: &["read-db"],
+                bools: &[],
+                multis: &[],
+            };
             let parsed = parse_leaf(
                 &sub_rest,
-                EMPTY_SPEC,
+                spec,
                 leaf_help(
                     &cmd_path,
                     "ref",
-                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n",
+                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n  --read-db PATH        read records from this database, read-only (zb serve)\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
-            zb(cmd_check_finding(store, parsed.pos[0].clone()))
+            let read = parsed
+                .get("read-db")
+                .map(|db| Store::reading(store.root.clone(), db.into()));
+            zb(cmd_check_finding(
+                read.as_ref().unwrap_or(store),
+                parsed.pos[0].clone(),
+            ))
         }
         ("compliance", "set") => {
             let spec = Spec {

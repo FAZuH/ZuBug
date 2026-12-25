@@ -129,7 +129,7 @@ fn precondition(request: &httpd::Request) -> Result<Precondition, httpd::Respons
     }
 }
 
-fn file_error(error: FileError) -> httpd::Response {
+pub(crate) fn file_error(error: FileError) -> httpd::Response {
     match error {
         FileError::NotFound(message) => err_response(404, message),
         FileError::BadPath(message) => err_response(400, message),

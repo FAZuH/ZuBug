@@ -1220,7 +1220,55 @@ reports `{authenticated, credential_exists, needs_setup}`;
 thereafter) and sets the session cookie (`zb_session`, HttpOnly,
 SameSite=Lax, Path=/, 7 days); `POST /api/auth/login` verifies the
 password (generic `401` on failure); `POST /api/auth/logout` deletes the
-session server-side.
+session server-side. Behind a TLS proxy, set `ZUBUG_WEB_SECURE_COOKIE=1` so
+the cookie also carries `Secure`; the server cannot see the TLS itself. Every
+page of the app is sent with `Content-Security-Policy: script-src 'self';
+frame-ancestors 'none'; object-src 'none'; base-uri 'none'`.
+
+Three read-only routes serve the review of one finding, all behind the web
+session:
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/files/finding/<platform>/<handle>/<slug>` | `{"files":[{"path","size","kind","write","target","outside"}]}` |
+| the same with `?path=<path>` | the bytes of one file |
+| `GET /api/findings/<platform>/<handle>/<slug>/review` | `{"verdicts":[{"name","result","at"}],"checks":[{"code","level","message"}]}` |
+
+The finding is looked up in the database the other endpoints read, the live
+one or the snapshot, and is never written; a database that cannot be read is
+`500`. The check reads the same database (`zb check finding --read-db`). Files
+and verdicts come from the live folders.
+
+- The list holds every file of the finding folder except dot names (the
+  `.scratch` folder is shown), build folders, cloned repositories, links
+  outside `attachments/`, everything in `attachments/` that is not a link, and
+  a link to such a file. A finding without a folder lists nothing.
+- `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
+- `write` marks what the page will be able to edit: top-level text files other
+  than `*.log`, `*.zip`, `*.sha256` and attachment targets. No route writes.
+- `target` is where an `attachments/` link leads, relative to the finding.
+  `outside` marks one that leaves the finding, is missing, or leads to a file
+  the list hides: only its name is given.
+- File bytes carry `ETag: "<sha256>"`, `nosniff` and
+  `Content-Security-Policy: sandbox`, and answer one `Range` with `206`. Text
+  is sent as `text/plain; charset=utf-8`, images and videos as their type, anything else as a
+  download. File transfers share the `/files/` budget.
+- `verdicts` holds `Video review` (`PASS`, `REWORK`) and `Critic` (`READY`,
+  `REWORK`) from the latest round of each, or `UNKNOWN` when its verdict file
+  says something else; `at` is when that file last changed (UTC). A review is
+  left out when its latest round has no readable verdict file, or when one of
+  its round folders cannot be counted (a link, `00`, too large a number).
+  `checks` is what `zb check finding` says,
+  with `level` `unjustified` or `justified`; when it cannot run, one entry with
+  `code` `CHECK` and `level` `error`.
+
+Limits:
+
+- Every `?path=` request, each `Range` included, reads the whole file for its
+  `ETag`.
+- `zb check finding` follows `attachments/` links, also out of the finding, so
+  a warning can quote a private string from a file the page does not show.
+- The answer has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It
