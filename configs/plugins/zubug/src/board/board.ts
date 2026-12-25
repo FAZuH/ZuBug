@@ -16,6 +16,7 @@ import { createClaimHooks } from "./late.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
+import { isReviewAssistant } from "./tasks.js"
 import { addTools } from "./tools.js"
 
 /** Test seams, under the plugin option `_board`. */
@@ -157,7 +158,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       return
     }
     // Not busy means `route` went up to a main session.
-    const ask = notification.metadata.ask === true
+    const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
     const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (ask || (session?.wakes ?? 0) < MAX_WAKES)
     await ctx.session.synthetic({
       sessionID: target,

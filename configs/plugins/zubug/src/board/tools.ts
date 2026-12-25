@@ -10,6 +10,7 @@ import { waitedFor } from "./checks.js"
 import { channelOf, create } from "./create.js"
 import { explain } from "./errors.js"
 import type { Front, FrontSession } from "./front.js"
+import { unmention } from "./guard.js"
 import { listOf, optional, required, wholeNumber, type Input } from "./input.js"
 import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
@@ -45,14 +46,6 @@ const WHERE = "This is the ZuBug board: hunt work goes here. To talk to the chie
 const text = { type: "string" }
 const ID = { type: "string", description: "The task or thread number, such as 14" }
 const texts = { type: "array", items: text }
-
-const CODE = /(```[\s\S]*?```|`[^`\n]*`)/g
-/** Outside a closed code fence or code span, `@` is broken up so a reply cannot mention and wake another agent. */
-const unmention = (body: string): string =>
-  body
-    .split(CODE)
-    .map((part, index) => (index % 2 === 1 ? part : part.replaceAll("@", "@\u200B")))
-    .join("")
 
 function claimedCounts(tasks: Message[]): string {
   const count = (key: string): string => {
@@ -126,8 +119,14 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   const task = async (sessionID: string, session: FrontSession, entry: SessionState, input: Input) => {
     const action = optional(input.action) ?? ""
     if (!ACTIONS.includes(action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`)
-    if (isReviewAssistant(session) && !ASSISTANT_ACTIONS.includes(action))
+    const assistant = isReviewAssistant(session)
+    if (assistant && !ASSISTANT_ACTIONS.includes(action))
       throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
+    if (assistant && action !== "claim") {
+      const id = messageID(input.id)
+      if (!entry.claims.some((claim) => claim.task === id))
+        throw new Error(`The review assistant may only ${action} a task it holds, not #${id}.`)
+    }
     const before =
       TOLD[action]
         ? await given.programs.holding(sessionID, entry, messageID(input.id), action).catch(() => undefined)
@@ -137,7 +136,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
         ? await create(context, entry, input)
         : action === "claim"
           ? await claim(context, session, entry, input)
-          : await act(context, sessionID, entry, action, input)
+          : await act(context, sessionID, session, entry, action, input)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
@@ -244,6 +243,10 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
 
   const show = async (name: string, sessionID: string, input: Input) => {
     const { session, entry } = await join(sessionID)
+    if (isReviewAssistant(session) && name === "zboard_inbox")
+      throw new Error("The review assistant has no inbox: read a thread with zboard_read, or wait for a review-ask wake.")
+    if (isReviewAssistant(session) && name === "zboard_read" && input.follow !== undefined)
+      throw new Error("The review assistant may not follow threads: it is woken only for review-ask tasks.")
     if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input))
     if (name === "zboard_tasks") return tasks(session, entry, input)
     if (name === "zboard_post") return write(session, entry, input)

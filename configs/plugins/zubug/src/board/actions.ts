@@ -8,6 +8,7 @@ import type { FrontSession } from "./front.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
 import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
 import { ClaimOver } from "./late.js"
+import { unmention } from "./guard.js"
 import { actorOf } from "./names.js"
 import { DEFAULT_LEASE, fence, REVIEW_ASK } from "./settings.js"
 import {
@@ -102,9 +103,10 @@ export async function claim(
   const id = got.task.id
   const warning = await relabel(context, me, id)
   const thread = await context.thread(me, id, { limit: 10 }).catch((error) => `The thread could not be read: ${errorMessage(error)}`)
+  const stuck = assistant ? "Stuck: action fail, with a note." : "Stuck: action block or fail, with a note."
   return {
     id,
-    content: `You hold task #${id} until ${when(got.claim.until)}.${warning} Renew it with zboard_task({"action":"renew","id":"${id}"}) while you work. When done: zboard_task({"action":"complete","id":"${id}","note":"what came of it"}). Stuck: action block or fail, with a note.\n\n${thread}`,
+    content: `You hold task #${id} until ${when(got.claim.until)}.${warning} Renew it with zboard_task({"action":"renew","id":"${id}"}) while you work. When done: zboard_task({"action":"complete","id":"${id}","note":"what came of it"}). ${stuck}\n\n${thread}`,
   }
 }
 
@@ -267,6 +269,7 @@ async function finish(
 export async function act(
   context: ToolContext,
   sessionID: string,
+  session: FrontSession,
   entry: SessionState,
   action: string,
   input: Input,
@@ -274,6 +277,7 @@ export async function act(
   const { watcher, now } = context
   const me = entry.name
   const tasks = watcher.tasks(entry)
+  const assistant = isReviewAssistant(session)
   const id = messageID(input.id)
   const done = (content: string) => ({ id, content })
 
@@ -285,12 +289,14 @@ export async function act(
   }
   if (action === "release") {
     const note = required(input, "note", "where you stopped, for whoever takes it next")
-    return done(await forSubagent(context, sessionID, entry, id, (child) => release(context, entry, id, note, child)))
+    const body = assistant ? unmention(note) : note
+    return done(await forSubagent(context, sessionID, entry, id, (child) => release(context, entry, id, body, child)))
   }
   if (action === "complete" || action === "fail" || action === "block") {
     const why = { complete: "what came of the task", fail: "why it cannot be done", block: "what it waits for" }[action]
     const note = required(input, "note", why)
-    return done(await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, note, child)))
+    const body = assistant ? unmention(note) : note
+    return done(await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, body, child)))
   }
   if (action === "unblock" || action === "reopen") {
     const state = (await readTask(watcher.client, me, id)).task?.state

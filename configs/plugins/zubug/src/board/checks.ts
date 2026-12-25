@@ -6,7 +6,15 @@ import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
 import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
-import { fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
+import {
+  assistantClaimEnding,
+  fence,
+  IDLE_BEFORE_LEAVE_MS,
+  pausedClaimEnding,
+  UNTRUSTED,
+  WARN_BEFORE_MS,
+  wording,
+} from "./settings.js"
 import { claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 
 export interface CheckContext {
@@ -44,13 +52,18 @@ function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: 
 const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claimed-at")}`
 
 function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState): MoreNotice[] {
-  const paused = pausedNames().has(front.sessions[sessionID]!.name)
+  const session = front.sessions[sessionID]!
+  const paused = pausedNames().has(session.name)
   return entry.claims.flatMap((claim) => {
     const left = Date.parse(claim.until) - now()
     if (claim.lapsed || left <= 0 || left >= Math.min(WARN_BEFORE_MS, (claim.lease * 1000) / 3)) return []
     // A renewal changes `until`, so the new end is warned again.
     const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
-    const said = paused ? pausedClaimEnding(claim) : wording.claimEnding(claim)
+    const said = paused
+      ? pausedClaimEnding(claim)
+      : isReviewAssistant(session)
+        ? assistantClaimEnding(claim)
+        : wording.claimEnding(claim)
     return [{ key, ...said, metadata: { threadID: claim.task, warning: true } }]
   })
 }
@@ -103,7 +116,7 @@ async function kindNotices(context: CheckContext, session: FrontSession, tasks: 
     await context.save()
   }
   if (fresh.length === 0) return []
-  const ask = fresh.every(({ task }) => isOperatorAsk(task))
+  const ask = isReviewAssistant(session) && fresh.every(({ task }) => isOperatorAsk(task))
   return [
     {
       // `announced` decides what is news: a task blocked and unblocked keeps its epoch.

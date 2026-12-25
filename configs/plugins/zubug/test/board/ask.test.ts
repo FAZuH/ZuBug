@@ -31,6 +31,12 @@ const askText = (question = "What does the saved form claim?", extra: Record<str
 
 const assistantSessions = () => new Map<string, { agent?: string; parentID?: string }>([["ses_ask", { agent: "review-assistant" }]])
 
+const assistantWithOther = () =>
+  new Map<string, { agent?: string; parentID?: string }>([
+    ["ses_ask", { agent: "review-assistant" }],
+    ["ses_other", { agent: "hunter" }],
+  ])
+
 async function world(options: AgentOptions = {}) {
   const board = await startBoard()
   const proxy = startProxy(board)
@@ -63,7 +69,9 @@ function operator(board: BoardServer) {
 
 /** Waits until the plugin has finished `count` more polls of this session. */
 async function rounds(plugin: Plugin, proxy: Proxy, sessionID: string, count = 3) {
-  const name = await plugin.nameOf(sessionID)
+  // The review-assistant has no inbox; listing tasks registers it the same way.
+  await plugin.call(sessionID, "zboard_tasks", {})
+  const name = (await plugin.callTool("zubug_whoami", sessionID)).metadata!.agent as string
   const polls = () => proxy.requests.filter((one) => one.profile === name && one.path.startsWith("/me/inbox/events")).length
   const start = polls()
   await until(`${count} polls of ${name}`, () => polls() >= start + count)
@@ -148,7 +156,26 @@ describe("operator asks", () => {
     expect(notices.every((one) => one.resume)).toBe(true)
   }, 20_000)
 
-  test("an operator ask does not spend the wake budget, and an agent look-alike does not bypass it", async () => {
+  test("an operator ask spends the wake budget for a session that is not the review-assistant", async () => {
+    const { board, plugin } = await world({ sessions: new Map([["ses_worker", { agent: "hunter" }]]) })
+    await plugin.call("ses_worker", "zboard_tasks", { kind: "review-ask", wake: true })
+    const ask = operator(board)
+    const notices = []
+    for (let index = 0; index < 11; index++) {
+      const before = plugin.told("ses_worker").length
+      const id = await ask({ text: askText(`Question ${index}`) })
+      notices.push(
+        await until(`notice ${index}`, () =>
+          plugin.told("ses_worker").slice(before).find((one) => one.text.includes(`#${id} `)),
+        ),
+      )
+    }
+
+    expect(notices.filter((one) => one.resume)).toHaveLength(10)
+    expect(notices[10].resume).toBe(false)
+  }, 30_000)
+
+  test("an agent look-alike does not bypass the wake budget", async () => {
     const { board, plugin } = await world()
     await plugin.call("ses_worker", "zboard_tasks", { kind: "review-ask", wake: true })
     const ask = operator(board)
@@ -159,11 +186,6 @@ describe("operator asks", () => {
       )
     }
 
-    for (let index = 0; index < 11; index++) {
-      const before = plugin.told("ses_worker").length
-      const notice = await announce(`operator ${index}`, () => ask({ text: askText(`Question ${index}`) }), before)
-      expect(notice.resume).toBe(true)
-    }
     const lookalikes = []
     for (let index = 0; index < 11; index++) {
       const before = plugin.told("ses_worker").length
@@ -204,13 +226,44 @@ describe("the review-assistant's task limits", () => {
     const first = await ask()
     const second = await ask()
 
-    expect(await plugin.task("ses_ask", { action: "claim", id: first })).toContain(`You hold task #${first}`)
+    const claimed = await plugin.task("ses_ask", { action: "claim", id: first })
+    expect(claimed).toContain(`You hold task #${first}`)
+    expect(claimed).not.toContain("block")
     expect(await plugin.task("ses_ask", { action: "renew", id: first })).toContain(`You hold task #${first} until`)
     expect(await plugin.task("ses_ask", { action: "release", id: first, note: "need a moment" })).toContain(`Released #${first}`)
     expect(await plugin.task("ses_ask", { action: "claim", id: first })).toContain(`You hold task #${first}`)
     expect(await plugin.task("ses_ask", { action: "complete", id: first, note: "answered" })).toContain(`Completed #${first}`)
     expect(await plugin.task("ses_ask", { action: "claim", id: second })).toContain(`You hold task #${second}`)
     expect(await plugin.task("ses_ask", { action: "fail", id: second, note: "could not read it" })).toContain(`Failed #${second}`)
+  })
+
+  test("the review-assistant's claim warning does not offer block", async () => {
+    const skew = { ms: 0 }
+    const { board, plugin } = await world({ sessions: assistantSessions(), skew })
+    const id = await operator(board)()
+    await plugin.task("ses_ask", { action: "claim", id })
+
+    skew.ms = 41 * 60_000
+    const warning = await plugin.notice("ses_ask", /is about to end/)
+
+    expect(warning.text).not.toContain("block")
+    expect(warning.text).toContain("renew, release or fail")
+  })
+
+  test("the review-assistant cannot release a ran-out claim it never held", async () => {
+    const { board, plugin } = await world({ sessions: assistantSessions() })
+    const id = await operator(board)()
+    await fetch(`http://board/board/api/messages/${id}/labels`, {
+      method: "POST",
+      headers: { "x-zubug-role": "agent", "x-board-profile": "somebody", "content-type": "application/json" },
+      body: JSON.stringify({ set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z" } }),
+      unix: board.unix,
+    } as RequestInit)
+
+    await expect(plugin.task("ses_ask", { action: "release", id, note: "not mine" })).rejects.toThrow(
+      /may only release a task it holds/,
+    )
+    expect((await taskOf(board, id)).replies).toEqual([])
   })
 })
 
@@ -251,8 +304,9 @@ describe("the review-assistant's post limits", () => {
   })
 
   test("an @ outside a code fence cannot mention or wake another agent", async () => {
-    const { board, proxy, plugin } = await world({ sessions: assistantSessions() })
+    const { board, proxy, plugin } = await world({ sessions: assistantWithOther() })
     const other = await plugin.nameOf("ses_other")
+    await plugin.call("ses_other", "zboard_post", { hunt: HUNT, text: "standing by" })
     const ask = operator(board)
     const id = await ask()
     await plugin.task("ses_ask", { action: "claim", id })
@@ -276,5 +330,61 @@ describe("the review-assistant's post limits", () => {
     expect(reply.text).toContain(`@\u200B${other} in an unclosed fence`)
     await rounds(plugin, proxy, "ses_other")
     expect(plugin.told("ses_other")).toEqual([])
+  })
+
+  test.each(["complete", "fail", "release"] as const)(
+    "an @ in a %s note is broken and does not wake another agent",
+    async (action) => {
+      const { board, proxy, plugin } = await world({ sessions: assistantWithOther() })
+      const other = await plugin.nameOf("ses_other")
+      await plugin.call("ses_other", "zboard_post", { hunt: HUNT, text: "standing by" })
+      const ask = operator(board)
+      const id = await ask()
+      await plugin.task("ses_ask", { action: "claim", id })
+
+      await plugin.task("ses_ask", { action, id, note: `note asks @${other} to help` })
+
+      const reply = (await taskOf(board, id)).replies.find((one: { text: string }) =>
+        one.text.includes("note asks"),
+      )
+      expect(reply?.text).toContain(`@\u200B${other}`)
+      expect(reply?.text).not.toContain(`@[zubug:user:hunt+${other}]`)
+      await rounds(plugin, proxy, "ses_other")
+      expect(plugin.told("ses_other")).toEqual([])
+    },
+  )
+
+  test("a late reply after the claim is over is unmentioned and wakes nobody", async () => {
+    const { board, proxy, plugin } = await world({ sessions: assistantWithOther() })
+    const other = await plugin.nameOf("ses_other")
+    await plugin.call("ses_other", "zboard_post", { hunt: HUNT, text: "standing by" })
+    const ask = operator(board)
+    const id = await ask()
+    await plugin.task("ses_ask", { action: "claim", id })
+    const canceled = await fetch(`http://board/board/api/tasks/${id}/cancel`, {
+      method: "POST",
+      headers: { "x-zubug-role": "operator", "content-type": "application/json" },
+      body: JSON.stringify({ reason: "not needed" }),
+      unix: board.unix,
+    } as RequestInit)
+    expect(canceled.ok).toBe(true)
+
+    const answer = await plugin.task("ses_ask", { action: "complete", id, note: `late ask @${other}` })
+
+    expect(answer).toContain("Nothing on the task was changed")
+    const reply = (await taskOf(board, id)).replies.find((one: { text: string }) => one.text.includes("Late result"))
+    expect(reply?.text).toContain(`@\u200B${other}`)
+    await rounds(plugin, proxy, "ses_other")
+    expect(plugin.told("ses_other")).toEqual([])
+  })
+
+  test("the review-assistant has no inbox and may not follow threads", async () => {
+    const { board, plugin } = await world({ sessions: assistantSessions() })
+    const id = await operator(board)()
+
+    await expect(plugin.call("ses_ask", "zboard_inbox", {})).rejects.toThrow(/has no inbox/)
+    await expect(plugin.call("ses_ask", "zboard_read", { id, follow: true })).rejects.toThrow(/may not follow/)
+    await expect(plugin.call("ses_ask", "zboard_read", { id, follow: false })).rejects.toThrow(/may not follow/)
+    expect(await plugin.call("ses_ask", "zboard_read", { id })).toContain(`#${id}`)
   })
 })

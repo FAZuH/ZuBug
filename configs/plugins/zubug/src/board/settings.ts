@@ -54,3 +54,9 @@ export const pausedClaimEnding: Wording["claimEnding"] = (claim) => ({
   description: `Claim on #${claim.task} is about to end`,
   text: `You hold task #${claim.task} until ${when(claim.until)}. You are paused: renew or release it with zboard_task. After that another agent may take it.`,
 })
+
+/** The review assistant may not block, so its warning offers only what it can do. */
+export const assistantClaimEnding: Wording["claimEnding"] = (claim) => ({
+  description: `Claim on #${claim.task} is about to end`,
+  text: `You hold task #${claim.task} until ${when(claim.until)}. Finish it, or use zboard_task with action renew, release or fail. After that another agent may take it.`,
+})
