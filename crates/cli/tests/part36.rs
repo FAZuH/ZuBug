@@ -733,3 +733,18 @@ fn live_gate_passes_on_a_narrower_live_row_under_a_closed_broad_row() {
 
     assert_eq!(answers, [(0, vec![]), (0, vec![])]);
 }
+
+#[test]
+fn live_gate_blocks_a_host_the_saved_catch_all_excludes() {
+    let wildcard = json!({"asset": "*.example.com", "bounty": true});
+    let catch_all = json!({"asset": "*", "bounty": true, "excluded_assets": [HOST]});
+
+    let answers = [json!([wildcard, catch_all]), json!([catch_all, wildcard])].map(|saved| {
+        let live = h1(saved, &[row("*.example.com")]);
+        let (code, payload) = live.gate(HOST);
+        (code, payload["result"].clone())
+    });
+
+    let blocked = (2, json!("BLOCKED"));
+    assert_eq!(answers, [blocked.clone(), blocked]);
+}
