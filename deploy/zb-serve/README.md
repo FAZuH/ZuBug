@@ -261,7 +261,7 @@ See "Record files" in [docs/zb.md](../../docs/zb.md).
 ## History of the documents
 
 By default git keeps only `FORM.md`, `NOTES.md` and `POC.mp4` of each finding,
-on `commit_finding`. To have the server keep every document in git, back up the
+when it is created and on `commit_finding`. To have the server keep every document in git, back up the
 `data` volume, then:
 
     docker compose exec zb-serve zb config set history.track=documents

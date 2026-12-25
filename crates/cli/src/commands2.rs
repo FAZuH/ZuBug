@@ -8,7 +8,7 @@ use crate::record_files::require_own_git_dir;
 use crate::record_files::{make_record_dir, require_record_dir};
 use crate::commands::program_ref_matches;
 use crate::git::Repo;
-use crate::history::{finding_git_init, FINDING_FILES};
+use crate::history::{commit_new_finding, finding_git_init, FINDING_FILES};
 use crate::git::git_line;
 use crate::net::*;
 use crate::secrets::{redact, refuse_secrets};
@@ -1811,14 +1811,16 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             store.write_record(&directory, &record)?;
             atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
             std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
+            let full_ref = format!("{}/{}/{}", platform, handle, slug);
             if let Err(exc) = finding_git_init(store, &directory) {
                 eprintln!(
-                    "warning: {}; run \'zb finding git-init {}/{}/{}\' later",
-                    exc, platform, handle, slug
+                    "warning: {}; run \'zb finding git-init {}\' later",
+                    exc, full_ref
                 );
+            } else if let Err(exc) = commit_new_finding(store, &directory, &full_ref) {
+                eprintln!("warning: {}; {} has no first commit", exc, full_ref);
             }
             if let (Some(hp), Some(mut hr)) = (&hunt_path, hunt_rec.clone()) {
-                let full_ref = format!("{}/{}/{}", platform, handle, slug);
                 let already = hr
                     .get("findings")
                     .and_then(|v| v.as_array())
@@ -2024,7 +2026,8 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             if skip_hash_blocks.contains(&"report") {
                 if let Some(Value::Object(report_block)) = record.get("report") {
                     if let Some(Value::String(given)) = report_block.get("view_sha256") {
-                        let expected = crate::stages::report_expected_hash(&stage_dir, &record);
+                        let view = crate::stages::saved_report_view(&stage_dir, &record);
+                        let expected = sha256_hex(view.as_bytes());
                         if *given != expected {
                             return zb_err(format!(
                                 "finding: report.view_sha256 is a derived read-only field (expected: sha256 of the generated view, {})",

@@ -384,10 +384,7 @@ fn attach_creates_relative_symlinks_and_is_idempotent() {
     let before = fs::read_link(&link).unwrap();
     t.zb_ok(&["finding", "attach", "x", &source_arg]);
     assert_eq!(fs::read_link(&link).unwrap(), before);
-    assert_eq!(
-        git_status_entries(&directory),
-        vec![".gitignore".to_string(), "NOTES.md".to_string()]
-    );
+    assert_eq!(git_status_entries(&directory), Vec::<String>::new());
 }
 
 #[test]
