@@ -110,6 +110,10 @@ impl<W: Write> Sha256Writer<W> {
         }
     }
 
+    pub fn get_ref(&self) -> &W {
+        &self.inner
+    }
+
     pub fn finish(self) -> (W, String) {
         (self.inner, hex_lower(&self.hash.finalize()))
     }

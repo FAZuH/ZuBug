@@ -1225,13 +1225,13 @@ the cookie also carries `Secure`; the server cannot see the TLS itself. Every
 page of the app is sent with `Content-Security-Policy: script-src 'self';
 frame-ancestors 'none'; object-src 'none'; base-uri 'none'`.
 
-Three read-only routes serve the review of one finding, all behind the web
-session:
+Four routes serve the review of one finding, all behind the web session:
 
 | Route | Answer |
 | --- | --- |
 | `GET /api/files/finding/<platform>/<handle>/<slug>` | `{"files":[{"path","size","kind","write","target","outside"}]}` |
 | the same with `?path=<path>` | the bytes of one file |
+| `PUT` the same with `?path=<path>` | save one file: `{"sha256","committed","commit_error"?}` |
 | `GET /api/findings/<platform>/<handle>/<slug>/review` | `{"verdicts":[{"name","result","at"}],"checks":[{"code","level","message"}]}` |
 
 The finding is looked up in the database the other endpoints read, the live
@@ -1244,8 +1244,8 @@ and verdicts come from the live folders.
   outside `attachments/`, everything in `attachments/` that is not a link, and
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
-- `write` marks what the page will be able to edit: top-level text files other
-  than `*.log`, `*.zip`, `*.sha256` and attachment targets. No route writes.
+- `write` marks what `PUT` takes: top-level text files other than dot files,
+  `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment targets.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
@@ -1260,7 +1260,25 @@ and verdicts come from the live folders.
   its round folders cannot be counted (a link, `00`, too large a number).
   `checks` is what `zb check finding` says,
   with `level` `unjustified` or `justified`; when it cannot run, one entry with
-  `code` `CHECK` and `level` `error`.
+  `code` `CHECK` and `level` `error`. `code` `CRITIC`, `level` `warning`, says
+  that `FORM.md` or `NOTES.md` changed after the latest critic round read it
+  (its `Reviewed:` lines), or that the round did not record it.
+
+A save:
+
+- `PUT` needs an `Origin` header that matches `Host` (`403` otherwise) and
+  `If-Match: "<sha256>"` of the version that was read (`428` without it). It
+  never creates a file.
+- The body is the whole file: UTF-8 without NUL bytes (`422`), at most 1 MiB
+  (`413`). It is stored byte for byte; the file keeps its permissions.
+- `200` answers `{"sha256","committed"}` with `ETag`. `412` means nothing was
+  written; its `sha256` is the server's copy, or `null` when the file is gone.
+  `503` means another writer holds the finding.
+- The saved file alone is committed to the finding's repository, with `via: web`
+  in the message; other changes stay as they are. `committed` is `false` with
+  `commit_error` when the file was saved but not committed, for example because
+  the finding's `.gitignore` leaves it out (only `FORM.md` and `NOTES.md` are
+  tracked).
 
 Limits:
 

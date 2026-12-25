@@ -316,9 +316,24 @@ pub struct Written {
 }
 
 impl Upload<'_> {
+    /// Give the new content the permissions of the file it replaces.
+    pub fn set_permissions(&mut self, permissions: std::fs::Permissions) -> io::Result<()> {
+        self.content.get_ref().file.set_permissions(permissions)
+    }
+
     /// Put the content in place: it must have the announced hash, and under
     /// the record lock the file must still be what the caller expected.
     pub fn finish(self, sha256: &str) -> Result<Written, FileError> {
+        Ok(self.finish_then(sha256, || ())?.0)
+    }
+
+    /// [`Upload::finish`], then `after` before another writer of the record
+    /// can change the file.
+    pub fn finish_then<T>(
+        self,
+        sha256: &str,
+        after: impl FnOnce() -> T,
+    ) -> Result<(Written, T), FileError> {
         let (temp, hash) = self.content.finish();
         if hash != sha256 {
             return Err(FileError::Damaged);
@@ -336,14 +351,15 @@ impl Upload<'_> {
                 _ => {}
             }
         }
-        Ok(Written {
+        let written = Written {
             entry: FileEntry {
                 path: self.path,
                 size: self.size,
                 sha256: hash,
             },
             created: !replaced,
-        })
+        };
+        Ok((written, after()))
     }
 }
 

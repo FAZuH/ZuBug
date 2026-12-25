@@ -421,8 +421,13 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         let web = early_realm == RouteRealm::SessionFiles;
         let denied = if web && !session_valid(&state, &request) {
             Some(refusal(401, "unauthorized"))
-        } else if web && request.method != "GET" {
-            Some(refusal(405, "method not allowed").with_header("Allow", "GET"))
+        } else if web && !matches!(request.method.as_str(), "GET" | "PUT") {
+            Some(refusal(405, "method not allowed").with_header("Allow", "GET, PUT"))
+        } else if web
+            && request.method == "PUT"
+            && !(request.has_origin() && origin_matches_host(&request))
+        {
+            Some(refusal(403, "a save must come from this server's own page"))
         } else if !web && !token_ok(&state, request.bearer_token()) {
             Some(refusal(401, "unauthorized"))
         } else if !web && request.has_origin() {
@@ -442,7 +447,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         reader.get_mut().idle_only();
         let root = state.root.as_deref();
         return if web {
-            crate::review::files(&mut writer, &request, &state.web)
+            crate::review::files(&mut writer, &mut reader, &request, &state.web)
         } else {
             crate::files::handle(&mut writer, &mut reader, &request, root)
         };
@@ -556,7 +561,7 @@ enum RouteRealm {
     GatedMcp,
     GatedGit,
     GatedFiles,
-    /// The web app's file reads, gated by its session.
+    /// The web app's file reads and saves, gated by its session.
     SessionFiles,
     Api,
     Reserved,

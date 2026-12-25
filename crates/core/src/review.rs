@@ -100,6 +100,70 @@ pub fn verdict_token(text: &str) -> Option<String> {
     Some(token.to_uppercase())
 }
 
+/// The verdict file of the latest round, not read through a link: the round's
+/// folder name, its text and when it last changed.
+fn latest_verdict_file(
+    dir: &Path,
+    rel: &str,
+    file: &str,
+) -> Option<(String, String, std::time::SystemTime)> {
+    let (latest, blockers) = latest_round(dir, rel, "review");
+    // An older round must not pass for the current one.
+    let (_, round) = latest.filter(|_| blockers.is_empty())?;
+    let path = format!("{rel}/{round}/{file}");
+    let segments: Vec<&str> = path.split('/').collect();
+    let file = Dir::open(dir).ok()?.open_rel(&segments).ok()?;
+    let changed = file.metadata().ok()?.modified().ok()?;
+    let mut text = Vec::new();
+    file.take(MAX_VERDICT_BYTES).read_to_end(&mut text).ok()?;
+    let text = String::from_utf8_lossy(&text).into_owned();
+    Some((round, text, changed))
+}
+
+/// What `Reviewed:` names for a file of the finding as it is now.
+fn read_as(dir: &Path, name: &str) -> Option<String> {
+    match Dir::open(dir).ok()?.open_rel(&[name]) {
+        Ok(mut file) => Some(format!("sha256:{}", sha256_reader_hex(&mut file).ok()?.1)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("missing".to_string()),
+        Err(_) => None,
+    }
+}
+
+/// Whether the latest critic round still describes `FORM.md` and `NOTES.md`,
+/// from the `Reviewed:` lines below its verdict.
+pub fn critic_warnings(dir: &Path) -> Vec<String> {
+    let Some((round, text, _)) = latest_verdict_file(dir, CRITIC_REVIEWS, "CRITIQUE.md") else {
+        return vec![];
+    };
+    let recorded: Vec<(&str, &str)> = text
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| !line.to_ascii_lowercase().starts_with("verdict:"))
+        .skip(1)
+        .skip_while(|line| line.is_empty())
+        .map_while(|line| line.strip_prefix("Reviewed:"))
+        .filter_map(|rest| rest.trim().split_once(' '))
+        .collect();
+    let files = ["FORM.md", "NOTES.md"];
+    let then = |name: &str| recorded.iter().find(|(file, _)| *file == name);
+    if files.iter().all(|name| then(name).is_none()) {
+        return vec![format!(
+            "critic did not record what it read (round {round})"
+        )];
+    }
+    files
+        .iter()
+        .filter_map(|name| match then(name) {
+            None => Some(format!(
+                "critic did not record reading {name} (round {round})"
+            )),
+            Some((_, seen)) => read_as(dir, name)
+                .filter(|now| !now.eq_ignore_ascii_case(seen.trim()))
+                .map(|_| format!("{name} changed after the critic read it (round {round})")),
+        })
+        .collect()
+}
+
 /// What the latest round of one review decided.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verdict {
@@ -127,15 +191,8 @@ pub fn verdicts(dir: &Path) -> Vec<Verdict> {
     reviews
         .into_iter()
         .filter_map(|(name, rel, file, words)| {
-            let (latest, blockers) = latest_round(dir, rel, name);
-            let (_, round) = latest.filter(|_| blockers.is_empty())?;
-            let path = format!("{rel}/{round}/{file}");
-            let segments: Vec<&str> = path.split('/').collect();
-            let file = Dir::open(dir).ok()?.open_rel(&segments).ok()?;
-            let changed = file.metadata().ok()?.modified().ok()?;
-            let mut text = Vec::new();
-            file.take(MAX_VERDICT_BYTES).read_to_end(&mut text).ok()?;
-            let token = verdict_token(&String::from_utf8_lossy(&text));
+            let (_, text, changed) = latest_verdict_file(dir, rel, file)?;
+            let token = verdict_token(&text);
             let result = words
                 .into_iter()
                 .find(|word| token.as_deref() == Some(word))
