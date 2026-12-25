@@ -1,6 +1,6 @@
 // "What is there to do, who has it, what is stuck?" Grouped by that, with
 // filters kept in the URL as `work=` and `kind=`.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { Bug } from "@/components/bug";
 import { SectionHeader } from "@/components/page-header";
@@ -65,7 +65,7 @@ interface KindToggleProps {
 
 function KindToggle({ kind: [name, count], chosen, onToggle }: KindToggleProps) {
   return (
-    <PixelToggle pressed={chosen.includes(name)} count={count} onClick={() => onToggle(name)}>
+    <PixelToggle data-kind={name} pressed={chosen.includes(name)} count={count} onClick={() => onToggle(name)}>
       {name}
     </PixelToggle>
   );
@@ -126,8 +126,6 @@ function MoreKinds({ id, kinds, chosen, onToggle, onClose }: MoreKindsProps) {
   );
 }
 
-/** Below this the row of kinds may take a second line. */
-const NARROW = 560;
 /** "Only" and the "more" button. */
 const BESIDE_KINDS = 180;
 
@@ -142,6 +140,9 @@ function KindFilter({ offered, filters, onChange }: KindFilterProps) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const moreRef = useRef<HTMLButtonElement>(null);
+  const group = useRef<HTMLDivElement | null>(null);
+  /** The kind that had the focus, or "", when the list closed itself around it. */
+  const lost = useRef<string | null>(null);
 
   // A chosen kind gets a place in the row and keeps it when released, so no
   // button leaves from under the pointer. While the others are open the row
@@ -153,9 +154,28 @@ function KindFilter({ offered, filters, onChange }: KindFilterProps) {
     setKept({ states, kinds: new Set([...kept.kinds, ...filters.kinds]) });
   }
 
-  const room = (width < NARROW ? 2 * width : width) - BESIDE_KINDS;
-  const { row, rest } = kindRow(offered, kept.kinds, room);
-  if (open && rest.length === 0) setOpen(false);
+  const { row, rest } = kindRow(offered, kept.kinds, width - BESIDE_KINDS);
+  if (open && rest.length === 0) {
+    // Read now: the list and its button are still on the page.
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && group.current?.contains(focused)) lost.current = focused.dataset.kind ?? "";
+    setOpen(false);
+  }
+
+  // The focused control went with the list: the same kind in the row, else the row's
+  // first, else the state toggles.
+  useLayoutEffect(() => {
+    const kind = lost.current;
+    lost.current = null;
+    if (kind === null || (document.activeElement && document.activeElement !== document.body)) return;
+    const toggles = [...(group.current?.querySelectorAll<HTMLElement>("[data-kind]") ?? [])];
+    const next =
+      toggles.find((t) => t.dataset.kind === kind) ??
+      toggles[0] ??
+      document.querySelector<HTMLElement>('#work [aria-label="Show by state"] button');
+    next?.focus({ preventScroll: true });
+  }, [open]);
+
   if (offered.length < 2 && filters.kinds.length === 0 && kept.kinds.size === 0) return null;
 
   const toggle = (kind: string) => onChange(filters.states, toggled(filters.kinds, kind));
@@ -165,16 +185,19 @@ function KindFilter({ offered, filters, onChange }: KindFilterProps) {
   };
 
   return (
-    <div role="group" aria-label="Only these kinds" className="flex min-w-0 flex-col gap-2">
-      <div ref={measure} className="flex min-w-0 flex-wrap items-center gap-2">
-        <span aria-hidden="true" className="text-sm text-muted-foreground">
+    <div ref={group} role="group" aria-label="Only these kinds" className="flex min-w-0 flex-col gap-2">
+      <div ref={measure} className="flex min-w-0 items-center gap-2">
+        <span aria-hidden="true" className="shrink-0 text-sm text-muted-foreground">
           Only
         </span>
-        {row.map((kind) => (
-          <KindToggle key={kind[0]} kind={kind} chosen={filters.kinds} onToggle={toggle} />
-        ))}
+        {/* One line: what does not fit scrolls sideways. The padding keeps focus outlines whole. */}
+        <div className="work-kinds -m-1 flex min-w-0 items-center gap-2 overflow-x-auto p-1">
+          {row.map((kind) => (
+            <KindToggle key={kind[0]} kind={kind} chosen={filters.kinds} onToggle={toggle} />
+          ))}
+        </div>
         {rest.length > 0 && (
-          <PixelButton ref={moreRef} aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen((v) => !v)}>
+          <PixelButton ref={moreRef} className="shrink-0" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen((v) => !v)}>
             {open ? "Fewer kinds" : "+" + rest.length + " more " + (rest.length === 1 ? "kind" : "kinds")}
           </PixelButton>
         )}

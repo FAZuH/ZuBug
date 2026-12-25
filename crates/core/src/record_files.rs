@@ -1,0 +1,448 @@
+//! The files of one record on disk: list them, open one, and replace one only
+//! if it is still what the caller last saw. Nothing here knows how the caller
+//! was authenticated; the caller also says which files it may write.
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, Seek, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use crate::confined::{open_inside, Dir};
+use crate::files::*;
+use crate::store::Store;
+use crate::util::*;
+
+/// Under the store root, so no lock is ever inside a record folder.
+const LOCK_DIR: &str = ".locks";
+/// 30 s: the writer ahead may be hashing the largest file.
+const LOCK_RETRIES: u32 = 30_000 / FILE_LOCK_SLEEP_MS as u32;
+
+/// One writer at a time per record folder, in this process or another. Every
+/// command that writes a file a client can upload takes it.
+pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
+    let dir = std::fs::canonicalize(dir)
+        .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
+    let name = format!("{}.lock", sha256_hex(dir.as_os_str().as_bytes()));
+    acquire_file_lock_retrying(
+        &store.root.join(LOCK_DIR).join(name),
+        "record lock",
+        FILE_LOCK_STALE_SECS,
+        LOCK_RETRIES,
+    )
+}
+
+/// The record folder that a file under the store root belongs to, if any.
+fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = file.strip_prefix(&store.root).ok()?.iter().collect();
+    let depth = match parts.first()?.to_str()? {
+        "findings" => 4,
+        "hunts" => 2,
+        "programs" => 3,
+        _ => return None,
+    };
+    (parts.len() > depth).then(|| store.root.join(parts[..depth].iter().collect::<PathBuf>()))
+}
+
+/// [`lock_record`] for every existing record one of these store files is in,
+/// in one order so that two writers cannot deadlock.
+pub fn lock_records_of<'a>(
+    store: &Store,
+    files: impl Iterator<Item = &'a Path>,
+) -> Res<Vec<FileLock>> {
+    let dirs: BTreeSet<PathBuf> = files
+        .filter_map(|file| record_dir_of(store, file))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    dirs.iter().map(|dir| lock_record(store, dir)).collect()
+}
+
+#[derive(Debug)]
+pub enum FileError {
+    /// No such record, or no such file in it.
+    NotFound(String),
+    /// Not a path a record file can have.
+    BadPath(&'static str),
+    /// Not on the caller's list, or not reachable without a symlink.
+    Refused(String),
+    /// The file is not what the caller expected; nothing was written.
+    Changed {
+        current: Option<String>,
+    },
+    /// The content does not have the hash it was announced with.
+    Damaged,
+    /// Another writer kept the record lock too long.
+    Locked(String),
+    Io(io::Error),
+}
+
+impl From<io::Error> for FileError {
+    fn from(e: io::Error) -> FileError {
+        if e.kind() == io::ErrorKind::NotFound {
+            return FileError::NotFound("file not found".to_string());
+        }
+        let not_a_plain_file = e.kind() == io::ErrorKind::InvalidInput
+            || matches!(
+                e.raw_os_error(),
+                Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EISDIR)
+            );
+        if not_a_plain_file {
+            return FileError::Refused(
+                "the path goes through a symlink, or is not a file below folders".to_string(),
+            );
+        }
+        FileError::Io(e)
+    }
+}
+
+/// The files of one existing record.
+pub struct RecordFiles<'a> {
+    store: &'a Store,
+    kind: RecordKind,
+    dir: PathBuf,
+}
+
+impl<'a> RecordFiles<'a> {
+    pub fn resolve(store: &'a Store, kind: RecordKind, reference: &str) -> Result<Self, FileError> {
+        let dir = record_dir(store, kind, reference).map_err(FileError::NotFound)?;
+        Ok(RecordFiles { store, kind, dir })
+    }
+
+    /// [`RecordFiles::resolve`] for a caller that looks the record up itself,
+    /// see [`record_dir_by`].
+    pub fn resolve_with(
+        store: &'a Store,
+        kind: RecordKind,
+        find: impl FnOnce(&Store) -> Res<PathBuf>,
+    ) -> Result<Self, FileError> {
+        let dir = record_dir_by(store, kind, find).map_err(FileError::NotFound)?;
+        Ok(RecordFiles { store, kind, dir })
+    }
+
+    /// The record folder, links followed.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Every file that [`RecordFiles::open`] would hand out, by path.
+    pub fn list(&self) -> Result<Vec<FileEntry>, FileError> {
+        let mut out = vec![];
+        for path in self.paths(&self.download_list())? {
+            match self.open(&path) {
+                Ok((_, entry)) => out.push(entry),
+                // A link not to be followed, or gone.
+                Err(FileError::Refused(_) | FileError::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
+    fn download_list(&self) -> impl Fn(&[&str]) -> bool {
+        let kind = self.kind;
+        move |segments| may_access(kind, segments, Access::Download)
+    }
+
+    /// Everything but folders that `may_read` allows, links included, unopened.
+    pub fn paths(&self, may_read: &dyn Fn(&[&str]) -> bool) -> Result<Vec<String>, FileError> {
+        let mut out = vec![];
+        self.walk(may_read, &mut vec![], &mut out)?;
+        out.sort();
+        Ok(out)
+    }
+
+    fn walk(
+        &self,
+        may_read: &dyn Fn(&[&str]) -> bool,
+        above: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) -> Result<(), FileError> {
+        for entry in std::fs::read_dir(self.dir.join(above.join("/")))? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            above.push(name);
+            let path = above.join("/");
+            if let Ok(mut segments) = check_file_path(&path) {
+                if entry.file_type()?.is_dir() {
+                    // Only walk into a folder that could hold a listed file.
+                    segments.push("x");
+                    if may_read(&segments) {
+                        self.walk(may_read, above, out)?;
+                    }
+                } else if may_read(&segments) {
+                    out.push(path.clone());
+                }
+            }
+            above.pop();
+        }
+        Ok(())
+    }
+
+    /// A file opened for reading at its start, and what it holds.
+    pub fn open(&self, path: &str) -> Result<(File, FileEntry), FileError> {
+        self.open_with(path, &self.download_list())
+    }
+
+    /// [`RecordFiles::open`] with the caller's own list of what may be read.
+    pub fn open_with(
+        &self,
+        path: &str,
+        may_read: &dyn Fn(&[&str]) -> bool,
+    ) -> Result<(File, FileEntry), FileError> {
+        let mut file = self.open_unhashed(path, may_read)?;
+        let (size, sha256) = sha256_reader_hex(&mut file)?;
+        file.rewind()?;
+        let entry = FileEntry {
+            path: path.to_string(),
+            size,
+            sha256,
+        };
+        Ok((file, entry))
+    }
+
+    /// [`RecordFiles::open_with`] without reading the content.
+    pub fn open_unhashed(
+        &self,
+        path: &str,
+        may_read: &dyn Fn(&[&str]) -> bool,
+    ) -> Result<File, FileError> {
+        let segments = check_file_path(path).map_err(FileError::BadPath)?;
+        if !may_read(&segments) {
+            return Err(self.not_allowed("read"));
+        }
+        self.open_file(&segments)
+    }
+
+    fn not_allowed(&self, verb: &str) -> FileError {
+        FileError::Refused(format!(
+            "not a file of a {} that can be {}",
+            self.kind.name(),
+            verb
+        ))
+    }
+
+    /// Below the record folder with no link on the way, except an attachment,
+    /// whose link must lead back inside it.
+    fn open_file(&self, segments: &[&str]) -> Result<File, FileError> {
+        let root = Dir::open(&self.dir)?;
+        if self.kind == RecordKind::Finding && segments.first() == Some(&"attachments") {
+            root.child("attachments")?;
+            let path = segments.join("/");
+            let link = std::fs::symlink_metadata(self.dir.join(&path))?;
+            if !link.file_type().is_symlink() {
+                return Err(FileError::Refused("not an attachment link".to_string()));
+            }
+            return open_inside(&self.dir, &path)
+                .map(|(_, file)| file)
+                .map_err(FileError::Refused);
+        }
+        Ok(root.open_rel(segments)?)
+    }
+
+    /// Hash of the file as it is now, `None` when there is none.
+    fn current_hash(&self, segments: &[&str]) -> Result<Option<String>, FileError> {
+        match Dir::open(&self.dir)?.open_rel(segments) {
+            Ok(mut file) => Ok(Some(sha256_reader_hex(&mut file)?.1)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn expect(&self, segments: &[&str], expected: &Precondition) -> Result<bool, FileError> {
+        let current = self.current_hash(segments)?;
+        if !expected.holds(current.as_deref()) {
+            return Err(FileError::Changed { current });
+        }
+        Ok(current.is_some())
+    }
+
+    /// Start writing one file. `may_write` is the caller's list, asked about a
+    /// path already known to stay in the folder. The content goes into the
+    /// returned [`Upload`]; nothing is replaced until [`Upload::finish`].
+    pub fn begin_write(
+        &self,
+        path: &str,
+        may_write: impl FnOnce(&[&str]) -> bool,
+        expected: Precondition,
+    ) -> Result<Upload<'_>, FileError> {
+        let segments = check_file_path(path).map_err(FileError::BadPath)?;
+        if !may_write(&segments) {
+            return Err(self.not_allowed("written"));
+        }
+        // Refused before any content is sent, and checked again in `finish`.
+        self.expect(&segments, &expected)?;
+        let mut parent = Dir::open(&self.dir)?;
+        for folder in &segments[..segments.len() - 1] {
+            parent = parent.create_child(folder)?;
+        }
+        Ok(Upload {
+            record: self,
+            path: path.to_string(),
+            expected,
+            content: Sha256Writer::new(parent.temp()?),
+            size: 0,
+        })
+    }
+}
+
+/// A file being written beside its destination; dropped unfinished, it is gone.
+pub struct Upload<'a> {
+    record: &'a RecordFiles<'a>,
+    path: String,
+    expected: Precondition,
+    content: Sha256Writer<TempFile>,
+    size: u64,
+}
+
+impl Write for Upload<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.content.write(buf)?;
+        self.size += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.content.flush()
+    }
+}
+
+/// What [`Upload::finish`] did.
+pub struct Written {
+    pub entry: FileEntry,
+    /// There was no file under this path before.
+    pub created: bool,
+}
+
+impl Upload<'_> {
+    /// Put the content in place: it must have the announced hash, and under
+    /// the record lock the file must still be what the caller expected.
+    pub fn finish(self, sha256: &str) -> Result<Written, FileError> {
+        let (temp, hash) = self.content.finish();
+        if hash != sha256 {
+            return Err(FileError::Damaged);
+        }
+        let record = self.record;
+        let segments: Vec<&str> = self.path.split('/').collect();
+        let _lock = lock_record(record.store, &record.dir).map_err(FileError::Locked)?;
+        let replaced = record.expect(&segments, &self.expected)?;
+        let name = segments.last().copied().unwrap_or_default();
+        temp.persist(Path::new(name))?;
+        if record.kind == RecordKind::Finding && self.path == FINAL_VIDEO {
+            // Whatever already holds the name is left as it is.
+            match Dir::open(&record.dir)?.symlink(FINAL_VIDEO, VIDEO_LINK) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(Written {
+            entry: FileEntry {
+                path: self.path,
+                size: self.size,
+                sha256: hash,
+            },
+            created: !replaced,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_with(name: &str, file: &str) -> Store {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/record-files")
+            .join(format!("{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "old").unwrap();
+        Store::new(std::fs::canonicalize(root).unwrap())
+    }
+
+    fn hunt<'a>(store: &'a Store) -> RecordFiles<'a> {
+        RecordFiles {
+            store,
+            kind: RecordKind::Hunt,
+            dir: store.root.join("hunts/h"),
+        }
+    }
+
+    /// A caller with a narrower list than `/files/` gets only what it allows,
+    /// and cannot widen what a path may be.
+    #[test]
+    fn the_write_list_is_the_callers() {
+        let store = store_with("list", "hunts/h/notes.md");
+        let record = hunt(&store);
+        let only_notes = |segments: &[&str]| segments == ["notes.md"];
+        let absent = || Precondition::Absent;
+        assert!(matches!(
+            record.begin_write("other.md", only_notes, absent()),
+            Err(FileError::Refused(_))
+        ));
+        assert!(matches!(
+            record.begin_write("../x", |_| true, absent()),
+            Err(FileError::BadPath(_))
+        ));
+        let mut upload = record
+            .begin_write(
+                "notes.md",
+                only_notes,
+                Precondition::Sha256(sha256_hex(b"old")),
+            )
+            .unwrap();
+        upload.write_all(b"new").unwrap();
+        let written = upload.finish(&sha256_hex(b"new")).unwrap();
+        assert!(!written.created);
+        assert_eq!(written.entry.size, 3);
+    }
+
+    #[test]
+    fn a_change_made_during_the_upload_wins() {
+        let store = store_with("race", "hunts/h/notes.md");
+        let record = hunt(&store);
+        let mut upload = record
+            .begin_write(
+                "notes.md",
+                |_| true,
+                Precondition::Sha256(sha256_hex(b"old")),
+            )
+            .unwrap();
+        upload.write_all(b"mine").unwrap();
+        std::fs::write(record.dir.join("notes.md"), "theirs").unwrap();
+        match upload.finish(&sha256_hex(b"mine")) {
+            Err(FileError::Changed { current }) => {
+                assert_eq!(current, Some(sha256_hex(b"theirs")))
+            }
+            _ => panic!("overwrote a newer file"),
+        }
+        assert_eq!(
+            std::fs::read(record.dir.join("notes.md")).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(std::fs::read_dir(&record.dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn store_files_belong_to_their_record_folder() {
+        let store = Store::new(PathBuf::from("/s"));
+        for (file, dir) in [
+            (
+                "/s/findings/p/h/slug/NOTES.md",
+                Some("/s/findings/p/h/slug"),
+            ),
+            ("/s/hunts/h/a/b", Some("/s/hunts/h")),
+            ("/s/programs/p/h/notes.md", Some("/s/programs/p/h")),
+            ("/s/findings/p/h/slug", None),
+            ("/s/lanes/h/x", None),
+            ("/elsewhere/findings/p/h/slug/x", None),
+        ] {
+            assert_eq!(
+                record_dir_of(&store, Path::new(file)),
+                dir.map(PathBuf::from),
+                "{file}"
+            );
+        }
+    }
+}

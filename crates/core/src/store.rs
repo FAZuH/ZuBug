@@ -2021,11 +2021,25 @@ pub fn validate_ledger(record: &Value) -> Res<()> {
 
 pub struct Store {
     pub root: PathBuf,
+    /// Set by [`Store::reading`].
+    read_db: Option<PathBuf>,
 }
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Store { root }
+        Store {
+            root,
+            read_db: None,
+        }
+    }
+
+    /// The store with its records read from `db` (its database or a snapshot
+    /// of it), opened read-only, so that a write fails.
+    pub fn reading(root: PathBuf, db: PathBuf) -> Self {
+        Store {
+            root,
+            read_db: Some(db),
+        }
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -2048,8 +2062,11 @@ impl Store {
     /// only `zb init` creates one, so a command never silently starts an
     /// empty store.
     fn open_db(&self) -> Res<Connection> {
-        let path = self.db_path();
-        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        let (path, flags) = match &self.read_db {
+            Some(db) => (db.clone(), OpenFlags::SQLITE_OPEN_READ_ONLY),
+            None => (self.db_path(), OpenFlags::SQLITE_OPEN_READ_WRITE),
+        };
+        let conn = Connection::open_with_flags(&path, flags)
             .map_err(|e| format!("{}: {} (run zb init)", path.display(), e))?;
         Self::configure(&conn, &path)?;
         Ok(conn)

@@ -1,5 +1,7 @@
 pub mod auth;
+mod files;
 pub mod httpd;
+mod review;
 pub mod serve;
 pub mod web;
 pub mod webauth;

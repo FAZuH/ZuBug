@@ -65,6 +65,17 @@
   text-underline-offset: 3px;
 }
 
+/* The row of kinds: a toggle keeps its label on one line. */
+.work-kinds {
+  scrollbar-width: thin;
+}
+.work-kinds > * {
+  flex-shrink: 0;
+  /* A label longer than the row scrolls with it, not over the next toggle. */
+  max-width: none;
+  white-space: nowrap;
+}
+
 /* The find-by-name box of the kinds: square, in a button's colours. */
 .work-find {
   background: #101013;

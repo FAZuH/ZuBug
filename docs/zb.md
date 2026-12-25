@@ -1098,7 +1098,46 @@ bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
 
-The MCP and git routes require the same bearer token, including on
+`/files/` moves the files of a record between machines; `<kind>` is `finding`,
+`hunt` or `program`, `<ref>` is any ref of an existing record, and `<path>` is
+relative to its folder and percent-encoded:
+
+| Request | Answer |
+|---|---|
+| `GET /files/<kind>/<ref>` | JSON array of `{path, size, sha256}` |
+| `GET /files/<kind>/<ref>?path=<path>` | the file's bytes |
+| `PUT /files/<kind>/<ref>?path=<path>` | store the body; `201` new, `200` replaced, with `{path, size, sha256}` |
+
+A `PUT` sends `Content-Length` (no chunked encoding, at most 256 MiB),
+`X-Content-SHA256`, and either `If-None-Match: *` for a new file or
+`If-Match: <sha256 of the server copy>`. A server copy that differs answers
+`412` and stays as it is; the answer's `sha256` is the current hash (`null` if
+there is no file). A `PUT` without either header is `428`. A body with another
+hash answers `422`. A file `GET` and a stored `PUT` carry
+`ETag: "<sha256>"`. A transfer may take any length of time but stops after 30 s
+without data.
+
+Uploads, `evidence package` and `lane submit` write a record's files one at a
+time, under a lock in `<store>/.locks/`.
+
+| Record | Upload | Download only |
+|---|---|---|
+| finding | `FORM.md`, `NOTES.md`, `.scratch/**` | `.scratch/stages/**`, `.scratch/video/video-commands.txt`, `attachments/<name>` |
+| hunt | every path with no dot-prefixed part | |
+| program | `notes.md` | `policy.md` |
+
+A path through a symlink is refused and not listed; an `attachments/` link is
+served when it leads to a file inside the same finding. `.git`, `.gitignore`,
+`..` and control characters are refused. Uploading `.scratch/video/final.mp4`
+creates the `POC.mp4` link.
+
+Over HTTP, a file named in a tool argument (`attach`, `evidence`, `file`,
+`sectionsFile`, `checklistFile`, `fromFile`) is read from the finding folder
+when relative, and must be inside it. Over stdio it is any file the server can
+read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
+`script`, as JSON text. One value holds at most 131071 bytes.
+
+The MCP, file and git routes require the same bearer token, including on
 loopback; there is no unauthenticated MCP endpoint and no separate MCP
 OAuth layer. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
@@ -1112,7 +1151,7 @@ file must be mode
 `0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401` with an empty body. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
-there is no CORS surface for MCP or git. Rotate by replacing the file and
+there is no CORS surface for MCP, files or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
@@ -1181,7 +1220,55 @@ reports `{authenticated, credential_exists, needs_setup}`;
 thereafter) and sets the session cookie (`zb_session`, HttpOnly,
 SameSite=Lax, Path=/, 7 days); `POST /api/auth/login` verifies the
 password (generic `401` on failure); `POST /api/auth/logout` deletes the
-session server-side.
+session server-side. Behind a TLS proxy, set `ZUBUG_WEB_SECURE_COOKIE=1` so
+the cookie also carries `Secure`; the server cannot see the TLS itself. Every
+page of the app is sent with `Content-Security-Policy: script-src 'self';
+frame-ancestors 'none'; object-src 'none'; base-uri 'none'`.
+
+Three read-only routes serve the review of one finding, all behind the web
+session:
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/files/finding/<platform>/<handle>/<slug>` | `{"files":[{"path","size","kind","write","target","outside"}]}` |
+| the same with `?path=<path>` | the bytes of one file |
+| `GET /api/findings/<platform>/<handle>/<slug>/review` | `{"verdicts":[{"name","result","at"}],"checks":[{"code","level","message"}]}` |
+
+The finding is looked up in the database the other endpoints read, the live
+one or the snapshot, and is never written; a database that cannot be read is
+`500`. The check reads the same database (`zb check finding --read-db`). Files
+and verdicts come from the live folders.
+
+- The list holds every file of the finding folder except dot names (the
+  `.scratch` folder is shown), build folders, cloned repositories, links
+  outside `attachments/`, everything in `attachments/` that is not a link, and
+  a link to such a file. A finding without a folder lists nothing.
+- `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
+- `write` marks what the page will be able to edit: top-level text files other
+  than `*.log`, `*.zip`, `*.sha256` and attachment targets. No route writes.
+- `target` is where an `attachments/` link leads, relative to the finding.
+  `outside` marks one that leaves the finding, is missing, or leads to a file
+  the list hides: only its name is given.
+- File bytes carry `ETag: "<sha256>"`, `nosniff` and
+  `Content-Security-Policy: sandbox`, and answer one `Range` with `206`. Text
+  is sent as `text/plain; charset=utf-8`, images and videos as their type, anything else as a
+  download. File transfers share the `/files/` budget.
+- `verdicts` holds `Video review` (`PASS`, `REWORK`) and `Critic` (`READY`,
+  `REWORK`) from the latest round of each, or `UNKNOWN` when its verdict file
+  says something else; `at` is when that file last changed (UTC). A review is
+  left out when its latest round has no readable verdict file, or when one of
+  its round folders cannot be counted (a link, `00`, too large a number).
+  `checks` is what `zb check finding` says,
+  with `level` `unjustified` or `justified`; when it cannot run, one entry with
+  `code` `CHECK` and `level` `error`.
+
+Limits:
+
+- Every `?path=` request, each `Range` included, reads the whole file for its
+  `ETag`.
+- `zb check finding` follows `attachments/` links, also out of the finding, so
+  a warning can quote a private string from a file the page does not show.
+- The answer has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It
@@ -1219,9 +1306,9 @@ value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
-64 concurrent requests and 128 concurrent SSE streams (`503` beyond each;
-streams have their own budget so they cannot starve requests), 15 s SSE
-keepalive, and
+64 concurrent requests, 128 concurrent SSE streams and 64 concurrent file
+transfers (`503` beyond each; streams and transfers have their own budgets so
+they cannot starve requests), 15 s SSE keepalive, and
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.
@@ -1379,8 +1466,9 @@ Three behaviors deserve a second look:
   (`commit` when FORM is committed+clean, else `sha256`), title/body lengths,
   attachment hashes, gate state, scan outcome), so its view renders purely
   from the record and `view_sha256` is validator-checked like the other
-  blocks; `zb check finding` warns B18 only when the current pin differs
-  from the snapshot. The report view is the one D8 exception: it renders
+  blocks; `zb check finding` warns B18 only when the content of `FORM.md`
+  differs from the pinned content, so committing unchanged text does not warn
+  (the video FORM pin, B21, is compared the same way). The report view is the one D8 exception: it renders
   live finding-dir facts (FORM steps, evidence hashes), so
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
   `finding set` rejects an explicit forged hash, `zb check finding` warns

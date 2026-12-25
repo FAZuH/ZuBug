@@ -29,7 +29,8 @@ $ZUBUG_DATA/              store: hunt data
 ├── programs/<platform>/<handle>/   policy.md and notes (records in store.db)
 ├── hunts/<date>-<slug>/            hunt artifacts (record in store.db)
 ├── findings/<platform>/<handle>/<slug>/   reports, FORM.md, NOTES.md, evidence, git
-└── configs/              installed releases, current -> release
+├── configs/              installed releases, current -> release
+└── .locks/               record write locks, empty when nothing writes
 
 <workspace>                 workspace: where agents run
 ├── .zubug                pointer to the store

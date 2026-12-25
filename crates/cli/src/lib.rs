@@ -35,7 +35,8 @@ use zb_core::store::*;
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
 pub use zb_core::{
-    cvss, dirs, evidence, git, github, price, scope, secrets, severity, stages, store, util, video,
+    confined, cvss, dirs, evidence, files, git, github, price, record_files, scope, secrets,
+    severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
 use zb_core::cvss::*;
@@ -1300,7 +1301,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         ("finding", "attach") => {
             let spec = Spec {
                 values: &[],
-                bools: &["own-files"],
+                bools: &["own-files", "in-finding"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1308,9 +1309,10 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--own-files] ref file [file ...]",
+                    "[--own-files] [--in-finding] ref file [file ...]",
                     "link files into attachments/ as relative symlinks\n\
-                     --own-files refuses a file that resolves outside the finding directory\n",
+                     --own-files refuses a file that resolves outside the finding directory\n\
+                     --in-finding also reads a relative file from the finding directory\n",
                 ),
             )?;
             check_pos_count(&parsed, 2, None, &["ref", "file"])?;
@@ -1323,6 +1325,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     reference: Some(reference),
                     files,
                     own_files: parsed.flag("own-files"),
+                    in_finding: parsed.flag("in-finding"),
                     ..Default::default()
                 },
             ))
@@ -1654,17 +1657,28 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             ))
         }
         ("check", "finding") => {
+            let spec = Spec {
+                values: &["read-db"],
+                bools: &[],
+                multis: &[],
+            };
             let parsed = parse_leaf(
                 &sub_rest,
-                EMPTY_SPEC,
+                spec,
                 leaf_help(
                     &cmd_path,
                     "ref",
-                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n",
+                    "lint FORM.md for a finding (warnings B1/B2/B5-B9 plus stage drift B12/B13/B14/B18; justified in NOTES.md)\n  --read-db PATH        read records from this database, read-only (zb serve)\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
-            zb(cmd_check_finding(store, parsed.pos[0].clone()))
+            let read = parsed
+                .get("read-db")
+                .map(|db| Store::reading(store.root.clone(), db.into()));
+            zb(cmd_check_finding(
+                read.as_ref().unwrap_or(store),
+                parsed.pos[0].clone(),
+            ))
         }
         ("compliance", "set") => {
             let spec = Spec {
@@ -1762,8 +1776,10 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     "version-digest",
                     "sections-file",
                     "checklist-file",
+                    "sections-json",
+                    "checklist-json",
                 ],
-                bools: &[],
+                bools: &["in-finding"],
                 multis: &["evidence", "deviation"],
             };
             let parsed = parse_leaf(
@@ -1771,8 +1787,9 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "ref --tier TIER --verdict VERDICT --version-digest V --sections-file F --checklist-file F [--evidence PATH] [--deviation TEXT]",
-                    "first poc set creates the complete block; sections file is a JSON object with the 9 section texts, checklist file a JSON array of 7 items\n",
+                    "ref --tier TIER --verdict VERDICT --version-digest V (--sections-file F | --sections-json JSON) (--checklist-file F | --checklist-json JSON) [--evidence PATH] [--deviation TEXT] [--in-finding]",
+                    "first poc set creates the complete block; sections are a JSON object with the 9 section texts, the checklist a JSON array of 7 items\n\
+                     --in-finding reads every file from the finding directory and refuses one outside it\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
@@ -1785,15 +1802,18 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     version_digest: parsed.get("version-digest"),
                     sections_file: parsed.get("sections-file"),
                     checklist_file: parsed.get("checklist-file"),
+                    sections_json: parsed.get("sections-json"),
+                    checklist_json: parsed.get("checklist-json"),
                     evidence: parsed.all("evidence"),
                     deviations: parsed.all("deviation"),
+                    in_finding: parsed.flag("in-finding"),
                 },
             ))
         }
         ("poc", "section") => {
             let spec = Spec {
                 values: &["section", "text", "file"],
-                bools: &[],
+                bools: &["in-finding"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1801,8 +1821,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "ref --section NAME (--text TEXT | --file PATH)",
-                    "",
+                    "ref --section NAME (--text TEXT | --file PATH) [--in-finding]",
+                    "--in-finding reads the file from the finding directory and refuses one outside it\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
@@ -1814,6 +1834,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                     section,
                     text: parsed.get("text"),
                     file: parsed.get("file"),
+                    in_finding: parsed.flag("in-finding"),
                 },
             ))
         }
@@ -1927,8 +1948,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         }
         ("video", "set") => {
             let spec = Spec {
-                values: &["from-file", "duration-s", "frame-count"],
-                bools: &[],
+                values: &["from-file", "script-json", "duration-s", "frame-count"],
+                bools: &["in-finding"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1936,8 +1957,9 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "ref [--from-file FILE|-] [--duration-s N] [--frame-count N]",
-                    "creates/replaces the video block from a JSON file (form_pin is captured at write time), or updates receipt duration/frame count on an existing block; FORM commands are validated against FORM.md steps\n",
+                    "ref [--from-file FILE|- | --script-json JSON] [--duration-s N] [--frame-count N] [--in-finding]",
+                    "creates/replaces the video block from JSON (form_pin is captured at write time), or updates receipt duration/frame count on an existing block; FORM commands are validated against FORM.md steps\n\
+                     --in-finding reads the file from the finding directory and refuses one outside it\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
@@ -1946,6 +1968,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 VideoSetParams {
                     reference: parsed.pos[0].clone(),
                     from_file: parsed.get("from-file"),
+                    script_json: parsed.get("script-json"),
+                    in_finding: parsed.flag("in-finding"),
                     duration_s: parse_i64_opt(&parsed, "duration-s")?,
                     frame_count: parse_i64_opt(&parsed, "frame-count")?,
                 },

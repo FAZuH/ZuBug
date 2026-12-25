@@ -175,6 +175,26 @@ describe("weekOfEndings", () => {
       "/board/api/tasks?channel=hunts/&limit=500&state=all&label=ended-day=2026-12-24|2026-12-23|2026-12-22|2026-12-21|2026-12-20|2026-12-19|2026-12-18|2026-12-17",
     ]);
   });
+
+  test("names the days by the board's clock when it is far from the browser's", async () => {
+    const t = setup();
+    // 13 h ahead: already the next UTC day there.
+    t.server.date = START + 13 * 60 * MIN;
+    await new BoardSource(t.clock.host, weekOfEndings(t.clock.host, t.get)).read();
+    expect(t.server.asked[t.server.asked.length - 1]).toBe(
+      "/board/api/tasks?channel=hunts/&limit=500&state=all&label=ended-day=2026-12-25|2026-12-24|2026-12-23|2026-12-22|2026-12-21|2026-12-20|2026-12-19|2026-12-18",
+    );
+  });
+
+  test("names the days by the board's clock when it is behind the browser's", async () => {
+    const t = setup();
+    // 13 h behind: still the UTC day before there.
+    t.server.date = START - 13 * 60 * MIN;
+    await new BoardSource(t.clock.host, weekOfEndings(t.clock.host, t.get)).read();
+    expect(t.server.asked[t.server.asked.length - 1]).toBe(
+      "/board/api/tasks?channel=hunts/&limit=500&state=all&label=ended-day=2026-12-23|2026-12-22|2026-12-21|2026-12-20|2026-12-19|2026-12-18|2026-12-17|2026-12-16",
+    );
+  });
 });
 
 describe("getBoard", () => {

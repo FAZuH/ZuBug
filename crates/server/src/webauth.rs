@@ -84,12 +84,27 @@ fn session_token_hash(token: &str) -> String {
     hex_encode(&Sha256::digest(token.as_bytes()))
 }
 
+/// Set behind a TLS proxy. It cannot be detected: the proxy may be two hops
+/// away, and this server only sees plain HTTP.
+fn secure_attribute() -> &'static str {
+    match std::env::var("ZUBUG_WEB_SECURE_COOKIE") {
+        Ok(value) if value == "1" => "; Secure",
+        _ => "",
+    }
+}
+
 pub fn session_cookie_header(token: &str) -> String {
-    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}")
+    format!(
+        "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}{}",
+        secure_attribute()
+    )
 }
 
 pub fn clear_cookie_header() -> String {
-    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+    format!(
+        "{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}",
+        secure_attribute()
+    )
 }
 
 /// The web login database: one argon2id credential plus hashed session
