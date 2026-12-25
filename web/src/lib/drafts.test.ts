@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import { draftStore, type DraftStorage } from "./drafts";
+import { draftStore, VIDEO_COMMENTS_DRAFT, type DraftStorage } from "./drafts";
 
 const finding = { platform: "demo", handle: "example", slug: "one" };
 const other = { ...finding, slug: "two" };
@@ -98,4 +98,17 @@ test("a logout in another tab also forgets what only memory held", () => {
   expect(here.lasting(finding, "FORM.md")).toBe(false);
   draftStore(() => shared).clear();
   expect(here.paths(finding)).toEqual([]);
+});
+
+test("unsaved video comments are cleared on logout but not listed as file drafts", () => {
+  const drafts = draftStore(() => mem.storage);
+  drafts.put(finding, "NOTES.md", { base: "s", text: "a" }, "");
+  drafts.put(finding, VIDEO_COMMENTS_DRAFT, { base: "", text: '[{"at":5,"text":"zoom"}]' }, "");
+  const paths = drafts.paths(finding);
+  drafts.clear();
+  expect([paths, drafts.get(finding, VIDEO_COMMENTS_DRAFT), drafts.paths(finding)]).toEqual([
+    ["NOTES.md"],
+    null,
+    [],
+  ]);
 });

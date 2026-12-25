@@ -3,6 +3,7 @@
 import { enc, notifyUnauthenticated, type AnyObj } from "./api";
 import type { ServerDoc } from "./edit-session";
 import { QUEUE_STATE, type FindingRef, type ReviewFile } from "./review";
+import { MAX_BRIEF_ROUND, briefPath, briefText, type VideoComment } from "./video-feedback";
 
 /** null: the server does not have this. */
 export type Maybe<T> = T | null;
@@ -118,6 +119,51 @@ export async function saveFile(f: FindingRef, path: string, raw: string, sha: st
     committed: body?.committed === true,
     commitError: str(body?.commit_error),
   };
+}
+
+export type BriefSaveResult =
+  | { kind: "saved"; path: string; sha: string; committed: boolean; commitError: string }
+  | { kind: "failed"; message: string };
+
+const BRIEF_REFUSALS: Record<number, string> = {
+  ...REFUSALS,
+  403: "The server does not allow saving a feedback brief here.",
+  409: "This finding's folder cannot take a new brief.",
+  428: "This server cannot save a feedback brief. It may be older than this page; update it, then save again.",
+};
+
+/** Save all comments as the next new feedback brief: 01, then 02 after a 412, and so on. */
+export async function saveBrief(f: FindingRef, comments: VideoComment[]): Promise<BriefSaveResult> {
+  const failed = (message: string): BriefSaveResult => ({ kind: "failed", message });
+  if (comments.length === 0) return failed("There are no comments to save.");
+  const text = briefText(comments);
+  for (let round = 1; round <= MAX_BRIEF_ROUND; round++) {
+    const path = briefPath(round);
+    let r: Response;
+    try {
+      r = await fetch(fileUrl(f, path), {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "text/plain; charset=utf-8", "If-None-Match": "*" },
+        body: text,
+      });
+    } catch {
+      return failed("Couldn't reach the server.");
+    }
+    if (r.status === 401) notifyUnauthenticated();
+    if (r.status === 412) continue;
+    if (!r.ok) return failed(BRIEF_REFUSALS[r.status] ?? `The server refused the save (${r.status}).`);
+    const body = (await r.json().catch(() => null)) as AnyObj | null;
+    if (!str(body?.sha256)) return failed("The server's answer was not understood. Reload to see what was saved.");
+    return {
+      kind: "saved",
+      path,
+      sha: str(body?.sha256),
+      committed: body?.committed === true,
+      commitError: str(body?.commit_error),
+    };
+  }
+  return failed(`Every feedback brief number, 01 to ${MAX_BRIEF_ROUND}, is taken.`);
 }
 
 export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Maybe<Review>> {
