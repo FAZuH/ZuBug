@@ -136,6 +136,40 @@ pub fn commit_new_finding(store: &Store, dir: &Path, reference: &str) -> Res<()>
     repo.commit(&staged, "create: new finding", &body)
 }
 
+/// `./path` with pathspec wildcards escaped, so git names that one path.
+fn literal_pathspec(path: &str) -> String {
+    let mut out = String::from("./");
+    for ch in path.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Whether the finding's ignore file leaves `path` out of its history.
+pub fn git_ignored(dir: &Path, path: &str) -> bool {
+    // Exit 0 means ignored. check-ignore refuses pathspec magic, so the
+    // wildcards a file name may hold are escaped instead.
+    let pathspec = literal_pathspec(path);
+    git_line(dir, &["check-ignore", "-q", "--", &pathspec]).is_ok()
+}
+
+/// Whether `path` is untracked or differs from the finding's last commit.
+pub fn uncommitted_file(dir: &Path, path: &str) -> Res<bool> {
+    let pathspec = format!("./{path}");
+    let status = [
+        "--literal-pathspecs",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        &pathspec,
+    ];
+    Ok(!git_line(dir, &status)?.trim().is_empty())
+}
+
 /// Commit one file of a finding as it is on disk; whatever else is staged or
 /// changed stays that way. Nothing to commit is not an error.
 pub fn commit_file(
@@ -149,8 +183,7 @@ pub fn commit_file(
     if !repo.has_git() {
         init_finding(store, repo)?;
     }
-    // Exit 0 means ignored. `./` keeps a leading `:` from being pathspec magic.
-    if git_line(dir, &["check-ignore", "-q", "--", &format!("./{path}")]).is_ok() {
+    if git_ignored(dir, path) {
         return zb_err("not in the finding's history: its .gitignore leaves this file out");
     }
     let staged = repo.stage(&[path])?;
@@ -237,4 +270,65 @@ fn commit_documents(repo: &Repo, specs: &[&str], finding: Option<&str>, via: &st
     body.extend(finding.map(|reference| format!("finding: {reference}")));
     body.push(format!("via: {via}"));
     repo.commit(&staged, "history: update documents", &body.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// A throwaway repository with files made by the test.
+    fn repo(name: &str) -> PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/history")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".scratch/evidence")).unwrap();
+        git_line(&root, &["init", "-q"]).unwrap();
+        git_line(&root, &["config", "core.excludesfile", "/dev/null"]).unwrap();
+        root
+    }
+
+    fn commit_all(dir: &Path, message: &str) {
+        git_line(dir, &["add", "-A"]).unwrap();
+        git_line(
+            dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                message,
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn uncommitted_file_does_not_see_other_files_through_a_glob() {
+        let dir = repo("glob");
+        std::fs::write(dir.join(".scratch/evidence/a[1].txt"), "tracked\n").unwrap();
+        commit_all(&dir, "first");
+        std::fs::write(dir.join(".scratch/evidence/a1.txt"), "other\n").unwrap();
+
+        let changed = uncommitted_file(&dir, ".scratch/evidence/a[1].txt").unwrap();
+
+        assert!(!changed, "another file matched the glob pathspec");
+    }
+
+    #[test]
+    fn git_ignored_reads_a_name_with_glob_characters_literally() {
+        let dir = repo("ignore-glob");
+        std::fs::write(dir.join(".gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(dir.join(".scratch/evidence/a[1].tmp"), "x\n").unwrap();
+        std::fs::write(dir.join(".scratch/evidence/a[1].txt"), "x\n").unwrap();
+
+        assert!(git_ignored(&dir, ".scratch/evidence/a[1].tmp"));
+        assert!(!git_ignored(&dir, ".scratch/evidence/a[1].txt"));
+    }
 }

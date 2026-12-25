@@ -773,6 +773,14 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         let _ = httpd::write_response(stream, &response);
         return;
     }
+    // Rebuilding the evidence zip is a page save, so it also needs an Origin
+    // header to be present.
+    if method == "POST" && crate::web::is_evidence_zip_path(path) && !request.has_origin() {
+        let response =
+            crate::web::err_response(403, "a save must come from this server's own page");
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
     if method == "POST" && path == "/api/auth/setup" {
         let result = match json_body_password(request) {
             Some(password) => state.auth.create_credential(&password),

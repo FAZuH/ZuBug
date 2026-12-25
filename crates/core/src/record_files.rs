@@ -523,18 +523,35 @@ impl Upload<'_> {
         sha256: &str,
         after: impl FnOnce() -> T,
     ) -> Result<(Written, T), FileError> {
+        self.finish_between(sha256, || Ok(()), after)
+    }
+
+    /// [`Upload::finish`] with a step that runs under the record lock after
+    /// the file is still the expected version and before the new content
+    /// takes its place; a failure there leaves the file untouched.
+    pub fn finish_between<T, E: From<FileError>>(
+        self,
+        sha256: &str,
+        before: impl FnOnce() -> Result<(), E>,
+        after: impl FnOnce() -> T,
+    ) -> Result<(Written, T), E> {
         let (temp, hash) = self.content.finish();
         if hash != sha256 {
-            return Err(FileError::Damaged);
+            return Err(FileError::Damaged.into());
         }
         let record = self.record;
         let segments: Vec<&str> = self.path.split('/').collect();
-        let _lock = lock_record(record.store, &record.dir).map_err(FileError::Locked)?;
-        let replaced = record.expect(&segments, &self.expected)?;
+        let _lock = lock_record(record.store, &record.dir)
+            .map_err(FileError::Locked)
+            .map_err(E::from)?;
+        let replaced = record.expect(&segments, &self.expected).map_err(E::from)?;
+        before()?;
         let name = segments.last().copied().unwrap_or_default();
-        temp.persist(Path::new(name))?;
+        temp.persist(Path::new(name))
+            .map_err(FileError::from)
+            .map_err(E::from)?;
         if self.path == FINAL_VIDEO {
-            record.link_video()?;
+            record.link_video().map_err(E::from)?;
         }
         let written = Written {
             entry: FileEntry {
