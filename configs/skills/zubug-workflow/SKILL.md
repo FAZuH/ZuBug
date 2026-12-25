@@ -114,9 +114,10 @@ zips) are not synced. The record itself is not in the repo
 store directory, or the `zb serve` / MCP endpoint), and no exported
 record mirror exists.
 
-- `create_finding` creates the repo. A finding without `.git/` gets it from
-  `commit_finding`, or in a local store from `zb finding git-init <ref>` (safe
-  to rerun).
+- `create_finding` creates the repo and commits the starting files. That
+  commit does not count for `check_finding` B16. A finding without `.git/`
+  gets it from `commit_finding`, or in a local store from
+  `zb finding git-init <ref>` (safe to rerun).
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the orchestrator after a stage, review-desk during a user review round),

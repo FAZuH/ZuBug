@@ -31,6 +31,7 @@ use zb_core::util::sha256_reader_hex;
 use zb_core::util::Res;
 
 use crate::files::file_error;
+use crate::files::precondition;
 use crate::files::Reader;
 use crate::httpd;
 use crate::store::Store;
@@ -101,6 +102,15 @@ fn may_read(dir: &Path, segments: &[&str]) -> bool {
                 .symlink_metadata()
                 .is_ok()
         })
+}
+
+/// Whether a save may make this file: the next brief of the user's comments on
+/// the video, `.scratch/video/feedback/<NN>.md` with `NN` from `01` to `99`.
+/// Nothing else is new from the page, and a brief that is there stays read only.
+fn may_create(path: &str) -> bool {
+    path.strip_prefix(".scratch/video/feedback/")
+        .and_then(|name| name.strip_suffix(".md"))
+        .is_some_and(|nn| nn.len() == 2 && nn != "00" && nn.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Top-level text files only, and none that zb generates. Files reached
@@ -357,8 +367,8 @@ fn attached(record: &RecordFiles, dir: &Path) -> Result<BTreeSet<String>, FileEr
         .collect())
 }
 
-/// Replace one file with the body, if it is still the version the page saw,
-/// and commit that file alone.
+/// Replace one file with the body, if it is still the version the page saw, or
+/// make a new brief, and commit that file alone.
 fn save(
     stream: &mut TcpStream,
     reader: &mut Reader,
@@ -378,15 +388,7 @@ fn save(
         };
         err_response(crate::serve::read_error_status(&e), message)
     })?;
-    let Some(seen) = request.header("if-match") else {
-        return Err(err_response(428, "send If-Match with the version you saw"));
-    };
-    let Some(seen) = parse_etag(seen) else {
-        return Err(err_response(
-            400,
-            "If-Match takes the sha256 of the server copy",
-        ));
-    };
+    let expected = precondition(request)?;
     check_file_path(path).map_err(|reason| err_response(400, reason))?;
     // Before the write, so that no save is left that cannot be committed.
     require_own_git_dir(dir)
@@ -405,12 +407,12 @@ fn save(
         Err(e) => return Err(file_error(e)),
     };
     let attached = attached(record, dir).map_err(file_error)?;
+    let allowed = match expected {
+        Precondition::Absent => may_create(path),
+        Precondition::Sha256(_) => may_write(path, kind, &attached),
+    };
     let mut upload = record
-        .begin_write(
-            path,
-            |_| may_write(path, kind, &attached),
-            Precondition::Sha256(seen.to_string()),
-        )
+        .begin_write(path, |_| allowed, expected)
         .map_err(file_error)?;
 
     if request
@@ -438,12 +440,13 @@ fn save(
         })
         .map_err(file_error)?;
 
+    let status = if written.created { 201 } else { 200 };
     let mut body = json!({"sha256": written.entry.sha256, "committed": committed.is_ok()});
     if let Err(why) = committed {
         body["commit_error"] = Value::String(why);
     }
     let response =
-        httpd::Response::json(200, &body).with_header("ETag", &etag(&written.entry.sha256));
+        httpd::Response::json(status, &body).with_header("ETag", &etag(&written.entry.sha256));
     let _ = httpd::write_response(stream, &response);
     Ok(())
 }

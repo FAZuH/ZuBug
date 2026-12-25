@@ -390,6 +390,9 @@ otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
 `.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and
 the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
+It commits the starting files (`.gitignore` and `NOTES.md`) as `create: new
+finding`, with a `kind: create` line. If that fails, it warns and the finding is
+still created.
 The finding record is a row in `store.db`; it is never written into the
 finding directory (a leftover pre-SQLite `finding.json` there is never read,
 and doctor warns on it as an unexpected entry).
@@ -408,10 +411,9 @@ labels the commit subject prefix and body: staging is always the whitelist,
 so the kind does not scope what is committed.
 `zb check finding` warns (B16) on uncommitted whitelist files or `FORM.vN`
 files when a git repo is present: the dirty warning fires only once
-`FORM.md`, `NOTES.md` or `POC.mp4` has a commit (pre-first-commit drafts stay
-silent), while the `FORM.vN` warning fires regardless. Tracked finding files
-sync over the
-authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
+`FORM.md`, `NOTES.md` or `POC.mp4` has a commit other than the creation one
+(drafts before that stay silent), while the `FORM.vN` warning fires regardless.
+Tracked finding files sync over the authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
 `finding sync-setup <ref> [--url URL]
 [--remote-name NAME]` clones or adds the remote from
 `<origin>/git/<platform>/<handle>/<slug>`, fetches, and, when attaching an
@@ -1138,7 +1140,7 @@ store, not only what `finding commit` records. It is meant for a store that
 
 | Repository | Holds | Committed by |
 |---|---|---|
-| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding commit` and the web save, as before |
+| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding new` once, then `finding commit` and the web save |
 | each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep` |
 | store root | `hunts/`, `programs/`, `archive/`, `wiki-notes/` | `zb serve`, `zb init`, `zb gc sweep` |
 
@@ -1369,8 +1371,9 @@ is a link out of the store's record folders is `500` (see
   outside `attachments/`, everything in `attachments/` that is not a link, and
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
-- `write` marks what `PUT` takes: top-level text files other than dot files,
-  `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment targets.
+- `write` marks what `PUT` can replace: top-level text files other than dot
+  files, `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment
+  targets.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
@@ -1397,20 +1400,27 @@ is a link out of the store's record folders is `500` (see
 
 A save:
 
-- `PUT` needs an `Origin` header that matches `Host` (`403` otherwise) and
-  `If-Match: "<sha256>"` of the version that was read (`428` without it). It
-  never creates a file.
+- `PUT` needs an `Origin` header that matches `Host` (`403` otherwise) and one
+  of `If-Match: "<sha256>"` of the version that was read, or `If-None-Match: *`
+  for a new file (`428` with neither, `400` with both).
+- With `If-Match` it replaces a file that `write` marks. It never creates one.
+- With `If-None-Match: *` it creates one kind of file, a video brief:
+  `.scratch/video/feedback/<NN>.md`, the user's comments on the video. `NN` is
+  two digits, `01` to `99`. Any other path is `403`. A number that is taken is
+  `412`, so try the next one. A brief that exists is read only. No video file
+  changes.
 - The body is the whole file: UTF-8 without NUL bytes (`422`), at most 1 MiB
   (`413`). It is stored byte for byte; the file keeps its permissions.
-- `200` answers `{"sha256","committed"}` with `ETag`. `412` means nothing was
-  written; its `sha256` is the server's copy, or `null` when the file is gone.
-  `503` means another writer holds the finding.
+- `200` (replaced) or `201` (new) answers `{"sha256","committed"}` with `ETag`.
+  `412` means nothing was written; its `sha256` is the server's copy, or `null`
+  when the file is gone. `503` means another writer holds the finding.
 - The saved file alone is committed to the finding's repository, with `via: web`
   in the message; other changes stay as they are. `committed` is `false` with
   `commit_error` when the file was saved but not committed, for example because
   the finding's `.gitignore` leaves it out (with the default `history.track`
   it lets in only `FORM.md` and `NOTES.md`) or a commit of the server held the
-  repository for too long.
+  repository for too long. So a new brief is committed only with
+  `history.track=documents`.
 
 Limits:
 
@@ -1476,6 +1486,19 @@ ignore rules leave out.
 With `history.track=documents` a clone holds the documents too, evidence
 included. The server commits on its own, so a clone can fall behind without
 anyone committing: pull, then push. The store repository is not served.
+
+A new finding has a creation commit, so two pushes can be refused before the
+first `commit_finding`:
+
+- `non-fast-forward`, when both machines ran `finding new` for the same finding:
+  each has its own creation commit. Run `git pull --rebase host main`, then push.
+  If the titles differ, the pull stops on `NOTES.md`, and if `history.track`
+  differs, on `.gitignore`: edit that file, `git add` it, `git rebase
+  --continue`, then push.
+- `Working directory has unstaged changes`, when the server's `NOTES.md` was
+  edited since creation. On the server, run `commit_finding` (or `zb finding
+  commit <ref> --kind notes`). Then pull with `--rebase` and push again.
+
 `zb finding remote <ref>` and
 `zb finding sync-setup <ref>` build `<origin>/git/<platform>/<handle>/<slug>`:
 `--url` wins, then `server.origin` (http or https, optional path prefix),
@@ -1612,8 +1635,13 @@ Three behaviors deserve a second look:
   `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
   `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
   `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
-  all present views. A `poc.view_sha256` of the layout used up to 0.6
-  (checklist inside Steps) stays valid; `zb stages generate` replaces it.
+  all present views. PoC and report views saved by zb up to 0.6 stay valid while
+  the record is unchanged: `zb doctor` accepts their `view_sha256`, and
+  `zb check finding` B12 and B14 accept the files. `zb stages generate` replaces
+  them. Up to 0.6 the PoC view and receipt had the checklist inside Steps, and
+  the report view listed the files of `<finding>/evidence` instead of
+  `.scratch/evidence`. Files added to `.scratch/evidence` therefore do not make
+  a 0.6 report view stale.
   Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
