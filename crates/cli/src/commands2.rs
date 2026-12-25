@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::confined::{read_text_within, read_within};
+use crate::record_files::require_own_git_dir;
 use crate::record_files::{make_record_dir, require_record_dir};
 use crate::commands::program_ref_matches;
 use crate::git::finding_git_init;
@@ -306,6 +307,7 @@ pub fn cmd_finding_commit(
         }
     }
     let (dir, record) = store.load_finding(reference)?;
+    require_own_git_dir(&dir)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
             "finding {} is not a git repository ({}); run: zb finding git-init {}",
@@ -607,6 +609,7 @@ pub fn cmd_finding_sync_setup(
     url: Option<String>,
 ) -> Res<i32> {
     let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
+    require_own_git_dir(&dir)?;
     let name = remote_name.unwrap_or_else(|| "host".to_string());
     check_component("remote name", &name)?;
     let origin = match url {

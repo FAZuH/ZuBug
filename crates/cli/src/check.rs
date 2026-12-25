@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::confined::{read_text_within, read_within};
+use crate::record_files::require_own_git_dir;
+use crate::record_files::GIT_DIR_NOT_OWN;
 use crate::store::Store;
 use crate::util::*;
 
@@ -1537,7 +1539,10 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             );
         }
     }
-    if dir.join(".git").exists() {
+    if require_own_git_dir(&dir).is_err() {
+        // No path: the web review page shows these warnings.
+        warn(&mut warnings, "B16", format!("finding {GIT_DIR_NOT_OWN}"));
+    } else if dir.join(".git").exists() {
         let has_head = crate::git::git_line(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
         if has_head {
             if let Ok(status) = crate::git::git_line(&dir, &["status", "--porcelain"]) {

@@ -17,8 +17,10 @@ use serde_json::json;
 use serde_json::Value;
 use zb_core::confined::open_inside;
 use zb_core::files::*;
+use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::FileError;
 use zb_core::record_files::RecordFiles;
+use zb_core::record_files::GIT_DIR_NOT_OWN;
 use zb_core::stages::STAGE_VIEWS;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
@@ -381,6 +383,9 @@ fn save(
         ));
     };
     check_file_path(path).map_err(|reason| err_response(400, reason))?;
+    // Before the write, so that no save is left that cannot be committed.
+    require_own_git_dir(dir)
+        .map_err(|_| err_response(409, format!("this finding's {GIT_DIR_NOT_OWN}")))?;
 
     let broken = |e: io::Error| err_response(500, os_error_text(&e));
     let read = |segments: &[&str]| may_read(dir, segments);

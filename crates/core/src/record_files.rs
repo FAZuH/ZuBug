@@ -100,6 +100,20 @@ fn below_tree(store: &Store, kind: RecordKind, reached: &Path) -> Option<PathBuf
     reached.strip_prefix(base).ok().map(Path::to_path_buf)
 }
 
+/// What [`require_own_git_dir`] refuses, without the server's paths.
+pub const GIT_DIR_NOT_OWN: &str = ".git is a symlink or a file, not a directory, so zb does not \
+     run git here. Put the repository itself at .git, or remove .git and run \
+     `zb finding git-init` to start a new history";
+
+/// git may write to a finding only when its `.git` is a directory of its own,
+/// or is not there yet: a symlink or a `gitdir:` file sends git elsewhere.
+pub fn require_own_git_dir(dir: &Path) -> Res<()> {
+    match std::fs::symlink_metadata(dir.join(".git")) {
+        Ok(meta) if !meta.is_dir() => zb_err(format!("{}/{}", dir.display(), GIT_DIR_NOT_OWN)),
+        _ => Ok(()),
+    }
+}
+
 /// Make the folder of a new record, not through a link that leads elsewhere.
 pub fn make_record_dir(store: &Store, dir: &Path) -> Res<()> {
     require_record_dir(store, dir)?;

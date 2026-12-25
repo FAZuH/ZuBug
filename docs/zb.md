@@ -2758,6 +2758,15 @@ are refused. So are `.git` and `.gitignore` in any letter case, names that
 start with `.zb-tmp-`, control characters, names over 200 bytes and paths
 over 1024 bytes. For local work the files also stay inside `--to`/`--from`.
 
+### A finding's repository
+
+A finding's `.git` must be a directory in the finding, as `git init` makes it.
+When it is a symlink or a `gitdir:` file, `finding commit`, `finding
+git-init`, `finding sync-setup`, the web save and the `/git/` routes refuse,
+`check finding` warns (B16), and a FORM pin is the file's hash, not a commit.
+To fix it, put the repository itself at `.git`, or remove `.git` and run `zb
+finding git-init` to start a new history.
+
 ### Record folders and links
 
 A record folder that is itself a link must lead to a record folder of the
