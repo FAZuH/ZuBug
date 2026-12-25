@@ -29,6 +29,7 @@ import {
   type ReviewFile,
 } from "@/lib/review";
 import { drafts } from "@/lib/drafts";
+import { isDirty } from "@/lib/edit-session";
 import { getFiles, getQueue, getReview, recordUrl, type Check, type Review } from "@/lib/review-api";
 import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
@@ -46,18 +47,20 @@ import {
   useFileText,
   type Mode,
 } from "./documents";
+import { AskPanel } from "./ask-panel";
 import { FullScreenEditor, InlineEditor } from "./editor-panel";
 import { useEditor, type Editor } from "./use-editor";
 import { useLoad, type Load } from "./use-load";
 
 type Doc = "form" | "notes" | "file";
-type Part = "form" | "notes" | "files" | "video";
+type Part = "form" | "notes" | "files" | "video" | "ask";
 
 const PARTS: { id: Part; label: string }[] = [
   { id: "form", label: "Form" },
   { id: "notes", label: "Notes" },
   { id: "files", label: "Files" },
   { id: "video", label: "Video" },
+  { id: "ask", label: "Ask" },
 ];
 
 const LINK_BUTTON =
@@ -353,6 +356,14 @@ function editable(files: ReviewFile[] | null, path: string): boolean {
   return !!file && file.write && !file.outside && file.kind === "text" && file.size <= MAX_TEXT_BYTES;
 }
 
+/** The text file the Ask panel may name: the open file when it is a readable text file. */
+function askablePath(files: ReviewFile[] | null, path: string): string {
+  if (!files || !path) return "";
+  const entry = files.find((f) => f.path === path);
+  const file = entry && openTarget(entry, files);
+  return file && !file.outside && file.kind === "text" && file.size <= MAX_TEXT_BYTES ? file.path : "";
+}
+
 function EditButton({ editor, path, label = "Edit", className }: { editor: Editor; path: string; label?: string; className?: string }) {
   return (
     <Button
@@ -418,6 +429,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const wide = useMedia("(min-width: 1024px)");
   const [doc, setDoc] = useState<Doc>("form");
   const [part, setPart] = useState<Part>("form");
+  const [lastDocPart, setLastDocPart] = useState<Exclude<Part, "ask">>("form");
   const [opened, setOpened] = useState<ReviewFile | null>(null);
   const [mode, setMode] = useState<Mode>("rendered");
   const { copied, copy, manual, closeManual } = useCopy();
@@ -524,6 +536,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
 
   const docPath = (d: Doc | Part) => (d === "form" ? "FORM.md" : d === "notes" ? "NOTES.md" : (opened?.path ?? ""));
 
+  const rawOpenPath = editing ? editing.path : wide ? docPath(doc) : part === "ask" ? docPath(lastDocPart) : docPath(part);
+  const askOpenPath = askablePath(list, rawOpenPath);
+  const unsavedAsk = drafts.paths(finding).length > 0 || (editing ? isDirty(editing.session) : false);
+
   const editNotes = editing && list ? [attachmentNote(list, editing.path), zipNote(list, editing.path, slug)] : [];
 
   const open = (file: ReviewFile) => {
@@ -618,6 +634,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             </Panel>
           </div>
           <aside className="flex min-w-0 flex-col gap-4">
+            <Panel label="Ask">
+              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} />
+            </Panel>
             <Panel label="Files and attachments">
               {filesGate((all) => (
                 <FileList files={all} onOpen={open} openPath={doc === "file" ? opened?.path : undefined} />
@@ -647,6 +666,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               ) : (
                 filesGate((all) => <FileList files={all} onOpen={open} />)
               ))}
+            {part === "ask" && <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} />}
           </Panel>
           <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
             {((part === "form" && form) || (part === "notes" && editable(list, "NOTES.md"))) && (
@@ -662,6 +682,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
                   type="button"
                   aria-current={part === p.id ? "page" : undefined}
                   onClick={() => {
+                    if (p.id !== "ask") setLastDocPart(p.id);
                     setPart(p.id);
                     window.scrollTo(0, 0);
                   }}
