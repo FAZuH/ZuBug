@@ -124,8 +124,20 @@ export function queuePosition(queue: FindingRef[], current: FindingRef) {
 export function verdictTone(result: string): "good" | "bad" | "plain" {
   const word = result.trim().split(/\s+/)[0].toUpperCase();
   if (word === "PASS" || word === "READY") return "good";
-  if (word === "FAIL" || word === "REWORK") return "bad";
+  if (word === "REWORK") return "bad";
   return "plain";
+}
+
+/**
+ * `error`: the check could not run. `justified`: already explained, so not a
+ * warning. Everything else, `unjustified` included, is one.
+ */
+export function splitChecks<T extends { level: string }>(checks: T[]) {
+  return {
+    failed: checks.filter((c) => c.level === "error"),
+    warnings: checks.filter((c) => c.level !== "error" && c.level !== "justified"),
+    explained: checks.filter((c) => c.level === "justified"),
+  };
 }
 
 export function reviewPath(platform: string, handle: string, slug: string): string {

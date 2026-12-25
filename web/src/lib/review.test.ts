@@ -6,6 +6,7 @@ import {
   parseForm,
   queuePosition,
   safeHref,
+  splitChecks,
   verdictTone,
   videoFiles,
   viewerKind,
@@ -175,9 +176,8 @@ describe("queuePosition", () => {
 test.each([
   ["PASS", "good"],
   ["ready", "good"],
-  ["FAIL", "bad"],
-  ["REWORK drafter", "bad"],
-  ["pending", "plain"],
+  ["REWORK", "bad"],
+  ["UNKNOWN", "plain"],
 ] as const)("verdict %s is %s", (result, tone) => {
   expect(verdictTone(result)).toBe(tone);
 });
@@ -186,4 +186,28 @@ test("the review route is apart from the finding route", () => {
   expect(parseRoute("/findings/p/h/s/review").name).toBe("findingReview");
   expect(parseRoute("/findings/p/h/review").name).toBe("findingDetail");
   expect(reviewPath("p", "h", "a b")).toBe("/findings/p/h/a%20b/review");
+});
+
+describe("splitChecks", () => {
+  const item = (code: string, level: string) => ({ code, level, message: code });
+
+  test("counts only what is not explained", () => {
+    expect(splitChecks([item("B5", "unjustified"), item("B21", "justified")])).toEqual({
+      failed: [],
+      warnings: [item("B5", "unjustified")],
+      explained: [item("B21", "justified")],
+    });
+  });
+
+  test("keeps a check that could not run apart from warnings", () => {
+    expect(splitChecks([item("CHECK", "error")])).toEqual({
+      failed: [item("CHECK", "error")],
+      warnings: [],
+      explained: [],
+    });
+  });
+
+  test("warns about a level it does not know", () => {
+    expect(splitChecks([item("B9", "new-level")]).warnings).toEqual([item("B9", "new-level")]);
+  });
 });
