@@ -185,7 +185,7 @@ function Warnings({ review, retry, open }: { review: Load<Review | null>; retry:
       </div>
     );
   if (!review.data) return <Note>Review verdicts and checks are not available on this server.</Note>;
-  const { failed, warnings, explained } = splitChecks(review.data.checks);
+  const { failed, warnings, explained, evidence } = splitChecks(review.data.checks);
   return (
     <>
       {failed.map((c, i) => (
@@ -193,6 +193,18 @@ function Warnings({ review, retry, open }: { review: Load<Review | null>; retry:
           The checks could not run: {c.message}
         </p>
       ))}
+      {evidence.length > 0 && (
+        <ul
+          aria-label="Evidence warnings"
+          className="flex flex-col gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+        >
+          {evidence.map((c, i) => (
+            <li key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere] first-letter:uppercase">
+              {c.message}
+            </li>
+          ))}
+        </ul>
+      )}
       {warnings.length > 0 && (
         <details open={open} className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 text-sm">
           <summary className={SUMMARY}>
@@ -201,7 +213,9 @@ function Warnings({ review, retry, open }: { review: Load<Review | null>; retry:
           <CheckList checks={warnings} codeClass="text-amber-300" />
         </details>
       )}
-      {failed.length === 0 && warnings.length === 0 && <Note>The checks found nothing to warn about.</Note>}
+      {failed.length === 0 && warnings.length === 0 && evidence.length === 0 && (
+        <Note>The checks found nothing to warn about.</Note>
+      )}
       {explained.length > 0 && (
         <details className="rounded-md border px-3 text-sm text-muted-foreground">
           <summary className={SUMMARY}>
