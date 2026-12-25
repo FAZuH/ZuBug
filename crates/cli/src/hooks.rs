@@ -705,16 +705,22 @@ fn estimate_amount(finding: &Value, program: Option<&Value>, band_key: &str) -> 
     if rows.is_empty() {
         return None;
     }
-    let asset = get_str(finding, "asset").filter(|s| !s.trim().is_empty());
-    let mapped_row = asset.and_then(|asset| {
-        let scope = program.get("scope").and_then(|v| v.as_array());
-        let payout_row = scope
-            .and_then(|scope_rows| {
-                scope_rows.iter().find(|r| {
-                    !crate::scope::row_is_archived(r)
-                        && r.get("asset").and_then(|v| v.as_str()) == Some(asset.as_str())
-                })
-            })
+    let scope: &[Value] = program
+        .get("scope")
+        .and_then(|v| v.as_array())
+        .map_or(&[], Vec::as_slice);
+    let verdict = get_str(finding, "asset")
+        .filter(|s| !s.trim().is_empty())
+        .map(|asset| crate::scope::judge(scope, &asset));
+    // No estimate for an asset the price lookup would not pay.
+    if verdict.iter().any(|v| v.stated_reasons().next().is_some()) {
+        return None;
+    }
+    let mapped_row = verdict.and_then(|verdict| {
+        let payout_row = verdict
+            .hits
+            .deciding
+            .first()
             .and_then(|r| r.get("payout_row"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())?;
@@ -1225,6 +1231,40 @@ mod tests {
         let payload = render_discord_payload(&f, Some(&p), "", None, None, TS);
         assert!(payload.get("content").is_none());
         assert!(field(&payload, "Band").is_none());
+    }
+
+    /// Two payout rows, so that only the scope row can name the band.
+    fn program_with_scope(scope: Value) -> Value {
+        let mut p = program();
+        p["scope"] = scope;
+        p["payout"]["rows"].as_array_mut().unwrap().push(json!({
+            "name": "Other", "use_range": false, "low": 1, "medium": 2, "high": 3, "critical": 4
+        }));
+        p
+    }
+
+    #[test]
+    fn discord_estimate_reads_the_covering_wildcard_row() {
+        let p = program_with_scope(
+            json!([{"asset": "*.acme.com", "bounty": true, "payout_row": "Core"}]),
+        );
+        let payload = render_discord_payload(&finding(), Some(&p), "", None, None, TS);
+        assert_eq!(field(&payload, "Band").unwrap(), "High; $2,000");
+    }
+
+    #[test]
+    fn discord_omits_the_estimate_of_an_asset_the_scope_refuses() {
+        for scope in [
+            json!([{"asset": "api.acme.com", "bounty": false, "payout_row": "Core"}]),
+            json!([
+                {"asset": "api.acme.com", "bounty": true, "payout_row": "Core"},
+                {"asset": "*", "bounty": true, "excluded_assets": ["api.acme.com"]}
+            ]),
+        ] {
+            let p = program_with_scope(scope);
+            let payload = render_discord_payload(&finding(), Some(&p), "", None, None, TS);
+            assert!(field(&payload, "Band").is_none(), "{}", p["scope"]);
+        }
     }
 
     #[test]

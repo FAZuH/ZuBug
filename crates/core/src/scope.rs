@@ -6,12 +6,16 @@ use serde_json::Value;
 
 use crate::github;
 
-fn row_asset(row: &Value) -> String {
+/// The row's asset as the record writes it.
+pub fn row_name(row: &Value) -> &str {
     row.get("asset")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
-        .to_lowercase()
+}
+
+fn row_asset(row: &Value) -> String {
+    row_name(row).to_lowercase()
 }
 
 /// Anchored glob for scope assets: `*` matches any run, every other
@@ -47,6 +51,24 @@ fn asset_glob_match(pattern: &str, asset: &str) -> bool {
 
 pub fn row_is_archived(row: &Value) -> bool {
     row.get("archived") == Some(&Value::Bool(true))
+}
+
+/// What the row says about paying, if it says.
+fn bounty(row: &Value) -> Option<bool> {
+    row.get("bounty").and_then(Value::as_bool)
+}
+
+fn closed_to_submission(row: &Value) -> bool {
+    row.get("submission").and_then(Value::as_bool) == Some(false)
+}
+
+pub fn excludes_archived(row: &Value) -> bool {
+    row.get("exclude_archived") == Some(&Value::Bool(true))
+}
+
+/// Whether the row is a live one that pays and takes submissions.
+pub fn row_pays(row: &Value) -> bool {
+    !row_is_archived(row) && bounty(row) == Some(true) && !closed_to_submission(row)
 }
 
 /// The github.com owner or repository `asset` names, as `github.com/<path>`
@@ -116,11 +138,6 @@ fn owner_row_covers(pattern: &str, asset: &str) -> bool {
         .is_some_and(|(owner, key)| key.starts_with(&format!("{owner}/")))
 }
 
-/// Whether the row's asset is `asset`, however either is written.
-pub fn row_names(row: &Value, asset: &str) -> bool {
-    same_asset(&row_asset(row), &asset.trim().to_lowercase())
-}
-
 /// Whether the row is the entry for `asset`: however either is written, a
 /// bare owner and its `/*` glob being one.
 pub fn same_scope_entry(row: &Value, asset: &str) -> bool {
@@ -147,10 +164,9 @@ fn is_narrower(inner: &str, outer: &str) -> bool {
 /// Orders the rows that refuse the asset first, so the row read for a price is
 /// never a paying one while another deciding row refuses.
 fn standing(row: &Value) -> u8 {
-    let no = Some(&Value::Bool(false));
-    if row.get("bounty") == no || row.get("submission") == no {
+    if bounty(row) == Some(false) || closed_to_submission(row) {
         0
-    } else if row.get("bounty") != Some(&Value::Bool(true)) {
+    } else if bounty(row) != Some(true) {
         1
     } else {
         2
@@ -274,9 +290,9 @@ pub fn match_scope_row<'a>(rows: &'a [Value], asset: &str) -> (Option<&'a Value>
     (hits.deciding.first().copied(), hits.level)
 }
 
-/// The names an exclusion may use for `asset`: each way of writing it, and the
+/// The names a row may use for `asset`: each way of writing it, and the
 /// repository and owner it sits under.
-fn excluded_names(asset: &str) -> Vec<String> {
+fn names_over(asset: &str) -> Vec<String> {
     let mut names = spellings(asset);
     if let Some(key) = repo_key(asset) {
         let parts: Vec<&str> = key.split('/').collect();
@@ -287,30 +303,22 @@ fn excluded_names(asset: &str) -> Vec<String> {
     names
 }
 
-/// Whether `asset` is the archived row's asset or sits inside that repository.
-fn is_archived_as(row: &Value, asset: &str) -> bool {
-    let archived = row_asset(row);
-    let repository = repo_key(asset).and_then(|key| {
-        let parts: Vec<&str> = key.split('/').collect();
-        (parts.len() > 3).then(|| parts[..3].join("/"))
-    });
-    same_asset(&archived, asset) || repository.is_some_and(|r| same_asset(&archived, &r))
+/// The archived rows for `asset`, or for the repository or owner it sits under.
+pub fn archived_rows<'a>(rows: &'a [Value], asset: &str) -> impl Iterator<Item = &'a Value> {
+    let names = names_over(&asset.trim().to_lowercase());
+    rows.iter().filter(move |row| {
+        row_is_archived(row) && names.iter().any(|name| same_asset(&row_asset(row), name))
+    })
 }
 
 /// Why a selected scope row excludes the tested asset, or None when it does
 /// not. excluded_assets entries match like scope patterns (case-insensitive,
 /// '*' glob) against the asset and, for a repository, against the repository
-/// and owner it sits under. The archived exclusion fires when the tested
-/// asset has an archived:true row in the same scope list. Legacy rows without
-/// these fields never exclude.
-pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<String> {
+/// and owner it sits under. The archived exclusion fires when the same scope
+/// list has an archived row for one of those. Legacy rows without these fields
+/// never exclude.
+fn row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<String> {
     let tested = asset.trim().to_lowercase();
-    let row_asset_name = row
-        .get("asset")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
     if let Some(Value::Array(entries)) = row.get("excluded_assets") {
         for entry in entries {
             let Some(original) = entry.as_str() else {
@@ -318,60 +326,114 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
             };
             let pattern = original.trim().to_lowercase();
             if !pattern.is_empty()
-                && excluded_names(&tested)
+                && names_over(&tested)
                     .iter()
                     .any(|name| pattern_names(&pattern, name))
             {
                 return Some(format!(
                     "scope row '{}' excludes tested asset '{}' via excluded_assets entry '{}'",
-                    row_asset_name, asset, original
+                    row_name(row),
+                    asset,
+                    original
                 ));
             }
         }
     }
-    if row.get("exclude_archived") == Some(&Value::Bool(true))
-        && rows
-            .iter()
-            .any(|r| row_is_archived(r) && is_archived_as(r, &tested))
-    {
+    if excludes_archived(row) && archived_rows(rows, &tested).next().is_some() {
         return Some(format!(
             "scope row '{}' excludes archived tested asset '{}' via exclude_archived",
-            row_asset_name, asset
+            row_name(row),
+            asset
         ));
     }
     None
 }
 
-/// Why a row that applies to `asset`, deciding or overridden, excludes it.
-pub fn scope_exclusion(rows: &[Value], asset: &str) -> Option<String> {
-    let hits = scope_hits(rows, asset);
-    hits.deciding
-        .iter()
-        .chain(&hits.shadowed)
-        .find_map(|row| scope_row_exclusion(row, rows, asset))
+/// What a refusal rests on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// No row covers the asset, or a deciding row does not say it pays.
+    Unstated,
+    /// A deciding row says it pays no bounty or takes no submission.
+    SaysNo,
+    /// A row's exclusion names the asset.
+    Excluded,
 }
 
-/// The scope half of `gate check`: the row that lets `asset` pass, or why
-/// the gate blocks it.
-pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, String> {
+/// One reason the scope rows do not let an asset be tested.
+pub struct Refusal {
+    pub reason: String,
+    pub cause: Cause,
+}
+
+/// What the scope rows say about one asset: the answer behind the gate, its
+/// live mode, repo-check, price lookup, `finding new` and `check finding`.
+pub struct Verdict<'a> {
+    pub hits: ScopeHits<'a>,
+    /// Empty when the asset may be tested.
+    pub refusals: Vec<Refusal>,
+}
+
+impl Verdict<'_> {
+    pub fn allows(&self) -> bool {
+        self.refusals.is_empty()
+    }
+
+    pub fn reasons(&self) -> impl Iterator<Item = String> + '_ {
+        self.refusals.iter().map(|r| r.reason.clone())
+    }
+
+    /// The refusals a row states. A row that only does not say it pays is
+    /// not among them.
+    pub fn stated_reasons(&self) -> impl Iterator<Item = String> + '_ {
+        self.reasons_where(|cause| cause != Cause::Unstated)
+    }
+
+    pub fn exclusions(&self) -> impl Iterator<Item = String> + '_ {
+        self.reasons_where(|cause| cause == Cause::Excluded)
+    }
+
+    fn reasons_where(&self, wanted: fn(Cause) -> bool) -> impl Iterator<Item = String> + '_ {
+        self.refusals
+            .iter()
+            .filter(move |r| wanted(r.cause))
+            .map(|r| r.reason.clone())
+    }
+}
+
+pub fn judge<'a>(rows: &'a [Value], asset: &str) -> Verdict<'a> {
     let hits = scope_hits(rows, asset);
-    let Some(&row) = hits.deciding.first() else {
-        return Err(format!("no scope row with asset '{}'", asset));
+    let mut refusals: Vec<Refusal> = vec![];
+    let mut refuse = |reason: String, cause: Cause| {
+        if !refusals.iter().any(|r| r.reason == reason) {
+            refusals.push(Refusal { reason, cause });
+        }
     };
-    if hits
-        .deciding
-        .iter()
-        .any(|r| r.get("bounty") != Some(&Value::Bool(true)))
-    {
-        return Err(format!(
-            "scope row for asset '{}' does not have bounty true",
-            asset
-        ));
+    if hits.deciding.is_empty() {
+        refuse(
+            format!("no scope row with asset '{}'", asset),
+            Cause::Unstated,
+        );
     }
-    match scope_exclusion(rows, asset) {
-        Some(reason) => Err(reason),
-        None => Ok(row),
+    if hits.deciding.iter().any(|row| bounty(row) != Some(true)) {
+        let said = hits.deciding.iter().any(|row| bounty(row) == Some(false));
+        refuse(
+            format!("scope row for asset '{}' does not have bounty true", asset),
+            if said { Cause::SaysNo } else { Cause::Unstated },
+        );
     }
+    for row in hits.deciding.iter().filter(|row| closed_to_submission(row)) {
+        refuse(
+            format!("row '{}' is not eligible for submission", row_name(row)),
+            Cause::SaysNo,
+        );
+    }
+    for row in hits.deciding.iter().chain(&hits.shadowed) {
+        if let Some(reason) = row_exclusion(row, rows, asset) {
+            refuse(reason, Cause::Excluded);
+        }
+    }
+    Verdict { hits, refusals }
 }
 
 /// The row covering `asset` that excludes archived repositories, for when the
@@ -382,7 +444,7 @@ pub fn archived_excluding_row<'a>(rows: &'a [Value], asset: &str) -> Option<&'a 
         .iter()
         .chain(&hits.shadowed)
         .copied()
-        .find(|row| row.get("exclude_archived") == Some(&Value::Bool(true)))
+        .find(|row| excludes_archived(row))
 }
 
 /// Whether a concrete `asset` may stand in for the scope asset `wildcard`, a
@@ -390,10 +452,12 @@ pub fn archived_excluding_row<'a>(rows: &'a [Value], asset: &str) -> Option<&'a 
 /// passes it on that very row. A bare owner and its `/*` glob are one.
 pub fn covered_by_wildcard(rows: &[Value], wildcard: &str, asset: &str) -> bool {
     let wildcard = owner_as_glob(&wildcard.trim().to_lowercase());
+    let verdict = judge(rows, asset);
     wildcard.contains('*')
         && pattern_names(&wildcard, &asset.trim().to_lowercase())
-        && gate_scope_row(rows, asset).is_ok()
-        && scope_hits(rows, asset)
+        && verdict.allows()
+        && verdict
+            .hits
             .deciding
             .iter()
             .any(|row| same_asset(&owner_as_glob(&row_asset(row)), &wildcard))
@@ -419,7 +483,7 @@ mod tests {
     }
 
     fn passes(scope: &[Value], asset: &str) -> bool {
-        gate_scope_row(scope, asset).is_ok()
+        judge(scope, asset).allows()
     }
 
     /// The tested assets the gate passes, so a failure names them.
@@ -1073,6 +1137,47 @@ mod tests {
                 ]
             ),
             Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn an_archived_owner_row_excludes_its_repositories() {
+        let scope = rows(json!([
+            {"asset": "github.com/org-alpha/*", "bounty": true, "exclude_archived": true},
+            {"asset": "github.com/org-alpha", "bounty": true, "archived": true}
+        ]));
+        assert!(!passes(&scope, "github.com/org-alpha/sample"));
+    }
+
+    #[test]
+    fn a_refusal_records_what_it_rests_on() {
+        let causes = |row: Value| {
+            judge(&rows(json!([row])), "api.example.com")
+                .refusals
+                .iter()
+                .map(|r| r.cause)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            causes(json!({"asset": "api.example.com"})),
+            [Cause::Unstated]
+        );
+        assert_eq!(
+            causes(json!({"asset": "api.example.com", "bounty": false})),
+            [Cause::SaysNo]
+        );
+        assert_eq!(
+            causes(json!({"asset": "api.example.com", "bounty": true, "submission": false})),
+            [Cause::SaysNo]
+        );
+        assert_eq!(
+            causes(json!({"asset": "other.example.com", "bounty": true})),
+            [Cause::Unstated]
+        );
+        assert_eq!(
+            causes(json!({"asset": "api.example.com", "bounty": true,
+                          "excluded_assets": ["api.example.com"]})),
+            [Cause::Excluded]
         );
     }
 }

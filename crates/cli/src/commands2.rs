@@ -3743,15 +3743,8 @@ pub fn cmd_gate(
         .cloned()
         .unwrap_or_default();
     if let Some(tested) = &asset {
-        // Same scope precedence as the price resolver: exact, then wildcard,
-        // then the org-level row (case-insensitive).
-        if let Err(reason) = crate::scope::gate_scope_row(&scope, tested) {
-            reasons.push(reason);
-        }
-    } else if !scope.iter().any(|r| {
-        !crate::scope::row_is_archived(r)
-            && r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true))
-    }) {
+        reasons.extend(crate::scope::judge(&scope, tested).reasons());
+    } else if !scope.iter().any(crate::scope::row_pays) {
         reasons.push("no scope row with bounty true".to_string());
     }
     let live_check = fetched
@@ -3771,7 +3764,7 @@ pub fn cmd_gate(
             Ok(true) => {
                 warnings.push(format!("repository {} is archived on GitHub", tested));
                 // A scope row that already blocks has given its own reason.
-                if crate::scope::gate_scope_row(&scope, tested).is_ok() {
+                if crate::scope::judge(&scope, tested).allows() {
                     let excluding = crate::scope::archived_excluding_row(&scope, tested)
                         .or_else(|| crate::scope::archived_excluding_row(live_rows, tested));
                     if let Some(row) = excluding {

@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use crate::net::*;
+use crate::scope::row_name;
 use crate::secrets::redact;
 use crate::util::*;
 
@@ -45,10 +46,6 @@ pub struct LiveCheck {
     pub rows: Vec<Value>,
     /// The dated evidence for the gate output and event.
     pub evidence: Value,
-}
-
-fn row_name(row: &Value) -> &str {
-    row.get("asset").and_then(|v| v.as_str()).unwrap_or("")
 }
 
 fn scope_page(platform: &str, handle: &str) -> Option<String> {
@@ -115,7 +112,7 @@ fn with_saved_flags(live: Vec<Value>, saved: &[Value]) -> Vec<Value> {
                 if let Some(Value::Array(entries)) = kept.get("excluded_assets") {
                     excluded.extend(entries.clone());
                 }
-                no_archived |= kept.get("exclude_archived") == Some(&Value::Bool(true));
+                no_archived |= crate::scope::excludes_archived(kept);
             }
             if let Some(object) = row.as_object_mut() {
                 if !excluded.is_empty() {
@@ -186,26 +183,18 @@ pub fn judge(fetched: Fetched, saved: &[Value], asset: &str) -> LiveCheck {
                 unverified = Some(format!("the live scope may be truncated: {why}"));
             } else {
                 rows = with_saved_flags(live.rows, saved);
-                let hits = crate::scope::scope_hits(&rows, asset);
-                put("match", Value::String(hits.level.to_string()));
-                if let Some(row) = hits.deciding.first() {
+                let verdict = crate::scope::judge(&rows, asset);
+                put("match", Value::String(verdict.hits.level.to_string()));
+                if let Some(row) = verdict.hits.deciding.first() {
                     put("covering_row", (*row).clone());
                 }
-                for row in &hits.deciding {
-                    if row.get("submission") == Some(&Value::Bool(false)) {
-                        blockers.push(format!(
-                            "row '{}' is not eligible for submission",
-                            row_name(row)
-                        ));
-                    }
-                }
-                if hits.deciding.is_empty() && live.from_brief {
+                if verdict.hits.deciding.is_empty() && live.from_brief {
                     unverified = Some(
                         "no target in the public Bugcrowd brief covers the asset, and the brief may list group-level targets only"
                             .to_string(),
                     );
-                } else if let Err(reason) = crate::scope::gate_scope_row(&rows, asset) {
-                    blockers.push(reason);
+                } else {
+                    blockers.extend(verdict.reasons());
                 }
             }
         }

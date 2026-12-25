@@ -1071,46 +1071,26 @@ pub fn cmd_repo_check(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    // The gate's matcher, so both agree on which rows apply.
-    let hits = crate::scope::scope_hits(&rows, &asset);
-    let owner_asset = format!("github.com/{}", owner.to_lowercase());
+    // The gate's verdict, so both agree on which rows apply and why they refuse.
+    let verdict = crate::scope::judge(&rows, &asset);
+    let hits = &verdict.hits;
     let mut blockers: Vec<String> = vec![];
     let mut notes: Vec<String> = vec![];
     // The matcher skips archived rows, so an archived row for the repository
     // or its owner is checked separately: it still means ineligible.
-    for row in &rows {
-        if crate::scope::row_is_archived(row)
-            && [&asset, &owner_asset]
-                .iter()
-                .any(|tested| crate::scope::row_names(row, tested))
-        {
-            let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
-            let blocker = format!("scope row {} is archived", name);
-            if !blockers.contains(&blocker) {
-                blockers.push(blocker);
-            }
+    for row in crate::scope::archived_rows(&rows, &asset) {
+        let blocker = format!("scope row {} is archived", crate::scope::row_name(row));
+        if !blockers.contains(&blocker) {
+            blockers.push(blocker);
         }
     }
     for row in &hits.deciding {
-        let name = row.get("asset").and_then(|v| v.as_str()).unwrap_or("");
+        let name = crate::scope::row_name(row);
         notes.push(format!("scope row {} matched ({})", name, hits.level));
-        if let Some(reason) = crate::scope::scope_row_exclusion(row, &rows, &asset) {
-            blockers.push(reason);
-        }
-        if row.get("submission").and_then(|v| v.as_bool()) == Some(false) {
-            blockers.push(format!(
-                "scope row {} is out of scope (submission=false)",
-                name
-            ));
-        }
-        if row.get("bounty") != Some(&Value::Bool(true)) {
-            blockers.push(format!("scope row {} does not have bounty true", name));
-        }
     }
-    for row in &hits.shadowed {
-        if let Some(reason) = crate::scope::scope_row_exclusion(row, &rows, &asset) {
-            blockers.push(reason);
-        }
+    // No row at all is `unknown`, not `ineligible`.
+    if !hits.deciding.is_empty() {
+        blockers.extend(verdict.reasons());
     }
     let matched_any = !hits.deciding.is_empty();
     let row_asset = hits

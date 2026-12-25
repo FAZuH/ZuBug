@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::scope::{match_scope_row, scope_exclusion};
+use crate::scope::judge;
 use crate::store::Store;
 use crate::util::*;
 
@@ -118,7 +118,8 @@ pub fn resolve_price(store: &Store, finding: &Value) -> Value {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let (row, asset_match) = match_scope_row(&rows, &asset);
+    let verdict = judge(&rows, &asset);
+    let (row, asset_match) = (verdict.hits.deciding.first().copied(), verdict.hits.level);
 
     let in_scope = row.is_some();
     let mut bounty_eligible = false;
@@ -144,17 +145,15 @@ pub fn resolve_price(store: &Store, finding: &Value) -> Value {
             .unwrap_or(Value::Null);
         let bounty = opt(row, "bounty");
         let submission = opt(row, "submission");
-        let exclusion = scope_exclusion(&rows, &asset);
-        bounty_eligible = bounty != &Value::Bool(false)
-            && submission != &Value::Bool(false)
-            && exclusion.is_none();
+        let refusals: Vec<String> = verdict.stated_reasons().collect();
+        bounty_eligible = refusals.is_empty();
         if bounty.is_null() || submission.is_null() {
             warnings.push(
                 "scope row does not state bounty/submission; treated as eligible".to_string(),
             );
         }
         if !bounty_eligible {
-            warnings.extend(exclusion);
+            warnings.extend(refusals);
             warnings.push("scope row is not eligible for a bounty submission".to_string());
             band_low = Value::from(0);
             band_high = Value::from(0);

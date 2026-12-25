@@ -215,6 +215,22 @@ fn check_finding_warns_about_an_excluded_asset() {
 }
 
 #[test]
+fn gate_blocks_a_row_closed_to_submission_without_live() {
+    let code = gate(json!([{"asset": HOST, "bounty": true, "submission": false}]));
+
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn gate_without_an_asset_does_not_count_a_row_closed_to_submission() {
+    let t = ready_program(json!([{"asset": HOST, "bounty": true, "submission": false}]));
+
+    let code = t.run(&["gate", "check", "org-alpha"]).0;
+
+    assert_eq!(code, 2);
+}
+
+#[test]
 fn repo_check_reads_a_www_repository_argument() {
     let t = ready_program(json!([{"asset": "github.com/org-alpha/*", "bounty": true}]));
 
