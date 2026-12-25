@@ -648,6 +648,8 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
+                // lanes/ is data from before lanes were removed, not yet
+                // archived by scripts/archive-lane-data.py.
                 if fname == "events.jsonl" && path != root.join("lanes").join("events.jsonl") {
                     for key in ["ts", "event"] {
                         if !value_is_truthy(obj_get(&record, key)) {
@@ -1037,9 +1039,6 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     }
     let _ = WORKSPACE_LINKS;
     let _ = load_config;
-    let (lane_errors, lane_warnings) = crate::lane::lane_doctor_problems(&root);
-    errors.extend(lane_errors);
-    warnings.extend(lane_warnings);
     // One missing database surfaces from several checks; report it once.
     let mut seen = std::collections::HashSet::new();
     errors.retain(|e| seen.insert(e.clone()));

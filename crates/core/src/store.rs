@@ -151,16 +151,13 @@ pub const PRESENCE_STATES: &[&str] = &["busy", "idle", "paused"];
 /// so two minutes is four missed reports.
 pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
 
-/// Event kinds an addressed agent event may carry: a lane claim warning, a
-/// control command (#225), or a lane assignment to the claiming agent (#232).
-/// The store validates against it so a typo never becomes a durable row no
-/// reader understands.
-pub const AGENT_EVENT_KINDS: &[&str] = &["claim_expiring", "control", "assignment"];
+/// Event kinds an addressed agent event may carry: a control command (#225).
+pub const AGENT_EVENT_KINDS: &[&str] = &["control"];
 
 /// Control actions the web console may queue for an agent (#225). The
 /// action rides in the `control` event payload; pause/stop also mark
-/// presence and never touch the lane claim.
-pub const AGENT_CONTROL_ACTIONS: &[&str] = &["pause", "resume", "stop", "message", "focus_lane"];
+/// presence.
+pub const AGENT_CONTROL_ACTIONS: &[&str] = &["pause", "resume", "stop", "message"];
 
 /// Outcome of one control command: applied, an idempotent replay of a
 /// command id already recorded, an agent with no presence row, or a
@@ -2828,7 +2825,7 @@ impl Store {
     /// Upsert one agent presence row. The record must carry a non-empty
     /// `agent` and a parseable `last_seen`; a `state` it carries must be
     /// known. Fields absent from the report keep their stored value (a
-    /// state-only heartbeat does not reset machine, session or lanes);
+    /// state-only heartbeat does not reset machine or session);
     /// `first_seen` is kept from the previous row, or set from `last_seen`
     /// on the first report. Returns the stored record.
     pub fn presence_upsert(&self, record: &Value) -> Res<Value> {
@@ -2879,8 +2876,6 @@ impl Store {
         if previous.is_none() {
             // Stable shape for readers on the first report; later reports
             // merge over it instead of resetting it.
-            row.entry("lanes".to_string())
-                .or_insert_with(|| Value::Array(vec![]));
             row.entry("session".to_string()).or_insert(Value::Null);
             row.entry("project".to_string()).or_insert(Value::Null);
             row.entry("state".to_string())
@@ -3107,15 +3102,15 @@ impl Store {
     /// Apply one web control command (#225) atomically: queue its `control`
     /// event, append the audit row and update the agent's presence in one
     /// IMMEDIATE transaction. `command_id` is the idempotency key: a replay
-    /// returns the original outcome as Duplicate and changes nothing. The
-    /// lane claim is never touched - pause/stop only mark presence.
+    /// returns the original outcome as Duplicate and changes nothing.
+    /// pause/stop only mark presence.
     ///
     /// Presence effects: `pause` stores `state: paused` and remembers the
     /// reported state in `paused_from`; `resume` restores it (idle when
     /// unknown) and clears `paused_from`; `stop` pauses like `pause` and
-    /// stamps `stopped_at`; `message` and `focus_lane` only record
-    /// `last_control`. Every command stamps `last_control` and leaves
-    /// `last_seen` alone, so an offline agent still reads offline.
+    /// stamps `stopped_at`; `message` only records `last_control`. Every
+    /// command stamps `last_control` and leaves `last_seen` alone, so an
+    /// offline agent still reads offline.
     pub fn agent_control_apply(
         &self,
         agent: &str,
@@ -3649,11 +3644,6 @@ fn apply_dotted(current: &mut Value, parts: &[&str], value: Value) -> Res<()> {
     apply_dotted(child, &parts[1..], value)
 }
 
-pub fn save_json(path: &Path, data: &Value) -> Res<()> {
-    refuse_secrets(data)?;
-    atomic_write(path, &json_dumps(data))
-}
-
 pub fn print_records(records: &[Value], as_json: bool, row: impl Fn(&Value) -> String) {
     if as_json {
         print_json(&Value::Array(records.to_vec()));
@@ -3754,10 +3744,6 @@ mod tests {
             ("machine", Value::String("machine-a".to_string())),
             ("session", Value::String("session-a".to_string())),
             ("project", Value::String("project-a".to_string())),
-            (
-                "lanes",
-                Value::Array(vec![Value::String("hunt1/video".to_string())]),
-            ),
             ("state", Value::String("busy".to_string())),
             ("last_seen", Value::String("2026-12-17T12:00:00Z".to_string())),
         ]);
@@ -3777,12 +3763,6 @@ mod tests {
         assert_eq!(get_str(&second, "machine").as_deref(), Some("machine-a"));
         assert_eq!(get_str(&second, "session").as_deref(), Some("session-a"));
         assert_eq!(get_str(&second, "project").as_deref(), Some("project-a"));
-        assert_eq!(
-            second.get("lanes"),
-            Some(&Value::Array(vec![Value::String(
-                "hunt1/video".to_string()
-            )]))
-        );
         assert_eq!(get_str(&second, "state").as_deref(), Some("idle"));
         assert_eq!(
             get_str(&second, "last_seen").as_deref(),
@@ -3798,11 +3778,11 @@ mod tests {
         // ...while a field the report does carry replaces the stored one.
         let cleared = make_obj(vec![
             ("agent", Value::String("hunter-a".to_string())),
-            ("lanes", Value::Array(vec![])),
+            ("project", Value::Null),
             ("last_seen", Value::String("2026-12-17T12:01:00Z".to_string())),
         ]);
         let third = store.presence_upsert(&cleared).unwrap();
-        assert_eq!(third.get("lanes"), Some(&Value::Array(vec![])));
+        assert_eq!(third.get("project"), Some(&Value::Null));
         assert_eq!(get_str(&third, "state").as_deref(), Some("idle"));
     }
 
@@ -3903,19 +3883,19 @@ mod tests {
     #[test]
     fn agent_event_dedupe_key_inserts_once_per_agent() {
         let store = test_store();
-        let key = "claim_expiring:hunt1/video:nonce-1:1:2026-12-17T12:00:00Z";
-        let payload = make_obj(vec![("lane", Value::String("hunt1/video".to_string()))]);
+        let key = "command-1";
+        let payload = make_obj(vec![("action", Value::String("pause".to_string()))]);
         let first = store
-            .agent_event_append("hunter-a", "claim_expiring", &payload, Some(key))
+            .agent_event_append("hunter-a", "control", &payload, Some(key))
             .unwrap();
         assert!(first.is_some());
         let again = store
-            .agent_event_append("hunter-a", "claim_expiring", &payload, Some(key))
+            .agent_event_append("hunter-a", "control", &payload, Some(key))
             .unwrap();
-        assert_eq!(again, None, "the same window is enqueued once");
+        assert_eq!(again, None, "the same key is enqueued once");
         // The key is scoped to the addressed agent, not global.
         let other = store
-            .agent_event_append("hunter-b", "claim_expiring", &payload, Some(key))
+            .agent_event_append("hunter-b", "control", &payload, Some(key))
             .unwrap();
         assert!(other.is_some());
         assert_eq!(seqs(&store.agent_events_poll("hunter-a", None, 100).unwrap()).len(), 1);
@@ -3977,7 +3957,7 @@ mod tests {
         let err = store
             .agent_event_append("hunter-a", "not-a-kind", &payload, None)
             .unwrap_err();
-        assert!(err.contains("bad kind") && err.contains("claim_expiring"), "{}", err);
+        assert!(err.contains("bad kind") && err.contains("control"), "{}", err);
         let err = store
             .agent_event_append("  ", "control", &payload, None)
             .unwrap_err();

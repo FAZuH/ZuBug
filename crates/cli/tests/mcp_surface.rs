@@ -607,65 +607,7 @@ fn every_tool_and_mode_works_end_to_end() {
     s.ok("get_workspace", json!({"view": "check"}));
     s.ok("get_auth_status", json!({}));
 
-    // Lanes. Plugin-facing reads come last so there is something to poll.
-    let input = t.root.join("hunts");
-    assert!(input.is_dir());
-    let hunt_dir: PathBuf = first_hunt_dir(&t);
-    t.write_text(&hunt_dir.join("input.txt"), "input\n");
-    let hunt_rel = hunt_dir
-        .strip_prefix(&t.root)
-        .unwrap()
-        .display()
-        .to_string();
-    let lanes = t.root.join("lanes");
-    let open = |s: &mut Surface, priority: &str, kind: &str| {
-        let card = s.ok(
-            "open_lane",
-            json!({"hunt": "hunt1", "kind": kind, "priority": priority, "input": [format!("{}/input.txt", hunt_rel)], "output": [format!("{}/output.txt", hunt_rel)]}),
-        );
-        // The result is the new card's file; its id is what the other tools take.
-        Path::new(card.trim())
-            .strip_prefix(&lanes)
-            .unwrap_or_else(|_| panic!("not a lane card: {}", card))
-            .with_extension("")
-            .display()
-            .to_string()
-    };
-    for (priority, outcome) in [("normal", "done"), ("high", "parked"), ("low", "blocked")] {
-        let lane = open(&mut s, priority, &format!("work-{}", priority));
-        let claim = s.ok_json("claim_lane", json!({"agent": "tester", "lane": lane}));
-        let nonce = claim["nonce"].to_string().trim_matches('"').to_string();
-        s.ok(
-            "heartbeat_lane",
-            json!({"lane": lane, "nonce": nonce, "phase": "test", "percent": 50}),
-        );
-        let work = t.tmp.join(format!("work-{}", priority));
-        std::fs::create_dir_all(&work).unwrap();
-        s.ok("copy_lane_files", json!({"lane": lane, "nonce": nonce, "direction": "materialize", "dir": work.to_str().unwrap()}));
-        std::fs::create_dir_all(work.join(&hunt_rel)).unwrap();
-        t.write_text(&work.join(&hunt_rel).join("output.txt"), "output\n");
-        s.ok("copy_lane_files", json!({"lane": lane, "nonce": nonce, "direction": "submit", "dir": work.to_str().unwrap()}));
-        s.ok("get_record", json!({"kind": "lane", "ref": lane}));
-        s.ok(
-            "release_lane",
-            json!({"lane": lane, "nonce": nonce, "outcome": outcome, "note": "done testing"}),
-        );
-    }
-    open(&mut s, "normal", "waited");
-    let claimed = s.ok_json(
-        "claim_lane",
-        json!({"agent": "tester", "kind": "waited", "timeout": "1s"}),
-    );
-    assert!(
-        claimed["nonce"].is_number() || claimed["nonce"].is_string(),
-        "{}",
-        claimed
-    );
-    assert!(s.ok_json("list_lanes", json!({}))["total"].as_u64() >= Some(4));
-    s.ok("get_lane_stats", json!({"view": "load"}));
-    for group in ["agent", "machine", "kind", "day"] {
-        s.ok("get_lane_stats", json!({"view": "stats", "groupBy": group}));
-    }
+    // Plugin-facing reads come last so there is something to poll.
     s.ok(
         "report_presence",
         json!({"agent": "tester", "machine": "box", "state": "busy"}),

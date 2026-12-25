@@ -34,7 +34,7 @@ Keep the CLI only for:
 - what has no MCP tool: `file pull`/`push`/`status`, `gc dedup`, `gc sweep`,
   `finding migrate`, `finding remote`, `finding git-init`,
   `finding sync-setup`, `init`, `import`, `workspace move`, `serve`,
-  `mcp connect`, `mcp proxy`, `watch events`, `auth login`, `auth logout`,
+  `mcp connect`, `mcp proxy`, `auth login`, `auth logout`,
   `auth git-credential`, `video record`, `video frames`, `video scan`,
   `video fillcheck`;
 - `gc register` in a server workspace, where the cache registry is on this
@@ -83,8 +83,8 @@ URL: an `ssh` workspace connects again with `zb mcp connect --http`.
 There the CLI refuses every record command, reads
 included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
 `ledger`, `policy`, `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`,
-`check`, `video set`, `wiki note`, `import`, `evidence`, `agent`, `lane`,
-`watch`, `status`, `doctor` and `path`. Use the MCP tool the message names.
+`check`, `video set`, `wiki note`, `import`, `evidence`, `agent`,
+`status`, `doctor` and `path`. Use the MCP tool the message names.
 `--root DIR` targets a local store on purpose: never add it to get past the
 refusal.
 

@@ -631,7 +631,6 @@ pub fn cmd_agent_status(
     machine: Option<String>,
     session: Option<String>,
     project: Option<String>,
-    lanes: Vec<String>,
     state: Option<String>,
     as_json: bool,
 ) -> Res<i32> {
@@ -658,12 +657,6 @@ pub fn cmd_agent_status(
     if let Some(project) = project {
         fields.push(("project", Value::String(project)));
     }
-    if !lanes.is_empty() {
-        fields.push((
-            "lanes",
-            Value::Array(lanes.into_iter().map(Value::String).collect()),
-        ));
-    }
     if let Some(state) = state {
         fields.push(("state", Value::String(state)));
     }
@@ -671,23 +664,11 @@ pub fn cmd_agent_status(
     if as_json {
         print_json(&stored);
     } else {
-        let lanes = stored
-            .get("lanes")
-            .and_then(|v| v.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
         let state = get_str(&stored, "state").unwrap_or_else(|| "idle".to_string());
         let line = [
             get_str_or_empty(&stored, "agent"),
             state,
             get_str_or_empty(&stored, "machine"),
-            lanes,
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -706,10 +687,8 @@ pub struct AgentEventsOpts {
     pub as_json: bool,
 }
 
-/// `zb agent events`: poll the addressed event channel for one agent. Every
-/// call also runs the claim-expiry producer (lane::enqueue_claim_expiry_events),
-/// so the poller doubles as the server-side scanner and a restart loses
-/// nothing. `--ack N` acknowledges events up to seq N before the poll.
+/// `zb agent events`: poll the addressed event channel for one agent.
+/// `--ack N` acknowledges events up to seq N before the poll.
 pub fn cmd_agent_events(store: &Store, opts: AgentEventsOpts) -> Res<i32> {
     let agent = opts.agent.trim().to_string();
     if agent.is_empty() {
@@ -718,7 +697,6 @@ pub fn cmd_agent_events(store: &Store, opts: AgentEventsOpts) -> Res<i32> {
     if let Some(ack) = opts.ack {
         store.agent_events_ack(&agent, ack)?;
     }
-    crate::lane::enqueue_claim_expiry_events(store)?;
     let limit = opts
         .limit
         .unwrap_or(AGENT_EVENTS_DEFAULT_LIMIT);

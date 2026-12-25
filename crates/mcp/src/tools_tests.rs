@@ -100,11 +100,6 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         ),
         (
             "get_record",
-            json!({"kind": "lane", "ref": "h/recon"}),
-            vec!["lane show h/recon --json"],
-        ),
-        (
-            "get_record",
             json!({"kind": "vendor", "ref": "v"}),
             vec!["vendor show v"],
         ),
@@ -223,11 +218,6 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["program repo-check o/r --program a/b --offline --json"],
         ),
         (
-            "list_lanes",
-            json!({"available": true}),
-            vec!["lane list --available --json"],
-        ),
-        (
             "add_ledger_entry",
             json!({"target": "t", "verdict": "rejected"}),
             vec!["ledger add --target t --verdict rejected"],
@@ -276,46 +266,6 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "commit_finding",
             json!({"ref": "f", "kind": "form"}),
             vec!["finding git-init f", "finding commit f --kind form"],
-        ),
-        (
-            "open_lane",
-            json!({"hunt": "h", "kind": "recon"}),
-            vec!["lane open h --kind recon"],
-        ),
-        (
-            "claim_lane",
-            json!({"agent": "a", "lane": "h/recon"}),
-            vec!["lane claim h/recon --agent a --json"],
-        ),
-        (
-            "claim_lane",
-            json!({"agent": "a", "kind": "recon"}),
-            vec!["watch lane --kind recon --claim --agent a --json --timeout 60s"],
-        ),
-        (
-            "claim_lane",
-            json!({"agent": "a", "timeout": "5m"}),
-            vec!["watch lane --claim --agent a --timeout 5m --json"],
-        ),
-        (
-            "heartbeat_lane",
-            json!({"lane": "l", "nonce": "n"}),
-            vec!["lane heartbeat l --nonce n"],
-        ),
-        (
-            "release_lane",
-            json!({"lane": "l", "nonce": "n", "outcome": "done"}),
-            vec!["lane release l --nonce n --outcome done"],
-        ),
-        (
-            "copy_lane_files",
-            json!({"lane": "l", "nonce": "n", "direction": "materialize", "dir": "/d"}),
-            vec!["lane materialize l --nonce n --to /d"],
-        ),
-        (
-            "copy_lane_files",
-            json!({"lane": "l", "nonce": "n", "direction": "submit", "dir": "/d"}),
-            vec!["lane submit l --nonce n --from /d"],
         ),
         (
             "set_report",
@@ -403,16 +353,6 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "get_finding_stats",
             json!({"groupBy": "state"}),
             vec!["finding stats --group-by state --json"],
-        ),
-        (
-            "get_lane_stats",
-            json!({"since": "7d"}),
-            vec!["lane stats --since 7d --json"],
-        ),
-        (
-            "get_lane_stats",
-            json!({"view": "load"}),
-            vec!["lane load --json"],
         ),
         (
             "record_notify",
@@ -600,11 +540,6 @@ fn arguments_of_another_mode_never_reach_the_backend() {
         ),
         ("attach_file", json!({"ref": "f", "files": ["--root"]})),
         (
-            "claim_lane",
-            json!({"agent": "a", "lane": "l", "kind": "recon"}),
-        ),
-        ("claim_lane", json!({"agent": "a", "session": "s"})),
-        (
             "set_poc",
             json!({"ref": "f", "part": "verdict", "text": "t"}),
         ),
@@ -631,7 +566,6 @@ fn arguments_of_another_mode_never_reach_the_backend() {
             json!({"ref": "f", "part": "verdict", "verdict": "PASS", "sections": "{}"}),
         ),
         ("read_wiki", json!({"page": "p", "query": "q"})),
-        ("get_lane_stats", json!({"view": "load", "since": "1d"})),
         ("get_workspace", json!({"repo": "r"})),
         ("score_cvss", json!({"vector": 1})),
         ("run_gate", json!({"program": "--root=/x"})),
@@ -666,11 +600,11 @@ fn arguments_of_another_mode_never_reach_the_backend() {
 #[test]
 fn missing_required_arguments_are_a_tool_error() {
     let executor = Recorder::new();
-    let out = invoke(&executor, &all(), "heartbeat_lane", json!({"lane": null})).unwrap();
+    let out = invoke(&executor, &all(), "add_wiki_note", json!({"slug": null})).unwrap();
     assert_eq!(out["isError"], json!(true));
     assert_eq!(
         out["content"][0]["text"],
-        json!("the following arguments are required: lane, nonce")
+        json!("the following arguments are required: slug, text")
     );
     assert!(executor.argv().is_empty());
 }
@@ -678,13 +612,13 @@ fn missing_required_arguments_are_a_tool_error() {
 #[test]
 fn the_default_set_is_small_and_toolsets_are_exact() {
     let default = listed(&Scope::default());
-    assert_eq!(default.len(), 25, "{:?}", default);
+    assert_eq!(default.len(), 19, "{:?}", default);
     assert!(!default.contains(&"report_presence".to_string()));
     let presence = listed(&Scope::from_query("toolsets=presence").unwrap());
     assert_eq!(presence, ["report_presence", "poll_events"]);
     let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
-    assert_eq!(two.len(), 27);
-    assert_eq!(listed(&all()).len(), 54);
+    assert_eq!(two.len(), 21);
+    assert_eq!(listed(&all()).len(), 47);
 }
 
 #[test]
@@ -779,16 +713,12 @@ fn every_tool_is_named_described_and_annotated() {
                 "add",
                 "attach",
                 "check",
-                "claim",
                 "commit",
-                "copy",
                 "create",
                 "delete",
                 "fetch",
                 "get",
-                "heartbeat",
                 "list",
-                "open",
                 "package",
                 "plan",
                 "poll",
@@ -796,7 +726,6 @@ fn every_tool_is_named_described_and_annotated() {
                 "read",
                 "record",
                 "register",
-                "release",
                 "render",
                 "report",
                 "review",
@@ -919,7 +848,7 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
     // CLI-only leaves: operator upkeep (gc dedup/sweep, finding migrate),
     // one-time setup (init, workspace move, mcp connect, import, finding
     // sync-setup), credentials (auth login/logout/git-credential), long-running
-    // or host-bound work (serve, mcp proxy, watch events, video
+    // or host-bound work (serve, mcp proxy, video
     // record/frames/scan/fillcheck), a URL only git uses (finding remote) and
     // moving file bytes, which must not pass through a model (file).
     let cli_only = [
@@ -937,7 +866,6 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
         "auth git-credential",
         "serve",
         "mcp proxy",
-        "watch events",
         "video record",
         "video frames",
         "video scan",
