@@ -6,6 +6,7 @@ import { isDirty, openSession, rebase, sessionRaw, withServerText, type Session 
 import type { FindingRef } from "@/lib/review";
 import { getDocument, saveFile } from "@/lib/review-api";
 import { setLeaveGuard } from "@/lib/router";
+import { applySuggestedEdits, type SuggestedEdit } from "@/lib/suggest";
 
 export interface Editing {
   path: string;
@@ -86,6 +87,54 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     set({ ...e, session: { ...e.session, text } });
     clearTimeout(timer.current);
     timer.current = setTimeout(persist, DRAFT_DELAY_MS);
+  };
+
+  const applyEdits = async (
+    path: string,
+    edits: Pick<SuggestedEdit, "old" | "new">[],
+  ): Promise<{ ok: boolean; error: string }> => {
+    persist();
+    const open = current.current;
+    const same = !!open && open.path === path;
+    const mine = ++request.current;
+    setNotice(null);
+    if (!same) setOpening(path);
+    const epoch = same ? open.epoch : drafts.epoch();
+    try {
+      let session: Session;
+      if (same) {
+        session = open.session;
+      } else {
+        const doc = await getDocument(finding, path);
+        if (mine !== request.current) return { ok: false, error: "" };
+        if (!doc) {
+          const message = `${path} is not on the server any more.`;
+          setNotice({ tone: "bad", text: message });
+          return { ok: false, error: message };
+        }
+        persist();
+        session = openSession(doc, drafts.get(finding, path));
+      }
+      const applied = applySuggestedEdits(session.text, edits);
+      if (!applied.ok) {
+        setNotice({ tone: "bad", text: applied.error });
+        return { ok: false, error: applied.error };
+      }
+      const id = same ? open.id : mine;
+      const revision = (same ? open.revision : 0) + 1;
+      set({ path, id, epoch, session: { ...session, text: applied.text }, revision, saving: false, problem: "", kept: true });
+      persist();
+      setNotice({
+        tone: "good",
+        text: `Added ${edits.length} ${edits.length === 1 ? "change" : "changes"} to ${path}. Read them, then Save.`,
+      });
+      return { ok: true, error: "" };
+    } catch {
+      if (mine === request.current) setNotice({ tone: "bad", text: `Couldn't open ${path} to add the changes.` });
+      return { ok: false, error: `Couldn't open ${path} to add the changes.` };
+    } finally {
+      if (!same && mine === request.current) setOpening("");
+    }
   };
 
   /** Closes the editor and leaves a file that is still loading to open. */
@@ -227,6 +276,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     dismissNotice: () => setNotice(null),
     start,
     change,
+    applyEdits,
     save,
     cancel,
     close,

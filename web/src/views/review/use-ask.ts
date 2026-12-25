@@ -38,7 +38,7 @@ export interface AskState {
   busy: boolean;
   actionError: string;
   reload: () => void;
-  ask: (question: string, openPath: string) => Promise<boolean>;
+  ask: (question: string, openPath: string, edit?: boolean) => Promise<boolean>;
   cancelCurrent: () => Promise<boolean>;
   askAgain: () => Promise<boolean>;
 }
@@ -174,7 +174,7 @@ export function useAsk(finding: FindingRef): AskState {
   }, [board, shownId, shownState]);
 
   const ask = useCallback(
-    async (question: string, openPath: string): Promise<boolean> => {
+    async (question: string, openPath: string, edit = false): Promise<boolean> => {
       if (busy) return false;
       setBusy(true);
       setActionError("");
@@ -187,6 +187,9 @@ export function useAsk(finding: FindingRef): AskState {
             if (doc) {
               path = openPath;
               sha = doc.sha;
+            } else if (edit) {
+              setActionError("Couldn't read the version of " + openPath + ".");
+              return false;
             }
           } catch {
             setActionError("Couldn't read the version of " + openPath + ".");
@@ -198,7 +201,7 @@ export function useAsk(finding: FindingRef): AskState {
           question,
           path,
           sha,
-          edit: false,
+          edit,
           follows: previousAskId(asks),
         });
         const result = await createAsk(browserFetch, body);
@@ -237,17 +240,33 @@ export function useAsk(finding: FindingRef): AskState {
     setBusy(true);
     setActionError("");
     try {
-      const canceled = await cancelAsk(browserFetch, shown.id, "Ask again");
-      if (!canceled.ok) {
-        setActionError(canceled.error || "Couldn't cancel the old question.");
-        return false;
+      if (shown.state === "ready" || shown.state === "claimed") {
+        const canceled = await cancelAsk(browserFetch, shown.id, "Ask again");
+        if (!canceled.ok) {
+          setActionError(canceled.error || "Couldn't cancel the old question.");
+          return false;
+        }
+      }
+      let path = shown.meta.path ?? null;
+      let sha = shown.meta.sha ?? null;
+      if (path) {
+        try {
+          const doc = await getDocument(finding, path);
+          if (doc) sha = doc.sha;
+          else {
+            path = null;
+            sha = null;
+          }
+        } catch {
+          // Keep the version the ask had; the page shows that it changed.
+        }
       }
       const body = askTaskBody({
         finding,
         question: shown.question,
-        path: shown.meta.path ?? null,
-        sha: shown.meta.sha ?? null,
-        edit: false,
+        path,
+        sha,
+        edit: shown.meta.edit,
         follows: shown.id,
       });
       const created = await createAsk(browserFetch, body);
