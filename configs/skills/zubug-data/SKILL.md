@@ -77,7 +77,9 @@ A push never overwrites a server file that changed since the pull: it reports
 `conflict`, keeps your file and saves the server's copy under
 `{{ZUBUG_CACHE}}/work/.conflicts/`. Merge it into your file and push with
 `--overwrite <path>`, or copy it over your file to drop your change. A pull
-never overwrites a change that is not pushed. `zb file` needs the server's HTTP
+never overwrites a change that is not pushed. The server may keep every pushed
+file in git history, where deleting it does not erase it: redact before you
+push. `zb file` needs the server's HTTP
 URL: an `ssh` workspace connects again with `zb mcp connect --http`.
 
 There the CLI refuses every record command, reads

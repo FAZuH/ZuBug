@@ -644,61 +644,6 @@ fn open_transfers_do_not_take_request_slots() {
     drop(held);
 }
 
-/// One MCP session over HTTP.
-struct Mcp<'a> {
-    files: &'a Files,
-    session: String,
-}
-
-impl<'a> Mcp<'a> {
-    fn start(files: &'a Files) -> Mcp<'a> {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1}}}});
-        let response = Self::post(files, None, &body);
-        let session = response
-            .header("mcp-session-id")
-            .expect("a session")
-            .to_string();
-        Mcp { files, session }
-    }
-
-    fn post(files: &Files, session: Option<&str>, body: &Value) -> HttpResponse {
-        let mut headers = vec![auth(), ("Content-Type", "application/json")];
-        if let Some(session) = session {
-            headers.push(("Mcp-Session-Id", session));
-        }
-        http_request(
-            files.serve.port,
-            "POST",
-            "/mcp?toolsets=default,stages",
-            &headers,
-            Some(body.to_string().as_bytes()),
-        )
-    }
-
-    /// The text of a tool call, and whether it failed.
-    fn call(&self, name: &str, arguments: Value) -> (String, bool) {
-        let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
-        let response = Self::post(self.files, Some(&self.session), &body).json();
-        assert!(response["result"].is_object(), "{name}: {response}");
-        (
-            response["result"]["content"].to_string(),
-            response["result"]["isError"].as_bool().unwrap(),
-        )
-    }
-
-    fn ok(&self, name: &str, arguments: Value) -> String {
-        let (text, failed) = self.call(name, arguments.clone());
-        assert!(!failed, "{name} {arguments}: {text}");
-        text
-    }
-
-    fn refused(&self, name: &str, arguments: Value, reason: &str) {
-        let (text, failed) = self.call(name, arguments.clone());
-        assert!(failed, "{name} {arguments} was accepted: {text}");
-        assert!(text.contains(reason), "{name} {arguments}: {text}");
-    }
-}
-
 fn sections() -> String {
     let names = [
         "scope",
@@ -732,7 +677,7 @@ fn checklist() -> String {
 #[test]
 fn file_arguments_over_http_stay_in_the_finding_folder() {
     let s = Files::start();
-    let mcp = Mcp::start(&s);
+    let mcp = Mcp::start(s.serve.port);
     let outside = s.t.tmp.join("outside.json");
     fs::write(&outside, sections()).unwrap();
     let scratch = s.finding.join(".scratch");
@@ -800,7 +745,7 @@ fn file_arguments_over_http_stay_in_the_finding_folder() {
 #[test]
 fn inline_records_need_no_file_on_the_server() {
     let s = Files::start();
-    let mcp = Mcp::start(&s);
+    let mcp = Mcp::start(s.serve.port);
     mcp.ok(
         "set_poc",
         json!({"ref": "leak", "part": "record", "tier": "A", "verdict": "PASS",

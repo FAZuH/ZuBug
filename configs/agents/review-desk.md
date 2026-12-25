@@ -188,7 +188,7 @@ ask `get_path()`.
 $d/FORM.md            front matter (field values) + paste-ready body; the only form text
 $d/NOTES.md           human notes: Attack story, payout band with downside, severity justification, counterarguments
 $d/POC.mp4            relative symlink to .scratch/video/final.mp4
-$d/attachments/       relative symlinks only (`attach_file` or `update_finding` `attach`), gitignored
+$d/attachments/       relative symlinks only (`attach_file` or `update_finding` `attach`)
 $d/.scratch/DRAFT.md
 $d/.scratch/stages/  generated views: 10_HUNTER_REPORT.md, 10_HUNTER_COMPLIANCE.md,
                      30_POC.md, 30_POC_RECEIPT.md, 40_VIDEO_SCRIPT.md,
@@ -200,7 +200,7 @@ $d/.scratch/critic/   <NN>/CRITIQUE.md
 ```
 
 The finding top level holds only `FORM.md`, `NOTES.md`,
-`POC.mp4`, `attachments/` (relative symlinks only, gitignored), `.gitignore`,
+`POC.mp4`, `attachments/` (relative symlinks only), `.gitignore`,
 `.git/` and `.scratch/`. Anything else there is a
 review defect. `git -C "$d" log --oneline` lists the review rounds;
 `git -C "$d" log -p FORM.md` shows how the form changed.

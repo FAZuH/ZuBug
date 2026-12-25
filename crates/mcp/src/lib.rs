@@ -4,7 +4,7 @@ mod ops;
 mod shape;
 mod tools;
 
-pub use tools::{Scope, Toolset};
+pub use tools::{is_write_tool, Scope, Toolset};
 
 pub const CLI_LEAVES: &[&[&str]] = &[
     &["init"],

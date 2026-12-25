@@ -21,12 +21,22 @@ const LOCK_RETRIES: u32 = 30_000 / FILE_LOCK_SLEEP_MS as u32;
 /// One writer at a time per record folder, in this process or another. Every
 /// command that writes a file a client can upload takes it.
 pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
+    lock_dir(store, dir, "", "record lock")
+}
+
+/// One zb writer at a time per git repository, see [`crate::git::Repo`]. It is
+/// not the record lock, so that a long commit does not hold up uploads.
+pub fn lock_repo(store: &Store, dir: &Path) -> Res<FileLock> {
+    lock_dir(store, dir, "git-", "repository lock")
+}
+
+fn lock_dir(store: &Store, dir: &Path, prefix: &str, label: &str) -> Res<FileLock> {
     let dir = std::fs::canonicalize(dir)
         .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
-    let name = format!("{}.lock", sha256_hex(dir.as_os_str().as_bytes()));
+    let name = format!("{prefix}{}.lock", sha256_hex(dir.as_os_str().as_bytes()));
     acquire_file_lock_retrying(
         &store.root.join(LOCK_DIR).join(name),
-        "record lock",
+        label,
         FILE_LOCK_STALE_SECS,
         LOCK_RETRIES,
     )

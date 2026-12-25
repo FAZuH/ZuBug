@@ -7,7 +7,8 @@ use crate::confined::{read_text_within, read_within};
 use crate::record_files::require_own_git_dir;
 use crate::record_files::{make_record_dir, require_record_dir};
 use crate::commands::program_ref_matches;
-use crate::git::finding_git_init;
+use crate::git::Repo;
+use crate::history::{finding_git_init, FINDING_FILES};
 use crate::git::git_line;
 use crate::net::*;
 use crate::secrets::{redact, refuse_secrets};
@@ -323,6 +324,7 @@ pub fn cmd_finding_commit(
             backups.join(", ")
         ));
     }
+    let repo = Repo::lock(store, &dir)?;
     // Only a form commit needs the form: an unreportable candidate never gets one.
     let pin_line = if kind == "form" || dir.join("FORM.md").exists() {
         let pin = crate::stages::form_pin(&dir)?;
@@ -340,9 +342,7 @@ pub fn cmd_finding_commit(
         None
     };
     let subject = resolve_commit_title(kind, round_v, title)?;
-    git_line(&dir, &["add", "-A"])?;
-    let staged_out = git_line(&dir, &["diff", "--cached", "--name-only"])?;
-    let staged: Vec<&str> = staged_out.lines().filter(|l| !l.is_empty()).collect();
+    let staged = repo.stage(&FINDING_FILES)?;
     if staged.is_empty() {
         return zb_err("finding commit: nothing staged after add; refusing empty commit");
     }
@@ -356,7 +356,8 @@ pub fn cmd_finding_commit(
         format!("finding: {}", finding_ref),
     ];
     body_lines.extend(pin_line);
-    body_lines.push(format!("files: {}", staged.join(", ")));
+    let names: Vec<_> = staged.iter().map(|p| String::from_utf8_lossy(p)).collect();
+    body_lines.push(format!("files: {}", names.join(", ")));
     if let Some(n) = round_v {
         body_lines.push(format!("round: v{}", n));
     }
@@ -366,7 +367,7 @@ pub fn cmd_finding_commit(
             body_lines.push(format!("note: {}", text));
         }
     }
-    crate::git::zubug_commit(&dir, &subject, &body_lines.join("\n"), &[])?;
+    repo.commit(&staged, &subject, &body_lines.join("\n"))?;
     let short = git_line(&dir, &["rev-parse", "--short", "HEAD"])?;
     println!("{}", short);
     Ok(0)
@@ -1810,7 +1811,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             store.write_record(&directory, &record)?;
             atomic_write(&directory.join("NOTES.md"), &format!("# {}\n", title_v))?;
             std::fs::create_dir_all(directory.join(".scratch")).map_err(|e| os_error_text(&e))?;
-            if let Err(exc) = finding_git_init(&directory) {
+            if let Err(exc) = finding_git_init(store, &directory) {
                 eprintln!(
                     "warning: {}; run \'zb finding git-init {}/{}/{}\' later",
                     exc, platform, handle, slug
@@ -1861,16 +1862,12 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         }
         "git-init" => {
             let (dir, _) = store.load_finding(&reference.unwrap())?;
-            let notes = finding_git_init(&dir)?;
+            let notes = finding_git_init(store, &dir)?;
             if notes.is_empty() {
                 println!("already initialized");
             } else {
                 for note in &notes {
-                    if note.starts_with("warning:") {
-                        eprintln!("{}", note);
-                    } else {
-                        println!("{}", note);
-                    }
+                    println!("{}", note);
                 }
             }
         }

@@ -5,6 +5,7 @@ pub mod evidence;
 pub mod files;
 pub mod git;
 pub mod github;
+pub mod history;
 pub mod price;
 pub mod record_files;
 pub mod review;

@@ -38,6 +38,9 @@ separate.
 └── archive/
 ```
 
+With `history.track=documents` the store root also has a `.gitignore` and a
+`.git/` (see History of the documents).
+
 `zb init` creates `store.db` (and its tables) beside the store marker;
 `zb doctor` checks the schema version and database integrity. Paths such as
 `programs/<platform>/<handle>/program.json` remain the record identity used
@@ -395,17 +398,19 @@ Without git
 it warns and still creates the finding;
 `finding git-init` adds the repo later. `finding commit <ref> --kind
 form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
-(fixed identity `zubug`, gpgsign off), refuses `FORM.vN.md` backups and
+(`.gitignore`, `FORM.md`, `NOTES.md`, `POC.mp4`; fixed identity `zubug`,
+gpgsign off), refuses `FORM.vN.md` backups and
 empty commits, and writes a code-generated body (kind, finding ref,
 `form-pin` from the shared pin helper, staged files, round, optional
 `note:` line); without a `FORM.md`, `--kind notes|video` commits with no
 `form-pin` line; `--round` is valid only with `--kind video`. `--kind` only
-labels the commit subject prefix and body: staging is always the whitelist
-(`git add -A`), so the kind does not scope what is committed.
-`zb check finding` warns (B16) on a dirty finding tree or `FORM.vN` files
-when a git repo is present: the dirty warning fires only once the repo has
-a HEAD commit (pre-first-commit drafts stay silent), while the `FORM.vN`
-warning fires regardless. Tracked finding files sync over the
+labels the commit subject prefix and body: staging is always the whitelist,
+so the kind does not scope what is committed.
+`zb check finding` warns (B16) on uncommitted whitelist files or `FORM.vN`
+files when a git repo is present: the dirty warning fires only once
+`FORM.md`, `NOTES.md` or `POC.mp4` has a commit (pre-first-commit drafts stay
+silent), while the `FORM.vN` warning fires regardless. Tracked finding files
+sync over the
 authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
 `finding sync-setup <ref> [--url URL]
 [--remote-name NAME]` clones or adds the remote from
@@ -1125,6 +1130,49 @@ git-init`, `finding sync-setup`, the web save and the `/git/` routes refuse,
 To fix it, put the repository itself at `.git`, or remove `.git` and run `zb
 finding git-init` to start a new history.
 
+### History of the documents (`history.track`)
+
+`zb config set history.track=documents` makes git keep every document of the
+store, not only what `finding commit` records. It is meant for a store that
+`zb serve` owns. The default, `finding`, changes nothing.
+
+| Repository | Holds | Committed by |
+|---|---|---|
+| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding commit` and the web save, as before |
+| each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep` |
+| store root | `hunts/`, `programs/`, `archive/`, `wiki-notes/` | `zb serve`, `zb init`, `zb gc sweep` |
+
+- A finding's ignore file lets in everything but cache and the evidence zip.
+  Evidence files and `final.mp4` are in plain git. zb writes both kinds of
+  ignore file and replaces edits to them.
+- The store repository takes only the folders above. The token, `store.db`,
+  `auth.db`, `config.json`, `.config/` and `.cache/` cannot get into it.
+- No history takes cache: build folders such as `target` and `node_modules`
+  (kept under `evidence/`), folders holding `.git`, `raw.mp4` and `*.tmp`.
+- Records are not in git. Back up `store.db` as before.
+- `zb serve` commits when it starts, after each upload and after each tool
+  that writes. It commits after it has answered, so a commit that is slow or
+  fails does not fail the write: it logs `zb: warning: history: ...` and the
+  next write tries again. Files changed by other means, such as `zb` commands
+  on the server, go in with the next commit.
+- A `git` that was killed can leave `.git/index.lock` behind. The warning
+  names it; remove it once no `git` runs in that repository.
+- History keeps what is deleted. `zb gc sweep` then frees less space, and a
+  secret that was saved in evidence stays in history until it is rewritten.
+- A `hunts/`, `programs/`, `archive/` or `wiki-notes/` that is itself a link
+  is not tracked.
+
+To turn it on for an existing store, back it up, then:
+
+```bash
+zb config set history.track=documents
+zb init
+```
+
+`zb init` makes the store repository, updates each finding's ignore file, makes
+the missing finding repositories and commits. It moves and deletes no file. It
+is safe to run again.
+
 ### Record folders and links
 
 A record folder that is itself a link must lead to a record folder of the
@@ -1360,8 +1408,9 @@ A save:
 - The saved file alone is committed to the finding's repository, with `via: web`
   in the message; other changes stay as they are. `committed` is `false` with
   `commit_error` when the file was saved but not committed, for example because
-  the finding's `.gitignore` leaves it out (only `FORM.md` and `NOTES.md` are
-  tracked).
+  the finding's `.gitignore` leaves it out (with the default `history.track`
+  it lets in only `FORM.md` and `NOTES.md`) or a commit of the server held the
+  repository for too long.
 
 Limits:
 
@@ -1420,7 +1469,14 @@ pair serves push. `<ref>` is a finding ref (slug or
 that already has a git repo is served. Before receive-pack the endpoint
 re-applies `receive.denyCurrentBranch=updateInstead`, so a push updates the
 finding's working tree exactly like `finding git-init` configured it, and
-the whitelist `.gitignore` is unchanged. `zb finding remote <ref>` and
+the `.gitignore` is unchanged. A push is refused while the server's working
+tree has a change that is not committed. A push can also add files that the
+ignore rules leave out.
+
+With `history.track=documents` a clone holds the documents too, evidence
+included. The server commits on its own, so a clone can fall behind without
+anyone committing: pull, then push. The store repository is not served.
+`zb finding remote <ref>` and
 `zb finding sync-setup <ref>` build `<origin>/git/<platform>/<handle>/<slug>`:
 `--url` wins, then `server.origin` (http or https, optional path prefix),
 then `server.bind`/`server.port` (a wildcard bind prints loopback).
@@ -2056,9 +2112,13 @@ refuses it.
   "hooks": [{"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}],
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
-  "gc": {"retention_days": 14, "sweep_categories": []}
+  "gc": {"retention_days": 14, "sweep_categories": []},
+  "history": {"track": "finding"}
 }
 ```
+
+`history.track` is `finding` (the default) or `documents`, see History of the
+documents.
 
 The optional `server` block holds `zb serve` settings (`bind`, `port`,
 `token_file`) and `origin`: the public http or https origin (optional path

@@ -2353,6 +2353,9 @@ pub fn cmd_gc_sweep(
             }
         }
     }
+    if !dry_run && !deleted.is_empty() {
+        crate::history::update(store, "zb gc sweep");
+    }
     if as_json {
         print_json(&make_obj(vec![
             (

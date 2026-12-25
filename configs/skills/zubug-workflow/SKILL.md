@@ -59,8 +59,8 @@ findings/<platform>/<handle>/<slug>/   (the finding record is in store.db)
 ├── FORM.md
 ├── NOTES.md
 ├── POC.mp4 -> .scratch/video/final.mp4
-├── attachments/          attach_file / update_finding attach symlinks (gitignored)
-├── .gitignore            zb-owned whitelist
+├── attachments/          attach_file / update_finding attach symlinks
+├── .gitignore            zb-owned
 ├── .git/                 finding history
 └── .scratch/
 ```
@@ -89,10 +89,11 @@ plus retention (see Recording stage state). Nine parallel hunts once filled
 
 ### Finding history
 
-The finding directory in the store is a git repo. It tracks only `FORM.md`,
-`NOTES.md`, `.gitignore` and the `POC.mp4` symlink
-(git stores the link, not the video). `.scratch/` and `attachments/`
-symlinks are never tracked.
+The finding directory in the store is a git repo. `commit_finding` records
+`FORM.md`, `NOTES.md`, `.gitignore` and the `POC.mp4` symlink
+(git stores the link, not the video). `.scratch/` and `attachments/` are not
+tracked, unless the server's store has `history.track=documents`: then the
+server commits them on its own.
 
 In a server workspace (@zubug-data "Server workspace") the server copy is
 canonical: move files with `zb file pull` and `zb file push`, never

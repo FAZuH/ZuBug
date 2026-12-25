@@ -39,8 +39,8 @@ use zb_core::cvss::*;
 use zb_core::secrets::redact;
 use zb_core::util::*;
 pub use zb_core::{
-    confined, cvss, dirs, evidence, files, git, github, price, record_files, scope, secrets,
-    severity, stages, store, util, video,
+    confined, cvss, dirs, evidence, files, git, github, history, price, record_files, scope,
+    secrets, severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
 

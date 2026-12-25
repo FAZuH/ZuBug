@@ -134,7 +134,7 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
 ## Inputs
 
 - Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
-  `attachments/` (relative symlinks only, gitignored); `.scratch/`
+  `attachments/` (relative symlinks only); `.scratch/`
   holds `DRAFT.md`, `evidence/`, `video/`, `critic/`, and `stages/`
   generated views (report, compliance, poc, drafter receipt).
 - The generated poc views (`30_POC.md`, `30_POC_RECEIPT.md`) from the independent `poc` verifier: rules

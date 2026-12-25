@@ -17,6 +17,8 @@ use serde_json::json;
 use serde_json::Value;
 use zb_core::confined::open_inside;
 use zb_core::files::*;
+use zb_core::git::Repo;
+use zb_core::history::commit_file;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::FileError;
 use zb_core::record_files::RecordFiles;
@@ -26,6 +28,7 @@ use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
 use zb_core::util::sha256_hex;
 use zb_core::util::sha256_reader_hex;
+use zb_core::util::Res;
 
 use crate::files::file_error;
 use crate::files::Reader;
@@ -242,6 +245,7 @@ fn respond(
             stream,
             reader,
             request,
+            &store,
             record,
             record.dir(),
             &access,
@@ -359,6 +363,7 @@ fn save(
     stream: &mut TcpStream,
     reader: &mut Reader,
     request: &httpd::Request,
+    store: &Store,
     record: &RecordFiles,
     dir: &Path,
     access: &FindingAccess<'_>,
@@ -424,9 +429,12 @@ fn save(
     if let Some(permissions) = permissions {
         upload.set_permissions(permissions).map_err(broken)?;
     }
+    // Taken before the record lock that `finish_then` takes: a commit of the
+    // server that runs long must not hold up other writers of the record.
+    let repo = Repo::lock(store, dir);
     let (written, committed) = upload
         .finish_then(&sha256_hex(&content), || {
-            commit(dir, &access.reference, path)
+            commit(store, repo, dir, &access.reference, path)
         })
         .map_err(file_error)?;
 
@@ -441,7 +449,13 @@ fn save(
 }
 
 /// Commit the saved file. The error is for the page, so without server paths.
-fn commit(dir: &Path, reference: &str, path: &str) -> Result<(), String> {
+fn commit(
+    store: &Store,
+    repo: Res<Repo>,
+    dir: &Path,
+    reference: &str,
+    path: &str,
+) -> Result<(), String> {
     let (kind, subject) = match path {
         "FORM.md" => ("form", "form: update FORM.md".to_string()),
         _ => ("notes", format!("notes: update {path}")),
@@ -457,7 +471,12 @@ fn commit(dir: &Path, reference: &str, path: &str) -> Result<(), String> {
     }
     body.push(format!("files: {path}"));
     body.push("via: web".to_string());
-    zb_core::git::commit_file(dir, path, &subject, &body.join("\n")).map_err(|why| {
+    let repo = repo.map_err(|why| {
+        eprintln!("zb serve: saved but not committed: {why}");
+        // Why it could not be locked names the server's folders.
+        "the finding's repository is busy or cannot be locked".to_string()
+    })?;
+    commit_file(store, &repo, dir, path, &subject, &body.join("\n")).map_err(|why| {
         eprintln!("zb serve: saved but not committed: {why}");
         // Git's own words, without the command line and the server's folders.
         let ran_in = format!(" failed in {}: ", dir.display());
