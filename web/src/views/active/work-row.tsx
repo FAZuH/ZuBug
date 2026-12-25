@@ -265,7 +265,7 @@ export const WorkRow = memo(function WorkRow(props: WorkRowProps) {
         <p className={cn("text-sm leading-[22px] [overflow-wrap:anywhere]", filterOf(item) === "canceled" && "text-muted-foreground")}>
           {/* The thread is a page of the board, another app: a plain link. */}
           {item.thread ? (
-            <a href={item.thread} className="work-link">
+            <a href={item.thread} className="work-link pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center">
               {item.title}
             </a>
           ) : (
