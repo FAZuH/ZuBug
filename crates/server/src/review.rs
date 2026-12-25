@@ -10,6 +10,7 @@ use std::io::SeekFrom;
 use std::io::Write;
 use std::io::{self};
 use std::net::TcpStream;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde_json::json;
@@ -22,6 +23,7 @@ use zb_core::stages::STAGE_VIEWS;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
 use zb_core::util::sha256_hex;
+use zb_core::util::sha256_reader_hex;
 
 use crate::files::file_error;
 use crate::files::Reader;
@@ -280,15 +282,24 @@ fn download(
         path.to_string()
     };
     let read = |segments: &[&str]| may_read(dir, segments);
-    let (mut file, meta) = record.open_with(&shown, &read).map_err(file_error)?;
+    let mut file = record.open_unhashed(&shown, &read).map_err(file_error)?;
     let broken = |e: io::Error| err_response(500, os_error_text(&e));
-    let kind = kind_of(&shown, &mut file, meta.size).map_err(broken)?;
+    let meta = file.metadata().map_err(broken)?;
+    let size = meta.len();
+    let kind = kind_of(&shown, &mut file, size).map_err(broken)?;
     let content_type = match kind {
         "text" => "text/plain; charset=utf-8",
         "image" | "video" => media_type(&shown).unwrap_or("application/octet-stream"),
         _ => "application/octet-stream",
     };
-    let tag = etag(&meta.sha256);
+    // A save names text by its hash. Nothing else is written from the page, and
+    // hashing it would read a whole video for every range of it.
+    let tag = if kind == "text" {
+        let (_, hash) = sha256_reader_hex(&mut file).map_err(broken)?;
+        etag(&hash)
+    } else {
+        stat_tag(&meta)
+    };
     let mut headers = vec![
         ("ETag".to_string(), tag.clone()),
         ("Accept-Ranges".to_string(), "bytes".to_string()),
@@ -305,16 +316,16 @@ fn download(
     let range = request
         .header("range")
         .filter(|_| request.header("if-range").is_none_or(|seen| seen == tag))
-        .and_then(|value| byte_range(value, meta.size));
+        .and_then(|value| byte_range(value, size));
     let (status, first, length) = match range {
-        None => (200, 0, meta.size),
+        None => (200, 0, size),
         Some(Ok((first, last))) => {
-            let range = format!("bytes {first}-{last}/{}", meta.size);
+            let range = format!("bytes {first}-{last}/{size}");
             headers.push(("Content-Range".to_string(), range));
             (206, first, last - first + 1)
         }
         Some(Err(())) => {
-            let range = format!("bytes */{}", meta.size);
+            let range = format!("bytes */{size}");
             return Err(
                 err_response(416, "range past the end").with_header("Content-Range", &range)
             );
@@ -451,6 +462,18 @@ fn commit(dir: &Path, reference: &str, path: &str) -> Result<(), String> {
         why.replace(&format!("{}/", dir.display()), "")
             .replace(&dir.display().to_string(), "the finding folder")
     })
+}
+
+/// A strong validator from `stat` alone: a file put in place by a rename has
+/// another inode, and one changed in place another change time.
+fn stat_tag(meta: &std::fs::Metadata) -> String {
+    format!(
+        "\"{:x}-{:x}-{:x}.{:x}\"",
+        meta.ino(),
+        meta.len(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    )
 }
 
 /// The one byte range a `Range` header asks for, as first and last offset.

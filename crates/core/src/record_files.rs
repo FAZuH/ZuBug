@@ -182,16 +182,7 @@ impl<'a> RecordFiles<'a> {
 
     /// A file opened for reading at its start, and what it holds.
     pub fn open(&self, path: &str) -> Result<(File, FileEntry), FileError> {
-        self.open_with(path, &self.download_list())
-    }
-
-    /// [`RecordFiles::open`] with the caller's own list of what may be read.
-    pub fn open_with(
-        &self,
-        path: &str,
-        may_read: &dyn Fn(&[&str]) -> bool,
-    ) -> Result<(File, FileEntry), FileError> {
-        let mut file = self.open_unhashed(path, may_read)?;
+        let mut file = self.open_unhashed(path, &self.download_list())?;
         let (size, sha256) = sha256_reader_hex(&mut file)?;
         file.rewind()?;
         let entry = FileEntry {
@@ -202,7 +193,8 @@ impl<'a> RecordFiles<'a> {
         Ok((file, entry))
     }
 
-    /// [`RecordFiles::open_with`] without reading the content.
+    /// [`RecordFiles::open`] with the caller's own list of what may be read,
+    /// and without reading the content.
     pub fn open_unhashed(
         &self,
         path: &str,

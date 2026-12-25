@@ -1249,10 +1249,16 @@ and verdicts come from the live folders.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
-- File bytes carry `ETag: "<sha256>"`, `nosniff` and
-  `Content-Security-Policy: sandbox`, and answer one `Range` with `206`. Text
-  is sent as `text/plain; charset=utf-8`, images and videos as their type, anything else as a
-  download. File transfers share the `/files/` budget.
+- File bytes carry an `ETag`, `nosniff` and `Content-Security-Policy: sandbox`,
+  and answer one `Range` with `206`. Text is sent as
+  `text/plain; charset=utf-8`, images and videos as their type, anything else
+  as a download.
+- The `ETag` of `text` is `"<sha256>"`, which a save names. Of any other file
+  it comes from the file's inode, size and change time, so it is not read to
+  answer a `Range`.
+- Web downloads have their own limit of 32 at one time (`503` above it), apart
+  from `/files/`. One that the reader stops taking is cut off after about a
+  minute.
 - `verdicts` holds `Video review` (`PASS`, `REWORK`) and `Critic` (`READY`,
   `REWORK`) from the latest round of each, or `UNKNOWN` when its verdict file
   says something else; `at` is when that file last changed (UTC). A review is
@@ -1282,8 +1288,6 @@ A save:
 
 Limits:
 
-- Every `?path=` request, each `Range` included, reads the whole file for its
-  `ETag`.
 - `zb check finding` follows `attachments/` links, also out of the finding, so
   a warning can quote a private string from a file the page does not show.
 - The answer has no evidence zip check and no PoC verdict.
