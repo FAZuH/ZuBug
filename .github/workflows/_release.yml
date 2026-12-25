@@ -19,6 +19,8 @@ on:
     secrets:
       DISCORD_RELEASE_WEBHOOK_URL:
         required: false
+      PRE_PUBLISH_TOKEN:
+        required: false
 
 env:
   # Only these GitHub logins may dispatch or re-run a release (space-separated).
@@ -39,6 +41,8 @@ jobs:
     name: Generate Changelog
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.changelog.outputs.tag }}
       skipped: ${{ steps.changelog.outputs.skipped }}
@@ -99,6 +103,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      packages: write
     env:
       TAG: ${{ needs.changelog.outputs.tag }}
       BRANCH: chore/release-${{ needs.changelog.outputs.tag }}
@@ -122,6 +127,15 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: true
+
+      - name: Detect pre-publish hook
+        id: pre_publish
+        run: |
+          if [ -f .github/actions/pre-publish/action.yml ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Fetch All Tags
         run: git fetch --tags --force origin '+refs/tags/*:refs/tags/*'
@@ -219,6 +233,15 @@ jobs:
           mkdir -p release-assets
           cp target/release/zb release-assets/zb-linux-x86_64
           chmod +x release-assets/zb-linux-x86_64
+
+      - name: Run pre-publish hook
+        if: ${{ steps.pre_publish.outputs.enabled == 'true' }}
+        uses: ./.github/actions/pre-publish
+        with:
+          tag: ${{ env.TAG }}
+        env:
+          PRE_PUBLISH_TOKEN: ${{ secrets.PRE_PUBLISH_TOKEN }}
+        timeout-minutes: 60
 
       - name: Push release tag
         run: git push origin "refs/tags/$TAG"

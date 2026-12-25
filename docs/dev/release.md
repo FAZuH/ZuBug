@@ -18,16 +18,18 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
    `chore(release): vX.Y.Z`, tags the commit and checks the tag does not
    exist yet;
 4. builds the web frontend and the release `zb` binary from that commit;
-5. pushes only the tag, publishes the GitHub Release with the
-   `zb-linux-x86_64` asset, and builds and pushes the gated Docker image
-   `ghcr.io/fazuh/zubug-serve:<version>`, with
-   `ghcr.io/fazuh/zubug-board:<version>` and
-   `ghcr.io/fazuh/zubug-proxy:<version>`, after checking the tag matches the
-   Cargo version at the tagged commit. A new package on GHCR starts private:
-   make it public once, by hand, after its first release;
-6. pushes a `chore/release-vX.Y.Z` branch and opens a PR back to `main` as
+5. runs the pre-publish hook (`.github/actions/pre-publish`) from the same
+   checkout: checks the tag matches the Cargo version, builds and tests
+   `ghcr.io/fazuh/zubug-serve:<version>`, `ghcr.io/fazuh/zubug-board:<version>`
+   and `ghcr.io/fazuh/zubug-proxy:<version>`, then pushes all three. Nothing of
+   the release is on GitHub yet, so a failure stops the run with no commit, tag
+   or GitHub Release published. A new package on GHCR starts private: make it
+   public once, by hand, after its first release;
+6. pushes only the tag, then publishes the GitHub Release with the
+   `zb-linux-x86_64` asset;
+7. pushes a `chore/release-vX.Y.Z` branch and opens a PR back to `main` as
    `github-actions[bot]`;
-7. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
+8. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
 
 The ruleset rejects direct pushes to `main`, so the release commit reaches
 `main` through that PR. Merge it with a merge commit: a squash or rebase
@@ -35,12 +37,23 @@ leaves the tagged commit out of `main`'s history, and the next release refuses
 to start while the latest tag is not reachable from `main`. The same guard
 blocks a second dispatch while the release PR is still open.
 
+When the computed changelog is empty, the publish job is skipped: no image is
+built or pushed and nothing is published. There is no dry-run input.
+
+### Recovering a failed run
+
+A failure before the tag is pushed (binary build, image build or test, image
+push) publishes no commit, tag or GitHub Release. Re-run the failed job after
+a transient error; after a fix on `main`, dispatch again. A failed image or tag
+push can leave `<version>` images in GHCR without a release (pullable if the
+package is public). The next run for that version builds again and overwrites
+those tags.
+
 If a run fails after the tag is pushed (for example publishing the GitHub
-Release or opening the PR), the tag exists and `main` is unchanged. Re-running
-does not recover, because the guard sees the unreleased tag: delete the tag
-and the `chore/release-vX.Y.Z` branch if it was pushed, then dispatch again.
-A failure while building the binary happens before the tag is pushed; fix the
-cause and dispatch again.
+Release or opening the PR), the tag and the images exist and `main` is
+unchanged. Re-running does not recover, because the guard sees the unreleased
+tag and stops before any image is pushed: delete the tag and the
+`chore/release-vX.Y.Z` branch if it was pushed, then dispatch again.
 
 ## Running a release
 
@@ -219,7 +232,9 @@ missing list prints a notice and exits 0.
 
 The release uses the workflow `GITHUB_TOKEN` for the tag push, the release
 branch and the PR back to `main`. The caller grants `contents: write` and
-`pull-requests: write`; the publish job requests the same. The repository
+`pull-requests: write`; the publish job requests the same. Both also have
+`packages: write`, which the pre-publish hook uses to push the images to GHCR;
+the other jobs have `contents: read`. The repository
 must allow Actions to create pull requests: Settings -> Actions -> General ->
 Workflow permissions -> **Allow GitHub Actions to create and approve pull
 requests** on (`can_approve_pull_request_reviews: true`), with the default
