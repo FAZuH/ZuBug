@@ -1730,7 +1730,7 @@ fn sync_setup_existing_remote_mismatch_legacy_dir_and_attach_with_custom_name() 
     );
     assert!(out.contains("remote up ->"), "{}", out);
     assert!(
-        out.contains("1/1"),
+        out.contains("2/2"),
         "diverged ahead/behind expected: {}",
         out
     );

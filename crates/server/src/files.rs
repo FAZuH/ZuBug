@@ -111,7 +111,8 @@ fn respond(
     Ok(())
 }
 
-fn precondition(request: &httpd::Request) -> Result<Precondition, httpd::Response> {
+/// What a `PUT` says it saw of the file.
+pub(crate) fn precondition(request: &httpd::Request) -> Result<Precondition, httpd::Response> {
     match (request.header("if-match"), request.header("if-none-match")) {
         (Some(value), None) => match parse_etag(value) {
             Some(hash) => Ok(Precondition::Sha256(hash.to_string())),
