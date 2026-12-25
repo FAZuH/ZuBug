@@ -14,6 +14,8 @@ import { AgentRow, Heading, INLINE, WorkLink } from "./chart-inspector-rows";
 import { needsYouFirst } from "./chart-model";
 
 const SHOWN = 5;
+const ONLINE_SHOWN = 8;
+const GONE_SHOWN = 5;
 const MOVES_SHOWN = 12;
 const DAY_MS = 24 * 3_600_000;
 
@@ -107,14 +109,47 @@ function moveLine(move: AgentMove) {
   );
 }
 
+export interface OpenLists {
+  online: boolean;
+  gone: boolean;
+}
+
+interface AgentListProps {
+  agents: LiveAgent[];
+  shown: number;
+  open: boolean;
+  onToggle: () => void;
+  onSelect: Pick;
+}
+
+function AgentList({ agents, shown, open, onToggle, onSelect }: AgentListProps) {
+  return (
+    <>
+      <ul>
+        {(open ? agents : agents.slice(0, shown)).map((agent) => (
+          <AgentRow key={agent.name} agent={agent} onSelect={onSelect} />
+        ))}
+      </ul>
+      {agents.length > shown && (
+        <PixelButton className="mt-1 min-h-8" aria-expanded={open} onClick={onToggle}>
+          {open ? "Show fewer" : "and " + (agents.length - shown) + " more"}
+        </PixelButton>
+      )}
+    </>
+  );
+}
+
 interface RosterProps {
+  /** Which of the long lists show everyone; kept while an agent is looked at. */
+  open: OpenLists;
+  onToggle: (list: keyof OpenLists) => void;
   live: LiveSnapshot;
   agents: LiveAgent[];
   openedAt: number;
   onSelect: Pick;
 }
 
-export function Roster({ live, agents, openedAt, onSelect }: RosterProps) {
+export function Roster({ live, agents, openedAt, open, onToggle, onSelect }: RosterProps) {
   const [all, setAll] = useState(false);
   const now = useNow(30_000);
   const needs = needsYouFirst(needsYou(agents, live.work, now));
@@ -151,22 +186,14 @@ export function Roster({ live, agents, openedAt, onSelect }: RosterProps) {
         {online.length === 0 ? (
           <p className="text-[13px] leading-5 text-muted-foreground">No agent is online right now.</p>
         ) : (
-          <ul>
-            {online.map((agent) => (
-              <AgentRow key={agent.name} agent={agent} onSelect={onSelect} />
-            ))}
-          </ul>
+          <AgentList agents={online} shown={ONLINE_SHOWN} open={open.online} onToggle={() => onToggle("online")} onSelect={onSelect} />
         )}
         {gone.length > 0 && (
           <>
             <div className="mt-3 mb-1">
               <Heading>Offline in the last 24 h</Heading>
             </div>
-            <ul>
-              {gone.map((agent) => (
-                <AgentRow key={agent.name} agent={agent} onSelect={onSelect} />
-              ))}
-            </ul>
+            <AgentList agents={gone} shown={GONE_SHOWN} open={open.gone} onToggle={() => onToggle("gone")} onSelect={onSelect} />
           </>
         )}
       </section>
