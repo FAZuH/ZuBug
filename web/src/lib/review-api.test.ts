@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { fileUrl, getDocument, getFiles, getQueue, getReview, probeFile, saveFile } from "./review-api";
+import { fileUrl, getDocument, getFiles, getQueue, getReview, probeFile, saveBrief, saveFile } from "./review-api";
 
 const finding = { platform: "demo", handle: "example", slug: "a b" };
 const realFetch = globalThis.fetch;
@@ -144,4 +144,125 @@ test("a file probe that cannot reach the server does not reject", async () => {
     throw new TypeError("network down");
   }) as unknown as typeof fetch;
   expect(await probeFile("/api/files/finding/demo/example/a?path=x.png")).toBeUndefined();
+});
+
+const answers = (...responses: { body: BodyInit; status: number; headers?: Record<string, string> }[]) => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  let index = 0;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const next = responses[Math.min(index++, responses.length - 1)];
+    return new Response(next.body, { status: next.status, headers: next.headers ?? {} });
+  }) as unknown as typeof fetch;
+  return calls;
+};
+
+const briefUrl = (path: string) => fileUrl(finding, path);
+
+test("saves comments as the first brief, not committed, and reports that as a normal answer", async () => {
+  const calls = answers({
+    body: '{"sha256":"new","committed":false,"commit_error":"not in the finding\'s history"}',
+    status: 201,
+    headers: { "content-type": "application/json" },
+  });
+  const result = await saveBrief(finding, [{ at: 12, text: "token off screen" }]);
+  expect(result).toEqual({
+    kind: "saved",
+    path: ".scratch/video/feedback/01.md",
+    sha: "new",
+    committed: false,
+    commitError: "not in the finding's history",
+  });
+  expect([calls.length, calls[0].url, calls[0].init.method]).toEqual([
+    1,
+    briefUrl(".scratch/video/feedback/01.md"),
+    "PUT",
+  ]);
+  expect(new Headers(calls[0].init.headers).get("if-none-match")).toBe("*");
+  expect(calls[0].init.body).toBe("# Video feedback\n\n- 0:12 — token off screen\n");
+});
+
+test("a taken round is skipped for the next one with the same comments", async () => {
+  const calls = answers(
+    { body: '{"sha256":"first"}', status: 412 },
+    { body: '{"sha256":"second","committed":true}', status: 201 },
+  );
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect(result).toEqual({
+    kind: "saved",
+    path: ".scratch/video/feedback/02.md",
+    sha: "second",
+    committed: true,
+    commitError: "",
+  });
+  expect(calls.map((call) => new URL(call.url, "http://zb.test").searchParams.get("path"))).toEqual([
+    ".scratch/video/feedback/01.md",
+    ".scratch/video/feedback/02.md",
+  ]);
+  expect(calls[1].init.body).toBe(calls[0].init.body);
+});
+
+test("a failure after a taken round does not try a later number", async () => {
+  const calls = answers({ body: '{"sha256":"first"}', status: 412 }, { body: "{}", status: 503 });
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect([result.kind, calls.length]).toEqual(["failed", 2]);
+  expect(result.kind === "failed" && result.message).toContain("busy");
+});
+
+test("when all 99 numbers are taken the save stops there", async () => {
+  const calls = answers(...Array.from({ length: 99 }, () => ({ body: '{"sha256":"taken"}', status: 412 })));
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect([result, calls.length]).toEqual([
+    { kind: "failed", message: "Every feedback brief number, 01 to 99, is taken." },
+    99,
+  ]);
+  expect(new URL(calls[98].url, "http://zb.test").searchParams.get("path")).toBe(".scratch/video/feedback/99.md");
+});
+
+test("there is nothing to save without a comment", async () => {
+  let asked = false;
+  globalThis.fetch = (async () => {
+    asked = true;
+    return new Response("{}");
+  }) as unknown as typeof fetch;
+  const result = await saveBrief(finding, []);
+  expect([result.kind, asked]).toEqual(["failed", false]);
+  expect(result.kind === "failed" && result.message).toContain("no comments");
+});
+
+test.each([
+  [401, "Log in"],
+  [403, "allow"],
+  [404, "not found"],
+  [405, "cannot save"],
+  [409, "folder"],
+  [413, "too large"],
+  [422, "UTF-8"],
+  [500, "500"],
+])("a brief save status %d is a plain failure", async (status, words) => {
+  answers({ body: "", status });
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect(result.kind === "failed" && result.message).toContain(words);
+});
+
+test("a new brief on a server before the create route says the server is older, not to reload", async () => {
+  answers({ body: "", status: 428 });
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect(result).toEqual({
+    kind: "failed",
+    message: "This server cannot save a feedback brief. It may be older than this page; update it, then save again.",
+  });
+});
+
+test("a brief save without the new version is a failure, not a save", async () => {
+  answers({ body: "<html>", status: 201, headers: { "content-type": "text/html" } });
+  expect((await saveBrief(finding, [{ at: 5, text: "zoom in" }])).kind).toBe("failed");
+});
+
+test("a brief save that cannot reach the server is a failure", async () => {
+  globalThis.fetch = (async () => {
+    throw new TypeError("fetch failed");
+  }) as unknown as typeof fetch;
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect([result.kind, result.kind === "failed" && result.message]).toEqual(["failed", "Couldn't reach the server."]);
 });
