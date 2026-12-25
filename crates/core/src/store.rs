@@ -2938,8 +2938,7 @@ impl Store {
 
     /// Append one addressed event for `agent`. `dedupe_key` makes the append
     /// idempotent per (agent, key): a second append with the same key is
-    /// dropped and returns None, so a producer can re-run its scan freely.
-    /// Returns the new seq.
+    /// dropped and returns None. Returns the new seq.
     pub fn agent_event_append(
         &self,
         agent: &str,

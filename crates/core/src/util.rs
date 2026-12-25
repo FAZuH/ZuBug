@@ -330,7 +330,7 @@ pub fn atomic_copy(dest: &Path, data: &[u8], atime_ns: i64, mtime_ns: i64) -> Re
     temp.persist(dest).map_err(|e| os_error_text(&e))
 }
 
-/// Host name for claim and event attribution: $HOSTNAME, then
+/// Host name for event attribution: $HOSTNAME, then
 /// /proc/sys/kernel/hostname, then the kernel nodename file, else "unknown".
 pub fn hostname() -> String {
     if let Ok(name) = std::env::var("HOSTNAME") {
