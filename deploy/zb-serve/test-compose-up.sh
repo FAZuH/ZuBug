@@ -115,6 +115,17 @@ left=$(agent agent-a -d '{"lease":3600}' "$BASE/board/api/tasks/$capped/claim" |
   python3 -c 'import datetime, json, sys; d = json.load(sys.stdin); print(int((datetime.datetime.fromisoformat(d["claim"]["until"].replace("Z", "+00:00")) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))')
 expect "claim cut to the setting" 1 "$(python3 -c 'import sys; print(1 if 540 <= int(sys.argv[1]) <= 620 else 0)' "$left")"
 
+# A block's end lives in the server's own file: the route sets it and the labels follow.
+blocked=$(new_task hunts/x "task-text-marker-$$ blocked")
+expect "block a task" 200 "$(agent_status agent-b -d '{"reason":"waiting on account"}' "$BASE/board/api/tasks/$blocked/block")"
+until=$(agent agent-b -d '{"hours":24}' "$BASE/board/api/tasks/$blocked/block-until" | json 'd["until"]')
+expect "block-until 24 hours" 1 "$(python3 -c 'import datetime, sys; secs = (datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")) - datetime.datetime.now(datetime.timezone.utc)).total_seconds(); print(1 if 23 * 3600 <= secs <= 24 * 3600 + 600 else 0)' "$until")"
+expect "block labels" "$until True" "$(agent observer "$BASE/board/api/messages/$blocked" | json '"%s %s" % (d["message"]["labels"].get("block-until"), bool(d["message"]["labels"].get("blocked-at")))')"
+expect "block-until on an unblocked task" 409 "$(agent_status agent-b -d '{"hours":1}' "$BASE/board/api/tasks/$capped/block-until")"
+expect "block-until outside range" 400 "$(agent_status agent-b -d '{"hours":721}' "$BASE/board/api/tasks/$blocked/block-until")"
+expect "unblock by hand" 200 "$(agent_status agent-b -X POST "$BASE/board/api/tasks/$blocked/unblock")"
+expect "labels cleared on unblock" "None None None" "$(agent observer "$BASE/board/api/messages/$blocked" | json '"%s %s %s" % (d["message"]["labels"].get("block-until"), d["message"]["labels"].get("blocked-at"), d["message"]["labels"].get("block-ended"))')"
+
 # Agents hand over work; manage holds in hunts/ only and nothing a caller sends widens it.
 id=$(new_task hunts/x "$TASK_TEXT")
 claim=$(agent agent-a -d '{"lease":600}' "$BASE/board/api/tasks/$id/claim")
@@ -163,16 +174,22 @@ wait_board
 expect "claim after kill -9" claimed "$(task_state "$held")"
 
 # Backup and restore, by the steps in README.md.
+blocked_backup=$(new_task hunts/x "$TASK_TEXT blocked before backup")
+expect "block before backup" 200 "$(agent_status agent-b -d '{"reason":"waiting on account"}' "$BASE/board/api/tasks/$blocked_backup/block")"
+backup_until=$(agent agent-b -d '{"hours":30}' "$BASE/board/api/tasks/$blocked_backup/block-until" | json 'd["until"]')
 compose exec -T board rm -f /data/snapshot/local.db
 compose restart board >/dev/null 2>&1
 wait_board
 compose exec -T board sh -c \
   'cd /data && mkdir -p local &&
-   if [ -f zubug-settings.json ]; then tar -cf - local zubug-settings.json snapshot/local.db;
-   else tar -cf - local snapshot/local.db; fi' >"$WORK/board-backup.tar"
+   set -- local &&
+   if [ -f zubug-settings.json ]; then set -- "$@" zubug-settings.json; fi &&
+   if [ -f zubug-blocks.json ]; then set -- "$@" zubug-blocks.json; fi &&
+   tar -cf - "$@" snapshot/local.db' >"$WORK/board-backup.tar"
 later=$(new_task hunts/x "$TASK_TEXT after the backup")
 expect "task after the backup" 200 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
 expect "settings changed after the backup" 200 "$(status -b "$WORK/cookies" -X PUT -H 'Content-Type: application/json' -d '{"claimMinutes":30,"claimWarnMinutes":5,"blockDays":14,"blockWarnHours":48}' "$BASE/board/api/zubug/settings")"
+expect "block extended after the backup" 200 "$(agent_status agent-b -d '{"hours":60}' "$BASE/board/api/tasks/$blocked_backup/block-until")"
 restore() { # <backup file>
   compose run --rm --no-deps -T --entrypoint sh board -c \
     'set -e
@@ -185,10 +202,11 @@ restore() { # <backup file>
        const db = new (require(\"node:sqlite\").DatabaseSync)(\"restore/snapshot/local.db\")
        const sound = db.prepare(\"pragma quick_check\").get().quick_check === \"ok\"
        process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
-     rm -rf local local.db local.db-wal local.db-shm zubug-settings.json
+     rm -rf local local.db local.db-wal local.db-shm zubug-settings.json zubug-blocks.json
      cp restore/snapshot/local.db local.db
      if [ -d restore/local ]; then mv restore/local local; fi
-     if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi' <"$1" >/dev/null 2>&1
+     if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi
+     if [ -f restore/zubug-blocks.json ]; then mv restore/zubug-blocks.json zubug-blocks.json; fi' <"$1" >/dev/null 2>&1
 }
 compose stop board >/dev/null 2>&1
 # A broken backup changes nothing.
@@ -210,6 +228,7 @@ wait_board
 expect "restored task" claimed "$(task_state "$held")"
 expect "later task is gone" 404 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
 expect "restored settings" "10 5 14 48" "$(settings_of)"
+expect "restored block" "blocked $backup_until" "$(agent observer "$BASE/board/api/messages/$blocked_backup" | json '"%s %s" % (d["message"]["task"]["state"], d["message"]["labels"].get("block-until"))')"
 
 # A changed token and a logout count from the next request on.
 cp "$WORK/bearer" "$WORK/old-bearer"
