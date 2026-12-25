@@ -337,14 +337,14 @@ fn no_path_leads_to_what_the_listing_hides() {
             "{path}: {body}"
         );
     }
-    let put = http_request(
+    let delete = http_request(
         web.serve.port,
-        "PUT",
+        "DELETE",
         &format!("{FILES}?path=FORM.md"),
         &[("Cookie", &web.cookie)],
-        Some(b"x"),
+        None,
     );
-    assert_eq!(put.status, 405);
+    assert_eq!(delete.status, 405);
     assert!(!web.finding.join("FORM.md").exists());
 }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::commands::program_ref_matches;
+use crate::git::finding_git_init;
 use crate::git::git_line;
 use crate::net::*;
 use crate::secrets::{redact, refuse_secrets};
@@ -15,34 +16,6 @@ fn opt_str(v: &Option<String>) -> Value {
         Some(s) => Value::String(s.clone()),
         None => Value::Null,
     }
-}
-
-pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
-
-pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
-    let mut notes: Vec<String> = vec![];
-    let ignore = directory.join(".gitignore");
-    if !ignore.exists() {
-        atomic_write(&ignore, FINDING_GITIGNORE)?;
-        notes.push("wrote .gitignore".to_string());
-    } else {
-        let current = std::fs::read_to_string(&ignore).unwrap_or_default();
-        if current != FINDING_GITIGNORE {
-            atomic_write(&ignore, FINDING_GITIGNORE)?;
-            notes.push("updated .gitignore to the zb whitelist".to_string());
-        }
-    }
-    if !directory.join(".git").exists() {
-        git_line(directory, &["-c", "init.defaultBranch=main", "init", "-q"])?;
-        notes.push("initialized git repo".to_string());
-    }
-    if directory.join(".git").exists() {
-        git_line(
-            directory,
-            &["config", "receive.denyCurrentBranch", "updateInstead"],
-        )?;
-    }
-    Ok(notes)
 }
 
 fn has_report_id(record: &Value) -> bool {
@@ -389,23 +362,7 @@ pub fn cmd_finding_commit(
             body_lines.push(format!("note: {}", text));
         }
     }
-    git_line(
-        &dir,
-        &[
-            "-c",
-            "user.name=zubug",
-            "-c",
-            "user.email=zubug@localhost",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "-m",
-            &subject,
-            "-m",
-            &body_lines.join("\n"),
-        ],
-    )?;
+    crate::git::zubug_commit(&dir, &subject, &body_lines.join("\n"), &[])?;
     let short = git_line(&dir, &["rev-parse", "--short", "HEAD"])?;
     println!("{}", short);
     Ok(0)
