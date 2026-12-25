@@ -9,7 +9,6 @@ use std::io::SeekFrom;
 use std::io::{self};
 use std::net::TcpStream;
 use std::path::Path;
-use std::path::PathBuf;
 
 use serde_json::json;
 use serde_json::Value;
@@ -20,8 +19,11 @@ use zb_core::record_files::RecordFiles;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
 
+use crate::files::file_error;
 use crate::httpd;
+use crate::store::Store;
 use crate::web::err_response;
+use crate::web::finding_data;
 use crate::web::WebState;
 
 /// The largest file shown and edited as text.
@@ -29,29 +31,44 @@ const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 
 /// What one caller may do with the files of one finding. Every route here asks
 /// this, so that accounts and roles (#375) need no other place.
-struct FindingAccess {
+struct FindingAccess<'a> {
     reference: String,
-    /// `None` while the server has no folder for the finding.
-    dir: Option<PathBuf>,
+    /// The finding's folder; `None` while the server has none.
+    record: Option<RecordFiles<'a>>,
 }
 
-fn finding_access(
-    store: &crate::store::Store,
-    parts: &str,
-) -> Result<FindingAccess, httpd::Response> {
+/// The finding is looked up in the database the other web routes read, so that
+/// a server on a snapshot never needs the live one.
+fn finding_access<'a>(
+    st: &WebState,
+    store: &'a Store,
+    reference: &str,
+) -> Result<FindingAccess<'a>, httpd::Response> {
     let unknown = || err_response(404, "finding not found");
-    if parts.split('/').count() != 3 {
+    let parts: Vec<&str> = reference.split('/').collect();
+    let [platform, handle, slug] = parts[..] else {
         return Err(unknown());
-    }
-    let path = store.resolve_finding(parts).map_err(|_| unknown())?;
-    let dir = match std::fs::canonicalize(&path) {
-        Ok(dir) => Some(dir),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(err_response(500, os_error_text(&e))),
+    };
+    finding_data(st, platform, handle, slug).map_err(|e| err_response(e.status, e.msg))?;
+    let path = store
+        .finding_dir(platform, handle, slug)
+        .map_err(|_| unknown())?;
+    let absent = std::fs::metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let record = if absent {
+        None
+    } else {
+        let found = RecordFiles::resolve_with(store, RecordKind::Finding, |_| Ok(path));
+        Some(found.map_err(|e| {
+            if let FileError::NotFound(why) = &e {
+                eprintln!("zb serve: cannot read a finding folder: {why}");
+                return err_response(500, "cannot read the finding folder");
+            }
+            file_error(e)
+        })?)
     };
     Ok(FindingAccess {
-        reference: parts.to_string(),
-        dir,
+        reference: reference.to_string(),
+        record,
     })
 }
 
@@ -178,22 +195,9 @@ fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
     Ok(entries)
 }
 
-fn file_error(error: FileError) -> httpd::Response {
-    match error {
-        FileError::NotFound(message) => err_response(404, message),
-        FileError::BadPath(message) => err_response(400, message),
-        FileError::Refused(message) => err_response(403, message),
-        FileError::Io(e) => err_response(500, os_error_text(&e)),
-        // Only writing answers these.
-        FileError::Changed { .. } | FileError::Damaged | FileError::Locked(_) => {
-            err_response(500, "server error")
-        }
-    }
-}
-
 /// `GET /api/files/finding/<platform>/<handle>/<slug>[?path=<rel>]`.
-pub(crate) fn files(stream: &mut TcpStream, request: &httpd::Request, root: Option<&str>) {
-    if let Err(response) = respond(stream, request, root) {
+pub(crate) fn files(stream: &mut TcpStream, request: &httpd::Request, st: &WebState) {
+    if let Err(response) = respond(stream, request, st) {
         let _ = httpd::write_response(stream, &response);
     }
 }
@@ -201,30 +205,19 @@ pub(crate) fn files(stream: &mut TcpStream, request: &httpd::Request, root: Opti
 fn respond(
     stream: &mut TcpStream,
     request: &httpd::Request,
-    root: Option<&str>,
+    st: &WebState,
 ) -> Result<(), httpd::Response> {
     let target = request.target.strip_prefix("/api").unwrap_or_default();
     let route = FileRoute::parse(target).map_err(|reason| err_response(400, reason))?;
     if route.kind != RecordKind::Finding {
         return Err(err_response(404, "not found"));
     }
-    let Some(root) = root else {
-        return Err(err_response(500, "no store"));
-    };
-    let store = crate::store::Store::new(PathBuf::from(root));
-    let access = finding_access(&store, &route.reference)?;
-    let record = match &access.dir {
-        Some(dir) => Some((
-            RecordFiles::resolve(&store, RecordKind::Finding, &access.reference)
-                .map_err(file_error)?,
-            dir,
-        )),
-        None => None,
-    };
-    match (record, route.path) {
+    let store = Store::new(st.root.clone());
+    let access = finding_access(st, &store, &route.reference)?;
+    match (access.record, route.path) {
         (record, None) => {
             let entries = match record {
-                Some((record, dir)) => listing(&record, dir).map_err(file_error)?,
+                Some(record) => listing(&record, record.dir()).map_err(file_error)?,
                 None => vec![],
             };
             let response = httpd::Response::json(200, &json!({ "files": entries }));
@@ -232,7 +225,7 @@ fn respond(
             Ok(())
         }
         (None, Some(_)) => Err(err_response(404, "file not found")),
-        (Some((record, dir)), Some(path)) => download(stream, request, &record, dir, &path),
+        (Some(record), Some(path)) => download(stream, request, &record, record.dir(), &path),
     }
 }
 
@@ -334,15 +327,15 @@ fn byte_range(value: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
 
 /// `GET /api/findings/<platform>/<handle>/<slug>/review`.
 pub(crate) fn review(st: &WebState, platform: &str, handle: &str, slug: &str) -> httpd::Response {
-    let store = crate::store::Store::new(st.root.clone());
-    let access = match finding_access(&store, &format!("{platform}/{handle}/{slug}")) {
+    let store = Store::new(st.root.clone());
+    let access = match finding_access(st, &store, &format!("{platform}/{handle}/{slug}")) {
         Ok(access) => access,
         Err(response) => return response,
     };
     let verdicts: Vec<Value> = access
-        .dir
-        .as_deref()
-        .map(zb_core::review::verdicts)
+        .record
+        .as_ref()
+        .map(|record| zb_core::review::verdicts(record.dir()))
         .unwrap_or_default()
         .into_iter()
         .map(|v| json!({"name": v.name, "result": v.result, "at": v.at}))
@@ -358,9 +351,10 @@ fn check(code: &str, level: &str, message: &str) -> Value {
 /// What `zb check finding` says, or one `error` entry when it cannot run.
 fn checks(st: &WebState, access: &FindingAccess) -> Vec<Value> {
     let not_run = |why: &str| vec![check("CHECK", "error", why)];
-    let Some(dir) = &access.dir else {
+    let Some(record) = &access.record else {
         return not_run("FORM.md not found");
     };
+    let dir = record.dir();
     // The check reads both by name, and a link could lead anywhere.
     if ["FORM.md", "NOTES.md"]
         .iter()
@@ -371,11 +365,19 @@ fn checks(st: &WebState, access: &FindingAccess) -> Vec<Value> {
     if !dir.join("FORM.md").is_file() {
         return not_run("FORM.md not found");
     }
-    let args = [("ref".to_string(), json!(access.reference))]
-        .into_iter()
-        .collect();
-    let root = st.root.to_str();
-    let outcome = crate::mcp::run_op("check_finding", &args, root, &*st.executor);
+    // The check reads the same database as this page, and cannot write it.
+    let root = st.root.display().to_string();
+    let argv = [
+        "check",
+        "finding",
+        &access.reference,
+        "--read-db",
+        &st.db_path,
+        "--root",
+        &root,
+    ]
+    .map(str::to_string);
+    let outcome = st.executor.run("check_finding", &argv);
     let failed = |detail: &str| {
         eprintln!("zb serve: check finding failed: {detail}");
         not_run("the check could not run; see the server log")

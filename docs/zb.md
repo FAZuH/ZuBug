@@ -1234,9 +1234,15 @@ session:
 | the same with `?path=<path>` | the bytes of one file |
 | `GET /api/findings/<platform>/<handle>/<slug>/review` | `{"verdicts":[{"name","result","at"}],"checks":[{"code","level","message"}]}` |
 
+The finding is looked up in the database the other endpoints read, the live
+one or the snapshot, and is never written; a database that cannot be read is
+`500`. The check reads the same database (`zb check finding --read-db`). Files
+and verdicts come from the live folders.
+
 - The list holds every file of the finding folder except dot names (the
-  `.scratch` folder is shown), build folders, cloned repositories and links
-  outside `attachments/`. A finding without a folder lists nothing.
+  `.scratch` folder is shown), build folders, cloned repositories, links
+  outside `attachments/`, everything in `attachments/` that is not a link, and
+  a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
 - `write` marks what the page will be able to edit: top-level text files other
   than `*.log`, `*.zip`, `*.sha256` and attachment targets. No route writes.
@@ -1245,13 +1251,24 @@ session:
   the list hides: only its name is given.
 - File bytes carry `ETag: "<sha256>"`, `nosniff` and
   `Content-Security-Policy: sandbox`, and answer one `Range` with `206`. Text
-  is sent as `text/plain`, images and videos as their type, anything else as a
+  is sent as `text/plain; charset=utf-8`, images and videos as their type, anything else as a
   download. File transfers share the `/files/` budget.
 - `verdicts` holds `Video review` (`PASS`, `REWORK`) and `Critic` (`READY`,
-  `REWORK`) from the latest round of each, or `UNKNOWN`; `at` is when the
-  verdict file last changed (UTC). `checks` is what `zb check finding` says,
+  `REWORK`) from the latest round of each, or `UNKNOWN` when its verdict file
+  says something else; `at` is when that file last changed (UTC). A review is
+  left out when its latest round has no readable verdict file, or when one of
+  its round folders cannot be counted (a link, `00`, too large a number).
+  `checks` is what `zb check finding` says,
   with `level` `unjustified` or `justified`; when it cannot run, one entry with
   `code` `CHECK` and `level` `error`.
+
+Limits:
+
+- Every `?path=` request, each `Range` included, reads the whole file for its
+  `ETag`.
+- `zb check finding` follows `attachments/` links, also out of the finding, so
+  a warning can quote a private string from a file the page does not show.
+- The answer has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It

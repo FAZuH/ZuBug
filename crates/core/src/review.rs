@@ -111,7 +111,9 @@ pub struct Verdict {
 }
 
 /// The video review and the critic, each left out while its latest round has
-/// no verdict file. The file is not read through a link.
+/// no verdict file, or while a round folder is one that cannot be counted: an
+/// older round's verdict must not pass for the current one. The file is not
+/// read through a link.
 pub fn verdicts(dir: &Path) -> Vec<Verdict> {
     let reviews = [
         (
@@ -125,7 +127,8 @@ pub fn verdicts(dir: &Path) -> Vec<Verdict> {
     reviews
         .into_iter()
         .filter_map(|(name, rel, file, words)| {
-            let (_, round) = latest_round(dir, rel, name).0?;
+            let (latest, blockers) = latest_round(dir, rel, name);
+            let (_, round) = latest.filter(|_| blockers.is_empty())?;
             let path = format!("{rel}/{round}/{file}");
             let segments: Vec<&str> = path.split('/').collect();
             let file = Dir::open(dir).ok()?.open_rel(&segments).ok()?;

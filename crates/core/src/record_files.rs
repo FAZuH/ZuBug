@@ -108,6 +108,22 @@ impl<'a> RecordFiles<'a> {
         Ok(RecordFiles { store, kind, dir })
     }
 
+    /// [`RecordFiles::resolve`] for a caller that looks the record up itself,
+    /// see [`record_dir_by`].
+    pub fn resolve_with(
+        store: &'a Store,
+        kind: RecordKind,
+        find: impl FnOnce(&Store) -> Res<PathBuf>,
+    ) -> Result<Self, FileError> {
+        let dir = record_dir_by(store, kind, find).map_err(FileError::NotFound)?;
+        Ok(RecordFiles { store, kind, dir })
+    }
+
+    /// The record folder, links followed.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Every file that [`RecordFiles::open`] would hand out, by path.
     pub fn list(&self) -> Result<Vec<FileEntry>, FileError> {
         let mut out = vec![];

@@ -442,7 +442,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         reader.get_mut().idle_only();
         let root = state.root.as_deref();
         return if web {
-            crate::review::files(&mut writer, &request, root)
+            crate::review::files(&mut writer, &request, &state.web)
         } else {
             crate::files::handle(&mut writer, &mut reader, &request, root)
         };

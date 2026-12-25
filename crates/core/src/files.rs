@@ -240,11 +240,23 @@ pub fn may_access(kind: RecordKind, segments: &[&str], access: Access) -> bool {
 /// The canonical folder of an existing record.
 pub fn record_dir(store: &Store, kind: RecordKind, reference: &str) -> Res<PathBuf> {
     let parent = |file: PathBuf| file.parent().map(PathBuf::from).unwrap_or(file);
-    let dir = match kind {
-        RecordKind::Finding => store.resolve_finding(reference)?,
-        RecordKind::Hunt => parent(store.resolve_hunt(reference)?),
-        RecordKind::Program => parent(store.resolve_program(reference)?),
-    };
+    record_dir_by(store, kind, |store| {
+        Ok(match kind {
+            RecordKind::Finding => store.resolve_finding(reference)?,
+            RecordKind::Hunt => parent(store.resolve_hunt(reference)?),
+            RecordKind::Program => parent(store.resolve_program(reference)?),
+        })
+    })
+}
+
+/// [`record_dir`] for a caller that looks the record up itself. `find` gives
+/// its folder; what a record folder may be is decided here.
+pub fn record_dir_by(
+    store: &Store,
+    kind: RecordKind,
+    find: impl FnOnce(&Store) -> Res<PathBuf>,
+) -> Res<PathBuf> {
+    let dir = find(store)?;
     let kind = kind.name();
     let canon = std::fs::canonicalize(&dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {

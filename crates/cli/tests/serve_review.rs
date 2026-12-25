@@ -62,7 +62,11 @@ fn cookie_of(response: &HttpResponse) -> String {
 impl Web {
     fn start() -> Web {
         let (t, finding) = set_up_store();
-        let serve = Serve::start(&t);
+        Web::serving(t, finding, &[])
+    }
+
+    fn serving(t: T, finding: PathBuf, env: &[(&str, &str)]) -> Web {
+        let serve = Serve::start_env(&t, env);
         let cookie = cookie_of(&set_up_password(serve.port));
         Web {
             serve,
@@ -428,6 +432,80 @@ fn a_check_that_cannot_run_is_an_error_entry_without_server_paths() {
         web.get(REVIEW).json(),
         not_run("FORM.md or NOTES.md is a link; not checked")
     );
+}
+
+#[test]
+fn a_newer_round_that_cannot_be_read_hides_the_older_verdict() {
+    let web = Web::start();
+    web.write("FORM.md", "x\n");
+    web.write(".scratch/video/review/01/REVIEW.md", "Verdict: PASS\n");
+    web.link(".scratch/video/review/02", "01");
+    web.write(".scratch/critic/01/CRITIQUE.md", "VERDICT: READY\n");
+    web.write(".scratch/critic/00/CRITIQUE.md", "VERDICT: READY\n");
+    assert_eq!(web.get(REVIEW).json()["verdicts"], json!([]));
+}
+
+/// The database and its WAL files.
+fn database_files(web: &Web) -> Vec<PathBuf> {
+    ["store.db", "store.db-wal", "store.db-shm"]
+        .iter()
+        .map(|name| web.t.root.join(name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+#[test]
+fn a_snapshot_server_reviews_without_the_live_database() {
+    let (t, finding) = set_up_store();
+    write(&finding, "FORM.md", "no front matter\n");
+    write(
+        &finding,
+        ".scratch/critic/01/CRITIQUE.md",
+        "VERDICT: READY\n",
+    );
+    let web = Web::serving(t, finding, &[("ZUBUG_FORCE_SNAPSHOT", "1")]);
+    for path in database_files(&web) {
+        fs::rename(&path, web.t.tmp.join(path.file_name().unwrap())).unwrap();
+    }
+
+    let listing = web.get(FILES);
+    assert_eq!(listing.status, 200, "{}", listing.text());
+    assert!(listing.text().contains("FORM.md"), "{}", listing.text());
+    assert_eq!(web.file("FORM.md").text(), "no front matter\n");
+    let review = web.get(REVIEW);
+    assert_eq!(review.status, 200, "{}", review.text());
+    let body = review.json();
+    assert_eq!(body["verdicts"][0]["result"], "READY");
+    let codes: Vec<&str> = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["code"].as_str().unwrap())
+        .collect();
+    assert!(
+        !codes.is_empty() && !codes.contains(&"CHECK"),
+        "{}",
+        review.text()
+    );
+    assert_eq!(
+        web.get("/api/findings/hackerone/acme/gone/review").status,
+        404
+    );
+}
+
+#[test]
+fn a_database_that_cannot_be_read_is_an_error_not_a_missing_finding() {
+    let web = Web::start();
+    web.write("FORM.md", "x\n");
+    for path in database_files(&web) {
+        fs::remove_file(path).unwrap();
+    }
+    fs::write(web.t.root.join("store.db"), "not a database").unwrap();
+    for target in [FILES, REVIEW] {
+        let response = web.get(target);
+        assert_eq!(response.status, 500, "{target}: {}", response.text());
+        assert_eq!(response.json(), json!({"error": "database error"}));
+    }
 }
 
 #[test]

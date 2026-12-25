@@ -2109,21 +2109,31 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
     v
 }
 
-fn finding_detail(
+/// The stored record of one finding, from the database the web app reads.
+pub(crate) fn finding_data(
     st: &WebState,
     platform: &str,
     handle: &str,
     slug: &str,
-) -> ApiResult<httpd::Response> {
+) -> ApiResult<String> {
     let conn = open_conn(st)?;
-    let data: String = detail_query(
+    detail_query(
         conn.query_row(
             "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
             params![platform, handle, slug],
             |r| r.get(0),
         ),
         "finding not found",
-    )?;
+    )
+}
+
+fn finding_detail(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> ApiResult<httpd::Response> {
+    let data = finding_data(st, platform, handle, slug)?;
     Ok(ok_json(
         200,
         finding_detail_value(&platform, &handle, &slug, &data),
