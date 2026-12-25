@@ -13,13 +13,21 @@ const CodeEditor = lazy(() => import("./code-editor"));
 
 const WARNING = "rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm [overflow-wrap:anywhere]";
 
-function Warnings({ editing }: { editing: Editing }) {
+function Warnings({ editing, notes }: { editing: Editing; notes: string[] }) {
   const { session, path } = editing;
   const theirs = toLf(splitBom(session.server.raw).body);
   return (
     <>
       {isEvidence(path) && (
         <p className={WARNING}>This is captured evidence. Editing it changes what was recorded as proof of a run.</p>
+      )}
+      {notes.map(
+        (note) =>
+          note && (
+            <p key={note} className={WARNING}>
+              {note}
+            </p>
+          ),
       )}
       {session.conflict && (
         <p role="alert" className={WARNING}>
@@ -101,20 +109,22 @@ function useVisibleBox() {
   return box;
 }
 
-export function InlineEditor({ editor, editing }: { editor: Editor; editing: Editing }) {
+type EditorProps = { editor: Editor; editing: Editing; notes: string[] };
+
+export function InlineEditor({ editor, editing, notes }: EditorProps) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="sticky top-0 z-10 flex flex-col gap-2 bg-card py-2">
         <h2 className="font-mono text-xs [overflow-wrap:anywhere]">Editing {editing.path}</h2>
         <Buttons editor={editor} editing={editing} className="" />
       </div>
-      <Warnings editing={editing} />
+      <Warnings editing={editing} notes={notes} />
       <Text editor={editor} editing={editing} />
     </div>
   );
 }
 
-export function FullScreenEditor({ editor, editing }: { editor: Editor; editing: Editing }) {
+export function FullScreenEditor({ editor, editing, notes }: EditorProps) {
   const box = useVisibleBox();
   const dialog = useRef<HTMLDivElement>(null);
   // The page behind is hidden: a screen reader has to be taken along.
@@ -125,7 +135,7 @@ export function FullScreenEditor({ editor, editing }: { editor: Editor; editing:
         Editing {editing.path}
       </h2>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-3">
-        <Warnings editing={editing} />
+        <Warnings editing={editing} notes={notes} />
         <Text editor={editor} editing={editing} />
       </div>
       <Buttons editor={editor} editing={editing} className="shrink-0 border-t px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]" />
