@@ -248,6 +248,13 @@ export function askStatus(ask: Ask): AskStatus {
   return { kind: "other", text: ask.state };
 }
 
+/** Waiting or being answered: one question at a time, so the form takes no new one. */
+export function askBlocksNewQuestion(ask: Ask | null): boolean {
+  if (!ask) return false;
+  if (ask.state === "claimed") return true;
+  return ask.state === "ready" && !ask.claimedBy;
+}
+
 export function needsPoll(ask: Ask | null, visible: boolean): boolean {
   return visible && !!ask && (ask.state === "ready" || ask.state === "claimed");
 }
@@ -303,6 +310,7 @@ export function askListPath(ref: string): string {
     new URLSearchParams([
       ["channel", ASK_CHANNEL],
       ["state", "all"],
+      ["latest", "true"],
       ["label", "kind=" + ASK_KIND],
       ["label", "finding=" + ref],
     ]).toString()
@@ -372,6 +380,49 @@ export async function cancelAsk(fetchImpl: FetchLike, id: string, reason: string
   } catch {
     return { ok: false, status: 0, error: "Couldn't reach the server." };
   }
+}
+
+export interface ReplaceAskResult {
+  ok: boolean;
+  status: number;
+  error: string;
+  taskId: string;
+  canceled: boolean;
+}
+
+/** Ask again: create the new ask first, then cancel the old open one. */
+export async function replaceAsk(
+  fetchImpl: FetchLike,
+  old: Pick<Ask, "id" | "state">,
+  body: AnyObj,
+): Promise<ReplaceAskResult> {
+  const created = await createAsk(fetchImpl, body);
+  if (!created.ok) {
+    return {
+      ok: false,
+      status: created.status,
+      error: created.error || "Couldn't ask the question again.",
+      taskId: "",
+      canceled: false,
+    };
+  }
+  if (!created.taskId) {
+    return { ok: false, status: created.status, error: "The board did not return the new question.", taskId: "", canceled: false };
+  }
+  if (old.state === "ready" || old.state === "claimed") {
+    const canceled = await cancelAsk(fetchImpl, old.id, "Ask again");
+    if (!canceled.ok) {
+      return {
+        ok: true,
+        status: canceled.status,
+        error: canceled.error || "Couldn't cancel the old question.",
+        taskId: created.taskId,
+        canceled: false,
+      };
+    }
+    return { ok: true, status: created.status, error: "", taskId: created.taskId, canceled: true };
+  }
+  return { ok: true, status: created.status, error: "", taskId: created.taskId, canceled: false };
 }
 
 export async function readAsks(get: AskGet, ref: string, signal: AbortSignal): Promise<Ask[] | null> {

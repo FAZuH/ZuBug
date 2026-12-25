@@ -76,11 +76,16 @@ interface Fence {
 function findBlocks(text: string): { lines: string[]; blocks: Fence[] } {
   const lines = toLf(text).split("\n");
   const blocks: Fence[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const open = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*zb-suggest[ \t]*$/.exec(lines[i]);
-    if (!open) continue;
+  let i = 0;
+  while (i < lines.length) {
+    const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (!open) {
+      i++;
+      continue;
+    }
     const marker = open[1][0];
     const length = open[1].length;
+    const info = open[2].trim();
     let j = i + 1;
     while (j < lines.length) {
       const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[j]);
@@ -88,8 +93,8 @@ function findBlocks(text: string): { lines: string[]; blocks: Fence[] } {
       j++;
     }
     if (j >= lines.length) break;
-    blocks.push({ body: lines.slice(i + 1, j).join("\n"), start: i, end: j });
-    i = j;
+    if (info === "zb-suggest") blocks.push({ body: lines.slice(i + 1, j).join("\n"), start: i, end: j });
+    i = j + 1;
   }
   return { lines, blocks };
 }
@@ -182,7 +187,7 @@ export function editStatus(text: string, edit: SuggestedEdit): EditStatus {
   const old = toLf(edit.old);
   const next = toLf(edit.new);
   const why = toLf(edit.why);
-  const unsafe = hasUnsafeText(old) || hasUnsafeText(next) || hasUnsafeText(why);
+  const unsafe = hasUnsafeText(old) || hasUnsafeText(next);
   const fit = fitOf(text, old);
   return {
     fit,

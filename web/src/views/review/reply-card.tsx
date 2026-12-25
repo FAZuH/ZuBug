@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { Ask, AskReply } from "@/lib/ask";
 import { drafts } from "@/lib/drafts";
-import type { ServerDoc } from "@/lib/edit-session";
+import { blocksApply, type ServerDoc } from "@/lib/edit-session";
 import { splitBom, toLf } from "@/lib/line-endings";
 import type { FindingRef, ReviewFile } from "@/lib/review";
 import { getDocument } from "@/lib/review-api";
@@ -201,6 +201,7 @@ function SuggestionCards({
   const current = useCurrentText(finding, suggestion.path, editor);
   const [decisions, setDecisions] = useState<Record<number, "accept" | "reject">>({});
   const [applied, setApplied] = useState(false);
+  const [applySaveCount, setApplySaveCount] = useState<number | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState("");
 
@@ -211,6 +212,8 @@ function SuggestionCards({
   const accepted = suggestion.edits.filter((_, i) => decisions[i] === "accept" && ready && statuses[i].canAccept);
   const anyNoFit = ready && statuses.some((status) => status.fit !== "fits");
   const askAgainOffer = anyNoFit || applyError === NO_LONGER_FITS_TEXT || current.status === "error";
+  const saving = blocksApply(editor.editing, suggestion.path);
+  const saved = applied && applySaveCount !== null && (editor.saved[suggestion.path] ?? 0) > applySaveCount;
   const count = accepted.length;
 
   const decide = (index: number, decision: "accept" | "reject") => {
@@ -220,7 +223,7 @@ function SuggestionCards({
   };
 
   const apply = async () => {
-    if (applying || count === 0) return;
+    if (applying || count === 0 || blocksApply(editor.editing, suggestion.path)) return;
     setApplying(true);
     setApplyError("");
     const result = await editor.applyEdits(
@@ -228,8 +231,10 @@ function SuggestionCards({
       accepted.map(({ old, new: next }) => ({ old, new: next })),
     );
     setApplying(false);
-    if (result.ok) setApplied(true);
-    else setApplyError(result.error || NO_LONGER_FITS_TEXT);
+    if (result.ok) {
+      setApplied(true);
+      setApplySaveCount(editor.saved[suggestion.path] ?? 0);
+    } else setApplyError(result.error || "Couldn't add the changes.");
   };
 
   return (
@@ -260,7 +265,7 @@ function SuggestionCards({
       )}
       {applied ? (
         <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-          Applied to the draft. Read it in the editor, then Save.
+          {saved ? "Saved to " + suggestion.path + "." : "Applied to the draft. Read it in the editor, then Save."}
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
@@ -268,7 +273,7 @@ function SuggestionCards({
             type="button"
             size="sm"
             className={TOUCH}
-            disabled={busy || applying || count === 0}
+            disabled={busy || applying || saving || count === 0}
             onClick={() => void apply()}
           >
             {applying
@@ -281,6 +286,11 @@ function SuggestionCards({
             </Button>
           )}
         </div>
+      )}
+      {saving && !applied && (
+        <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          Saving this file. The changes can be added after the save finishes.
+        </p>
       )}
       {applyError && (
         <p role="alert" className="text-xs text-destructive whitespace-pre-wrap [overflow-wrap:anywhere]">

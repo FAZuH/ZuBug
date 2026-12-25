@@ -87,8 +87,18 @@ describe("parseSuggestion", () => {
     ["an edit without new text", replyBlock({ ...VALID, edits: [{ old: "x", why: "y" }] })],
     ["a numeric reason", replyBlock({ ...VALID, edits: [{ old: "x", new: "y", why: 1 }] })],
     ["two blocks", replyBlock(VALID) + "\n\n" + replyBlock(VALID)],
+    [
+      "an example inside an outer fence",
+      "Format example:\n\n````text\n```zb-suggest\n" + JSON.stringify(VALID) + "\n```\n````\n\nDone.",
+    ],
   ])("refuses %s", (_name, text) => {
     expect(parseSuggestion(text)).toBeNull();
+  });
+
+  test("parses a real block after another code fence", () => {
+    const text = "Example:\n\n```text\nnot a suggestion\n```\n\n" + replyBlock(VALID);
+
+    expect(parseSuggestion(text)).toEqual({ path: "FORM.md", edits: VALID.edits });
   });
 });
 
@@ -207,6 +217,13 @@ describe("safety and fit", () => {
     const status = editStatus("one alpha two", { old: "alpha", new: "be\u202eta", why: "ok" });
     expect(status).toMatchObject({ fit: "fits", unsafe: true, canAccept: false });
     expect(status.newText).toBe("be\\u202Eta");
+  });
+
+  test("an unsafe character in the reason does not block accepting a safe edit", () => {
+    const status = editStatus("one alpha two", { old: "alpha", new: "beta", why: "soft\u00adhyphen" });
+
+    expect(status).toMatchObject({ fit: "fits", unsafe: false, canAccept: true });
+    expect(status.whyText).toBe("soft\\u00ADhyphen");
   });
 
   test("CRLF in the suggestion matches LF editor text", () => {

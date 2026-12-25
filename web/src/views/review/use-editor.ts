@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { drafts } from "@/lib/drafts";
-import { isDirty, openSession, rebase, sessionRaw, withServerText, type Session } from "@/lib/edit-session";
+import { blocksApply, isDirty, openSession, rebase, sessionRaw, withServerText, type Session } from "@/lib/edit-session";
 import type { FindingRef } from "@/lib/review";
 import { getDocument, saveFile } from "@/lib/review-api";
 import { setLeaveGuard } from "@/lib/router";
@@ -35,6 +35,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
   const [editing, setState] = useState<Editing | null>(null);
   const [opening, setOpening] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [saved, setSaved] = useState<Record<string, number>>({});
   const current = useRef<Editing | null>(null);
   const request = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -96,9 +97,15 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     persist();
     const open = current.current;
     const same = !!open && open.path === path;
-    const mine = ++request.current;
+    if (same && blocksApply(open, path)) {
+      return { ok: false, error: "This file is saving. Apply the changes after the save finishes." };
+    }
+    let mine = 0;
+    if (!same) {
+      mine = ++request.current;
+      setOpening(path);
+    }
     setNotice(null);
-    if (!same) setOpening(path);
     const epoch = same ? open.epoch : drafts.epoch();
     try {
       let session: Session;
@@ -106,7 +113,9 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
         session = open.session;
       } else {
         const doc = await getDocument(finding, path);
-        if (mine !== request.current) return { ok: false, error: "" };
+        if (mine !== request.current) {
+          return { ok: false, error: `Another file opened before the changes could be added to ${path}.` };
+        }
         if (!doc) {
           const message = `${path} is not on the server any more.`;
           setNotice({ tone: "bad", text: message });
@@ -122,7 +131,16 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
       }
       const id = same ? open.id : mine;
       const revision = (same ? open.revision : 0) + 1;
-      set({ path, id, epoch, session: { ...session, text: applied.text }, revision, saving: false, problem: "", kept: true });
+      set({
+        path,
+        id,
+        epoch,
+        session: { ...session, text: applied.text },
+        revision,
+        saving: same ? open.saving : false,
+        problem: "",
+        kept: true,
+      });
       persist();
       setNotice({
         tone: "good",
@@ -130,7 +148,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
       });
       return { ok: true, error: "" };
     } catch {
-      if (mine === request.current) setNotice({ tone: "bad", text: `Couldn't open ${path} to add the changes.` });
+      if (same || mine === request.current) setNotice({ tone: "bad", text: `Couldn't open ${path} to add the changes.` });
       return { ok: false, error: `Couldn't open ${path} to add the changes.` };
     } finally {
       if (!same && mine === request.current) setOpening("");
@@ -183,6 +201,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     if (result.kind === "saved") {
       drafts.remove(finding, e.path);
       if (stillHere()) shut();
+      setSaved((prev) => ({ ...prev, [e.path]: (prev[e.path] ?? 0) + 1 }));
       setNotice(
         result.committed
           ? { tone: "good", text: `${e.path} saved.` }
@@ -273,6 +292,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     editing,
     opening,
     notice,
+    saved,
     dismissNotice: () => setNotice(null),
     start,
     change,

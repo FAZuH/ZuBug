@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ASK_POLL_MS,
   MAX_QUESTION,
+  askBlocksNewQuestion,
   assistantPresence,
   askStatus,
   askTaskBody,
@@ -19,6 +20,7 @@ import {
   previousAskId,
   readAsks,
   readAskThread,
+  replaceAsk,
   shownAsk,
   type Ask,
   type FetchLike,
@@ -183,6 +185,24 @@ describe("parseAsks", () => {
 
   test("rejects a body that is not a task list", () => {
     expect(() => parseAsks({ error: { code: "internal" } }, REF)).toThrow("no tasks list");
+  });
+});
+
+describe("one question at a time", () => {
+  test.each([
+    ["waiting", "ready", undefined, true],
+    ["being answered", "claimed", undefined, true],
+    ["stopped before answering", "ready", "review-assistant-one", false],
+    ["completed", "completed", undefined, false],
+    ["failed", "failed", undefined, false],
+  ])("a %s ask blocks a new question: %s", (_name, state, claimedBy, blocked) => {
+    const ask = askOf(card("1", { state, labels: claimedBy ? { "claimed-by": claimedBy } : {} }));
+
+    expect(askBlocksNewQuestion(ask)).toBe(blocked);
+  });
+
+  test("no ask blocks a new question", () => {
+    expect(askBlocksNewQuestion(null)).toBe(false);
   });
 });
 
@@ -387,6 +407,82 @@ describe("board calls", () => {
   });
 });
 
+describe("replaceAsk", () => {
+  const body = askTaskBody({ finding: FINDING, question: "Why?" });
+  const old = (state: string) => ({ id: "7", state });
+
+  function routes(create: Response, cancel?: Response) {
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      calls.push(url);
+      if (url === "/board/api/tasks") return create.clone();
+      if (cancel && url === "/board/api/tasks/7/cancel") return cancel.clone();
+      throw new Error("unexpected request " + url);
+    };
+    return { calls, fetchImpl };
+  }
+
+  test("creates the new ask before cancelling the old open one", async () => {
+    const { calls, fetchImpl } = routes(
+      Response.json({ task: { id: "8" } }, { status: 201 }),
+      Response.json({ task: { id: "7" } }),
+    );
+
+    expect(await replaceAsk(fetchImpl, old("ready"), body)).toEqual({
+      ok: true,
+      status: 201,
+      error: "",
+      taskId: "8",
+      canceled: true,
+    });
+    expect(calls).toEqual(["/board/api/tasks", "/board/api/tasks/7/cancel"]);
+  });
+
+  test("keeps the old ask when creating the new one fails", async () => {
+    const { calls, fetchImpl } = routes(
+      Response.json({ error: { code: "internal", message: "board unavailable" } }, { status: 500 }),
+    );
+
+    expect(await replaceAsk(fetchImpl, old("ready"), body)).toEqual({
+      ok: false,
+      status: 500,
+      error: "board unavailable",
+      taskId: "",
+      canceled: false,
+    });
+    expect(calls).toEqual(["/board/api/tasks"]);
+  });
+
+  test("does not cancel a finished ask", async () => {
+    const { calls, fetchImpl } = routes(Response.json({ task: { id: "8" } }, { status: 201 }));
+
+    expect(await replaceAsk(fetchImpl, old("completed"), body)).toEqual({
+      ok: true,
+      status: 201,
+      error: "",
+      taskId: "8",
+      canceled: false,
+    });
+    expect(calls).toEqual(["/board/api/tasks"]);
+  });
+
+  test("reports a cancel refusal after the new ask exists", async () => {
+    const { calls, fetchImpl } = routes(
+      Response.json({ task: { id: "8" } }, { status: 201 }),
+      Response.json({ error: { code: "task_finished", message: "already completed" } }, { status: 409 }),
+    );
+
+    expect(await replaceAsk(fetchImpl, old("claimed"), body)).toEqual({
+      ok: true,
+      status: 409,
+      error: "already completed",
+      taskId: "8",
+      canceled: false,
+    });
+    expect(calls).toEqual(["/board/api/tasks", "/board/api/tasks/7/cancel"]);
+  });
+});
+
 describe("board reads", () => {
   const boardBody = (body: unknown): Promise<BoardReply> => Promise.resolve({ body: body as BoardReply["body"], date: 0 });
 
@@ -406,6 +502,7 @@ describe("board reads", () => {
     expect(url.pathname).toBe("/board/api/tasks");
     expect(url.searchParams.get("channel")).toBe("hunts/review");
     expect(url.searchParams.get("state")).toBe("all");
+    expect(url.searchParams.get("latest")).toBe("true");
     expect(url.searchParams.getAll("label")).toEqual(["kind=review-ask", "finding=" + REF]);
     expect(await readAsks(async () => null, REF, new AbortController().signal)).toBeNull();
   });
