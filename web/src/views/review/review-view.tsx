@@ -49,6 +49,7 @@ import {
 import { FullScreenEditor, InlineEditor } from "./editor-panel";
 import { useEditor, type Editor } from "./use-editor";
 import { useLoad, type Load } from "./use-load";
+import { VideoComments } from "./video-comments";
 
 type Doc = "form" | "notes" | "file";
 type Part = "form" | "notes" | "files" | "video";
@@ -315,23 +316,38 @@ function FileList({ files, onOpen, openPath }: { files: ReviewFile[]; onOpen: (f
   );
 }
 
-function Videos({ finding, files }: { finding: FindingRef; files: ReviewFile[] }) {
+function Videos({ finding, files, onSaved }: { finding: FindingRef; files: ReviewFile[]; onSaved: () => void }) {
   const videos = videoFiles(files);
   const [chosen, setChosen] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [currentTime, setCurrentTime] = useState(0);
   if (videos.length === 0) return <Note>This finding has no video.</Note>;
   const file = videos[chosen] ?? videos[0];
+  const key = finding.platform + "/" + finding.handle + "/" + finding.slug;
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
       {videos.length > 1 && (
         <div className="flex flex-wrap gap-1" role="group" aria-label="Which video">
           {videos.map((v, i) => (
-            <Button key={v.path} type="button" size="sm" variant={v === file ? "secondary" : "ghost"} className={TOUCH} aria-pressed={v === file} onClick={() => setChosen(i)}>
+            <Button
+              key={v.path}
+              type="button"
+              size="sm"
+              variant={v === file ? "secondary" : "ghost"}
+              className={TOUCH}
+              aria-pressed={v === file}
+              onClick={() => {
+                setChosen(i);
+                setCurrentTime(0);
+              }}
+            >
               {v.path}
             </Button>
           ))}
         </div>
       )}
-      <Video key={file.path} finding={finding} file={file} />
+      <Video key={file.path} finding={finding} file={file} videoRef={videoRef} onTime={setCurrentTime} />
+      <VideoComments key={key} finding={finding} videoRef={videoRef} currentTime={currentTime} onSaved={onSaved} />
     </div>
   );
 }
@@ -429,6 +445,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
 
   const list = files.status === "ok" ? files.data : null;
+  // A refresh of the list keeps what is on screen mounted and its notices in place.
+  const lastFiles = useRef<{ key: string; data: ReviewFile[] } | null>(null);
+  if (files.status === "ok" && files.data) lastFiles.current = { key, data: files.data };
+  const cachedFiles = files.status === "loading" && lastFiles.current?.key === key ? lastFiles.current.data : null;
   const formDoc = shownDocument(list ?? [], "FORM.md");
   const notesDoc = shownDocument(list ?? [], "NOTES.md");
   const [formLoad, retryForm] = useFileText(finding, formDoc.kind === "text" ? "FORM.md" : null);
@@ -445,7 +465,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const norm = (detail.severity_normalized ?? {}) as AnyObj;
 
   const filesGate = (children: (files: ReviewFile[]) => ReactNode) => {
-    if (files.status === "loading") return <LoadingRows count={3} />;
+    if (files.status === "loading") return cachedFiles ? children(cachedFiles) : <LoadingRows count={3} />;
     if (files.status === "error")
       return (
         <ErrorAlert title="Couldn't load the files of this finding." onRetry={retryFiles}>
@@ -613,7 +633,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             <Panel label="Video">
               <Eyebrow>PoC video</Eyebrow>
               {filesGate((all) => (
-                <Videos finding={finding} files={all} />
+                <Videos finding={finding} files={all} onSaved={retryFiles} />
               ))}
             </Panel>
           </div>
@@ -632,7 +652,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             {part === "form" && formBody()}
             {part === "notes" && notesBody()}
             {part === "video" &&
-              filesGate((all) => <Videos finding={finding} files={all} />)}
+              filesGate((all) => <Videos finding={finding} files={all} onSaved={retryFiles} />)}
             {part === "files" &&
               (opened ? (
                 <>
