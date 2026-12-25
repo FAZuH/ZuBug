@@ -284,7 +284,6 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("machine", "--machine", true),
             str_opt("session", "--session", false),
             str_opt("project", "--project", false),
-            str_multi("lane", "--lane"),
             str_opt("state", "--state", false),
         ],
         true,
@@ -328,130 +327,6 @@ pub(crate) static OPS: &[Op] = &[
         true,
     ),
     op("gc_registry_list", &["gc", "registry", "list"], &[], true),
-    op(
-        "lane_open",
-        &["lane", "open"],
-        &[
-            str_pos("hunt", true),
-            str_opt("kind", "--kind", true),
-            str_opt("focus", "--focus", false),
-            str_opt("title", "--title", false),
-            int_opt("parts", "--parts"),
-            str_opt("sourceEvent", "--source-event", false),
-            str_opt("priority", "--priority", false),
-            str_multi("requires", "--requires"),
-            str_multi("input", "--input"),
-            str_multi("output", "--output"),
-        ],
-        false,
-    ),
-    op(
-        "lane_list",
-        &["lane", "list"],
-        &[
-            str_opt("kind", "--kind", false),
-            str_opt("hunt", "--hunt", false),
-            str_opt("state", "--state", false),
-            str_opt("agent", "--agent", false),
-            str_opt("program", "--program", false),
-            str_opt("focus", "--focus", false),
-            bool_flag("available", "--available"),
-            bool_flag("mine", "--mine"),
-        ],
-        true,
-    ),
-    op(
-        "lane_show",
-        &["lane", "show"],
-        &[str_pos("lane", true), bool_flag("json", "--json")],
-        false,
-    ),
-    op(
-        "lane_load",
-        &["lane", "load"],
-        &[bool_flag("json", "--json")],
-        false,
-    ),
-    op(
-        "lane_claim",
-        &["lane", "claim"],
-        &[
-            str_pos("lane", true),
-            str_opt("agent", "--agent", true),
-            str_opt("focus", "--focus", false),
-            str_opt("ttl", "--ttl", false),
-            str_opt("session", "--session", false),
-            bool_flag("json", "--json"),
-        ],
-        false,
-    ),
-    op(
-        "lane_heartbeat",
-        &["lane", "heartbeat"],
-        &[
-            str_pos("lane", true),
-            str_opt("nonce", "--nonce", true),
-            str_opt("focus", "--focus", false),
-            str_opt("ttl", "--ttl", false),
-            str_opt("phase", "--phase", false),
-            int_opt("percent", "--percent"),
-            str_opt("note", "--note", false),
-        ],
-        false,
-    ),
-    op(
-        "lane_release",
-        &["lane", "release"],
-        &[
-            str_pos("lane", true),
-            str_opt("nonce", "--nonce", true),
-            str_opt("outcome", "--outcome", false),
-            str_opt("note", "--note", false),
-        ],
-        false,
-    ),
-    op(
-        "lane_materialize",
-        &["lane", "materialize"],
-        &[
-            str_pos("lane", true),
-            str_opt("nonce", "--nonce", true),
-            str_opt("to", "--to", true),
-        ],
-        false,
-    ),
-    op(
-        "lane_submit",
-        &["lane", "submit"],
-        &[
-            str_pos("lane", true),
-            str_opt("nonce", "--nonce", true),
-            str_opt("from", "--from", true),
-        ],
-        false,
-    ),
-    op(
-        "lane_stats",
-        &["lane", "stats"],
-        &[
-            str_opt("since", "--since", false),
-            str_opt("groupBy", "--group-by", false),
-        ],
-        true,
-    ),
-    op(
-        "watch_lane",
-        &["watch", "lane"],
-        &[
-            str_opt("kind", "--kind", false),
-            str_opt("hunt", "--hunt", false),
-            bool_flag("claim", "--claim"),
-            str_opt("agent", "--agent", false),
-            str_opt("ttl", "--ttl", false),
-            str_opt("timeout", "--timeout", false),
-        ],
-        true,
-    ),
     op(
         "cvss_score",
         &["cvss", "score"],
@@ -988,15 +863,6 @@ pub(crate) fn build_argv(op: &Op, args: &Map<String, Value>, root: Option<&str>)
         }
     }
     argv
-}
-
-/// The lane watcher blocks, and the server is synchronous: without an explicit
-/// timeout it gets a short one instead of the CLI's ten minutes.
-pub(crate) fn bound_blocking_argv(op: &Op, argv: &mut Vec<String>) {
-    if op.name == "watch_lane" && !argv.iter().any(|token| token == "--timeout") {
-        argv.push("--timeout".to_string());
-        argv.push("60s".to_string());
-    }
 }
 
 /// Nonzero exit codes that carry a verdict on stdout rather than a failure.

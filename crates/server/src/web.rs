@@ -94,7 +94,6 @@ pub struct WebState {
     pub db_path: String,
     pub store_mode: String,
     pub root: PathBuf,
-    lanes_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
 }
 
@@ -106,7 +105,6 @@ impl WebState {
             db_path,
             store_mode,
             root,
-            lanes_cache: Arc::new(Mutex::new(None)),
             by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -2732,188 +2730,6 @@ fn values(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     ))
 }
 
-// ---- lanes proxy (zb lane list) ----
-
-const LANES_TTL: Duration = Duration::from_secs(3);
-// Lane fields the web UI actually reads (App.tsx LaneCard/agentOf/
-// handoffText + lib/lanes.ts grouping/expiry). claim projects to agent and machine.
-const LANE_FIELDS: [&str; 15] = [
-    "available",
-    "display_state",
-    "state",
-    "expires_in_seconds",
-    "expiring",
-    "priority",
-    "program",
-    "focus",
-    "title",
-    "lane",
-    "id",
-    "agent",
-    "handoff",
-    "board_note",
-    "kind",
-];
-
-fn short(s: &str, max: usize) -> String {
-    let t: String = s.chars().take(max).collect();
-    t.trim().to_string()
-}
-
-enum LanesError {
-    Upstream(String),
-}
-
-fn strip_nonce_recursive(v: &mut Value) {
-    match v {
-        Value::Object(map) => {
-            map.remove("nonce");
-            for val in map.values_mut() {
-                strip_nonce_recursive(val);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                strip_nonce_recursive(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-// Mirrors zb lane.rs board_note(): handoff note, then progress note, then
-// result note, then "done/total done" from parts. Computed here because
-// projection drops progress/result/parts; omitted when the chain is empty
-// (zb's "-" placeholder is a text-board rendering, not data).
-fn lane_board_note(obj: &serde_json::Map<String, Value>) -> Option<String> {
-    let note_of = |key: &str| -> Option<String> {
-        obj.get(key)?
-            .get("note")?
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.to_string())
-    };
-    if let Some(n) = note_of("handoff") {
-        return Some(n);
-    }
-    if let Some(n) = note_of("progress") {
-        return Some(n);
-    }
-    if let Some(n) = note_of("result") {
-        return Some(n);
-    }
-    let parts = obj.get("parts")?;
-    let done = parts.get("done")?.as_i64()?;
-    let total = parts.get("total")?.as_i64()?;
-    Some(format!("{done}/{total} done"))
-}
-
-fn project_lane(item: &Value) -> Value {
-    let Some(obj) = item.as_object() else {
-        return json!({});
-    };
-    let mut out = serde_json::Map::new();
-    for key in LANE_FIELDS {
-        if let Some(v) = obj.get(key) {
-            out.insert(key.to_string(), v.clone());
-        }
-    }
-    if let Some(Value::Object(claim)) = obj.get("claim") {
-        let mut projected = serde_json::Map::new();
-        if let Some(agent) = claim.get("agent") {
-            projected.insert("agent".to_string(), agent.clone());
-        }
-        if let Some(machine) = claim.get("machine") {
-            projected.insert("machine".to_string(), machine.clone());
-        }
-        if !projected.is_empty() {
-            out.insert("claim".to_string(), Value::Object(projected));
-        }
-    }
-    if let Some(note) = lane_board_note(obj) {
-        out.insert("board_note".to_string(), Value::String(note));
-    }
-    Value::Object(out)
-}
-
-fn project_lanes(value: Value) -> Result<Value, LanesError> {
-    let Value::Array(items) = value else {
-        return Err(LanesError::Upstream(
-            "lane_list output was not a JSON array".to_string(),
-        ));
-    };
-    let lanes: Vec<Value> = items.iter().map(project_lane).collect();
-    let mut projected = Value::Array(lanes);
-    strip_nonce_recursive(&mut projected);
-    Ok(projected)
-}
-
-// ---- lanes (in-process lane_list) ----
-
-fn lane_list_value(st: &WebState) -> Result<Value, LanesError> {
-    // The operation itself, not the MCP tool: the web page wants every lane,
-    // and the tool pages and caps its output for a model.
-    let root = st.root.to_str().map(|s| s.to_string());
-    let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::mcp::run_op(
-            "lane_list",
-            &Default::default(),
-            root.as_deref(),
-            &*st.executor,
-        )
-    }));
-    let outcome = match dispatched {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(message)) => {
-            return Err(LanesError::Upstream(format!(
-                "lane_list failed: {}",
-                short(&message, 200)
-            )));
-        }
-        Err(_) => return Err(LanesError::Upstream("lane_list panicked".to_string())),
-    };
-    if outcome.code != 0 {
-        let text = if outcome.stderr.is_empty() {
-            &outcome.stdout
-        } else {
-            &outcome.stderr
-        };
-        return Err(LanesError::Upstream(format!(
-            "lane_list failed: {}",
-            short(text, 200)
-        )));
-    }
-    let lanes: Value = serde_json::from_str(&outcome.stdout)
-        .map_err(|e| LanesError::Upstream(format!("lane_list output was not JSON: {e}")))?;
-    project_lanes(lanes)
-}
-
-fn list_lanes(st: &WebState) -> ApiResult<httpd::Response> {
-    let mut guard = st
-        .lanes_cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((at, lanes)) = &*guard {
-        if at.elapsed() < LANES_TTL {
-            let count = lanes.as_array().map(|a| a.len()).unwrap_or(0);
-            return Ok(ok_json(
-                200,
-                json!({ "count": count, "lanes": lanes.clone() }),
-            ));
-        }
-    }
-    let lanes = match lane_list_value(st) {
-        Ok(v) => v,
-        Err(LanesError::Upstream(detail)) => {
-            eprintln!("zb serve: lanes upstream error: {detail}");
-            return Err(api_err(502, "upstream unavailable"));
-        }
-    };
-    let count = lanes.as_array().map(|a| a.len()).unwrap_or(0);
-    *guard = Some((Instant::now(), lanes.clone()));
-    Ok(ok_json(200, json!({ "count": count, "lanes": lanes })))
-}
-
 // ---- agents (presence registry) ----
 
 fn list_agents(st: &WebState) -> ApiResult<httpd::Response> {
@@ -2980,17 +2796,6 @@ fn agent_control(st: &WebState, agent: &str, body: &[u8]) -> ApiResult<httpd::Re
             }
             args.insert("text".to_string(), json!(text));
         }
-        "focus_lane" => {
-            let lane = obj
-                .get("lane")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if lane.is_empty() {
-                return Err(api_err(400, "focus_lane requires lane"));
-            }
-            args.insert("lane".to_string(), json!(lane));
-        }
         _ => {}
     }
     let store = crate::store::Store::new(st.root.clone());
@@ -3027,7 +2832,6 @@ pub fn dispatch_api(
             | ["api", "programs"]
             | ["api", "findings"]
             | ["api", "hunts"]
-            | ["api", "lanes"]
             | ["api", "agents"]
             | ["api", "agents", _, "control"]
             | ["api", "overview"]
@@ -3055,7 +2859,6 @@ pub fn dispatch_api(
             return crate::review::review(st, platform, handle, slug)
         }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
-        ["api", "lanes"] if method == "GET" => list_lanes(st),
         ["api", "agents"] if method == "GET" => list_agents(st),
         ["api", "agents", agent, "control"] if method == "POST" => {
             agent_control(st, agent, body)

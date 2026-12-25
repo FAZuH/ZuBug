@@ -336,28 +336,3 @@ test("pruning drops stale sessions and orphan agent state, keeps fresh ones", as
   expect(Object.keys(saved.agents).sort()).toEqual(["hunter/one"])
   expect(saved.agents["hunter/one"].cursor).toBe(7)
 })
-
-test("lane events are acked without a notice, a wake or a log line", async () => {
-  const logged: string[] = []
-  const state = { cursor: null, wakes: 0, notified: [] as number[] }
-  const injected: string[] = []
-
-  const result = await processEventPage({
-    state,
-    page: {
-      events: [
-        { seq: 1, kind: "claim_expiring", payload: { lane: "hunt/video", expires_in_seconds: 60 } },
-        { seq: 2, kind: "assignment", payload: { lane: "hunt/video", expires_in_seconds: 60 } },
-        { seq: 3, kind: "control", payload: { action: "focus_lane", lane: "hunt/video" } },
-      ],
-      nextCursor: 3,
-    },
-    inject: async (notice) => void injected.push(notice.text),
-    log: (message) => logged.push(message),
-  })
-
-  expect(injected).toEqual([])
-  expect(logged).toEqual([])
-  expect(state.wakes).toBe(0)
-  expect(result.handled).toBe(3)
-})

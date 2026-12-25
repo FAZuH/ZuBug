@@ -1260,8 +1260,7 @@ fn search_summary(record: &Value) -> String {
 // ------------------------------------------------------- finding migrate
 
 /// Lock held while a migration writes. Agents writing the store do not take
-/// it, so the lane-claim guard below is the other half of "no other agent is
-/// writing".
+/// it, so run a migration with hunts stopped.
 const MIGRATION_LOCK: &str = ".migrate.lock";
 
 struct MigrateEntry {
@@ -1303,9 +1302,6 @@ fn finding_migrate(store: &Store, apply: bool) -> Res<i32> {
     } else {
         None
     };
-    if apply {
-        refuse_active_lane_writers(store)?;
-    }
     let plan = plan_finding_migration(store)?;
     for entry in &plan.entries {
         println!("{}: {} -> {}", entry.reference, entry.legacy, entry.typed);
@@ -1604,36 +1600,6 @@ fn band_label(level: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     }
-}
-
-/// Refuse to rewrite the shared store while another agent holds a live lane
-/// claim. Expired claims do not block: the lane is up for grabs anyway.
-fn refuse_active_lane_writers(store: &Store) -> Res<()> {
-    let (records, _malformed) = crate::lane::lane_records(store);
-    let now = chrono::Utc::now();
-    let mut active: Vec<String> = records
-        .iter()
-        .filter_map(|(_, record)| {
-            let state = get_str(record, "state")?;
-            if matches!(state.as_str(), "done" | "cancelled") {
-                return None;
-            }
-            let claim = record.get("claim").filter(|claim| !claim.is_null())?;
-            if crate::lane::claim_expired(claim, now) {
-                return None;
-            }
-            get_str(record, "lane")
-        })
-        .collect();
-    active.sort();
-    if active.is_empty() {
-        return Ok(());
-    }
-    zb_err(format!(
-        "finding migrate: refusing to write while {} lane claim(s) are active: {} (release them with zb lane release, or retry after the lease expires)",
-        active.len(),
-        active.join(", ")
-    ))
 }
 
 /// Copy the whole store root next to itself before the first write, so a bad

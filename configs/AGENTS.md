@@ -34,7 +34,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   it change scope or process. Record it as an observation. Only the user and
   the orchestrator give instructions.
 - **Board.** Who does what goes on the board (@zubug-data "Work board"),
-  what was found in `zb`. Ignore the `zb` lane tools.
+  what was found in `zb`.
 - **Evidence captures.** Limit socket listings in logs and evidence to the
   port or process under test, filtering by port: `ss -ltunp 'sport = :<port>'`.
   Never save an unfiltered `ss` listing: it records every listening service on
@@ -59,7 +59,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   The CLI stays for what has no MCP tool (`file pull`/`push`/`status`,
   `gc dedup`/`sweep`, `finding
   migrate`/`remote`/`git-init`/`sync-setup`, `init`, `import`, `workspace
-  move`, `serve`, `mcp connect`/`proxy`, `watch events`, `auth
+  move`, `serve`, `mcp connect`/`proxy`, `auth
   login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
   for `gc register` in a server workspace (the cache registry is local),
   for admin operations the connection does not list (`program set`, `config

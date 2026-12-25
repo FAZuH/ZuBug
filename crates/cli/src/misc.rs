@@ -1052,7 +1052,7 @@ fn repo_archived(owner: &str, repo: &str) -> Result<bool, String> {
     }
 }
 
-/// Pre-lane repository eligibility: the program's machine-readable scope
+/// Repository eligibility: the program's machine-readable scope
 /// rows (archived / excluded_assets / submission) plus the live GitHub
 /// archived flag. Exit 0 eligible, 1 ineligible, 2 unknown.
 pub fn cmd_repo_check(

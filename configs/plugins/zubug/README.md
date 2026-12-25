@@ -123,8 +123,7 @@ session of an agent for notice injection and prunes entries idle for 7 days.
 `cursor` is the acked event cursor, `wakes` the wake budget since the last user
 prompt (a prompt resets it to 0; the cursor survives), and `notified` the
 bounded ring of injected seqs that keeps a redelivery from being injected
-twice. Events about lanes (`claim_expiring`, `assignment`, a `focus_lane` control),
-which a server with lanes still queues, are acked without a notice.
+twice.
 Malformed stored entries are dropped on load, and a failing storage
 leaves the plugin working in memory. Presence state itself is runtime only and
 is not persisted.
@@ -134,9 +133,9 @@ is not persisted.
 A `pause` control is enforced, not only announced. The plugin registers an
 `execute.before` tool hook: while the session's agent is paused it refuses
 every tool call except read-only built-ins (`read`, `grep`, `glob`, `list`,
-`webfetch`), `zubug_whoami`, `heartbeat_lane`, `get_path` and the zb tools the
+`webfetch`), `zubug_whoami`, `get_path` and the zb tools the
 server marks read-only (`ZB_READ_TOOLS` in `src/server.ts`). The host names an
-MCP tool `zb-<server id>_<tool>` (`zb-86d53d1e_heartbeat_lane`), Code Mode
+MCP tool `zb-<server id>_<tool>` (`zb-86d53d1e_get_record`), Code Mode
 says `zb-<server id>.<tool>` and a permission rule may say `zb_<tool>`: every
 spelling normalizes to the same bare tool name before it is classified. The
 names a server from before the toolsets offers are classified the same way.

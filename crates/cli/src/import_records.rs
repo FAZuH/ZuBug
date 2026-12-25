@@ -249,19 +249,19 @@ fn import_dest(kind: &str, dest: &Value, base: &Path) -> Res<String> {
             reason
         )
     };
-    // The name as given, then where it leads: the rule lane outputs follow.
+    // The name as given, then where it leads.
     check_file_path(&normalized).map_err(unfit)?;
     // Below a folder that is not there, there is no link to follow.
     if base.exists() {
-        check_destination(&base.join(&normalized), base, "file destination").map_err(
-            |misplaced| match misplaced {
-                Misplaced::Outside(_) => format!(
+        check_destination(&base.join(&normalized), base).map_err(|misplaced| {
+            match misplaced {
+                Misplaced::Outside => format!(
                     "file destination escapes the record directory: \'{}\'",
                     path_text_str(dest_s)
                 ),
                 Misplaced::Unfit(reason) => unfit(reason),
-            },
-        )?;
+            }
+        })?;
     }
     Ok(normalized)
 }

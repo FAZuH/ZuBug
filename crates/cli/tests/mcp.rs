@@ -2,7 +2,6 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn req_line(id: Value, method: &str, params: Value) -> String {
@@ -137,7 +136,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 25, "default tool set");
+    assert_eq!(tools.len(), 19, "default tool set");
     let instructions = init["instructions"].as_str().expect("instructions");
     assert!(instructions.contains("search_records"), "{}", instructions);
     assert_eq!(responses[2]["result"], json!({}), "ping result");
@@ -193,7 +192,7 @@ fn mcp_stdio_serves_a_generic_client_after_its_discover_probe() {
     );
     assert_eq!(
         responses[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(25),
+        Some(19),
         "{}",
         responses[2]
     );
@@ -288,7 +287,7 @@ fn mcp_tools_list_schemas_and_annotations() {
         .collect();
     assert_eq!(
         destructive,
-        ["fetch_policy", "copy_lane_files", "delete_wiki_note"],
+        ["fetch_policy", "delete_wiki_note"],
         "only what overwrites or deletes is destructive"
     );
     let config = tool_by_name(&tools, "get_config");
@@ -946,7 +945,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 54);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 47);
     writeln!(
         stdin,
         "{}",
@@ -1382,235 +1381,6 @@ fn mcp_gc_plan_is_read_only_twin() {
 }
 
 #[test]
-fn mcp_lane_transfer_and_stats_roundtrip() {
-    const FINDING: &str = "hackerone/acme/cache-poison";
-    const FINDING_DIR: &str = "findings/hackerone/acme/cache-poison";
-    let t = T::new();
-    t.init();
-    t.program("hackerone/acme", &[]);
-    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
-    t.zb_ok(&[
-        "finding",
-        "new",
-        FINDING,
-        "--title",
-        "Cache poisoning",
-        "--hunt",
-        "lane1",
-    ]);
-    t.write_text(&t.root.join(FINDING_DIR).join("FORM.md"), "form v1\n");
-    let hunt_dir = t.zb_ok(&["path", "--hunt", "lane1"]).trim().to_string();
-    let hunt = Path::new(&hunt_dir)
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    let lane = format!("{}/video", hunt);
-    let work = t.tmp.join("work");
-    let input = format!("{}/FORM.md", FINDING_DIR);
-    let output = format!("{}/.scratch/video/final.mp4", FINDING_DIR);
-    let source = format!(
-        "{{\"event\":\"poc_video_pass\",\"finding\":\"{}\"}}",
-        FINDING
-    );
-
-    let lines = vec![
-        req_line(
-            json!(1),
-            "tools/call",
-            json!({"name": "open_lane", "arguments": {
-                "hunt": "lane1",
-                "kind": "video",
-                "sourceEvent": source,
-                "input": [input.clone()],
-                "output": [output.clone()],
-            }}),
-        ),
-        req_line(
-            json!(2),
-            "tools/call",
-            json!({"name": "claim_lane", "arguments": {"lane": lane.clone(), "agent": "a/video"}}),
-        ),
-    ];
-    let (_code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(
-        responses[0]["result"]["isError"],
-        json!(false),
-        "lane_open: {}: {}",
-        responses[0],
-        stderr
-    );
-    assert_eq!(
-        responses[1]["result"]["isError"],
-        json!(false),
-        "lane_claim: {}: {}",
-        responses[1],
-        stderr
-    );
-    let claim: Value = serde_json::from_str(
-        responses[1]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("claim text"),
-    )
-    .expect("claim JSON");
-    let nonce = claim["nonce"].as_str().expect("claim nonce").to_string();
-
-    let lines = vec![req_line(
-        json!(3),
-        "tools/call",
-        json!({"name": "copy_lane_files", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "direction": "materialize", "dir": work.to_str().unwrap()}}),
-    )];
-    let (_code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(
-        responses[0]["result"]["isError"],
-        json!(false),
-        "lane_materialize: {}: {}",
-        responses[0],
-        stderr
-    );
-    assert_eq!(
-        std::fs::read_to_string(work.join(FINDING_DIR).join("FORM.md")).unwrap(),
-        "form v1\n",
-        "materialize copies the input manifest"
-    );
-
-    t.write_text(&work.join(&output), "video bytes");
-    let lines = vec![
-        req_line(
-            json!(4),
-            "tools/call",
-            json!({"name": "copy_lane_files", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "direction": "submit", "dir": work.to_str().unwrap()}}),
-        ),
-        req_line(
-            json!(5),
-            "tools/call",
-            json!({"name": "release_lane", "arguments": {"lane": lane.clone(), "nonce": nonce.clone(), "outcome": "done"}}),
-        ),
-        req_line(
-            json!(6),
-            "tools/call",
-            json!({"name": "get_lane_stats", "arguments": {"since": "1d"}}),
-        ),
-    ];
-    let (_code, responses, stderr) = run_mcp(&t, &lines);
-    for (index, response) in responses.iter().enumerate() {
-        assert_eq!(
-            response["result"]["isError"],
-            json!(false),
-            "call {}: {}: {}",
-            index + 4,
-            response,
-            stderr
-        );
-    }
-    assert_eq!(
-        std::fs::read_to_string(t.root.join(&output)).unwrap(),
-        "video bytes",
-        "submit writes the output back into the finding"
-    );
-    let stats: Value = serde_json::from_str(
-        responses[2]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("stats text"),
-    )
-    .expect("stats JSON");
-    assert_eq!(stats[0]["claims"], json!(1));
-    assert_eq!(stats[0]["completions"], json!(1));
-}
-#[test]
-fn mcp_lane_board_params_reach_the_board() {
-    let t = T::new();
-    t.init();
-    t.program("hackerone/acme", &[]);
-    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
-    let hunt_dir = t.zb_ok(&["path", "--hunt", "lane1"]).trim().to_string();
-    let hunt = Path::new(&hunt_dir)
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    let lane = format!("{}/video", hunt);
-
-    let lines = vec![
-        req_line(
-            json!(1),
-            "tools/call",
-            json!({"name": "open_lane", "arguments": {
-                "hunt": "lane1",
-                "kind": "video",
-                "focus": "POC-Video",
-                "title": "  Record the PoC  ",
-            }}),
-        ),
-        req_line(
-            json!(2),
-            "tools/call",
-            json!({"name": "claim_lane", "arguments": {"lane": lane.clone(), "agent": "a/video", "focus": "idor"}}),
-        ),
-    ];
-    let (_code, responses, stderr) = run_mcp(&t, &lines);
-    for (index, response) in responses.iter().enumerate() {
-        assert_eq!(
-            response["result"]["isError"],
-            json!(false),
-            "call {}: {}: {}",
-            index + 1,
-            response,
-            stderr
-        );
-    }
-    let claim: Value = serde_json::from_str(&call_text(&responses[1])).expect("claim JSON");
-    let nonce = claim["nonce"].as_str().expect("claim nonce").to_string();
-
-    let lines = vec![
-        req_line(
-            json!(3),
-            "tools/call",
-            json!({"name": "heartbeat_lane", "arguments": {"lane": lane.clone(), "nonce": nonce, "focus": "poc-video"}}),
-        ),
-        req_line(
-            json!(4),
-            "tools/call",
-            json!({"name": "list_lanes", "arguments": {"program": "acme", "agent": "a/video", "focus": "poc-video"}}),
-        ),
-    ];
-    let (_code, responses, stderr) = run_mcp(&t, &lines);
-    for (index, response) in responses.iter().enumerate() {
-        assert_eq!(
-            response["result"]["isError"],
-            json!(false),
-            "call {}: {}: {}",
-            index + 3,
-            response,
-            stderr
-        );
-    }
-    let rows: Value = serde_json::from_str(&call_text(&responses[1])).expect("board JSON");
-    let rows = rows["items"].as_array().expect("board array");
-    assert_eq!(
-        rows.len(),
-        1,
-        "all three filters select the lane: {}",
-        rows[0]
-    );
-    let row = &rows[0];
-    assert_eq!(row["lane"], json!(lane));
-    assert_eq!(row["focus"], json!("poc-video"), "heartbeat corrected it");
-    assert_eq!(row["title"], json!("Record the PoC"), "open trimmed it");
-    assert_eq!(
-        row["program"],
-        json!("hackerone/acme"),
-        "derived from the hunt"
-    );
-    assert_eq!(row["claim"]["agent"], json!("a/video"));
-    assert_eq!(
-        row["focus_overlap"],
-        json!(false),
-        "own focus never overlaps"
-    );
-}
-
-#[test]
 fn mcp_query_tools_call_stats_search_and_schema() {
     let t = T::new();
     t.init();
@@ -1734,7 +1504,6 @@ fn mcp_agent_status_upserts_presence() {
             "machine": "machine-a",
             "session": "session-a",
             "project": "project-a",
-            "lane": ["hunt1/video"],
             "state": "busy"
         }}),
     )];
@@ -1746,7 +1515,6 @@ fn mcp_agent_status_upserts_presence() {
         .expect("report_presence returns the stored record as JSON");
     assert_eq!(record["agent"], json!("hunter-a"));
     assert_eq!(record["machine"], json!("machine-a"));
-    assert_eq!(record["lanes"], json!(["hunt1/video"]));
     assert_eq!(record["state"], json!("busy"));
     let data: String = t
         .db()

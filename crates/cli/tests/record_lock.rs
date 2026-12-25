@@ -94,39 +94,3 @@ fn evidence_packaging_waits_for_another_process() {
     let (ok, err) = waits_for_the_lock(&t, &dir, package);
     assert!(ok, "{err}");
 }
-
-#[test]
-fn a_lane_submit_into_a_record_waits_for_another_process() {
-    let t = T::new();
-    let dir = finding(&t);
-    let notes = "findings/hackerone/acme/leak/NOTES.md";
-    t.zb_ok(&[
-        "lane", "open", "hunt1", "--kind", "probe", "--output", notes,
-    ]);
-    let claim = t.zb_ok(&["lane", "claim", "hunt1/probe", "--agent", "a"]);
-    let nonce = claim
-        .split_whitespace()
-        .find_map(|word| word.strip_prefix("nonce="))
-        .expect("a claim nonce");
-    let from = t.tmp.join("out");
-    fs::create_dir_all(from.join("findings/hackerone/acme/leak")).unwrap();
-    fs::write(from.join(notes), "from the lane\n").unwrap();
-    let submit = command(
-        &t,
-        &[
-            "lane",
-            "submit",
-            "hunt1/probe",
-            "--nonce",
-            nonce,
-            "--from",
-            from.to_str().unwrap(),
-        ],
-    );
-    let (ok, err) = waits_for_the_lock(&t, &dir, submit);
-    assert!(ok, "{err}");
-    assert_eq!(
-        fs::read_to_string(dir.join("NOTES.md")).unwrap(),
-        "from the lane\n"
-    );
-}

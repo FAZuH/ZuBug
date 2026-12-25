@@ -4,7 +4,7 @@ mod ops;
 mod shape;
 mod tools;
 
-pub use tools::{run_op, Scope, Toolset};
+pub use tools::{Scope, Toolset};
 
 pub const CLI_LEAVES: &[&[&str]] = &[
     &["init"],
@@ -101,18 +101,6 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "registry", "list"],
     &["agent", "status"],
     &["agent", "events"],
-    &["lane", "open"],
-    &["lane", "list"],
-    &["lane", "load"],
-    &["lane", "show"],
-    &["lane", "claim"],
-    &["lane", "heartbeat"],
-    &["lane", "release"],
-    &["lane", "materialize"],
-    &["lane", "submit"],
-    &["lane", "stats"],
-    &["watch", "lane"],
-    &["watch", "events"],
     &["file", "pull"],
     &["file", "push"],
     &["file", "status"],

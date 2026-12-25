@@ -179,11 +179,10 @@ function allowedOnBoard(tool: string, input: unknown): boolean {
 // `zb-<server id>_<tool>` in a tool call and `zb-<server id>.<tool>` in Code
 // Mode, while a permission rule may spell it `zb_<tool>`: every spelling
 // normalizes to the bare tool name before it is classified. While an agent is
-// paused only these run: read-only built-ins, whoami, the claim's heartbeat,
-// the store path and the server's read-only tools, so the claim stays
-// renewable and the resume notice stays deliverable. Every mutating tool
-// (write, edit, bash/shell, patch, lane claim/release/copy, ledger, finding and
-// hunt writes, run_gate) is refused.
+// paused only these run: read-only built-ins, whoami, the store path and the
+// server's read-only tools (the board tools have their own rule above). Every
+// mutating tool (write, edit, bash/shell, patch, ledger, finding and hunt
+// writes, run_gate) is refused.
 const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "list", "webfetch"])
 // The tools the ZuBug server marks readOnlyHint in tools/list.
 export const ZB_READ_TOOLS: ReadonlySet<string> = new Set([
@@ -197,20 +196,17 @@ export const ZB_READ_TOOLS: ReadonlySet<string> = new Set([
   "get_status",
   "score_cvss",
   "check_repo",
-  "list_lanes",
   "read_wiki",
   "review_findings",
   "get_finding_stats",
-  "get_lane_stats",
   "plan_gc",
   "run_doctor",
   "get_config",
   "get_workspace",
   "get_auth_status",
 ])
-// `lane_heartbeat`, `path` and the suffix rule are for a server from before
-// the toolsets.
-const COORDINATION_TOOLS: ReadonlySet<string> = new Set([TOOL_ID, "heartbeat_lane", "lane_heartbeat", "path"])
+// `path` and the suffix rule are for a server from before the toolsets.
+const COORDINATION_TOOLS: ReadonlySet<string> = new Set([TOOL_ID, "path"])
 // The plugin calls these itself over MCP. A session tool call with the same
 // name could ack a control event (the resume) or overwrite presence, so it
 // never runs while paused - agent_status ends like a read tool but is a write.

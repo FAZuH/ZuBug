@@ -120,76 +120,24 @@ pub fn make_record_dir(store: &Store, dir: &Path) -> Res<()> {
     std::fs::create_dir_all(dir).map_err(|e| os_error_text(&e))
 }
 
-/// The record folder of a store path that a lane names: a file of one finding,
-/// hunt or program. The store's secrets and state are in no record folder.
-/// Looks at the name only.
-pub fn lane_record_dir(store: &Store, rel: &str) -> Res<PathBuf> {
-    check_file_path(rel)
-        .map_err(|reason| format!("lane file {}: {}", mask_value_str(rel), reason))?;
-    record_dir_of(store, &store.root.join(rel)).ok_or_else(|| {
-        format!(
-            "not a file of a finding, hunt or program: {}",
-            mask_value_str(rel)
-        )
-    })
-}
-
-/// [`lane_record_dir`] that is there, and is still a record folder.
-fn existing_lane_record(store: &Store, rel: &str) -> Res<PathBuf> {
-    let dir = lane_record_dir(store, rel)?;
-    std::fs::metadata(&dir)
-        .map_err(|e| format!("{}: {}", mask_value_str(rel), os_error_text(&e)))?;
-    require_record_dir(store, &dir)?;
-    Ok(dir)
-}
-
-/// Open a lane input, which links must not lead out of its record folder.
-pub fn open_lane_input(store: &Store, rel: &str) -> Res<File> {
-    let dir = existing_lane_record(store, rel)?;
-    let inner = store.root.join(rel);
-    let inner = inner.strip_prefix(&dir).ok().and_then(Path::to_str);
-    inner
-        .and_then(|inner| open_inside(&dir, inner).ok())
-        .map(|(_, file)| file)
-        .ok_or_else(|| {
-            format!(
-                "input {}: not a file inside its record folder",
-                mask_value_str(rel)
-            )
-        })
-}
-
 /// Why a file may not be written to a place in a record folder.
 #[derive(Debug)]
 pub enum Misplaced {
     /// Links lead it out of the folder.
-    Outside(String),
+    Outside,
     /// No record file can be where it lands.
     Unfit(&'static str),
 }
 
 /// Whether a write to `target`, following the links on the way, lands where a
 /// record file of the folder `dir` can be.
-pub fn check_destination(target: &Path, dir: &Path, label: &str) -> Result<(), Misplaced> {
-    let inner = require_inside(target, dir, label).map_err(Misplaced::Outside)?;
+pub fn check_destination(target: &Path, dir: &Path) -> Result<(), Misplaced> {
+    let inner = require_inside(target, dir, "destination").map_err(|_| Misplaced::Outside)?;
     match inner.to_str() {
         Some("") => Ok(()),
         Some(inner) => check_file_path(inner).map(drop).map_err(Misplaced::Unfit),
         None => Err(Misplaced::Unfit("not UTF-8")),
     }
-}
-
-/// Refuse a lane output that links would write out of its record folder.
-pub fn check_lane_output(store: &Store, rel: &str) -> Res<()> {
-    let dir = existing_lane_record(store, rel)?;
-    check_destination(&store.root.join(rel), &dir, "lane output").map_err(|misplaced| {
-        match misplaced {
-            Misplaced::Outside(message) => message,
-            Misplaced::Unfit(reason) => {
-                format!("lane output {}: {}", mask_value_str(rel), reason)
-            }
-        }
-    })
 }
 
 /// [`lock_record`] for every existing record one of these store files is in,
