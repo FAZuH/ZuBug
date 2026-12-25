@@ -16,7 +16,6 @@ import {
   tally,
   timeWindow,
   timelineRows,
-  unloadedWidth,
   type Bar,
 } from "./timeline-layout";
 
@@ -172,24 +171,14 @@ describe("axisTicks", () => {
   );
 });
 
-describe("unloadedWidth", () => {
-  test("is nothing when everything is loaded", () => {
-    expect(unloadedWidth(timeWindow(NOW, 7), 0, 700)).toBe(0);
-  });
-
-  test("covers the part of the window before what is loaded", () => {
-    expect(unloadedWidth(timeWindow(NOW, 7), NOW - DAY, 700)).toBe(600);
-  });
-});
-
 describe("tally", () => {
   test("counts each claim once by how it ended", () => {
     const rows = timelineRows(
-      [span("a", 9, 8), span("a", 7, 6, { outcome: "blocked" }), span("b", 5, 4, { outcome: "lapsed" }), span("b", 3, null), span("b", 4, 3.5, { outcome: "unknown" })],
+      [span("a", 9, 8), span("a", 7, 6, { outcome: "blocked" }), span("b", 5, 4, { outcome: "lapsed" }), span("b", 3, null), span("b", 4, 3.5, { outcome: "canceled" })],
       [],
       day,
     );
-    expect(tally(rows)).toEqual({ total: 5, done: 1, blocked: 1, failed: 0, canceled: 0, lapsed: 1, open: 1, unknown: 1 });
+    expect(tally(rows)).toEqual({ total: 5, done: 1, blocked: 1, failed: 0, canceled: 1, lapsed: 1, open: 1 });
   });
 });
 

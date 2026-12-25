@@ -1,14 +1,25 @@
-//! File access below one trusted folder that never follows a symlink, so a
+//! File access below one trusted folder. [`Dir`] never follows a symlink, so a
 //! link planted or swapped under it cannot lead anywhere else.
+//! [`require_inside`] and [`open_inside`] follow links, then refuse a path
+//! that they led out of the folder.
 
+use std::ffi::CStr;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::files::check_file_path;
 use crate::util::*;
+
+#[cfg(not(target_os = "linux"))]
+use libc::__error as errno_location;
+#[cfg(target_os = "linux")]
+use libc::__errno_location as errno_location;
 
 /// An open folder.
 pub struct Dir(File);
@@ -71,6 +82,54 @@ impl Dir {
         Ok(file)
     }
 
+    /// The names in this folder, read from the open folder and not from its
+    /// path.
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        // A descriptor of its own: reading moves it and `closedir` closes it.
+        // SAFETY: a NUL-terminated name; the descriptor is checked below.
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the stream takes the descriptor, but only when it opens.
+        let stream = unsafe { libc::fdopendir(fd) };
+        if stream.is_null() {
+            let error = io::Error::last_os_error();
+            // SAFETY: still ours, and closed once.
+            unsafe { libc::close(fd) };
+            return Err(error);
+        }
+        let mut names = vec![];
+        let end = loop {
+            // Only errno tells the end of the folder from a failed read.
+            // SAFETY: errno of this thread; `stream` is open.
+            let entry = unsafe {
+                *errno_location() = 0;
+                libc::readdir(stream)
+            };
+            if entry.is_null() {
+                break io::Error::last_os_error();
+            }
+            // SAFETY: `d_name` is NUL-terminated and copied before the next read.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_os_string());
+            }
+        };
+        // SAFETY: an open stream that is not used again.
+        unsafe { libc::closedir(stream) };
+        match end.raw_os_error() {
+            Some(0) => Ok(names),
+            _ => Err(end),
+        }
+    }
+
     /// The regular file at a path below this folder.
     pub fn open_rel(&self, segments: &[&str]) -> io::Result<File> {
         match segments {
@@ -96,6 +155,60 @@ impl Dir {
     }
 }
 
+/// The canonical form of the deepest existing part of a path, without creating
+/// anything. Refused when links lead it out of `base`; what does not exist yet
+/// has no link to follow. Returns that part relative to `base`.
+pub fn require_inside(path: &Path, base: &Path, label: &str) -> Res<PathBuf> {
+    let base_canon = std::fs::canonicalize(base)
+        .map_err(|e| format!("{} {}: {}", label, base.display(), os_error_text(&e)))?;
+    let mut current = path;
+    while !current.exists() {
+        current = current
+            .parent()
+            .ok_or_else(|| format!("no existing ancestor for {}", path.display()))?;
+    }
+    let reached = std::fs::canonicalize(current)
+        .map_err(|e| format!("{}: {}", current.display(), os_error_text(&e)))?;
+    match reached.strip_prefix(&base_canon) {
+        Ok(inner) => Ok(inner.to_path_buf()),
+        Err(_) => zb_err(format!(
+            "{} escapes {}: {}",
+            label,
+            base.display(),
+            path.display()
+        )),
+    }
+}
+
+/// The content of a file of a record folder, for a report, a view or a check.
+/// Links are followed only while they stay in the folder; one that leads out is
+/// an error of kind `PermissionDenied`.
+pub fn read_within(dir: &Path, rel: &str) -> io::Result<Vec<u8>> {
+    let base = std::fs::canonicalize(dir)?;
+    let path = std::fs::canonicalize(base.join(rel))?;
+    let leads_out =
+        || io::Error::new(io::ErrorKind::PermissionDenied, "leads out of its folder");
+    let inner = path.strip_prefix(&base).ok().and_then(Path::to_str);
+    let segments = inner
+        .and_then(|inner| check_file_path(inner).ok())
+        .ok_or_else(leads_out)?;
+    let mut data = Vec::new();
+    Dir::open(&base)?
+        .open_rel(&segments)?
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// [`read_within`] as text.
+pub fn read_text_within(dir: &Path, rel: &str) -> io::Result<String> {
+    String::from_utf8(read_within(dir, rel)?).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
+}
+
 /// Open a file that another machine named: a relative path is read from `dir`,
 /// and what the path leads to must be a file inside it. Returns the file's
 /// canonical path too.
@@ -118,7 +231,7 @@ pub fn open_inside(dir: &Path, given: &str) -> Res<(PathBuf, File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::unix::fs::symlink;
 
     /// `<base>/record` with a secret beside it.
@@ -148,6 +261,16 @@ mod tests {
         assert!(dir.child("up").is_err());
         assert!(dir.create_child("up").is_err());
         assert!(dir.symlink("x", "leaf").is_err());
+    }
+
+    #[test]
+    fn an_open_folder_lists_itself_after_its_path_becomes_a_link() {
+        let base = fixture("names");
+        let record = base.join("record");
+        let dir = Dir::open(&record).unwrap().child("sub").unwrap();
+        std::fs::rename(record.join("sub"), record.join("moved")).unwrap();
+        symlink(&base, record.join("sub")).unwrap();
+        assert_eq!(dir.names().unwrap(), ["file"]);
     }
 
     #[test]

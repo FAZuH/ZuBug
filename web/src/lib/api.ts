@@ -35,23 +35,6 @@ export async function getJSON(path: string, signal?: AbortSignal): Promise<AnyOb
   return (await r.json()) as AnyObj;
 }
 
-// Lanes errors: surface the API's {error} message, not the raw envelope.
-export async function getLanes(signal?: AbortSignal): Promise<AnyObj> {
-  const r = await fetch("/api/lanes", { signal, credentials: "same-origin" });
-  if (r.status === 401) notifyUnauthenticated();
-  if (!r.ok) {
-    let msg = r.status + " /api/lanes";
-    try {
-      const body = (await r.json()) as AnyObj;
-      if (typeof body.error === "string" && body.error) msg = body.error;
-    } catch {
-      msg += ": " + r.statusText;
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as AnyObj;
-}
-
 export interface BoardReply {
   body: AnyObj;
   /** The board's clock as it answered, NaN if it did not say. */

@@ -8,7 +8,7 @@ use std::io::{self, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::confined::{open_inside, Dir};
+use crate::confined::{open_inside, require_inside, Dir};
 use crate::files::*;
 use crate::store::Store;
 use crate::util::*;
@@ -32,16 +32,129 @@ pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
     )
 }
 
+/// The trees of record folders, and how many names a record folder of each has.
+const RECORD_TREES: [(&str, usize); 3] = [("findings", 4), ("hunts", 2), ("programs", 3)];
+
 /// The record folder that a file under the store root belongs to, if any.
-fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
+pub fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = file.strip_prefix(&store.root).ok()?.iter().collect();
-    let depth = match parts.first()?.to_str()? {
-        "findings" => 4,
-        "hunts" => 2,
-        "programs" => 3,
-        _ => return None,
-    };
+    let tree = parts.first()?.to_str()?;
+    let depth = RECORD_TREES.iter().find(|(name, _)| *name == tree)?.1;
     (parts.len() > depth).then(|| store.root.join(parts[..depth].iter().collect::<PathBuf>()))
+}
+
+/// Refuse a record folder that links lead out of the store's record folders: a
+/// linked record folder must not hand out, or take, other files. A whole
+/// `findings`, `hunts` or `programs` tree may be a link. A folder that is not
+/// there is checked at its deepest existing part, so nothing is made through a
+/// link either.
+pub fn require_record_dir(store: &Store, dir: &Path) -> Res<()> {
+    if record_dir_is_inside(store, dir) {
+        return Ok(());
+    }
+    zb_err(format!(
+        "resolves outside the store's record folders: {}",
+        dir.display()
+    ))
+}
+
+fn record_dir_is_inside(store: &Store, dir: &Path) -> bool {
+    // The names of `dir` must be those of a record folder.
+    if record_dir_of(store, &dir.join("file")).as_deref() != Some(dir) {
+        return false;
+    }
+    let mut there = dir;
+    let mut missing = 0;
+    while matches!(std::fs::symlink_metadata(there), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        let Some(parent) = there.parent() else {
+            return false;
+        };
+        there = parent;
+        missing += 1;
+    }
+    let Ok(rel) = dir.strip_prefix(&store.root) else {
+        return false;
+    };
+    let own_tree = rel.iter().next();
+    // Not even the tree is there.
+    if missing >= rel.iter().count() {
+        return true;
+    }
+    let Ok(reached) = std::fs::canonicalize(there) else {
+        return false;
+    };
+    // `reached` must be as many folders below a tree as `dir` is, less those
+    // that are not there. An existing folder may be in another tree.
+    RECORD_TREES.iter().any(|(tree, depth)| {
+        (missing == 0 || own_tree == Some(tree.as_ref()))
+            && std::fs::canonicalize(store.root.join(tree))
+                .ok()
+                .and_then(|base| reached.strip_prefix(base).ok().map(|p| p.iter().count()))
+                == Some(depth - 1 - missing)
+    })
+}
+
+/// Make the folder of a new record, not through a link that leads elsewhere.
+pub fn make_record_dir(store: &Store, dir: &Path) -> Res<()> {
+    require_record_dir(store, dir)?;
+    std::fs::create_dir_all(dir).map_err(|e| os_error_text(&e))
+}
+
+/// The record folder of a store path that a lane names: a file of one finding,
+/// hunt or program. The store's secrets and state are in no record folder.
+/// Looks at the name only.
+pub fn lane_record_dir(store: &Store, rel: &str) -> Res<PathBuf> {
+    check_file_path(rel)
+        .map_err(|reason| format!("lane file {}: {}", mask_value_str(rel), reason))?;
+    record_dir_of(store, &store.root.join(rel)).ok_or_else(|| {
+        format!(
+            "not a file of a finding, hunt or program: {}",
+            mask_value_str(rel)
+        )
+    })
+}
+
+/// [`lane_record_dir`] that is there, and is still a record folder.
+fn existing_lane_record(store: &Store, rel: &str) -> Res<PathBuf> {
+    let dir = lane_record_dir(store, rel)?;
+    std::fs::metadata(&dir)
+        .map_err(|e| format!("{}: {}", mask_value_str(rel), os_error_text(&e)))?;
+    require_record_dir(store, &dir)?;
+    Ok(dir)
+}
+
+/// Open a lane input, which links must not lead out of its record folder.
+pub fn open_lane_input(store: &Store, rel: &str) -> Res<File> {
+    let dir = existing_lane_record(store, rel)?;
+    let inner = store.root.join(rel);
+    let inner = inner.strip_prefix(&dir).ok().and_then(Path::to_str);
+    inner
+        .and_then(|inner| open_inside(&dir, inner).ok())
+        .map(|(_, file)| file)
+        .ok_or_else(|| {
+            format!(
+                "input {}: not a file inside its record folder",
+                mask_value_str(rel)
+            )
+        })
+}
+
+/// Refuse a lane output that links would write out of its record folder.
+pub fn check_lane_output(store: &Store, rel: &str) -> Res<()> {
+    let dir = existing_lane_record(store, rel)?;
+    let inner = require_inside(&store.root.join(rel), &dir, "lane output")?;
+    // A link inside the folder may still lead where no record file can be.
+    match inner.to_str() {
+        Some("") => Ok(()),
+        Some(inner) => check_file_path(inner)
+            .map(drop)
+            .map_err(|reason| format!("lane output {}: {}", mask_value_str(rel), reason)),
+        None => zb_err(format!(
+            "lane output {}: not UTF-8",
+            mask_value_str(rel)
+        )),
+    }
 }
 
 /// [`lock_record`] for every existing record one of these store files is in,
@@ -95,6 +208,42 @@ impl From<io::Error> for FileError {
     }
 }
 
+/// `folder` is what `above` names; neither it nor anything in it is reached
+/// through a link.
+fn walk(
+    folder: &Dir,
+    may_read: &dyn Fn(&[&str]) -> bool,
+    above: &mut Vec<String>,
+    out: &mut Vec<String>,
+) -> Result<(), FileError> {
+    for name in folder.names()? {
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        above.push(name.clone());
+        let path = above.join("/");
+        if let Ok(mut segments) = check_file_path(&path) {
+            match folder.child(&name) {
+                Ok(child) => {
+                    // Only walk into a folder that could hold a listed file.
+                    segments.push("x");
+                    if may_read(&segments) {
+                        walk(&child, may_read, above, out)?;
+                    }
+                }
+                // A file or a link.
+                Err(_) => {
+                    if may_read(&segments) {
+                        out.push(path.clone());
+                    }
+                }
+            }
+        }
+        above.pop();
+    }
+    Ok(())
+}
+
 /// The files of one existing record.
 pub struct RecordFiles<'a> {
     store: &'a Store,
@@ -146,52 +295,14 @@ impl<'a> RecordFiles<'a> {
     /// Everything but folders that `may_read` allows, links included, unopened.
     pub fn paths(&self, may_read: &dyn Fn(&[&str]) -> bool) -> Result<Vec<String>, FileError> {
         let mut out = vec![];
-        self.walk(may_read, &mut vec![], &mut out)?;
+        walk(&Dir::open(&self.dir)?, may_read, &mut vec![], &mut out)?;
         out.sort();
         Ok(out)
     }
 
-    fn walk(
-        &self,
-        may_read: &dyn Fn(&[&str]) -> bool,
-        above: &mut Vec<String>,
-        out: &mut Vec<String>,
-    ) -> Result<(), FileError> {
-        for entry in std::fs::read_dir(self.dir.join(above.join("/")))? {
-            let entry = entry?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            above.push(name);
-            let path = above.join("/");
-            if let Ok(mut segments) = check_file_path(&path) {
-                if entry.file_type()?.is_dir() {
-                    // Only walk into a folder that could hold a listed file.
-                    segments.push("x");
-                    if may_read(&segments) {
-                        self.walk(may_read, above, out)?;
-                    }
-                } else if may_read(&segments) {
-                    out.push(path.clone());
-                }
-            }
-            above.pop();
-        }
-        Ok(())
-    }
-
     /// A file opened for reading at its start, and what it holds.
     pub fn open(&self, path: &str) -> Result<(File, FileEntry), FileError> {
-        self.open_with(path, &self.download_list())
-    }
-
-    /// [`RecordFiles::open`] with the caller's own list of what may be read.
-    pub fn open_with(
-        &self,
-        path: &str,
-        may_read: &dyn Fn(&[&str]) -> bool,
-    ) -> Result<(File, FileEntry), FileError> {
-        let mut file = self.open_unhashed(path, may_read)?;
+        let mut file = self.open_unhashed(path, &self.download_list())?;
         let (size, sha256) = sha256_reader_hex(&mut file)?;
         file.rewind()?;
         let entry = FileEntry {
@@ -202,7 +313,8 @@ impl<'a> RecordFiles<'a> {
         Ok((file, entry))
     }
 
-    /// [`RecordFiles::open_with`] without reading the content.
+    /// [`RecordFiles::open`] with the caller's own list of what may be read,
+    /// and without reading the content.
     pub fn open_unhashed(
         &self,
         path: &str,
@@ -316,9 +428,24 @@ pub struct Written {
 }
 
 impl Upload<'_> {
+    /// Give the new content the permissions of the file it replaces.
+    pub fn set_permissions(&mut self, permissions: std::fs::Permissions) -> io::Result<()> {
+        self.content.get_ref().file.set_permissions(permissions)
+    }
+
     /// Put the content in place: it must have the announced hash, and under
     /// the record lock the file must still be what the caller expected.
     pub fn finish(self, sha256: &str) -> Result<Written, FileError> {
+        Ok(self.finish_then(sha256, || ())?.0)
+    }
+
+    /// [`Upload::finish`], then `after` before another writer of the record
+    /// can change the file.
+    pub fn finish_then<T>(
+        self,
+        sha256: &str,
+        after: impl FnOnce() -> T,
+    ) -> Result<(Written, T), FileError> {
         let (temp, hash) = self.content.finish();
         if hash != sha256 {
             return Err(FileError::Damaged);
@@ -336,14 +463,15 @@ impl Upload<'_> {
                 _ => {}
             }
         }
-        Ok(Written {
+        let written = Written {
             entry: FileEntry {
                 path: self.path,
                 size: self.size,
                 sha256: hash,
             },
             created: !replaced,
-        })
+        };
+        Ok((written, after()))
     }
 }
 

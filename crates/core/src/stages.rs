@@ -1,8 +1,9 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-use crate::confined::open_inside;
+use crate::confined::{open_inside, read_text_within, read_within};
 use crate::files::{FINAL_VIDEO, VIDEO_LINK};
+use crate::confined::require_inside;
 use crate::git::git_line;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
@@ -289,6 +290,10 @@ fn form_expected_actual_markers(text: &str) -> Vec<String> {
 
 fn evidence_package_lines(dir: &Path) -> String {
     let ev = dir.join(".scratch").join("evidence");
+    let inside = |path: &Path| require_inside(path, dir, "evidence").is_ok();
+    if !inside(&ev) {
+        return "No evidence directory.\n".to_string();
+    }
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     match std::fs::read_dir(&ev) {
         Ok(rd) => {
@@ -297,7 +302,7 @@ fn evidence_package_lines(dir: &Path) -> String {
                 let is_file = std::fs::metadata(&path)
                     .map(|m| m.is_file())
                     .unwrap_or(false);
-                if is_file {
+                if is_file && inside(&path) {
                     entries.push((entry.file_name().to_string_lossy().to_string(), path));
                 }
             }
@@ -321,7 +326,7 @@ fn evidence_package_lines(dir: &Path) -> String {
 pub fn render_report(dir: &Path, record: &Value) -> String {
     let block = block_of(record, "report");
     let fingerprint = block.and_then(|b| b.get("fingerprint"));
-    let form_text = std::fs::read_to_string(dir.join("FORM.md")).unwrap_or_default();
+    let form_text = read_text_within(dir, "FORM.md").unwrap_or_default();
     let mut out = header(record, "Hunter report record");
     out.push_str("## Title\n\n");
     out.push_str(&get_str_or_empty(record, "title"));
@@ -451,8 +456,7 @@ pub fn report_doctor_problem(dir: &Path, record: &Value) -> Option<String> {
             ));
         }
     }
-    let view_path = stage_path(dir, "10_HUNTER_REPORT.md");
-    if let Ok(bytes) = std::fs::read(&view_path) {
+    if let Ok(bytes) = read_within(dir, ".scratch/stages/10_HUNTER_REPORT.md") {
         if bytes != regenerated.as_bytes() {
             return Some(format!(
                 "finding: report generated view .scratch/stages/10_HUNTER_REPORT.md differs from the regenerated view; run zb stages generate {}",
@@ -653,6 +657,10 @@ fn receipt_snapshot_fields(
     };
     let mut attachments: Vec<Value> = Vec::new();
     let att_dir = dir.join("attachments");
+    if att_dir.exists() {
+        require_inside(&att_dir, dir, "attachments folder")?;
+    }
+    // An entry is a link made by `finding attach`, which may name any file.
     if let Ok(rd) = std::fs::read_dir(&att_dir) {
         let mut entries: Vec<(String, PathBuf)> = Vec::new();
         for entry in rd.flatten() {
@@ -1230,7 +1238,7 @@ pub fn validate_video_form_commands(dir: &Path, record: &Value) -> Res<()> {
         return Ok(());
     };
     let form_path = dir.join("FORM.md");
-    let text = std::fs::read_to_string(&form_path).map_err(|e| {
+    let text = read_text_within(dir, "FORM.md").map_err(|e| {
         format!(
             "FORM.md not found for video command validation: {}: {}",
             form_path.display(),
@@ -1292,7 +1300,7 @@ pub fn validate_video_form_commands(dir: &Path, record: &Value) -> Res<()> {
 }
 pub fn form_pin(dir: &Path) -> Res<Value> {
     let form = dir.join("FORM.md");
-    let bytes = std::fs::read(&form).map_err(|e| {
+    let bytes = read_within(dir, "FORM.md").map_err(|e| {
         format!(
             "FORM.md not found for pin: {}: {}",
             form.display(),
@@ -1322,11 +1330,11 @@ pub fn form_pin(dir: &Path) -> Res<Value> {
 /// content differs or the stored commit cannot be read.
 pub fn stale_form_pin(dir: &Path, stored: &Value) -> Res<Option<Value>> {
     let value = stored.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let form = read_within(dir, "FORM.md");
     let matches = match stored.get("kind").and_then(|v| v.as_str()) {
-        Some("sha256") => {
-            std::fs::read(dir.join("FORM.md")).is_ok_and(|bytes| sha256_hex(&bytes) == value)
-        }
-        Some("commit") => {
+        Some("sha256") => form.is_ok_and(|bytes| sha256_hex(&bytes) == value),
+        // git would follow a link out of the finding.
+        Some("commit") if form.is_ok() => {
             let pinned = git_line(
                 dir,
                 &[
@@ -2103,7 +2111,7 @@ pub struct ReceiptSetParams {
 pub fn cmd_receipt_set(store: &Store, params: ReceiptSetParams) -> Res<i32> {
     let (path, dir, mut record) = load_for_stage(store, &params.reference)?;
     let pin = form_pin(&dir)?;
-    let form_text = std::fs::read_to_string(dir.join("FORM.md")).map_err(|e| {
+    let form_text = read_text_within(&dir, "FORM.md").map_err(|e| {
         format!(
             "FORM.md not found for receipt snapshot: {}: {}",
             dir.join("FORM.md").display(),
@@ -2396,6 +2404,9 @@ pub fn cmd_finding_video_check(store: &Store, reference: String) -> Res<i32> {
     let (_path, record) = store.load_finding(&reference)?;
     let dir = _path.clone();
     let final_path = dir.join(FINAL_VIDEO);
+    if final_path.exists() {
+        require_inside(&final_path, &dir, "final video")?;
+    }
     match std::fs::read_link(dir.join(VIDEO_LINK)) {
         Ok(target) if target == Path::new(FINAL_VIDEO) => {
             if !final_path.is_file() {
@@ -2555,8 +2566,7 @@ pub fn cmd_finding_video_check(store: &Store, reference: String) -> Res<i32> {
         expected_duration,
         expected_frames,
     ));
-    let capture_path = dir.join(".scratch/video/capture.log");
-    match std::fs::read_to_string(&capture_path) {
+    match read_text_within(&dir, ".scratch/video/capture.log") {
         Ok(text) => {
             let last_trim_line = text.lines().rev().find(|line| {
                 let toks: Vec<&str> = line.split_whitespace().collect();

@@ -2,6 +2,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::confined::read_within;
+use crate::record_files::{record_dir_of, require_record_dir};
 use crate::commands2::policy_snapshot_hashes;
 use crate::gc::{gc_registry_problems, resolve_cache_root};
 use crate::install_init::{workspace_links, WORKSPACE_LINKS};
@@ -213,6 +215,33 @@ pub fn payout_band_not_recorded(
         && offers == Some(&Value::Bool(true))
         && !rows_recorded
         && !fetched_recorded
+}
+
+/// A link in a record folder that leads out of it, which the content scans do
+/// not follow. An attachment is a link to any file that was attached.
+fn scan_stays_out(store: &Store, path: &Path) -> bool {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    let Some(dir) = record_dir_of(store, path) else {
+        return false;
+    };
+    let Some(inner) = path.strip_prefix(&dir).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    !inner.starts_with("attachments/")
+        && matches!(read_within(&dir, inner), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// The record files that no report or check will read, as links lead them out.
+fn files_leading_out(root: &Path, dir: &Path, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| {
+            matches!(read_within(dir, name), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+        })
+        .map(|name| format!("{}: leads out of its folder", rel(root, &dir.join(name))))
+        .collect()
 }
 
 pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
@@ -448,7 +477,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     }
     // JSON files
     for path in rglob_suffix(&root, "*.json") {
-        if !path.is_file() {
+        if !path.is_file() || scan_stays_out(store, &path) {
             continue;
         }
         // scan_unparsed_evidence
@@ -518,7 +547,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     }
     // JSONL files
     for path in rglob_suffix(&root, "*.jsonl") {
-        if !path.is_file() {
+        if !path.is_file() || scan_stays_out(store, &path) {
             continue;
         }
         let archived = path_is_under(&path, &archive);
@@ -685,7 +714,7 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
     }
     // Markdown files
     for path in rglob_suffix(&root, "*.md") {
-        if !path.is_file() {
+        if !path.is_file() || scan_stays_out(store, &path) {
             continue;
         }
         if path.file_name().map(|n| n.to_string_lossy()) == Some("policy.md".into())
@@ -727,8 +756,27 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             vec![]
         }
     };
+    for kind in ["hunt", "program"] {
+        for record in store.record_paths(kind).unwrap_or_default() {
+            let Some(directory) = record.parent() else {
+                continue;
+            };
+            if let Err(e) = require_record_dir(store, directory) {
+                errors.push(e);
+                continue;
+            }
+            if kind == "program" {
+                errors.extend(files_leading_out(&root, directory, &["policy.md", "notes.md"]));
+            }
+        }
+    }
     for finding_dir in finding_paths {
         let directory = finding_dir;
+        if let Err(e) = require_record_dir(store, &directory) {
+            errors.push(e);
+            continue;
+        }
+        errors.extend(files_leading_out(&root, &directory, &["FORM.md", "NOTES.md"]));
         let poc = directory.join("POC.mp4");
         let poc_is_link = std::fs::symlink_metadata(&poc)
             .map(|m| m.file_type().is_symlink())

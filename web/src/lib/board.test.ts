@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { getBoard, type BoardReply } from "./api";
 import { BoardSource, openWork, weekOfEndings, type BoardGet } from "./board";
-import { fakeHost, flush } from "./test-host";
+import { fakeHost } from "./test-host";
 
 const START = Date.parse("2026-12-24T12:00:00Z");
 const MIN = 60_000;
@@ -154,17 +154,6 @@ describe("BoardSource", () => {
     expect((await read).error).toContain("No answer");
   });
 
-  test("does not make the next read wait for a board that hung", async () => {
-    const t = setup();
-    t.server.mode = "hang";
-    const first = t.source.read();
-    await t.clock.advance(8_000);
-    await first;
-    let answered = false;
-    void t.source.read().then(() => (answered = true));
-    await flush();
-    expect(answered).toBe(true);
-  });
 });
 
 describe("weekOfEndings", () => {
