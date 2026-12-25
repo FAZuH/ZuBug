@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::store::{marker_data, MARKER, WORKSPACE_ROLE};
 use crate::util::{get_str, home_dir, resolve_path};
 
@@ -21,30 +23,43 @@ fn expand_with_home(value: &str, home: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
-fn find_store_marker(home: &Path) -> Option<PathBuf> {
+/// The `.zubug` markers from the current directory upwards, nearest first.
+fn markers() -> impl Iterator<Item = (PathBuf, Value)> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut candidate = Some(resolve_path(&cwd));
-    while let Some(cand) = candidate {
-        let marker = cand.join(MARKER);
-        if marker.is_file() {
-            let data = marker_data(&marker);
-            if get_str(&data, "role").as_deref() == Some(WORKSPACE_ROLE) {
-                if let Some(store) = get_str(&data, "store") {
-                    if !store.is_empty() {
-                        let sp = expand_with_home(&store, home);
-                        let joined = if sp.is_absolute() {
-                            sp
-                        } else {
-                            cand.join(sp)
-                        };
-                        return Some(joined);
-                    }
-                }
-            } else {
-                return Some(cand);
-            }
+    std::iter::successors(Some(resolve_path(&cwd)), |dir| {
+        dir.parent().map(Path::to_path_buf)
+    })
+    .filter_map(|dir| {
+        let marker = dir.join(MARKER);
+        marker.is_file().then(|| (dir, marker_data(&marker)))
+    })
+}
+
+fn is_workspace(data: &Value) -> bool {
+    get_str(data, "role").as_deref() == Some(WORKSPACE_ROLE)
+}
+
+/// The workspace the current directory is in, if its nearest marker is one.
+pub fn enclosing_workspace() -> Option<PathBuf> {
+    markers()
+        .next()
+        .filter(|(_, data)| is_workspace(data))
+        .map(|(dir, _)| dir)
+}
+
+fn find_store_marker(home: &Path) -> Option<PathBuf> {
+    for (dir, data) in markers() {
+        if !is_workspace(&data) {
+            return Some(dir);
         }
-        candidate = cand.parent().map(|p| p.to_path_buf());
+        if let Some(store) = get_str(&data, "store").filter(|s| !s.is_empty()) {
+            let store = expand_with_home(&store, home);
+            return Some(if store.is_absolute() {
+                store
+            } else {
+                dir.join(store)
+            });
+        }
     }
     None
 }

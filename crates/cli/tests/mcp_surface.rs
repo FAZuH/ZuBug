@@ -887,6 +887,39 @@ const BOARD_TOOLS: [&str; 5] = [
 ];
 
 #[test]
+fn no_shipped_subagent_is_given_an_admin_tool() {
+    let t = T::new();
+    t.init();
+    let admin = Mcp::start(&t, &["--toolsets", "admin"], &[]).tools();
+    let mut files = vec![];
+    markdown_files(&repo_root().join("configs/agents"), &mut files);
+    let subagents: Vec<(String, String)> = files
+        .iter()
+        .map(|path| {
+            (
+                path.display().to_string(),
+                std::fs::read_to_string(path).unwrap(),
+            )
+        })
+        .filter(|(_, text)| text.contains("\nmode: subagent\n"))
+        .collect();
+    assert!(subagents.len() > 5, "found {} subagents", subagents.len());
+
+    let exposed: Vec<&str> = subagents
+        .iter()
+        .filter(|(_, text)| {
+            !text.contains("- action: zb*_*\n    resource: \"*\"\n    effect: deny\n")
+                || admin
+                    .keys()
+                    .any(|tool| text.contains(&format!("- action: zb*_{tool}\n")))
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+
+    assert_eq!(exposed, Vec::<&str>::new());
+}
+
+#[test]
 fn shipped_agents_skills_and_plugin_match_the_surface() {
     let t = T::new();
     t.init();

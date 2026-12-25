@@ -138,7 +138,7 @@ impl Scope {
         self.sets.contains(&tool.set) && (!self.read_only || tool.hints.read_only)
     }
 
-    pub(crate) fn has(&self, name: &str) -> bool {
+    pub fn has(&self, name: &str) -> bool {
         TOOLS.iter().any(|t| t.name == name && self.allows(t))
     }
 }

@@ -969,6 +969,60 @@ and the readback postcheck accepts exactly that ssh command shape. The
 same-host entry above stays the default: no `--remote` means a local
 stdio server.
 
+#### Server workspaces
+
+A workspace is a server workspace when its `.opencode/opencode.json` or
+`.opencode/opencode.jsonc` has an enabled zb entry that reaches a server. Its
+records are there, so without `--root` the CLI refuses record commands, reads
+included, and exits 1:
+
+```text
+zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" would use the local store.
+Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
+```
+
+A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
+`zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
+
+- it has a `url` (OpenCode's `"type": "remote"`);
+- its command has `mcp` and later `proxy` (`--url URL` or `--url=URL`); or
+- its command runs `ssh`, by name or path.
+
+zb does not look inside a wrapper script, at another entry name, at the global
+OpenCode config, or at an `opencode.json` in the workspace root.
+
+The workspace counts when the current directory is in it (the nearest `.zubug`
+marker), or when the resolved store's `config.json` names it, so a command run
+from the cache folder counts too.
+
+zb refuses the same way when it cannot tell which store is meant: the store's
+`config.json` is unreadable, or one of the two project files is not strict JSON
+(zb reads no comments or trailing commas) and mentions `zb`.
+
+| Still runs | Refused |
+|---|---|
+| `init`, `workspace`, `mcp`, `auth`, `serve`, `gc` | `platform`, `vendor`, `program`, `hunt`, `ledger`, `policy`, `gate` |
+| `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
+| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent`, `lane`, `watch` |
+| `wiki` except notes | `status`, `doctor`, `path` |
+| `finding git-init`/`commit`/`sync-setup`/`remote` | every other `finding` command |
+
+`zb serve` and `zb mcp` pin their own store for the commands they run, so their
+tools are not affected.
+
+To add a platform or a program on the server, register the admin toolset:
+
+```bash
+zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+```
+
+A URL with its own `toolsets=` is registered as given. The connection serves the
+whole workspace: the shipped subagents deny zb tools they do not list, but the
+`review-desk` and other primary agents get the admin tools unless their own
+rules deny them. Connect again
+without the query to drop them. The `--remote` (ssh) registration has no admin
+switch.
+
 Registration always writes the exact project path directly, under a
 file lock — it never delegates to `opencode mcp add`. Delegating would
 depend on that command's cwd config discovery and file precedence,

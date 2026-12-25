@@ -14,6 +14,7 @@ mod lane;
 mod mcp_connect;
 mod misc;
 mod net;
+mod server_guard;
 mod watch;
 mod wiki;
 
@@ -422,14 +423,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
     }
     let command = cleaned[0].clone();
     let rest: Vec<String> = cleaned[1..].to_vec();
-    let mut known: Vec<&str> = vec![];
-    for leaf in CLI_LEAVES {
-        if !known.contains(&leaf[0]) {
-            known.push(leaf[0]);
-        }
-    }
-    known.push("mcp");
-    if !known.contains(&command.as_str()) {
+    let Some(verb) = server_guard::Verb::parse(&command) else {
         if command.starts_with('-') {
             return Err(ParseErr::Error(format!(
                 "unrecognized arguments: {}",
@@ -440,8 +434,11 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
             "argument command: invalid choice: {}",
             echo_mask(&command)
         )));
-    }
+    };
     let store = Store::new(resolve_root(root_arg.as_deref()));
+    if root_arg.as_deref().map_or(true, |root| root.trim().is_empty()) {
+        zb(server_guard::check(&store, verb, &cleaned))?;
+    }
     match command.as_str() {
         "init" => {
             let spec = Spec {
@@ -614,8 +611,10 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 )));
             }
             let scope = stdio_scope(parsed.get("toolsets"), parsed.flag("read-only"))?;
+            // Pinned so that the tool processes are not taken for a shell's
+            // own commands in a server workspace.
             Ok(zb_mcp::run_server(
-                root_arg.as_deref(),
+                Some(&store.root.display().to_string()),
                 &CurrentExeExecutor,
                 &scope,
             ))

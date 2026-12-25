@@ -353,6 +353,117 @@ fn entry_of<'a>(config: &'a Value, server_name: &str) -> Option<&'a Value> {
     config.get("mcp")?.get("servers")?.get(server_name)
 }
 
+/// The host an ssh command line connects to: its first argument that is neither
+/// an option nor an option's value.
+fn ssh_destination<'a>(args: &[&'a str]) -> Option<&'a str> {
+    const TAKE_A_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        let Some(flags) = arg.strip_prefix('-') else {
+            return Some(arg);
+        };
+        // In `-p 22` the value is the next argument; in `-p22` it is attached.
+        if flags
+            .find(|flag| TAKE_A_VALUE.contains(flag))
+            .is_some_and(|at| at + 1 == flags.len())
+        {
+            args.next();
+        }
+    }
+    None
+}
+
+/// The server an entry reaches: its URL without the query, or its ssh host.
+/// `None` for a local or disabled entry. Entries written by hand count too, so
+/// arguments are split at spaces to see into a `sh -c` line.
+fn entry_server(entry: &Value) -> Option<String> {
+    let without_query = |url: &str| url.split('?').next().unwrap_or(url).to_string();
+    if entry.get("disabled") == Some(&Value::Bool(true))
+        || entry.get("enabled") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    // OpenCode's own HTTP entry, straight at `zb serve`.
+    if let Some(url) = entry.get("url").and_then(Value::as_str) {
+        return Some(without_query(url));
+    }
+    let words: Vec<&str> = entry
+        .get("command")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_matches(['"', '\'']))
+        .collect();
+    let after_mcp = words
+        .iter()
+        .position(|word| *word == "mcp")
+        .map(|at| &words[at + 1..]);
+    if let Some(args) = after_mcp.filter(|args| args.contains(&"proxy")) {
+        let url = args.iter().enumerate().find_map(|(at, arg)| {
+            if *arg == "--url" {
+                args.get(at + 1).copied()
+            } else {
+                arg.strip_prefix("--url=")
+            }
+        });
+        return Some(url.map_or_else(|| "zb mcp proxy".to_string(), without_query));
+    }
+    let ssh = words
+        .iter()
+        .position(|word| Path::new(word).file_name() == Some("ssh".as_ref()))?;
+    Some(
+        ssh_destination(&words[ssh + 1..])
+            .unwrap_or("ssh")
+            .to_string(),
+    )
+}
+
+/// The server a zb entry of this config points at, in either config shape.
+fn config_server(config: &Value) -> Option<String> {
+    let mcp = config.get("mcp");
+    [mcp.and_then(|mcp| mcp.get("servers")), mcp]
+        .into_iter()
+        .filter_map(|entries| entries?.as_object())
+        .flatten()
+        .filter(|(key, _)| is_zb_family_key(key))
+        .find_map(|(_, entry)| entry_server(entry))
+}
+
+/// A project config as far as zb's entry goes: `None` when it cannot hold one.
+/// zb has no JSONC parser, so a file that is not strict JSON and may name zb is
+/// an error.
+fn read_for_zb_entry(path: &Path) -> Res<Option<Value>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{}: {}", path.display(), os_error_text(&e)))?;
+    match serde_json::from_str::<Value>(&text) {
+        Ok(config) => Ok(Some(config)),
+        // A zb key spells "zb", in letters or as \u escapes.
+        Err(_) if !text.contains("zb") && !text.contains("\\u") => Ok(None),
+        Err(e) => zb_err(format!(
+            "{}: not strict JSON and may hold a zb entry: {}",
+            path.display(),
+            e
+        )),
+    }
+}
+
+/// The server the workspace's zb entry points at, if it uses one. A config that
+/// cannot be read is an error, not "no server".
+pub fn workspace_server(workspace: &Path) -> Res<Option<String>> {
+    let json = project_config_path_for_resolved(workspace);
+    let jsonc = jsonc_sibling(&json);
+    for path in [json.is_file().then_some(json), jsonc]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(server) = read_for_zb_entry(&path)?.as_ref().and_then(config_server) {
+            return Ok(Some(server));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether any stale zb-family key remains besides the suffixed server
 /// being registered: a direct "mcp" zb key of any shape, or a
 /// "mcp.servers" zb key other than the new suffixed name.
@@ -389,15 +500,17 @@ fn read_strict_config_if_present(path: &Path) -> Res<Value> {
     }
 }
 
-/// Refuse to write beside a sibling `opencode.jsonc`: OpenCode may
-/// read a zb entry from the `.jsonc` in preference, which would
-/// shadow the strict-JSON file this writer creates.
+/// The `opencode.jsonc` beside a project config, if there is one. OpenCode may
+/// read a zb entry from it in preference to the `.json`.
+fn jsonc_sibling(path: &Path) -> Option<PathBuf> {
+    let jsonc = path.parent()?.join("opencode.jsonc");
+    jsonc.symlink_metadata().is_ok().then_some(jsonc)
+}
+
+/// Refuse to write beside a sibling `opencode.jsonc`, which would shadow the
+/// strict-JSON file this writer creates.
 fn guard_no_jsonc_sibling(path: &Path) -> Res<()> {
-    let Some(dir) = path.parent() else {
-        return Ok(());
-    };
-    let jsonc = dir.join("opencode.jsonc");
-    if jsonc.symlink_metadata().is_ok() {
+    if let Some(jsonc) = jsonc_sibling(path) {
         return zb_err(format!(
             "{}: sibling opencode.jsonc exists; zb mcp connect writes strict-JSON opencode.json only; convert or remove {} (including any zb entry it holds), then rerun zb mcp connect",
             jsonc.display(),

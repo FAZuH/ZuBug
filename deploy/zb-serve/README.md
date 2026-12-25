@@ -223,6 +223,19 @@ The volume persists across container recreation: store.db, auth.db (web
 password + sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the web
 snapshot (if taken), and a rotated serve-token all survive.
 
+## Add a platform or program
+
+On the hunting machine, `zb platform add` and `zb program add` are refused once
+its workspace uses this server. Register the admin toolset and use the
+`add_platform` and `add_program` tools from a session:
+
+```bash
+zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+```
+
+Run `zb mcp connect --http http://HOST:PORT` afterwards to drop the admin tools.
+See "Server workspaces" in [docs/zb.md](../../docs/zb.md).
+
 ## The board
 
 The board is at `/board/`. `proxy` asks `zb serve`
