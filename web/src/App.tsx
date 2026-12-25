@@ -800,12 +800,12 @@ function FindingsView({ search }: { search: string }) {
                           {s(f.state)}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[28ch]">
+                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[24ch]">
                         <Link to={href.to} state={href.state} className={TITLE_LINK}>
                           {s(f.title ?? f.id)}
                         </Link>
                       </TableCell>
-                      <TableCell className="text-xs whitespace-normal break-words text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
+                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
                       <TableCell className="hidden text-xs whitespace-nowrap text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
                         {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
@@ -1332,7 +1332,7 @@ function HuntsView({ search }: { search: string }) {
                           </span>
                         )}
                       </TableCell>
-                      <TableCell className="text-xs whitespace-normal break-words text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
+                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
                       <TableCell className="hidden max-w-[260px] font-mono text-xs whitespace-normal break-words text-muted-foreground sm:table-cell">
                         {s(h.asset) || "—"}
                       </TableCell>

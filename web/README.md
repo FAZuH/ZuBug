@@ -154,11 +154,13 @@ no box.
 
 The rule: the pixel font, [Departure Mono](https://departuremono.com/)
 (`--font-pixel`, class `font-pixel`), draws page titles (`PAGE_TITLE_CLASS`),
-section headings, counts, agent names, work rows and the timeline; all other
-text uses [IBM Plex Mono](https://github.com/IBM/plex). In CSS `--font-text` is
-IBM Plex Mono and `--font-sans` and `--font-mono` both point at it, so the
-default text and `font-mono` are Plex. A page title wraps between words; only a
-word wider than the line breaks.
+the pixel elements of Overview and Active (labels, counts, section headings,
+agent names, work rows, timeline), pixel-button counts, the Board times legend
+and the phone Menu title; all other text uses
+[IBM Plex Mono](https://github.com/IBM/plex). In CSS `--font-text` is IBM Plex
+Mono and `--font-sans` and `--font-mono` both point at it, so the default text
+and `font-mono` are Plex. A page title wraps between words; only a word wider
+than the line breaks.
 
 Both fonts are bundled from their @fontsource packages in `src/index.css` (no
 CDN): Departure Mono Latin 400, IBM Plex Mono Latin 400 and 600 only. Plex is
