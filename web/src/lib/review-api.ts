@@ -2,6 +2,7 @@
 // rest of the API, so an older server answers them with 404.
 import { enc, notifyUnauthenticated, type AnyObj } from "./api";
 import type { ServerDoc } from "./edit-session";
+import { parseEvidenceZip, type EvidenceZip } from "./evidence-zip";
 import { QUEUE_STATE, type FindingRef, type ReviewFile } from "./review";
 import { MAX_BRIEF_ROUND, briefPath, briefText, type VideoComment } from "./video-feedback";
 
@@ -50,17 +51,26 @@ const objects = (v: unknown): AnyObj[] =>
   Array.isArray(v) ? v.filter((x): x is AnyObj => !!x && typeof x === "object") : [];
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-export async function getFiles(f: FindingRef, signal?: AbortSignal): Promise<Maybe<ReviewFile[]>> {
+export interface FilesListing {
+  files: ReviewFile[];
+  /** null: the server has no evidence_zip field (older server), or no evidence folder. */
+  evidenceZip: EvidenceZip | null;
+}
+
+export async function getFiles(f: FindingRef, signal?: AbortSignal): Promise<Maybe<FilesListing>> {
   const body = await getObject(filesUrl(f), signal);
   if (!body) return null;
-  return objects(body.files).map((x) => ({
-    path: str(x.path),
-    size: typeof x.size === "number" ? x.size : 0,
-    kind: x.kind === "text" || x.kind === "image" || x.kind === "video" ? x.kind : "other",
-    write: x.write === true,
-    target: str(x.target) || null,
-    outside: x.outside === true,
-  }));
+  return {
+    files: objects(body.files).map((x) => ({
+      path: str(x.path),
+      size: typeof x.size === "number" ? x.size : 0,
+      kind: x.kind === "text" || x.kind === "image" || x.kind === "video" ? x.kind : "other",
+      write: x.write === true,
+      target: str(x.target) || null,
+      outside: x.outside === true,
+    })),
+    evidenceZip: parseEvidenceZip(body.evidence_zip),
+  };
 }
 
 export async function getFileText(f: FindingRef, path: string, signal?: AbortSignal): Promise<Maybe<string>> {
@@ -89,6 +99,7 @@ const REFUSALS: Record<number, string> = {
   403: "Saving this file is not allowed.",
   404: "The file was not found on the server.",
   405: "This server cannot save files. It may be older than this page.",
+  409: "The server could not keep the original file, so nothing was saved. Reload the page, then try again.",
   413: "The file is too large to save.",
   422: "The text is not valid UTF-8 or has a NUL character, so it was not saved.",
   428: "The server did not get the file's version. Reload the page, then save again.",

@@ -49,7 +49,9 @@ import {
 } from "./documents";
 import { AskPanel } from "./ask-panel";
 import { FullScreenEditor, InlineEditor } from "./editor-panel";
+import { EvidenceZipPanel } from "./evidence-zip-panel";
 import { useEditor, type Editor } from "./use-editor";
+import { useLastGood } from "./use-last-good";
 import { useLoad, type Load } from "./use-load";
 import { VideoComments } from "./video-comments";
 
@@ -454,13 +456,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const key = platform + "/" + handle + "/" + slug;
   const [record, retryRecord] = useLoad(key, (signal) => getJSON(recordUrl(finding), signal));
   const [files, retryFiles] = useLoad(key, (signal) => getFiles(finding, signal));
+  const listing = useLastGood(key, files);
   const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
 
-  // A refresh of the list keeps what is on screen mounted and its notices in place.
-  const lastFiles = useRef<{ key: string; data: ReviewFile[] } | null>(null);
-  if (files.status === "ok" && files.data) lastFiles.current = { key, data: files.data };
-  const cachedFiles = files.status === "loading" && lastFiles.current?.key === key ? lastFiles.current.data : null;
-  const list = files.status === "ok" ? files.data : cachedFiles;
+  const list = listing?.files ?? null;
   const formDoc = shownDocument(list ?? [], "FORM.md");
   const notesDoc = shownDocument(list ?? [], "NOTES.md");
   const [formLoad, retryForm] = useFileText(finding, formDoc.kind === "text" ? "FORM.md" : null);
@@ -477,7 +476,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const norm = (detail.severity_normalized ?? {}) as AnyObj;
 
   const filesGate = (children: (files: ReviewFile[]) => ReactNode) => {
-    if (files.status === "loading") return cachedFiles ? children(cachedFiles) : <LoadingRows count={3} />;
+    if (files.status === "loading") return listing ? children(listing.files) : <LoadingRows count={3} />;
     if (files.status === "error")
       return (
         <ErrorAlert title="Couldn't load the files of this finding." onRetry={retryFiles}>
@@ -486,7 +485,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
       );
     if (!files.data)
       return <Note>This server cannot show the files of this finding. It may be older than this page: update it, then reload.</Note>;
-    return children(files.data);
+    return children(files.data.files);
   };
 
   const formBody = () =>
@@ -658,6 +657,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
             </Panel>
             <Panel label="Files and attachments">
+              {listing?.evidenceZip && (
+                <EvidenceZipPanel finding={finding} zip={listing.evidenceZip} onRebuilt={retryFiles} />
+              )}
               {filesGate((all) => (
                 <FileList files={all} onOpen={open} openPath={doc === "file" ? opened?.path : undefined} />
               ))}
@@ -668,6 +670,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
         <>
           <Panel label={PARTS.find((p) => p.id === part)!.label}>
             {showsMarkdown(part) && <ModeToggle mode={mode} onMode={setMode} />}
+            {part === "files" && listing?.evidenceZip && (
+              <EvidenceZipPanel finding={finding} zip={listing.evidenceZip} onRebuilt={retryFiles} />
+            )}
             {part === "form" && formBody()}
             {part === "notes" && notesBody()}
             {part === "video" &&

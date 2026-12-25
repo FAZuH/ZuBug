@@ -38,9 +38,21 @@ test("a server error is an error, not an old server", async () => {
 
 test("reads a file list with fields missing", async () => {
   answer('{"files":[{"path":"x","kind":"exe"},null]}', 200, "application/json");
-  expect(await getFiles(finding)).toEqual([
-    { path: "x", size: 0, kind: "other", write: false, target: null, outside: false },
-  ]);
+  expect(await getFiles(finding)).toEqual({
+    files: [{ path: "x", size: 0, kind: "other", write: false, target: null, outside: false }],
+    evidenceZip: null,
+  });
+});
+
+test("reads the evidence zip state, and hides it when the server has no such field", async () => {
+  answer('{"files":[],"evidence_zip":{"path":".scratch/a b-evidence.zip","stale":true}}', 200, "application/json");
+  expect((await getFiles(finding))?.evidenceZip).toEqual({ path: ".scratch/a b-evidence.zip", stale: true });
+
+  answer('{"files":[],"evidence_zip":null}', 200, "application/json");
+  expect((await getFiles(finding))?.evidenceZip).toBeNull();
+
+  answer('{"files":[]}', 200, "application/json");
+  expect((await getFiles(finding))?.evidenceZip).toBeNull();
 });
 
 const reply = (body: BodyInit, status: number, headers: Record<string, string>) => {
@@ -98,6 +110,7 @@ test.each([
   [403, "not allowed"],
   [404, "not found"],
   [405, "cannot save"],
+  [409, "original file"],
   [413, "too large"],
   [422, "UTF-8"],
   [428, "version"],
