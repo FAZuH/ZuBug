@@ -120,12 +120,12 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
 router library; views are Overview, Active, Agents, Programs,
-Findings, Hunts, Events and Settings. Overview opens at / and /overview. Overview and Active live in src/views/,
-the other views in src/App.tsx.
+Findings, Hunts, Events and Settings. Overview opens at / and /overview. Overview,
+Active and Agents live in src/views/, the other views in src/App.tsx.
 
 Active shows each agent in one state of a state machine (idle, busy, working,
 holding, paused, offline), derived in the browser from /api/agents and the
-work (src/lib/agent-machine.ts). The sidebar and Active share one poller
+work (src/lib/agent-machine.ts). The sidebar, Active and Agents share one poller
 (src/lib/live.ts); claim history is in src/lib/history.ts.
 
 /findings/{platform}/{handle}/{slug}/review (src/views/review/) is a

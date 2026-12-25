@@ -52,9 +52,15 @@ export function WorkLink({ work, clamp = false }: { work: WorkItem; clamp?: bool
       </a>
     );
   }
-  if (!work.hunt) return <span className={clamp ? "block" : "[overflow-wrap:anywhere]"}>{title}</span>;
+  if (!work.hunt) {
+    return (
+      <span className={clamp ? "block" : "[overflow-wrap:anywhere]"} title={clamp ? work.title : undefined}>
+        {title}
+      </span>
+    );
+  }
   return (
-    <Link to={huntHref(work)} className={look}>
+    <Link to={huntHref(work)} className={look} title={clamp ? work.title : undefined}>
       {title}
     </Link>
   );

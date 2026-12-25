@@ -36,7 +36,6 @@ import {
   sortOf,
   writeMulti,
 } from "@/lib/filters";
-import type { AgentControlAction } from "@/lib/agents";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
@@ -74,7 +73,6 @@ import {
 import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
 import { UNAUTH_EVENT, enc, getJSON, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
 import { NO_BOARD, useLive } from "@/lib/live";
-import { useAgentControl } from "@/lib/use-agent-control";
 import { ActiveView } from "@/views/active/active-view";
 import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";

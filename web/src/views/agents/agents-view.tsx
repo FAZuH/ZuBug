@@ -294,6 +294,11 @@ export function AgentsView({ search }: { search: string }) {
   const query = queryOf(search);
   const [sent, setSent] = useState<{ agent: string; action: AgentControlAction } | null>(null);
   const [asking, setAsking] = useState<Asking>(null);
+  // Radix keeps the content mounted through the exit animation: keep what it
+  // showed instead of rendering the null state while it closes.
+  const lastAsking = useRef<Asking>(null);
+  if (asking) lastAsking.current = asking;
+  const shownAsking = asking ?? lastAsking.current;
   const [text, setText] = useState("");
   const [toast, setToast] = useState(false);
   // Where the focus goes back to when a dialog closes.
@@ -454,12 +459,12 @@ export function AgentsView({ search }: { search: string }) {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="px-8 leading-5 sm:pl-0">{asking?.action === "stop" ? "Stop this agent?" : "Message the agent"}</DialogTitle>
+            <DialogTitle className="px-8 leading-5 sm:pl-0">{shownAsking?.action === "stop" ? "Stop this agent?" : "Message the agent"}</DialogTitle>
             <DialogDescription className="[overflow-wrap:anywhere]">
-              {asking?.action === "stop"
-                ? asking.agent.name + " is told to stop and report where it got to. You can resume it."
-                : asking?.agent.name + " gets it in its session."}
-              {asking?.agent.state === "offline" && " It is offline, so it gets this when it reports again."}
+              {shownAsking?.action === "stop"
+                ? (shownAsking.agent.name ?? "") + " is told to stop and report where it got to. You can resume it."
+                : (shownAsking?.agent.name ?? "") + " gets it in its session."}
+              {shownAsking?.agent.state === "offline" && " It is offline, so it gets this when it reports again."}
             </DialogDescription>
           </DialogHeader>
           <form
@@ -472,10 +477,10 @@ export function AgentsView({ search }: { search: string }) {
               else send(asking.agent.name, "message", { text });
             }}
           >
-            {asking?.action === "message" && (
+            {shownAsking?.action === "message" && (
               <Input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="what should the agent do next?" aria-label="Message text" />
             )}
-            {asking?.tried && control.error && (
+            {shownAsking?.tried && control.error && (
               <p role="alert" className="text-sm text-red-300 [overflow-wrap:anywhere]">
                 {control.error}
               </p>
@@ -484,11 +489,11 @@ export function AgentsView({ search }: { search: string }) {
               <PixelButton onClick={closeDialog}>Cancel</PixelButton>
               <PixelButton
                 type="submit"
-                icon={asking?.action === "stop" ? "stop" : "message"}
-                busy={control.pending && asking?.tried}
-                disabled={(control.pending && !asking?.tried) || (asking?.action === "message" && !text.trim())}
+                icon={shownAsking?.action === "stop" ? "stop" : "message"}
+                busy={control.pending && shownAsking?.tried}
+                disabled={(control.pending && !shownAsking?.tried) || (shownAsking?.action === "message" && !text.trim())}
               >
-                {asking?.action === "stop" ? "Stop agent" : "Send message"}
+                {shownAsking?.action === "stop" ? "Stop agent" : "Send message"}
               </PixelButton>
             </div>
           </form>
