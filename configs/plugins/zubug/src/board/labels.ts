@@ -30,7 +30,7 @@ export async function writeLabels(client: BoardClient, as: string, id: string, c
 
 export const claimedChange = (name: string, machine: string, now: number): Change => ({
   set: { "claimed-by": name, "claimed-at": new Date(now).toISOString(), machine },
-  unset: ["blocked-by", "progress", "ended-by", "ended-at", "ended-day"],
+  unset: ["blocked-by", "blocked-at", "block-until", "block-ended", "progress", "ended-by", "ended-at", "ended-day"],
 })
 
 /** Takes a claim's name off, only while it is still `holder`'s. */
@@ -42,7 +42,7 @@ export const unclaimedChange = (holder: string): Change => ({
 /** As above for a release, which also drops the progress note: nobody is on it now. */
 export const releasedChange = (holder: string): Change => ({
   ...unclaimedChange(holder),
-  unset: ["claimed-by", "progress"],
+  unset: ["claimed-by", "progress", "block-ended"],
 })
 
 export const endedChange = (name: string, now: number): Change => {

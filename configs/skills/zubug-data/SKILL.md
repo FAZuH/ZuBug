@@ -231,9 +231,12 @@ Creating:
 Working:
 
 - Claim the number in your brief before anything else.
-- A claim lasts 1 h at most. Renew at each checkpoint, with a note when there is
-  news, and on the warning 20 minutes before the end. Never renew in a loop or
-  on a timer: a claim that runs out is how a stuck session shows.
+- A claim lasts the board's claim length (at most 1 h). Renew at each checkpoint,
+  with a note when there is news, and on the warning before the end. Never renew
+  in a loop or on a timer: a claim that runs out is how a stuck session shows.
+- A block lasts the board's block length, or `hours` (1 to 720); it warns before
+  it ends and reopens on its own. `renew` extends it. After a block ends, claim
+  it only by number.
 - Write results to `zb`, then complete the task with a short result and the
   finding ids.
 - Stopping half way: release with a note. The next holder reads the thread

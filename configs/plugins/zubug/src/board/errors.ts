@@ -7,7 +7,7 @@ const NEXT: Record<string, string> = {
   task_finished: "It has ended. To do the work again, create it with round: 2.",
   task_not_ready: "It is not ready. See what it needs with zboard_read.",
   task_waiting: "It waits for other tasks. See what it needs with zboard_read.",
-  task_blocked: "It is blocked. Once the reason is gone, use action unblock.",
+  task_blocked: "It is blocked. Unblock it once the reason is gone, or wait: a block ends on its own.",
   task_assigned: "It is meant for another agent. Take another one, or use action assign.",
   message_not_found: "Check the number with zboard_tasks.",
 }
