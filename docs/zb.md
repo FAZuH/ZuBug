@@ -1356,8 +1356,8 @@ A save:
 
 Limits:
 
-- `zb check finding` follows `attachments/` links, also out of the finding, so
-  a warning can quote a private string from a file the page does not show.
+- `zb check finding`, and so the page, does not read an attachment that leads
+  outside the finding; a B8 warning names it.
 - The answer has no evidence zip check and no PoC verdict.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
@@ -2783,7 +2783,8 @@ read when links lead it out of its record folder; `zb doctor` names such a
 `FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
 such a `FORM.md`. Entries in `attachments/` are the exception: `finding
 attach` without `--own-files` may link any file on the machine, and draft
-receipts and checks read through those links.
+receipts read through those links. `check finding` does not: it warns (B8)
+that such a file was not scanned.
 
 ### Stats
 
