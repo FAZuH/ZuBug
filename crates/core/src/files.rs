@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::record_files::require_record_dir;
 use crate::store::Store;
 use crate::util::*;
 
@@ -237,7 +238,8 @@ pub fn may_access(kind: RecordKind, segments: &[&str], access: Access) -> bool {
     }
 }
 
-/// The canonical folder of an existing record.
+/// The canonical folder of an existing record. A record folder that is a link
+/// must lead to a record folder of this store.
 pub fn record_dir(store: &Store, kind: RecordKind, reference: &str) -> Res<PathBuf> {
     let parent = |file: PathBuf| file.parent().map(PathBuf::from).unwrap_or(file);
     record_dir_by(store, kind, |store| {
@@ -277,6 +279,7 @@ pub fn record_dir_by(
             dir.display()
         ));
     }
+    require_record_dir(store, &canon, &dir)?;
     Ok(canon)
 }
 

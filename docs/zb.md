@@ -2658,7 +2658,9 @@ Both commands require the current claim nonce (a stale nonce is `claim lost
 `submit` event. A manifest path must be a file of one finding
 (`findings/<platform>/<handle>/<slug>/...`), hunt (`hunts/<name>/...`) or
 program (`programs/<platform>/<handle>/...`) folder, outside `.git`, and
-links must not lead it out of that folder. The serve token, databases,
+links must not lead it out of that folder. A record folder that is itself a
+link must lead to a record folder inside the store, here and everywhere else
+its files are read. The serve token, databases,
 config and lane state are therefore never readable or writable through a
 lane. Manifest paths are store-relative: absolute paths, `.` and
 `..` are refused. For local work the files also stay inside `--to`/`--from`.

@@ -36,7 +36,7 @@ use zb_core::store::*;
 // for cli callers; the globs preserve the flat root namespace below.
 pub use zb_core::{
     confined, cvss, dirs, evidence, files, git, github, price, record_files, scope, secrets,
-    severity, stages, store, util, video, within,
+    severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
 use zb_core::cvss::*;

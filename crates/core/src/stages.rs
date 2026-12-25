@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 
 use crate::confined::open_inside;
 use crate::files::{FINAL_VIDEO, VIDEO_LINK};
+use crate::confined::require_inside;
 use crate::git::git_line;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
-use crate::within::require_inside;
 
 /// Form-scan seam: the two form helpers live in the cli check module
 /// (they share its front-matter/scanner machinery), so stages records

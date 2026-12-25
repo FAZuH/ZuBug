@@ -15,7 +15,6 @@ pub mod stages;
 pub mod store;
 pub mod util;
 pub mod video;
-pub mod within;
 
 /// zb wire protocol version (MCP `zb_api` handshake + HTTP version
 /// endpoints). Unrelated to the MCP `protocolVersion` date string.

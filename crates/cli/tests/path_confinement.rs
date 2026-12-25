@@ -163,11 +163,11 @@ fn lane_open_refuses_a_link_that_leads_out_of_the_record_folder() {
     symlink(&t.root, finding_dir(&t).join("up")).unwrap();
     assert_refused(
         open_with(&t, "--input", &in_finding("attachments/token.txt")),
-        "escapes",
+        "not a file inside its record folder",
     );
     assert_refused(
         open_with(&t, "--input", &in_finding("up/serve-token")),
-        "escapes",
+        "not a file inside its record folder",
     );
 }
 
@@ -178,7 +178,7 @@ fn lane_open_refuses_a_record_folder_that_is_a_link_to_the_store() {
     symlink(&t.root, programs.join("linked")).unwrap();
     assert_refused(
         open_with(&t, "--input", "programs/hackerone/linked/serve-token"),
-        "escapes",
+        "resolves outside the store's record folders",
     );
 }
 
@@ -212,12 +212,37 @@ fn lane_open_refuses_git_internals() {
     let (t, _) = fixture();
     assert_refused(
         open_with(&t, "--input", &in_finding(".git/config")),
-        "inside .git",
+        ".git and .gitignore are not allowed",
     );
     assert_refused(
         open_with(&t, "--output", &in_finding(".git/config")),
-        "inside .git",
+        ".git and .gitignore are not allowed",
     );
+}
+
+#[test]
+fn lane_files_cannot_reach_git_internals_through_a_link() {
+    let (t, hunt) = fixture();
+    symlink(".git", finding_dir(&t).join("history")).unwrap();
+    let rel = in_finding("history/config");
+    assert_refused(
+        open_with(&t, "--input", &rel),
+        "not a file inside its record folder",
+    );
+    let (lane, nonce) =
+        claimed_lane_with(&t, &hunt, "outputs", json!([{"path": rel, "sha256": null}]));
+    let work = t.tmp.join("work");
+    t.write_text(&work.join(&rel), "replaced");
+    let run = t.run(&[
+        "lane",
+        "submit",
+        &lane,
+        "--nonce",
+        &nonce,
+        "--from",
+        work.to_str().unwrap(),
+    ]);
+    assert_refused(run, ".git and .gitignore are not allowed");
 }
 
 #[test]
@@ -255,6 +280,46 @@ fn lane_materialize_follows_links_that_stay_in_the_finding() {
         fs::read(work.join(in_finding("attachments/POC.mp4"))).unwrap(),
         b"video bytes"
     );
+}
+
+// ---------------------------------------------------------------- record folders
+
+/// Replace the finding folder with a link to `target`.
+fn link_finding_to(t: &T, target: &std::path::Path) {
+    fs::rename(finding_dir(t), t.tmp.join("moved-finding")).unwrap();
+    symlink(target, finding_dir(t)).unwrap();
+}
+
+fn show_form(t: &T) -> (i32, String, String) {
+    t.run(&["finding", "artifact", "show", FINDING, "FORM.md"])
+}
+
+#[test]
+fn a_finding_folder_that_is_a_link_out_of_the_store_is_not_read() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside");
+    t.write_text(&outside.join("FORM.md"), "outside-the-store");
+    link_finding_to(&t, &outside);
+    assert_refused(show_form(&t), "resolves outside the store's record folders");
+}
+
+#[test]
+fn a_finding_folder_that_is_a_link_to_the_store_root_is_not_read() {
+    let (t, _) = fixture();
+    t.write_text(&t.root.join("FORM.md"), "beside-the-token");
+    link_finding_to(&t, &t.root);
+    assert_refused(show_form(&t), "resolves outside the store's record folders");
+}
+
+#[test]
+fn evidence_of_a_finding_folder_linked_out_of_the_store_is_not_packaged() {
+    let (t, _) = fixture();
+    let outside = outside_folder(&t);
+    fs::create_dir_all(outside.join(".scratch")).unwrap();
+    fs::rename(outside.join("evidence"), outside.join(".scratch/evidence")).unwrap();
+    link_finding_to(&t, &outside);
+    assert_refused(package(&t), "resolves outside the store's record folders");
+    assert!(!outside.join(".scratch/cache-poison-evidence.zip").exists());
 }
 
 // ---------------------------------------------------------------- evidence

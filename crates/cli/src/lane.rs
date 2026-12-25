@@ -1,13 +1,19 @@
 use serde_json::{Map, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::commands::program_ref_matches;
+use crate::confined::require_inside;
+use crate::files::record_dir;
+use crate::files::RecordKind;
 use crate::misc::load_config;
+use crate::record_files::check_lane_output;
+use crate::record_files::lane_record_dir;
 use crate::record_files::lock_records_of;
+use crate::record_files::open_lane_input;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
-use crate::within::*;
 
 pub const LANE_RECORD_VERSION: i64 = 1;
 pub const LANE_STATES: &[&str] = &[
@@ -1093,7 +1099,8 @@ fn ensure_parent_within(path: &Path, base: &Path, label: &str) -> Res<()> {
         .ok_or_else(|| format!("{} has no parent: {}", label, path.display()))?;
     require_inside(parent, base, label)?;
     ensure_parent(path)?;
-    require_inside(parent, base, label)
+    require_inside(parent, base, label)?;
+    Ok(())
 }
 
 fn manifest_entries(record: &Value, key: &str) -> Res<Vec<Value>> {
@@ -1118,14 +1125,16 @@ fn manifest_entry_hash(entry: &Value) -> Option<String> {
     get_str(entry, "sha256")
 }
 
+fn read_lane_input(store: &Store, rel: &str) -> Res<Vec<u8>> {
+    let mut data = vec![];
+    open_lane_input(store, rel)?
+        .read_to_end(&mut data)
+        .map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    Ok(data)
+}
+
 fn hash_store_file(store: &Store, rel: &str) -> Res<Value> {
-    let full = lane_store_file(store, rel)?;
-    let md =
-        std::fs::metadata(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
-    if !md.is_file() {
-        return zb_err(format!("input is not a file: {}", rel));
-    }
-    let data = std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+    let data = read_lane_input(store, rel)?;
     Ok(make_obj(vec![
         ("path", Value::String(rel.to_string())),
         ("sha256", Value::String(sha256_hex(&data))),
@@ -2768,9 +2777,7 @@ pub fn cmd_lane_materialize(store: &Store, opts: MaterializeOpts) -> Res<i32> {
         let rel = manifest_entry_path(entry, "inputs")?;
         let expected = manifest_entry_hash(entry)
             .ok_or_else(|| format!("input {} has no sha256 in the record", rel))?;
-        let full = lane_store_file(store, &rel)?;
-        let data =
-            std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
+        let data = read_lane_input(store, &rel)?;
         let actual = sha256_hex(&data);
         if actual != expected {
             return zb_err(format!(
@@ -2859,28 +2866,14 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
         .canonicalize()
         .map_err(|e| format!("{}: {}", store.root.display(), os_error_text(&e)))?;
     // When the lane names the finding it serves, outputs may only land inside
-    // that finding's directory, so a manifest can never overwrite other store
-    // state (lanes, hunts, programs, another finding). Strict: an
-    // unresolvable finding refuses the submit instead of widening the scope,
-    // and the finding base must itself stay inside the store (it can be a
-    // symlink), so the two scopes are intersected, never swapped.
+    // that finding's directory, so a manifest can never overwrite another
+    // record. Strict: an unresolvable finding, or one whose folder is a link
+    // out of the findings, refuses the submit instead of widening the scope.
     let finding_base = match lane_finding(&record) {
-        Some(reference) => {
-            let path = store
-                .resolve_finding(&reference)
-                .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?;
-            let dir = path.clone();
-            let canon = dir
-                .canonicalize()
-                .map_err(|e| format!("{}: {}", dir.display(), os_error_text(&e)))?;
-            if !is_relative_to(&canon, &store_root) {
-                return zb_err(format!(
-                    "cannot scope outputs to source_event.finding: {} resolves outside the store",
-                    mask_value_str(&reference)
-                ));
-            }
-            Some(canon)
-        }
+        Some(reference) => Some(
+            record_dir(store, RecordKind::Finding, &reference)
+                .map_err(|e| format!("cannot scope outputs to source_event.finding: {}", e))?,
+        ),
         None => None,
     };
     let from = PathBuf::from(&opts.from);
@@ -2933,7 +2926,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
-        lane_store_file(store, &rel)?;
+        check_lane_output(store, &rel)?;
         match &finding_base {
             Some(base) => {
                 ensure_parent_within(&target, base, "output outside source_event.finding")?

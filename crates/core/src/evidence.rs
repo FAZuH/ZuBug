@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use crate::confined::require_inside;
+use crate::files::record_dir;
+use crate::files::RecordKind;
 use crate::record_files::lock_record;
 use crate::store::Store;
 use crate::util::*;
-use crate::within::require_inside;
 
 // DOS date for 1980-01-01 00:00:00: ((1980-1980) << 9) | (1 << 5) | 1.
 const DOS_DATE_1980: u16 = 0x21;
@@ -212,6 +214,8 @@ struct EvidenceLayout {
 
 fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
     let finding_dir = store.resolve_finding(reference)?;
+    // The folder itself may be a link: it must stay a record folder.
+    record_dir(store, RecordKind::Finding, reference)?;
     let slug = finding_dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

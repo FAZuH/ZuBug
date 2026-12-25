@@ -8,7 +8,7 @@ use std::io::{self, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::confined::{open_inside, Dir};
+use crate::confined::{open_inside, require_inside, Dir};
 use crate::files::*;
 use crate::store::Store;
 use crate::util::*;
@@ -33,7 +33,7 @@ pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
 }
 
 /// The record folder that a file under the store root belongs to, if any.
-fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
+pub fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = file.strip_prefix(&store.root).ok()?.iter().collect();
     let depth = match parts.first()?.to_str()? {
         "findings" => 4,
@@ -42,6 +42,76 @@ fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
         _ => return None,
     };
     (parts.len() > depth).then(|| store.root.join(parts[..depth].iter().collect::<PathBuf>()))
+}
+
+/// Refuse a record folder, links followed (`canon`), that is not one of this
+/// store: a linked record folder must not hand out the store's own files.
+pub fn require_record_dir(store: &Store, canon: &Path, dir: &Path) -> Res<()> {
+    let root = std::fs::canonicalize(&store.root)
+        .map_err(|e| format!("{}: {}", store.root.display(), os_error_text(&e)))?;
+    if record_dir_of(&Store::new(root), &canon.join("file")).as_deref() != Some(canon) {
+        return zb_err(format!(
+            "resolves outside the store's record folders: {}",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The record folder of a store path that a lane names: a file of one finding,
+/// hunt or program. The store's secrets and state are in no record folder.
+/// Looks at the name only.
+pub fn lane_record_dir(store: &Store, rel: &str) -> Res<PathBuf> {
+    check_file_path(rel)
+        .map_err(|reason| format!("lane file {}: {}", mask_value_str(rel), reason))?;
+    record_dir_of(store, &store.root.join(rel)).ok_or_else(|| {
+        format!(
+            "not a file of a finding, hunt or program: {}",
+            mask_value_str(rel)
+        )
+    })
+}
+
+/// [`lane_record_dir`] that is there, and is still a record folder.
+fn existing_lane_record(store: &Store, rel: &str) -> Res<PathBuf> {
+    let dir = lane_record_dir(store, rel)?;
+    let canon = std::fs::canonicalize(&dir)
+        .map_err(|e| format!("{}: {}", mask_value_str(rel), os_error_text(&e)))?;
+    require_record_dir(store, &canon, &dir)?;
+    Ok(dir)
+}
+
+/// Open a lane input, which links must not lead out of its record folder.
+pub fn open_lane_input(store: &Store, rel: &str) -> Res<File> {
+    let dir = existing_lane_record(store, rel)?;
+    let inner = store.root.join(rel);
+    let inner = inner.strip_prefix(&dir).ok().and_then(Path::to_str);
+    inner
+        .and_then(|inner| open_inside(&dir, inner).ok())
+        .map(|(_, file)| file)
+        .ok_or_else(|| {
+            format!(
+                "input {}: not a file inside its record folder",
+                mask_value_str(rel)
+            )
+        })
+}
+
+/// Refuse a lane output that links would write out of its record folder.
+pub fn check_lane_output(store: &Store, rel: &str) -> Res<()> {
+    let dir = existing_lane_record(store, rel)?;
+    let inner = require_inside(&store.root.join(rel), &dir, "lane output")?;
+    // A link inside the folder may still lead where no record file can be.
+    match inner.to_str() {
+        Some("") => Ok(()),
+        Some(inner) => check_file_path(inner)
+            .map(drop)
+            .map_err(|reason| format!("lane output {}: {}", mask_value_str(rel), reason)),
+        None => zb_err(format!(
+            "lane output {}: not UTF-8",
+            mask_value_str(rel)
+        )),
+    }
 }
 
 /// [`lock_record`] for every existing record one of these store files is in,
@@ -95,6 +165,42 @@ impl From<io::Error> for FileError {
     }
 }
 
+/// `folder` is what `above` names; neither it nor anything in it is reached
+/// through a link.
+fn walk(
+    folder: &Dir,
+    may_read: &dyn Fn(&[&str]) -> bool,
+    above: &mut Vec<String>,
+    out: &mut Vec<String>,
+) -> Result<(), FileError> {
+    for name in folder.names()? {
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        above.push(name.clone());
+        let path = above.join("/");
+        if let Ok(mut segments) = check_file_path(&path) {
+            match folder.child(&name) {
+                Ok(child) => {
+                    // Only walk into a folder that could hold a listed file.
+                    segments.push("x");
+                    if may_read(&segments) {
+                        walk(&child, may_read, above, out)?;
+                    }
+                }
+                // A file or a link.
+                Err(_) => {
+                    if may_read(&segments) {
+                        out.push(path.clone());
+                    }
+                }
+            }
+        }
+        above.pop();
+    }
+    Ok(())
+}
+
 /// The files of one existing record.
 pub struct RecordFiles<'a> {
     store: &'a Store,
@@ -146,38 +252,9 @@ impl<'a> RecordFiles<'a> {
     /// Everything but folders that `may_read` allows, links included, unopened.
     pub fn paths(&self, may_read: &dyn Fn(&[&str]) -> bool) -> Result<Vec<String>, FileError> {
         let mut out = vec![];
-        self.walk(may_read, &mut vec![], &mut out)?;
+        walk(&Dir::open(&self.dir)?, may_read, &mut vec![], &mut out)?;
         out.sort();
         Ok(out)
-    }
-
-    fn walk(
-        &self,
-        may_read: &dyn Fn(&[&str]) -> bool,
-        above: &mut Vec<String>,
-        out: &mut Vec<String>,
-    ) -> Result<(), FileError> {
-        for entry in std::fs::read_dir(self.dir.join(above.join("/")))? {
-            let entry = entry?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            above.push(name);
-            let path = above.join("/");
-            if let Ok(mut segments) = check_file_path(&path) {
-                if entry.file_type()?.is_dir() {
-                    // Only walk into a folder that could hold a listed file.
-                    segments.push("x");
-                    if may_read(&segments) {
-                        self.walk(may_read, above, out)?;
-                    }
-                } else if may_read(&segments) {
-                    out.push(path.clone());
-                }
-            }
-            above.pop();
-        }
-        Ok(())
     }
 
     /// A file opened for reading at its start, and what it holds.
