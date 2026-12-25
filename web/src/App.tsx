@@ -68,6 +68,7 @@ import {
   ErrorAlert,
   Eyebrow,
   LoadingRows,
+  PAGE_TITLE_CLASS,
   RefreshButton,
   SeverityBadge,
   ViewTitle,
@@ -419,7 +420,7 @@ function ProgramsView({ search }: { search: string }) {
               <TableBody>
                 {items.map((p, i) => (
                   <TableRow key={i}>
-                    <TableCell className="font-medium whitespace-normal">
+                    <TableCell className="min-w-[16ch] font-medium whitespace-normal">
                       <Link
                         to={`/programs/${enc(s(p.platform))}/${enc(s(p.handle))}`}
                         title={s(p.name) || undefined}
@@ -527,7 +528,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
       <div className="flex flex-col gap-3">
         <BackLink to="/programs">Programs</BackLink>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none">
+          <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
             {s(detail.name ?? detail.handle)}
           </h1>
           <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", programStateClass(s(detail.state)))}>
@@ -798,13 +799,13 @@ function FindingsView({ search }: { search: string }) {
                           {s(f.state)}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full">
+                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[28ch]">
                         <Link to={href.to} state={href.state} className={TITLE_LINK}>
                           {s(f.title ?? f.id)}
                         </Link>
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
-                      <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
+                      <TableCell className="text-xs whitespace-normal break-words text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
+                      <TableCell className="hidden text-xs whitespace-nowrap text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
                         {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
                       </TableCell>
@@ -1010,7 +1011,7 @@ function FindingDetailView({
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-3">
         <BackLink to="/findings">Findings</BackLink>
-        <h1 tabIndex={-1} data-view-title className="max-w-3xl text-2xl font-semibold tracking-tight outline-none">
+        <h1 tabIndex={-1} data-view-title className={cn("max-w-3xl", PAGE_TITLE_CLASS)}>
           {s(detail.title ?? detail.id)}
         </h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -1330,7 +1331,7 @@ function HuntsView({ search }: { search: string }) {
                           </span>
                         )}
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
+                      <TableCell className="text-xs whitespace-normal break-words text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
                       <TableCell className="hidden max-w-[260px] font-mono text-xs whitespace-normal break-words text-muted-foreground sm:table-cell">
                         {s(h.asset) || "—"}
                       </TableCell>
@@ -1884,7 +1885,7 @@ function FindingByIdResolverView({ id }: { id: string }) {
     return (
       <div className="flex flex-col gap-4">
         <BackLink to="/findings">Findings</BackLink>
-        <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none">
+        <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
           Finding not found
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -1951,7 +1952,7 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
       <div className="w-full max-w-sm space-y-4 rounded-lg border bg-card p-6 shadow-sm">
         <Brand />
         <div>
-          <h1 className="text-lg font-semibold">
+          <h1 className={PAGE_TITLE_CLASS}>
             {needsSetup ? "Set the web password" : "Log in to zb web"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">

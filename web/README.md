@@ -146,6 +146,19 @@ board fails, the views keep the last work and say why. On a server without a
 board they say so and show no work counts. A task keeps only its
 newest claim, so the timeline shows no earlier ones.
 
-The pixel font is [Departure Mono](https://departuremono.com/), SIL Open Font
-License 1.1, bundled from the @fontsource/departure-mono package; the licence
-is in the font's own metadata.
+## Fonts
+
+The rule: the pixel font, [Departure Mono](https://departuremono.com/)
+(`--font-pixel`, class `font-pixel`), draws page titles (`PAGE_TITLE_CLASS`),
+section headings, counts, agent names, work rows and the timeline; all other
+text uses [IBM Plex Mono](https://github.com/IBM/plex). In CSS `--font-text` is
+IBM Plex Mono and `--font-sans` and `--font-mono` both point at it, so the
+default text and `font-mono` are Plex. A page title wraps between words; only a
+word wider than the line breaks.
+
+Both fonts are bundled from their @fontsource packages in `src/index.css` (no
+CDN): Departure Mono Latin 400, IBM Plex Mono Latin 400 and 600 only. Plex is
+wider and heavier than the system font, so `text-sm` is 13px and `font-medium`
+is 400. Both are SIL Open Font License 1.1 and fall back to the system
+monospace stack for non-Latin scripts. Departure Mono's licence is in the font's
+own metadata; IBM Plex Mono's is `public/ibm-plex-mono-LICENSE.txt`.
