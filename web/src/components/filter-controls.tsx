@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode, RefObject } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -119,6 +119,7 @@ export function MultiSelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const idBase = useId();
   const fetched = useValueOptions(field ?? "", query, open && Boolean(field));
   const shown = options ?? fetched;
@@ -128,6 +129,15 @@ export function MultiSelect({
     setQuery("");
   };
   useOutsideClose(open, rootRef, close);
+
+  // Hang it from the right edge where the left one would push it off the screen.
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!pop) return;
+    pop.style.left = "0";
+    const over = pop.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);
+    if (over > 0) pop.style.left = -over + "px";
+  }, [open]);
 
   const write = (values: string[]) => {
     updateSearch((p) => {
@@ -150,7 +160,16 @@ export function MultiSelect({
         : selected.length + " selected";
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        e.preventDefault();
+        close();
+        rootRef.current?.querySelector("button")?.focus();
+      }}
+    >
       <Button
         id={id}
         type="button"
@@ -167,9 +186,10 @@ export function MultiSelect({
       </Button>
       {open && (
         <div
+          ref={popRef}
           role="dialog"
           aria-label={label + " filter"}
-          className="absolute left-0 z-30 mt-1 w-64 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
+          className="absolute left-0 z-30 mt-1 w-64 max-w-[calc(100vw-1rem)] rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
         >
           {field && (
             <Input
@@ -219,7 +239,9 @@ export function MultiSelect({
                     onChange={() => toggle(value)}
                     className="size-3.5 shrink-0 accent-primary"
                   />
-                  <span className="min-w-0 truncate font-mono text-xs">{value}</span>
+                  <span className="min-w-0 truncate font-mono text-xs" title={value}>
+                    {value}
+                  </span>
                 </label>
               </li>
             ))}

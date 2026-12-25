@@ -38,19 +38,24 @@ export function huntHref(item: { hunt: string }): string {
   return "/hunts?q=" + encodeURIComponent(item.hunt);
 }
 
-export function WorkLink({ work }: { work: WorkItem }) {
+export function WorkLink({ work, clamp = false }: { work: WorkItem; clamp?: boolean }) {
+  // Clamped for a list row: two lines at most, and a full touch target.
+  const look = clamp
+    ? "flex items-center text-left underline decoration-zinc-500 decoration-dotted underline-offset-[3px] hover:decoration-solid hover:decoration-foreground pointer-coarse:min-h-11"
+    : INLINE + " py-px";
+  const title = clamp ? <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">{work.title}</span> : work.title;
   // A task's thread is a page of the board, another app: a plain link.
   if (work.thread) {
     return (
-      <a href={work.thread} className={INLINE + " py-px"}>
-        {work.title}
+      <a href={work.thread} className={look} title={clamp ? work.title : undefined}>
+        {title}
       </a>
     );
   }
-  if (!work.hunt) return <span className="[overflow-wrap:anywhere]">{work.title}</span>;
+  if (!work.hunt) return <span className={clamp ? "block" : "[overflow-wrap:anywhere]"}>{title}</span>;
   return (
-    <Link to={huntHref(work)} className={INLINE + " py-px"}>
-      {work.title}
+    <Link to={huntHref(work)} className={look}>
+      {title}
     </Link>
   );
 }
