@@ -13,6 +13,7 @@ use zb_core::files::*;
 use zb_core::record_files::{FileError, Listing, RecordFiles};
 use zb_core::store::Store;
 
+use crate::commands2::shell_quote;
 use crate::file_remote::{Put, RecordListing, Remote};
 use crate::mcp_connect::WorkspaceServer;
 use crate::util::*;
@@ -198,7 +199,7 @@ impl<'a> WorkingCopy<'a> {
             "zb file push --{} {} --overwrite {}",
             self.manifest.kind.name(),
             self.manifest.reference,
-            path
+            shell_quote(path)
         );
         println!("conflict: {path}: your copy and the server's both changed");
         println!("  yours:  {}", self.files.dir().join(path).display());
@@ -586,13 +587,14 @@ fn working_copies(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The changes of one working copy that the server does not have.
+/// The changes of one working copy that the server does not have, and the files
+/// deleted from it, which the server keeps.
 fn unpushed(work: &Store, dir: &Path) -> Res<Vec<String>> {
     let Some(manifest) = Manifest::load(dir)? else {
         return Ok(vec![]);
     };
     let files = RecordFiles::at(work, manifest.kind, dir.to_path_buf());
-    let changed: Vec<String> = uploadable(&files, manifest.kind)?
+    let mut changed: Vec<String> = uploadable(&files, manifest.kind)?
         .files
         .into_iter()
         .filter(|entry| manifest.base.get(&entry.path) != Some(&entry.sha256))
@@ -601,6 +603,14 @@ fn unpushed(work: &Store, dir: &Path) -> Res<Vec<String>> {
             false => entry.path,
         })
         .collect();
+    let deleted = manifest.base.keys().filter(|path| {
+        let editable = check_file_path(path)
+            .is_ok_and(|segments| may_access(manifest.kind, &segments, Access::Upload));
+        let gone = std::fs::symlink_metadata(dir.join(path))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        editable && gone
+    });
+    changed.extend(deleted.map(|path| format!("{path} (deleted here; the server keeps it)")));
     Ok(changed)
 }
 

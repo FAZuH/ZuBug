@@ -376,6 +376,43 @@ fn status_names_the_mode_and_what_is_not_pushed() {
 }
 
 #[test]
+fn status_lists_a_deleted_file_the_server_keeps() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    write(&lab.finding.join(".scratch/stages/10_HUNTER.md"), "view");
+    one.pull(&lab.t);
+    fs::remove_file(one.leak().join("NOTES.md")).unwrap();
+    // A view is the server's: losing the local one is no change.
+    fs::remove_file(one.leak().join(".scratch/stages/10_HUNTER.md")).unwrap();
+
+    let out = one.ok(&lab.t, &["file", "status"]);
+
+    let expected = format!(
+        "unpushed: {}\n  NOTES.md (deleted here; the server keeps it)\n",
+        one.leak().display()
+    );
+    assert!(out.ends_with(&expected), "{out}");
+}
+
+#[test]
+fn the_overwrite_command_of_a_conflict_can_be_pasted() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    let name = ".scratch/my notes.txt";
+    write(&lab.finding.join(name), "v1");
+    one.pull(&lab.t);
+    write(&lab.finding.join(name), "theirs");
+    write(&one.leak().join(name), "mine");
+
+    let out = one.fails(&lab.t, &["file", "push", LEAK[0], LEAK[1]]);
+
+    assert!(
+        out.contains("--overwrite '.scratch/my notes.txt'\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_hunt_file_is_pushed_and_pulled() {
     let lab = Lab::start();
     let (one, two) = (lab.machine("one"), lab.machine("two"));
@@ -622,12 +659,16 @@ fn a_poc_video_script_and_attachment_are_recorded_from_the_client_alone() {
         &lab,
         &session,
         "attach_file",
-        json!({"ref": "leak", "files": [".scratch/evidence/run.txt"]}),
+        json!({"ref": "leak", "files": ["POC.mp4", ".scratch/evidence/run.txt"]}),
     );
     one.pull(&lab.t);
 
     assert!(leak.join(".scratch/stages/30_POC.md").is_file());
     assert_eq!(read(&leak.join("attachments/run.txt")), "proof\n");
+    assert_eq!(
+        read(&leak.join("attachments/POC.mp4")),
+        "not really a video"
+    );
     assert_eq!(
         fs::read_link(leak.join("POC.mp4")).unwrap(),
         Path::new(".scratch/video/final.mp4")

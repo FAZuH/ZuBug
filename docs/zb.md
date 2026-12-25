@@ -120,7 +120,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 |---|---|---|
 | Store root (`store.db`, records, release tree) | `--root` > `ZUBUG_DATA` > nearest `.zubug` marker (workspace marker `store`) > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `~/.local/share/zubug` |
 | Config dir (`credentials.json`, `bugcrowd-token`, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
-| Cache root (wiki clone, gc logs, temporary staging) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
+| Cache root (wiki clone, gc logs, temporary staging, `zb file` working copies in `work/`) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
 | Web state dir (`auth.db`) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
@@ -439,7 +439,8 @@ refused; remove it with `git remote remove` and rerun. `finding remote
 <ref> [--url URL]` prints the same endpoint URL. It is CLI-only.
 Untracked blobs (video target, `.scratch/evidence/`, evidence zips) are
 not synced. This is for a local store: a server workspace moves files with
-`zb file` (see Record files) and refuses `sync-setup` and `remote`.
+`zb file` (see Record files) and refuses `git-init`, `commit`, `sync-setup` and
+`remote`.
 Breaking change: the old SSH sync flags, SSH fallback and the
 untracked-blob fetch command/tool are removed; tracked files sync through
 git.
@@ -986,6 +987,8 @@ zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" w
 Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
 ```
 
+`zb file` is the exception: see Record files.
+
 A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
 `zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
 
@@ -1094,6 +1097,10 @@ the workspace's zb entry and the token from `zb auth login`. An ssh entry has no
 HTTP URL, so connect with `zb mcp connect --http`. In a local store there is
 nothing to move: `pull` and `push` refuse.
 
+`--root` does not pick a local store for `zb file`. The server comes from the
+workspace around the current folder, else from the workspace that the store's
+`config.json` names.
+
 - `.zb-manifest.json` in a working copy keeps the server URL and each file's
   server hash as of the last pull or push. A copy pulled from another server is
   refused.
@@ -1101,7 +1108,8 @@ nothing to move: `pull` and `push` refuse.
   writes (generated views, `video-commands.txt`, `policy.md`, attachments) are
   always taken. It deletes nothing and creates the `POC.mp4` link.
 - `push` sends changed files with the hash it last saw. It never deletes on the
-  server.
+  server. A file deleted from the working copy is listed by `status`, stays on
+  the server and comes back with the next `pull`.
 - Neither moves symlinks or cache: build folders such as `target` and
   `node_modules` (kept under `evidence/`), folders holding `.git`, `raw.mp4` and
   `*.tmp`.
@@ -1589,9 +1597,11 @@ permissions:
 
 Shell rules stay only where the MCP surface cannot go: CLI-only leaves
 (`gc sweep`, `video record`, ...) and pipelines whose point is the pipe
-(`| jq`, `| rg`, redirects, command substitution). A read-only agent
-(scout, video-review) has no zb shell allow beyond those, and a capture agent
-keeps just the `zb video record|frames|scan|fillcheck` rules. The shell
+(`| jq`, `| rg`, redirects, command substitution). `zb file` is CLI-only too:
+hunter, poc, poc-video, video-review, drafter, critic and review-desk may run
+`zb file *`; scout, research-synthesis and environment only `pull` and
+`status`, and scout and research-synthesis deny `push`. environment may also run
+`zb gc register`. The capture agents keep their `zb video` rules. The shell
 denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
 close the CLI path, and the `zb*_*` deny closes every MCP tool the agent does
 not allow, so neither entry point widens what it may do.

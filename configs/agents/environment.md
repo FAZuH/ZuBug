@@ -87,6 +87,9 @@ permissions:
     resource: "zb file status"
     effect: allow
   - action: shell
+    resource: "zb file status *"
+    effect: allow
+  - action: shell
     resource: "zb gc register *"
     effect: allow
   - action: shell

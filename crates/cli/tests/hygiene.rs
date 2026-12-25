@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-25 (510 entries, 10 agents). This snapshot encodes
+// captured from the tree on 2026-12-25 (515 entries, 10 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
@@ -590,6 +590,7 @@ shell | git -C {{ZUBUG_CACHE}}/* status | allow
 shell | git -C {{ZUBUG_CACHE}}/* status * | allow
 shell | zb file pull * | allow
 shell | zb file status | allow
+shell | zb file status * | allow
 shell | zb gc register * | allow
 shell | zb init * | deny
 shell | zb config * | deny
@@ -884,6 +885,7 @@ zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 shell | zb file pull * | allow
 shell | zb file status | allow
+shell | zb file status * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb policy fetch * | deny
@@ -894,6 +896,7 @@ shell | zb finding set * | deny
 shell | zb finding attach * | deny
 shell | zb ledger add * | deny
 shell | zb import * | deny
+shell | zb file push * | deny
 # review-desk.md
 zboard_task | * | deny
 zboard_tasks | * | deny
@@ -932,6 +935,7 @@ zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
 shell | zb file pull * | allow
 shell | zb file status | allow
+shell | zb file status * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -948,6 +952,7 @@ shell | zb vendor add * | deny
 shell | zb vendor set * | deny
 shell | zb program add * | deny
 shell | zb import * | deny
+shell | zb file push * | deny
 # video-review.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow

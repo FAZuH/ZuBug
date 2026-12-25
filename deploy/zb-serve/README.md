@@ -254,6 +254,8 @@ zb file push --finding <ref> --from <store>/findings/<platform>/<handle>/<slug>
 
 `--hunt` and `--program` take their folders the same way. New files go up, a file
 that differs on the server is listed for you to settle, and nothing is deleted.
+To settle one, `zb file pull --finding <ref> <path>`, merge the old store's file
+into the working copy, and `zb file push --finding <ref> <path>`.
 See "Record files" in [docs/zb.md](../../docs/zb.md).
 
 ## The board

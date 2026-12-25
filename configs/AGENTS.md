@@ -11,7 +11,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   only.
 - **Authorization and scope.** Test only a public, open, paid program whose
   asset matches a scope row (exact first, then wildcard, then org). Read the
-  rules first (`get_path` with `program: <ref>`).
+  rules first (`get_path` with `program: <ref>`; server workspace:
+  `zb file pull --program <ref>`).
   Prefer local source, released packages, official containers or test
   tenants. Never customer or third-party data, unrelated systems, or
   third-party accounts. No destructive, persistent or DoS payloads. Never
@@ -56,10 +57,11 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 - **MCP first.** An agent reaches zb through its MCP tools, not the shell:
   call the tool by its name (`list_findings`, `get_record`, `run_gate`, ...).
   The CLI stays for what has no MCP tool (`file pull`/`push`/`status`,
-  `gc dedup`/`sweep`/`register`, `finding
+  `gc dedup`/`sweep`, `finding
   migrate`/`remote`/`git-init`/`sync-setup`, `init`, `import`, `workspace
   move`, `serve`, `mcp connect`/`proxy`, `watch events`, `auth
   login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
+  for `gc register` in a server workspace (the cache registry is local),
   for admin operations the connection does not list (`program set`, `config
   show`, `doctor`, `wiki init`/`pull`), and for a shell pipeline whose point is
   the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in

@@ -164,7 +164,8 @@ platform draft:
   holds `evidence/`, `stages/` generated views (report, compliance, poc),
   and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.
-- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
+- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`; server
+  workspace: `zb file pull --program <ref>`), the
   scope from `get_record(kind: "program", ref: <ref>)`, and the bound gate check in step 3; the platform
   format skill where relevant (`hackerone-report-format`).
 - PoC evidence (logs, transcripts, hashes) may be attached only when the
@@ -187,7 +188,8 @@ platform draft:
    list. Where the program's rules allow attachments,
    `attachments/POC.mp4` is required. If it is missing and the latest
    `video-review` verdict is `PASS`, attach it now:
-   `attach_file(ref: <ref>, files: ["<finding dir>/POC.mp4"])`. If it cannot
+   `attach_file(ref: <ref>, files: ["POC.mp4"])` (server workspace; in a local
+   store give the absolute path, `<finding dir>/POC.mp4`). If it cannot
    be attached (no passed video, or the call fails), record that as a failed
    check in `DRAFT.md` and name it in your return. No other attachment is
    required; `attach_file` takes only files inside the finding directory. If `FORM.md` changed after an earlier draft round, this run

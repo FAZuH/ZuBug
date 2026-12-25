@@ -41,7 +41,7 @@ HackerOne form.
 - Read finding markdown artifacts through `read_artifact(ref: <ref>)`
   and `read_artifact(ref: <ref>, path: "<path>")`: read-only, scoped
   to the finding directory, `FORM.md`/`NOTES.md` and `.scratch/**/*.md`
-  (allowlist), 2 MiB cap. Use `get_path()` plus shell only for non-markdown files
+  (allowlist), 2 MiB cap. Use `get_path()` (server workspace: the pulled working copy) plus shell only for non-markdown files
   such as `POC.mp4` and attachments.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.

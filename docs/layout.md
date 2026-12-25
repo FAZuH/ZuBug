@@ -34,7 +34,9 @@ $ZUBUG_DATA/              store: hunt data
 
 $ZUBUG_CACHE/work/        server workspace: working copies of record files (`zb file`)
 ├── findings/ hunts/ programs/      laid out like the store
-└── .conflicts/                     server copies set aside by a conflict
+│   └── .../.zb-manifest.json       in each record copy: server URL and hashes
+├── .conflicts/                     server copies set aside by a conflict
+└── .locks/                         one command at a time per record
 
 <workspace>                 workspace: where agents run
 ├── .zubug                pointer to the store

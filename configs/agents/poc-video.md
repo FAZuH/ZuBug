@@ -280,7 +280,10 @@ Once your take passes the checklist, attach it, unless the program's rules
 forbid attachments (`get_record(kind: "policy", ref: <program>)` and the
 program's `notes.md`):
 
-`attach_file(ref: <ref>, files: ["<finding dir>/POC.mp4"])`
+`attach_file(ref: <ref>, files: ["POC.mp4"])`
+
+That is the server workspace form. In a local store give the absolute path,
+`<finding dir>/POC.mp4`.
 
 This is required where attachments are allowed. It makes
 `attachments/POC.mp4`, which follows later takes, so once is enough. It

@@ -144,7 +144,8 @@ Skills: @zubug-hunting, @submit-report, @zubug-data, @zubug-scope, @hackerone-re
   duration, resolution, frame count, codec, panes, scripted-input disclosure,
   forbidden-string scan, symlink target.
 - The drafter's packet receipt: gate state, form hash, title and body lengths, target label, VRT id and label (Bugcrowd only), attachment hashes, forbidden-string scan, checklist result, and whether Submit was clicked.
-- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`), the
+- Rules and gate: `get_path(program: <ref>)` (`policy.md`, `notes.md`; server
+  workspace: `zb file pull --program <ref>`), the
   scope from `get_record(kind: "program", ref: <ref>)`, and the bound gate check:
   `run_gate(program: <program>, assetFrom: "finding:<finding>")`
   (an empty/null asset blocks there and is a blocking defect; never pass

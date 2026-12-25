@@ -32,11 +32,13 @@ in Code Mode call `tools["zb-<id>"].<tool>`. A permission rule's action is
 Keep the CLI only for:
 
 - what has no MCP tool: `file pull`/`push`/`status`, `gc dedup`, `gc sweep`,
-  `gc register`, `finding migrate`, `finding remote`, `finding git-init`,
+  `finding migrate`, `finding remote`, `finding git-init`,
   `finding sync-setup`, `init`, `import`, `workspace move`, `serve`,
   `mcp connect`, `mcp proxy`, `watch events`, `auth login`, `auth logout`,
   `auth git-credential`, `video record`, `video frames`, `video scan`,
   `video fillcheck`;
+- `gc register` in a server workspace, where the cache registry is on this
+  machine and `register_gc` would write the server's;
 - admin operations, which `connect` does not register: adding or setting a
   program, vendor or platform, `config`, `doctor`, `workspace show`/`check`,
   `auth status`, `wiki init`/`pull`/`note remove`;
@@ -60,12 +62,12 @@ one. Read and edit files in the working copy that `zb file` makes under
    editing. The first output line names the working copy: "finding directory"
    and "hunt directory" in every skill and agent file mean that folder.
 3. `zb file push --finding <ref>` before any tool that reads files
-   (`check_finding`, `package_evidence`, `attach_file`, `set_poc`,
-   `set_receipt`, `set_video`, `commit_finding`), and before ending a task. A
-   tool's file argument is a path relative to the finding directory
+   (`check_finding`, `package_evidence`, `attach_file`, `update_finding` with
+   `attach`, `set_poc`, `set_receipt`, `set_video`, `commit_finding`), and
+   before ending a task. A tool's file argument is a path relative to the finding directory
    (`.scratch/video.json`), never a path on this machine.
 4. `zb file pull` after a tool that writes files (`set_*`, `render_stages`,
-   `attach_file`, `package_evidence`).
+   `attach_file`, `update_finding` with `attach`, `package_evidence`).
 5. Never use `get_path` output as a local path. Search with `search_records`,
    not `rg` over the store.
 6. Register target clones with `zb gc register` (CLI: the cache is on this
@@ -137,8 +139,8 @@ when done.
   symlink escapes, non-regular files, >2 MiB and non-UTF-8 are refused.
 
 Never guess a record path: use `read_artifact`
-for finding markdown artifacts, ask `get_path` first for other files, and
-`get_record` for records. `rg` is fine for text; use `jq` for JSON.
+for finding markdown artifacts, ask `get_path` first for other files (a server
+workspace pulls them instead), and `get_record` for records. `rg` is fine for text; use `jq` for JSON.
 
 Pipelines that need the CLI stay shell:
 
