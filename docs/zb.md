@@ -1098,9 +1098,10 @@ workspace around the current folder, else from the workspace that the store's
 - `push` sends changed files with the hash it last saw. It never deletes on the
   server. A file deleted from the working copy is listed by `status`, stays on
   the server and comes back with the next `pull`.
-- Both follow the path rules of `/files/` (see HTTP endpoint). A path given as
-  an argument that breaks them is refused; a file under such a path is left out
-  without a message.
+- Both follow the path rules of `/files/` (see HTTP endpoint). A path argument
+  may start with `./`, end with `/` or begin with the working copy's (or
+  `--from`) folder. After that is taken off, a path that breaks a rule is
+  refused. A file under such a path is left out without a message.
 - Neither moves symlinks or cache: build folders such as `target` and
   `node_modules` (kept under `evidence/`), folders holding `.git`, `raw.mp4` and
   `*.tmp`.
