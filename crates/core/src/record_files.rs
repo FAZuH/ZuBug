@@ -280,7 +280,7 @@ fn walk(
                 let link = leave_cache
                     && child.is_none()
                     && !path.starts_with("attachments/")
-                    && std::fs::symlink_metadata(root.join(&path))?.is_symlink();
+                    && std::fs::symlink_metadata(root.join(&path)).is_ok_and(|m| m.is_symlink());
                 if cache || link {
                     out.skipped.push(path);
                 } else if let Some(child) = &child {
@@ -596,6 +596,34 @@ mod tests {
             kind: RecordKind::Hunt,
             dir: store.root.join("hunts/h"),
         }
+    }
+
+    /// The predicate runs after a name is listed and before the file is looked
+    /// at, so it can take the file away at that point.
+    #[test]
+    fn a_file_removed_during_the_walk_does_not_fail_it() {
+        let store = store_with("vanish", "hunts/h/notes.md");
+        let record = hunt(&store);
+        let remove_then_allow = |_: &[&str]| {
+            std::fs::remove_file(record.dir.join("notes.md")).unwrap();
+            true
+        };
+        let walked = record.walked(&remove_then_allow, true);
+        assert!(walked.is_ok(), "{:?}", walked.err());
+    }
+
+    #[test]
+    fn a_folder_removed_during_the_walk_does_not_fail_it() {
+        let store = store_with("vanish-folder", "hunts/h/sub/notes.md");
+        let record = hunt(&store);
+        let remove_then_allow = |segments: &[&str]| {
+            if segments.first() == Some(&"sub") {
+                let _ = std::fs::remove_dir_all(record.dir.join("sub"));
+            }
+            true
+        };
+        let walked = record.walked(&remove_then_allow, true);
+        assert!(walked.is_ok(), "{:?}", walked.err());
     }
 
     /// A caller with a narrower list than `/files/` gets only what it allows,
