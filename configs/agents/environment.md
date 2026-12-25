@@ -41,6 +41,12 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_CACHE}}/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
   - action: shell
     resource: "rg *"
     effect: allow
@@ -73,6 +79,18 @@ permissions:
     effect: allow
   - action: shell
     resource: "git -C {{ZUBUG_CACHE}}/* status *"
+    effect: allow
+  - action: shell
+    resource: "zb file pull *"
+    effect: allow
+  - action: shell
+    resource: "zb file status"
+    effect: allow
+  - action: shell
+    resource: "zb file status *"
+    effect: allow
+  - action: shell
+    resource: "zb gc register *"
     effect: allow
   - action: shell
     resource: "zb init *"
@@ -192,14 +210,17 @@ tenant, proxy), and the approval state.
 
 A request is accepted only with an envelope carrying both:
 - `caller`: the requesting agent, a label. Only `orchestrator` is accepted.
-- `approval`: the orchestrator's packet at
-  `{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`, naming the approved
-  action.
+- `approval`: the orchestrator's packet `approvals/<NN>-<action>.md` in the hunt
+  directory, naming the approved action. Local store:
+  `{{ZUBUG_DATA}}/hunts/<hunt>/`. Server workspace: run
+  `zb file pull --hunt <hunt>` and read the working copy; refuse a packet the
+  pull reports as kept or in conflict.
 
 Refuse anything without both, and report the refusal in the receipt.
 
 1. Read the brief: `get_record(kind: "program", ref: <ref>)` for the record, then
-   `get_path(program: <ref>)` for `policy.md` and `notes.md` (read what exists).
+   `get_path(program: <ref>)` for `policy.md` and `notes.md` (read what exists;
+   server workspace: `zb file pull --program <ref>` instead).
 2. Check what already exists. Clones live under `{{ZUBUG_CACHE}}` in the
    canonical layout only: one bare mirror per remote at
    `clones/mirrors/<remote-hash>.git`, one worktree per hunt owner per
@@ -227,8 +248,9 @@ Refuse anything without both, and report the refusal in the receipt.
      path basename (`<remote-hash>`), so the second owner's add would fail
      with "already used by worktree". The registry `head` field records the
      detached commit; agents create their own branches inside the worktree.
-     Register mirror and worktree through `register_gc` (path, kind, the
-     remote as given, head, owner hunt/program). Registration goes through
+     Register mirror and worktree through `register_gc` (server workspace:
+     `zb gc register`) with path, kind, the remote as given, head and owner
+     hunt/program. Registration goes through
      the `zb` verb, never a direct edit of `registry.json`.
    - Before `git worktree add` at a canonical path, run `git worktree prune`
      in the mirror: `zb gc sweep` deletes the worktree directory but leaves

@@ -12,6 +12,7 @@ Never choose a finding for the user yourself and never replace the picker with y
 
 - If the user says "look for more" (in the view or in chat), call `review_findings` again with the refined query they give (or no query to widen the search).
 - When the user selects a ref (in the view or in chat), verify and read it with `get_record(kind: "finding", ref: <ref>)` and `read_artifact(ref: <ref>)` plus `read_artifact` for the latest `.scratch/video/review/*/REVIEW.md`, `.scratch/critic/*/CRITIQUE.md` and the payout band in `NOTES.md` as needed.
+- In a server workspace (`zb file status` prints `server:`), run `zb file pull --finding <ref>`, work in the folder it names, and skip the next two steps.
 - Check the finding directory for `.git` (`get_path` with `finding: <ref>` prints it). If `.git` is missing, run `zb finding git-init <ref>` in a shell.
 - Ensure the saved credential exists for the server origin with `zb auth login --url <origin>` when the user has not logged in; then clone or pull with `zb finding sync-setup <ref>` (optional `--url`, defaults to `server.origin`) over the authenticated `/git/` endpoint. Untracked blobs are not synced.
 

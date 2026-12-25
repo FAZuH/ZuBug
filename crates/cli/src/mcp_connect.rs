@@ -373,10 +373,26 @@ fn ssh_destination<'a>(args: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-/// The server an entry reaches: its URL without the query, or its ssh host.
-/// `None` for a local or disabled entry. Entries written by hand count too, so
+/// The server a workspace's zb entry reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceServer {
+    /// `zb serve`, at this URL without its query.
+    Url(String),
+    /// Over ssh, or a proxy entry naming no URL: no HTTP address to use.
+    Other(String),
+}
+
+impl std::fmt::Display for WorkspaceServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkspaceServer::Url(text) | WorkspaceServer::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+/// The server an entry reaches. `None` for a local or disabled entry. Entries written by hand count too, so
 /// arguments are split at spaces to see into a `sh -c` line.
-fn entry_server(entry: &Value) -> Option<String> {
+fn entry_server(entry: &Value) -> Option<WorkspaceServer> {
     let without_query = |url: &str| url.split('?').next().unwrap_or(url).to_string();
     if entry.get("disabled") == Some(&Value::Bool(true))
         || entry.get("enabled") == Some(&Value::Bool(false))
@@ -385,7 +401,7 @@ fn entry_server(entry: &Value) -> Option<String> {
     }
     // OpenCode's own HTTP entry, straight at `zb serve`.
     if let Some(url) = entry.get("url").and_then(Value::as_str) {
-        return Some(without_query(url));
+        return Some(WorkspaceServer::Url(without_query(url)));
     }
     let words: Vec<&str> = entry
         .get("command")?
@@ -407,20 +423,23 @@ fn entry_server(entry: &Value) -> Option<String> {
                 arg.strip_prefix("--url=")
             }
         });
-        return Some(url.map_or_else(|| "zb mcp proxy".to_string(), without_query));
+        return Some(url.map_or_else(
+            || WorkspaceServer::Other("zb mcp proxy".to_string()),
+            |url| WorkspaceServer::Url(without_query(url)),
+        ));
     }
     let ssh = words
         .iter()
         .position(|word| Path::new(word).file_name() == Some("ssh".as_ref()))?;
-    Some(
+    Some(WorkspaceServer::Other(
         ssh_destination(&words[ssh + 1..])
             .unwrap_or("ssh")
             .to_string(),
-    )
+    ))
 }
 
 /// The server a zb entry of this config points at, in either config shape.
-fn config_server(config: &Value) -> Option<String> {
+fn config_server(config: &Value) -> Option<WorkspaceServer> {
     let mcp = config.get("mcp");
     [mcp.and_then(|mcp| mcp.get("servers")), mcp]
         .into_iter()
@@ -450,7 +469,7 @@ fn read_for_zb_entry(path: &Path) -> Res<Option<Value>> {
 
 /// The server the workspace's zb entry points at, if it uses one. A config that
 /// cannot be read is an error, not "no server".
-pub fn workspace_server(workspace: &Path) -> Res<Option<String>> {
+pub fn workspace_server(workspace: &Path) -> Res<Option<WorkspaceServer>> {
     let json = project_config_path_for_resolved(workspace);
     let jsonc = jsonc_sibling(&json);
     for path in [json.is_file().then_some(json), jsonc]

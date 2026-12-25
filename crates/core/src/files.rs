@@ -13,6 +13,9 @@ pub const FILES_PREFIX: &str = "/files";
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The hash of an uploaded file, so a damaged transfer is not stored.
 pub const SHA256_HEADER: &str = "X-Content-SHA256";
+/// On a listing: the record folder below the store root, which a client's
+/// working copy mirrors. A server without it has no record files.
+pub const RECORD_DIR_HEADER: &str = "X-Record-Dir";
 
 pub const FINAL_VIDEO: &str = ".scratch/video/final.mp4";
 /// The link to [`FINAL_VIDEO`] at the top of a finding folder.
@@ -50,6 +53,44 @@ impl RecordKind {
             RecordKind::Program => "program",
         }
     }
+
+    /// The folder of the store that holds records of this kind, and how many
+    /// names below it name one record.
+    pub fn store_dir(self) -> (&'static str, usize) {
+        match self {
+            RecordKind::Finding => ("findings", 3),
+            RecordKind::Hunt => ("hunts", 1),
+            RecordKind::Program => ("programs", 2),
+        }
+    }
+
+    /// The names of a record folder below the store root, from text that
+    /// another machine sent, such as `findings/<platform>/<handle>/<slug>`.
+    pub fn parse_record_dir(self, text: &str) -> Option<Vec<&str>> {
+        let segments = check_file_path(text).ok()?;
+        let (folder, depth) = self.store_dir();
+        let fits = segments.len() == depth + 1
+            && segments[0] == folder
+            && !segments.iter().any(|s| s.starts_with('.'));
+        fits.then_some(segments)
+    }
+
+    /// The reference that names the record of such a folder.
+    pub fn reference_of(self, record_dir: &[&str]) -> String {
+        record_dir[1..].join("/")
+    }
+}
+
+/// Whether a folder of a record holds only what can be made again: a build
+/// folder or a nested clone. Nothing under `evidence/` is a build folder.
+/// `above` are the folders it is in, below the record folder.
+pub fn is_cache_dir(above: &[String], name: &str, holds_git: bool) -> bool {
+    holds_git || (BUILD_DIR_NAMES.contains(&name) && !above.iter().any(|s| s == "evidence"))
+}
+
+/// Whether a file of a record is left behind when its files move.
+pub fn is_cache_file(name: &str) -> bool {
+    name == "raw.mp4" || name.ends_with(".tmp")
 }
 
 /// `/files/<kind>/<ref>[?path=<rel>]`: one file of a record, or all of them.

@@ -1,3 +1,5 @@
+mod files;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -4564,6 +4566,81 @@ impl ZbServeApp {
 
 pub struct ZbServeHost;
 
+/// `zb serve` on loopback over `root`: the process, its port and its token,
+/// which is also in `<trial>/server-token`.
+fn start_serve(
+    zb: &Path,
+    root: &Path,
+    home: &Path,
+    trial: &Path,
+) -> Result<(Child, u16, String), Failure> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let token_path = trial.join("server-token");
+    let token = format!("serve-model-token-{}", std::process::id());
+    std::fs::write(&token_path, format!("{token}\n"))
+        .map_err(|e| Failure::assert("open", format!("write {}: {e}", token_path.display())))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Failure::assert("open", format!("chmod token: {e}")))?;
+    }
+    let log_path = trial.join("serve.log");
+    let log = std::fs::File::create(&log_path)
+        .map_err(|e| Failure::assert("open", format!("create {}: {e}", log_path.display())))?;
+    let mut cmd = Command::new(zb);
+    cmd.arg("--root")
+        .arg(root)
+        .args([
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-file",
+        ])
+        .arg(&token_path);
+    isolate_zb_env(&mut cmd, home);
+    let mut child = cmd
+        .current_dir(trial)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|e| Failure::assert("open", format!("spawn zb serve: {e}")))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut port = None;
+    while Instant::now() < deadline {
+        if let Some(found) = std::fs::read_to_string(&log_path).ok().and_then(|text| {
+            text.lines().find_map(|line| {
+                line.split("listening on http://")
+                    .nth(1)
+                    .and_then(|rest| rest.trim().rsplit(':').next())
+                    .and_then(|p| p.parse::<u16>().ok())
+            })
+        }) {
+            port = Some(found);
+            break;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let Some(port) = port else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        return Err(Failure::assert(
+            "serve-start",
+            format!(
+                "zb serve did not report a listening port: {}",
+                log_text.trim()
+            ),
+        ));
+    };
+    Ok((child, port, token))
+}
+
 impl Host for ZbServeHost {
     type App = ZbServeApp;
     type Action = ServeAction;
@@ -4571,8 +4648,6 @@ impl Host for ZbServeHost {
     type Snap = ServeSnap;
 
     fn open(&self, ctx: &HostCtx) -> Result<ZbServeApp, Failure> {
-        use std::process::Stdio;
-        use std::time::{Duration, Instant};
         let zb = zb_binary().ok_or_else(|| {
             Failure::assert(
                 "zb-binary",
@@ -4587,68 +4662,7 @@ impl Host for ZbServeHost {
             Failure::assert("open", format!("cannot create {}: {e}", home.display()))
         })?;
         run_ok_zb(&zb, &root, &home, &trial, "zb-init", &["init"])?;
-        let token_path = trial.join("server-token");
-        let token = format!("serve-model-token-{}", std::process::id());
-        std::fs::write(&token_path, format!("{token}\n"))
-            .map_err(|e| Failure::assert("open", format!("write {}: {e}", token_path.display())))?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| Failure::assert("open", format!("chmod token: {e}")))?;
-        }
-        let log_path = trial.join("serve.log");
-        let log = std::fs::File::create(&log_path)
-            .map_err(|e| Failure::assert("open", format!("create {}: {e}", log_path.display())))?;
-        let mut cmd = Command::new(&zb);
-        cmd.arg("--root")
-            .arg(&root)
-            .args([
-                "serve",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-                "0",
-                "--token-file",
-            ])
-            .arg(&token_path);
-        isolate_zb_env(&mut cmd, &home);
-        let mut child = cmd
-            .current_dir(&trial)
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(log))
-            .spawn()
-            .map_err(|e| Failure::assert("open", format!("spawn zb serve: {e}")))?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut port = None;
-        while Instant::now() < deadline {
-            if let Some(found) = std::fs::read_to_string(&log_path).ok().and_then(|text| {
-                text.lines().find_map(|line| {
-                    line.split("listening on http://")
-                        .nth(1)
-                        .and_then(|rest| rest.trim().rsplit(':').next())
-                        .and_then(|p| p.parse::<u16>().ok())
-                })
-            }) {
-                port = Some(found);
-                break;
-            }
-            if child.try_wait().ok().flatten().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let Some(port) = port else {
-            let _ = child.kill();
-            let _ = child.wait();
-            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
-            return Err(Failure::assert(
-                "serve-start",
-                format!(
-                    "zb serve did not report a listening port: {}",
-                    log_text.trim()
-                ),
-            ));
-        };
+        let (child, port, token) = start_serve(&zb, &root, &home, &trial)?;
         Ok(ZbServeApp {
             zb,
             root,
@@ -4974,6 +4988,7 @@ fn main() {
         Box::new(ZbLaneMediaTest),
         Box::new(ZbRiskTest),
         Box::new(ZbServeTest),
+        Box::new(files::ZbFileTest),
     ];
     if let Err(err) = serve_tests(tests) {
         eprintln!("zb tear host error: {err}");

@@ -920,7 +920,8 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
     // one-time setup (init, workspace move, mcp connect, import, finding
     // sync-setup), credentials (auth login/logout/git-credential), long-running
     // or host-bound work (serve, mcp proxy, watch events, video
-    // record/frames/scan/fillcheck) and a URL only git uses (finding remote).
+    // record/frames/scan/fillcheck), a URL only git uses (finding remote) and
+    // moving file bytes, which must not pass through a model (file).
     let cli_only = [
         "gc dedup",
         "gc sweep",
@@ -942,6 +943,9 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
         "video scan",
         "video fillcheck",
         "finding remote",
+        "file pull",
+        "file push",
+        "file status",
     ];
     let mut twinned: Vec<String> = ops::OPS.iter().map(|op| op.prefix.join(" ")).collect();
     twinned.extend(cli_only.iter().map(|s| s.to_string()));

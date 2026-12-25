@@ -3,6 +3,7 @@
 //! the way to target a local store on purpose.
 
 use crate::mcp_connect::workspace_server;
+use crate::mcp_connect::WorkspaceServer;
 use crate::mcp_connect::REGISTERED_TOOLSETS;
 use crate::store::Store;
 use crate::util::*;
@@ -44,6 +45,7 @@ pub(crate) enum Verb {
     Lane,
     Gc,
     Watch,
+    File,
 }
 
 /// What a command does with the records of the local store.
@@ -53,10 +55,12 @@ enum Access {
     Allowed,
     /// Reads or writes them; holds the MCP tool that does the same on a server.
     Records(Option<&'static str>),
+    /// Works on a local record folder; holds what does that with a server.
+    Replaced(&'static str),
 }
 
 impl Verb {
-    const ALL: [Verb; 33] = [
+    const ALL: [Verb; 34] = [
         Verb::Init,
         Verb::Path,
         Verb::Platform,
@@ -90,6 +94,7 @@ impl Verb {
         Verb::Lane,
         Verb::Gc,
         Verb::Watch,
+        Verb::File,
     ];
 
     fn name(self) -> &'static str {
@@ -127,6 +132,7 @@ impl Verb {
             Verb::Lane => "lane",
             Verb::Gc => "gc",
             Verb::Watch => "watch",
+            Verb::File => "file",
         }
     }
 
@@ -140,6 +146,7 @@ impl Verb {
     fn access(self, sub: &str, third: &str) -> Access {
         use Access::Allowed;
         use Access::Records;
+        use Access::Replaced;
         match self {
             Verb::Init
             | Verb::Workspace
@@ -149,7 +156,8 @@ impl Verb {
             | Verb::Gc
             | Verb::Schema
             | Verb::Config
-            | Verb::Cvss => Allowed,
+            | Verb::Cvss
+            | Verb::File => Allowed,
             Verb::Video => match sub {
                 "record" | "frames" | "scan" | "fillcheck" => Allowed,
                 "set" => Records(Some("set_video")),
@@ -163,8 +171,8 @@ impl Verb {
                 _ => Allowed,
             },
             Verb::Finding => Records(match sub {
-                // Until files can be moved another way, these move them.
-                "git-init" | "commit" | "sync-setup" | "remote" => return Allowed,
+                "sync-setup" | "remote" => return Replaced("zb file pull and zb file push"),
+                "git-init" | "commit" => Some("commit_finding"),
                 "new" => Some("create_finding"),
                 "show" | "price" => Some("get_record"),
                 "artifact" => Some("read_artifact"),
@@ -262,7 +270,7 @@ fn asks_for_help(args: &[String]) -> bool {
 /// The server of the workspace this command belongs to: the one the current
 /// directory is in, or the one the store names (so that a command run from the
 /// cache folder counts too).
-fn server_of(store: &Store) -> Res<Option<String>> {
+pub(crate) fn server_of(store: &Store) -> Res<Option<WorkspaceServer>> {
     if let Some(workspace) = crate::dirs::enclosing_workspace() {
         if let Some(server) = workspace_server(&workspace)? {
             return Ok(Some(server));
@@ -285,9 +293,10 @@ pub(crate) fn check(store: &Store, verb: Verb, words: &[String]) -> Res<()> {
         return Ok(());
     };
     let word = |i: usize| leaf.get(i).copied().unwrap_or("");
-    let Access::Records(tool) = verb.access(word(1), word(2)) else {
+    let access = verb.access(word(1), word(2));
+    if access == Access::Allowed {
         return Ok(());
-    };
+    }
     if asks_for_help(words) {
         return Ok(());
     }
@@ -297,10 +306,11 @@ pub(crate) fn check(store: &Store, verb: Verb, words: &[String]) -> Res<()> {
     let Some(server) = server else {
         return Ok(());
     };
-    let advice = match tool {
-        Some(tool) if is_registered(tool) => format!("Use the MCP tool {tool}."),
-        Some(tool) => format!("Use the MCP tool {tool} (admin toolset)."),
-        None => "No MCP tool does this: run it on the server.".to_string(),
+    let advice = match access {
+        Access::Records(Some(tool)) if is_registered(tool) => format!("Use the MCP tool {tool}."),
+        Access::Records(Some(tool)) => format!("Use the MCP tool {tool} (admin toolset)."),
+        Access::Replaced(commands) => format!("Use {commands}."),
+        _ => "No MCP tool does this: run it on the server.".to_string(),
     };
     zb_err(format!(
         "this workspace uses the server at {server}; \"{}\" would use the local store.\n{advice} --root DIR targets a local store on purpose.",

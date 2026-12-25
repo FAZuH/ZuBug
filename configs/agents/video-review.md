@@ -8,6 +8,9 @@ permissions:
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
+  - action: external_directory
+    resource: "{{ZUBUG_CACHE}}/*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -37,6 +40,12 @@ permissions:
     effect: allow
   - action: edit
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/video/review/**"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/review/**"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/review/**"
     effect: allow
   - action: shell
     resource: "ffprobe *"
@@ -83,6 +92,9 @@ permissions:
   - action: shell
     resource: "git -C * --output*"
     effect: deny
+  - action: shell
+    resource: "zb file *"
+    effect: allow
   - action: shell
     resource: "zb init *"
     effect: deny

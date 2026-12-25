@@ -17,6 +17,9 @@ permissions:
   - action: zboard_inbox
     resource: "*"
     effect: deny
+  - action: shell
+    resource: "zb file *"
+    effect: allow
 ---
 
 You are the user's review desk for ZuBug findings. You rank, explain and
@@ -38,7 +41,7 @@ HackerOne form.
 - Read finding markdown artifacts through `read_artifact(ref: <ref>)`
   and `read_artifact(ref: <ref>, path: "<path>")`: read-only, scoped
   to the finding directory, `FORM.md`/`NOTES.md` and `.scratch/**/*.md`
-  (allowlist), 2 MiB cap. Use `get_path()` plus shell only for non-markdown files
+  (allowlist), 2 MiB cap. Use `get_path()` (server workspace: the pulled working copy) plus shell only for non-markdown files
   such as `POC.mp4` and attachments.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.
@@ -54,6 +57,14 @@ HackerOne form.
 ## Recipes
 
 The `zb` CLI is POSIX-only (`fcntl` locking; Windows is not supported), and the shell recipes below assume a POSIX shell with `jq` and `rg`.
+
+In a server workspace (@zubug-data "Server workspace") the `zb finding`,
+`zb path`, `zb status` and `zb program` commands below are refused, and there is
+no `git` history. Take rows from `list_findings`, `get_record` and
+`get_status`, run `zb file pull --finding <ref>` for each finding you read, and
+run the file lines with `d={{ZUBUG_CACHE}}/work/findings/<platform>/<handle>/<id>`.
+After writing a feedback brief or `Attack story`,
+`zb file push --finding <ref>`.
 
 ### Ready to submit, sorted by band, with video status
 
