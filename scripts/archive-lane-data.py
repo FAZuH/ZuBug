@@ -19,6 +19,7 @@ import sqlite3
 import stat
 import sys
 import tarfile
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -160,9 +161,15 @@ def delete_rows(db, rows):
 
 def delete_files(root, files):
     """Delete the archived files and the folders left empty, nothing else."""
-    for member in files:
-        (root / member.name).unlink()
     lanes = root / "lanes"
+    aside = lanes / f".archiving-{time.time_ns()}"
+    for member in files:
+        path = root / member.name
+        # Move it before comparing: a writer that opens the path from now on makes a new file.
+        path.rename(aside)
+        if member.link is None and aside.read_bytes() != member.data:
+            raise Refused(f"{path} was written during the run and is kept as {aside}; run again")
+        aside.unlink()
     if not lanes.exists():
         return
     for folder, _, _ in os.walk(lanes, topdown=False):

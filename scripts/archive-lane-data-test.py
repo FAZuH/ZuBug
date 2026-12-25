@@ -289,6 +289,44 @@ class Verification(Case):
         self.assertEqual(code, 1)
         self.assertEqual(late.read_text(), "late")
 
+    def lane_texts(self):
+        return [p.read_text() for p in (self.root / "lanes").rglob("*") if p.is_file()]
+
+    def test_a_write_after_the_last_compare_is_kept(self):
+        self.seed()
+        record = self.root / "lanes" / "2026-12-20-madeup-web" / "video.json"
+        real = tool.delete_rows
+
+        def write_late(db, rows):
+            real(db, rows)
+            record.write_text("late")
+
+        with mock.patch.object(tool, "delete_rows", write_late), mock.patch("sys.stderr"), \
+                mock.patch("sys.stdout"):
+            code = self.apply()
+
+        self.assertEqual(code, 1)
+        self.assertIn("late", self.lane_texts())
+
+    def test_a_file_written_anew_while_it_is_deleted_is_kept(self):
+        self.seed()
+        lanes = self.root / "lanes"
+        record = lanes / "2026-12-20-madeup-web" / "video.json"
+        real = Path.unlink
+        written = []
+
+        def write_then_unlink(path, *args, **kwargs):
+            if lanes in path.parents and not written:
+                written.append(record.write_text("late"))
+            real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", write_then_unlink), mock.patch("sys.stderr"), \
+                mock.patch("sys.stdout"):
+            code = self.apply()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(record.read_text(), "late")
+
 
 if __name__ == "__main__":
     unittest.main()
