@@ -987,7 +987,7 @@ zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" w
 Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
 ```
 
-`zb file` is the exception: see Record files.
+`--root` does not change which server `zb file` uses (see Record files).
 
 A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
 `zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
