@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { cleanupAll } from "../harness.ts"
 import {
   HUNT,
@@ -402,5 +404,92 @@ describe("the review-assistant's post limits", () => {
     await expect(plugin.call("ses_ask", "zboard_read", { id, follow: true })).rejects.toThrow(/may not follow/)
     await expect(plugin.call("ses_ask", "zboard_read", { id, follow: false })).rejects.toThrow(/may not follow/)
     expect(await plugin.call("ses_ask", "zboard_read", { id })).toContain(`#${id}`)
+  })
+})
+
+describe("recorded exchange fixture", () => {
+  const fixture = JSON.parse(
+    readFileSync(join(import.meta.dir, "../../../../../testdata/ask-ai/exchange.json"), "utf8"),
+  ) as {
+    finding: { ref: string; files: Record<string, string> }
+    asks: Array<{
+      role: string
+      create: { body: { task: { id: string; channel: string; text: string; labels: Record<string, string> } } }
+      thread: { body: { message: { task: { state: string } }; replies: Array<{ text: string }> } }
+    }>
+    session: { toolCalls: Array<{ name: string; arguments: Record<string, unknown> }> }
+  }
+
+  test("recorded tool calls claim, reply and complete on the real board; look-alike does not wake", async () => {
+    const { board, proxy, plugin } = await world({ sessions: assistantSessions() })
+    const ask = operator(board)
+    const question = fixture.asks.find((one) => one.role === "question")!
+    const lookalike = fixture.asks.find((one) => one.role === "lookalike")!
+    const edit = fixture.asks.find((one) => one.role === "edit")!
+    const calls = fixture.session.toolCalls
+    const editStart = calls.findIndex(
+      (one) =>
+        one.name === "zboard_task" &&
+        one.arguments.action === "claim" &&
+        one.arguments.id === edit.create.body.task.id,
+    )
+    expect(editStart).toBeGreaterThan(0)
+
+    const labelsOf = (one: typeof question) =>
+      Object.fromEntries(Object.entries(one.create.body.task.labels).filter(([key]) => !key.startsWith("board.")))
+    const ids = new Map<string, string>()
+    const create = async (one: typeof question) => {
+      const id = await ask({
+        channel: one.create.body.task.channel,
+        labels: labelsOf(one),
+        text: one.create.body.task.text,
+      })
+      ids.set(String(one.create.body.task.id), id)
+      return id
+    }
+    const replay = async (call: { name: string; arguments: Record<string, unknown> }) => {
+      if (call.name.startsWith("zb-")) return
+      const args = { ...call.arguments }
+      for (const key of ["id", "reply_to"]) {
+        if (typeof args[key] === "string" && ids.has(args[key])) args[key] = ids.get(args[key])!
+      }
+      return plugin.call("ses_ask", call.name, args)
+    }
+
+    await plugin.call("ses_ask", "zboard_tasks", { kind: "review-ask", wake: true })
+    const questionId = await create(question)
+    const offered = await plugin.notice("ses_ask", new RegExp(`#${questionId} `))
+    expect(offered.resume).toBe(true)
+    for (const call of calls.slice(1, editStart)) await replay(call)
+    const questionThread = await taskOf(board, questionId)
+    expect(questionThread.message.task.state).toBe("completed")
+    expect(questionThread.replies.map((reply: { text: string }) => reply.text)).toContain(
+      question.thread.body.replies[0]!.text,
+    )
+
+    const before = plugin.told("ses_ask").length
+    const lookalikeId = await plugin.create("ses_hunter", {
+      kind: "review-ask",
+      finding: fixture.finding.ref,
+      text: lookalike.create.body.task.text,
+    })
+    await rounds(plugin, proxy, "ses_ask")
+    expect(plugin.told("ses_ask").length).toBe(before)
+    await expect(plugin.task("ses_ask", { action: "claim", id: lookalikeId })).rejects.toThrow(
+      /review-ask tasks made by the operator/,
+    )
+    expect((await taskOf(board, lookalikeId)).message.task.state).toBe("ready")
+
+    const editId = await create(edit)
+    const editOffer = await plugin.notice("ses_ask", new RegExp(`#${editId} `))
+    expect(editOffer.resume).toBe(true)
+    for (const call of calls.slice(editStart)) await replay(call)
+    const editThread = await taskOf(board, editId)
+    expect(editThread.message.task.state).toBe("completed")
+    const suggestion = editThread.replies.find((reply: { text: string }) => reply.text.includes("```zb-suggest"))
+    const block = /```zb-suggest\n(.*?)\n```/s.exec(suggestion?.text ?? "")
+    expect(block).not.toBeNull()
+    const suggested = JSON.parse(block![1]!) as { edits: Array<{ old: string }> }
+    expect(fixture.finding.files["FORM.md"]!.split(suggested.edits[0]!.old).length).toBe(2)
   })
 })
