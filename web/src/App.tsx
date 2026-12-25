@@ -527,7 +527,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
       <div className="flex flex-col gap-3">
         <BackLink to="/programs">Programs</BackLink>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none">
+          <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none [overflow-wrap:anywhere]">
             {s(detail.name ?? detail.handle)}
           </h1>
           <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", programStateClass(s(detail.state)))}>
@@ -1010,7 +1010,7 @@ function FindingDetailView({
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-3">
         <BackLink to="/findings">Findings</BackLink>
-        <h1 tabIndex={-1} data-view-title className="max-w-3xl text-2xl font-semibold tracking-tight outline-none">
+        <h1 tabIndex={-1} data-view-title className="max-w-3xl text-2xl font-semibold tracking-tight outline-none [overflow-wrap:anywhere]">
           {s(detail.title ?? detail.id)}
         </h1>
         <div className="flex flex-wrap items-center gap-2">

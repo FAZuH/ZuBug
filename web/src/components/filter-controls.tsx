@@ -117,11 +117,21 @@ export function MultiSelect({
   const popoverRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const popover = popoverRef.current;
-    if (!open || !popover || !rootRef.current) return;
-    const { left } = rootRef.current.getBoundingClientRect();
-    popover.style.left = popoverShift(left, popover.offsetWidth, document.documentElement.clientWidth) + "px";
+    const root = rootRef.current;
+    if (!open || !popover || !root) return;
+    const place = () => {
+      const { left } = root.getBoundingClientRect();
+      popover.style.left = popoverShift(left, popover.offsetWidth, document.documentElement.clientWidth) + "px";
+    };
+    place();
     // Only now: focusing a box that is off the screen scrolls the page sideways.
     popover.querySelector<HTMLInputElement>("input[data-find]")?.focus();
+    window.addEventListener("resize", place);
+    window.addEventListener("orientationchange", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("orientationchange", place);
+    };
   }, [open]);
 
   const write = (values: string[]) => {
