@@ -71,6 +71,8 @@
 }
 .work-kinds > * {
   flex-shrink: 0;
+  /* A label longer than the row scrolls with it, not over the next toggle. */
+  max-width: none;
   white-space: nowrap;
 }
 
