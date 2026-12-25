@@ -24,6 +24,12 @@ export function timeLeft(ms: number): string {
   return Math.floor(minutes / 60) + " h" + (rest ? " " + rest + " min" : "");
 }
 
+/** "reopens in 3 d" from a day on, to the nearest; below that as `timeLeft`. */
+export function reopensIn(ms: number): string {
+  if (!(ms > 0)) return "reopens soon";
+  return "reopens in " + (ms >= DAY ? Math.round(ms / DAY) + " d" : timeLeft(ms));
+}
+
 /** Local time of day, "16:20". */
 export function clock(ts: number): string {
   const d = new Date(ts);

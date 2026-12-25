@@ -44,6 +44,27 @@ const claimed = (min = 40, labels: Record<string, string> = {}) =>
   );
 
 describe("workFromBoard", () => {
+  const blockedTask = (labels: Record<string, string> = {}, kind = "needs-account") =>
+    entry("105", { state: "blocked", blocked: { kind, reason: "No second account" } }, { "blocked-by": "hunter-1a2b", ...labels });
+
+  test("a blocked task says when the server reopens it", () => {
+    expect(one(blockedTask({ "block-until": at(3 * 24 * 60) })).reopensAt).toBe(NOW + 3 * 24 * 60 * MIN);
+  });
+
+  test("the reopening time is on the reader's clock, not the board's", () => {
+    // The board is 5 min ahead: its 12:10 is 12:05 here.
+    expect(workFromBoard({ tasks: [blockedTask({ "block-until": at(10) })], events: [] }, NOW, 5 * MIN)[0].reopensAt).toBe(NOW + 5 * MIN);
+  });
+
+  test.each([
+    ["says no end", blockedTask()],
+    ["has an end that is not a time", blockedTask({ "block-until": "soon" })],
+    ["is the board's safety hold, which never ends", blockedTask({ "block-until": at(60) }, "edited")],
+    ["is ready again", entry("105", { state: "ready" }, { "block-until": at(60) })],
+  ])("no reopening time for a task that %s", (_name, task) => {
+    expect(one(task).reopensAt).toBeUndefined();
+  });
+
   test("a claimed task names its holder, lease, note and thread", () => {
     const item = one(claimed(40, { priority: "high", focus: "api" }));
     expect(item).toMatchObject({

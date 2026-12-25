@@ -1874,6 +1874,7 @@ rely on these names.
 | `claimed-by` | after a claim; removed by release, block, complete, fail and cancel | agent name |
 | `claimed-at`, `machine` | after a claim; kept until the next claim replaces them | ISO time in UTC, claimer's machine |
 | `blocked-by` | on block | agent name |
+| `block-until` | server, on block or extend; removed when the block ends or is unblocked | ISO time in UTC, when the block ends; never on an `edited` hold |
 | `ended-by`, `ended-at`, `ended-day` | on complete, fail and cancel | agent name, ISO time in UTC, UTC day `YYYY-MM-DD` |
 | `progress` | on renew with a note; removed by release | newest note, on one line, cut to 256 characters |
 
