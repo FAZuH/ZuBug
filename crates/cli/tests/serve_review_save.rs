@@ -16,6 +16,7 @@ use serde_json::Value;
 
 const FILES: &str = "/api/files/finding/hackerone/acme/leak";
 const REVIEW: &str = "/api/findings/hackerone/acme/leak/review";
+const BRIEF: &str = ".scratch/video/feedback/01.md";
 
 struct Web {
     serve: Serve,
@@ -27,6 +28,11 @@ struct Web {
 
 impl Web {
     fn start() -> Web {
+        Web::start_with(|_| {})
+    }
+
+    /// `setup` changes the store, which holds the finding, before it is served.
+    fn start_with(setup: impl FnOnce(&T)) -> Web {
         let t = T::new();
         t.init();
         t.program("hackerone/acme", &[]);
@@ -40,6 +46,7 @@ impl Web {
             "api.acme.com",
         ]);
         let finding = t.root.join("findings/hackerone/acme/leak");
+        setup(&t);
         let serve = Serve::start(&t);
         let body = json!({"password": "correct horse battery staple"}).to_string();
         let setup = http_request(
@@ -81,6 +88,19 @@ impl Web {
                 ("Cookie", &self.cookie),
                 ("Origin", &self.origin),
                 ("If-Match", &tag),
+            ],
+        )
+    }
+
+    /// The request the page sends for a file that is not there yet.
+    fn create(&self, path: &str, body: &[u8]) -> HttpResponse {
+        self.put_with(
+            path,
+            body,
+            &[
+                ("Cookie", &self.cookie),
+                ("Origin", &self.origin),
+                ("If-None-Match", "*"),
             ],
         )
     }
@@ -312,7 +332,7 @@ fn a_save_needs_the_session_the_own_origin_and_the_seen_version() {
         (vec![session, ("Origin", "https://evil.example"), seen], 403),
         (vec![session, ("Origin", "null"), seen], 403),
         (vec![session, origin], 428),
-        (vec![session, origin, ("If-None-Match", "*")], 428),
+        (vec![session, origin, ("If-None-Match", "*")], 403),
         (vec![session, origin, ("If-Match", "abc")], 400),
     ] {
         let response = web.put_with("NOTES.md", b"new\n", &headers);
@@ -511,6 +531,9 @@ fn a_finding_whose_git_is_not_its_own_directory_takes_no_save() {
 
         assert_eq!(response.status, 409, "{}", response.text());
         assert!(response.text().contains(".git is a symlink or a file"));
+        let brief = web.create(BRIEF, b"zoom in\n");
+        assert_eq!(brief.status, 409, "{}", brief.text());
+        assert!(!web.finding.join(BRIEF).exists());
         assert_eq!(web.read("FORM.md"), b"old\n");
         assert_eq!(tree_snapshot(&elsewhere), before);
     }
@@ -532,4 +555,213 @@ fn the_page_does_not_quote_an_attachment_outside_the_finding() {
         "{warnings}"
     );
     assert!(!warnings.contains("jane@example.com"), "{warnings}");
+}
+
+#[test]
+fn a_video_comment_is_saved_as_a_new_brief_and_touches_nothing_of_the_video() {
+    let web = Web::start();
+    web.write(".scratch/video/final.mp4", "take one");
+    web.write(".scratch/video/takes.log", "1\n");
+    let commits = web.commits();
+    let brief = b"- 0:12 the token is off screen\n";
+
+    let response = web.create(BRIEF, brief);
+
+    assert_eq!(response.status, 201, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        json!({
+            "sha256": sha256_hex(brief),
+            "committed": false,
+            "commit_error": "not in the finding's history: its .gitignore leaves this file out",
+        })
+    );
+    assert_eq!(
+        response.header("etag"),
+        Some(format!("\"{}\"", sha256_hex(brief)).as_str())
+    );
+    assert_eq!(web.read(BRIEF), brief);
+    assert_eq!(web.read(".scratch/video/final.mp4"), b"take one");
+    assert_eq!(web.read(".scratch/video/takes.log"), b"1\n");
+    assert!(!web.finding.join("POC.mp4").exists());
+    assert_eq!(web.commits(), commits);
+}
+
+#[test]
+fn a_new_brief_is_committed_alone_when_the_history_keeps_documents() {
+    let web = Web::start_with(|t| {
+        t.zb_ok(&["config", "set", "history.track=documents"]);
+        t.init();
+    });
+
+    let response = web.create(BRIEF, b"zoom in\n");
+
+    assert_eq!(
+        response.json(),
+        json!({"sha256": sha256_hex(b"zoom in\n"), "committed": true}),
+        "{}",
+        response.text()
+    );
+    assert_eq!(web.git(&["show", "--name-only", "--format="]), BRIEF);
+    assert_eq!(
+        web.git(&["log", "-1", "--format=%s%n%b"]),
+        format!(
+            "notes: update {BRIEF}\nkind: notes\nfinding: hackerone/acme/leak\n\
+             files: {BRIEF}\nvia: web"
+        )
+    );
+}
+
+#[test]
+fn a_taken_round_answers_412_and_the_next_number_is_a_new_brief() {
+    let web = Web::start();
+    assert_eq!(web.create(BRIEF, b"first\n").status, 201);
+
+    let taken = web.create(BRIEF, b"second\n");
+    let next = web.create(".scratch/video/feedback/02.md", b"second\n");
+
+    assert_eq!(taken.status, 412, "{}", taken.text());
+    assert_eq!(taken.json()["sha256"], sha256_hex(b"first\n"));
+    assert_eq!(next.status, 201, "{}", next.text());
+    assert_eq!(web.read(BRIEF), b"first\n");
+    assert_eq!(web.read(".scratch/video/feedback/02.md"), b"second\n");
+}
+
+#[test]
+fn a_brief_that_is_there_is_read_only() {
+    let web = Web::start();
+    web.write(BRIEF, "old\n");
+
+    let response = web.put(BRIEF, b"new\n", b"old\n");
+    let listing = http_request(
+        web.serve.port,
+        "GET",
+        FILES,
+        &[("Cookie", &web.cookie)],
+        None,
+    );
+
+    assert_eq!(response.status, 403, "{}", response.text());
+    assert_eq!(web.read(BRIEF), b"old\n");
+    let listing = listing.json();
+    let entry = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == BRIEF)
+        .expect("the brief is listed");
+    assert_eq!(entry["write"], false);
+}
+
+#[test]
+fn nothing_but_a_numbered_brief_can_be_created() {
+    let web = Web::start();
+    let before = tree_snapshot(&web.finding);
+    for path in [
+        "new.md",
+        "NOTES.md",
+        "attachments/01.md",
+        ".scratch/01.md",
+        ".scratch/feedback/01.md",
+        ".scratch/video/01.md",
+        ".scratch/video/review/01/REVIEW.md",
+        ".scratch/video/feedback/00.md",
+        ".scratch/video/feedback/1.md",
+        ".scratch/video/feedback/001.md",
+        ".scratch/video/feedback/100.md",
+        ".scratch/video/feedback/1a.md",
+        // Full-width digits.
+        ".scratch/video/feedback/%EF%BC%90%EF%BC%91.md",
+        ".scratch/video/feedback/01",
+        ".scratch/video/feedback/01.txt",
+        ".scratch/video/feedback/01.MD",
+        ".scratch/video/feedback/01.md.sh",
+        ".scratch/video/feedback/01/01.md",
+        ".SCRATCH/video/feedback/01.md",
+        "x/.scratch/video/feedback/01.md",
+        ".scratch/video/feedback/../01.md",
+        ".scratch%2Fvideo%2Ffeedback%2F%2E%2E%2F01.md",
+        "/.scratch/video/feedback/01.md",
+        ".scratch//video/feedback/01.md",
+    ] {
+        let response = web.create(path, b"new\n");
+        assert!(
+            matches!(response.status, 400 | 403),
+            "{path}: {} {}",
+            response.status,
+            response.text()
+        );
+    }
+    assert_eq!(tree_snapshot(&web.finding), before);
+}
+
+#[test]
+fn a_brief_is_not_created_through_a_link() {
+    for (link, to) in [
+        (".scratch", "outside"),
+        (".scratch/video", "outside"),
+        (".scratch/video/feedback", "outside"),
+        (".scratch/video/feedback", "../.."),
+        (BRIEF, "outside/01.md"),
+        (BRIEF, "../../../FORM.md"),
+    ] {
+        let web = Web::start();
+        let outside = web.t.tmp.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let at = web.finding.join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        // A new finding already has `.scratch`.
+        let _ = fs::remove_dir_all(&at);
+        symlink(to.replace("outside", outside.to_str().unwrap()), &at).unwrap();
+        let before = tree_snapshot(&web.finding);
+
+        let response = web.create(BRIEF, b"new\n");
+
+        assert_eq!(response.status, 403, "{link} -> {to}: {}", response.text());
+        assert_eq!(tree_snapshot(&web.finding), before, "{link} -> {to}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{link} -> {to}");
+    }
+}
+
+#[test]
+fn a_new_brief_needs_the_session_the_own_origin_and_one_precondition() {
+    let web = Web::start();
+    let tag = format!("\"{}\"", sha256_hex(b""));
+    let session = ("Cookie", web.cookie.as_str());
+    let origin = ("Origin", web.origin.as_str());
+    let absent = ("If-None-Match", "*");
+    for (headers, status) in [
+        (vec![origin, absent], 401),
+        (vec![session, absent], 403),
+        (
+            vec![session, ("Origin", "https://evil.example"), absent],
+            403,
+        ),
+        (vec![session, origin], 428),
+        (vec![session, origin, ("If-None-Match", tag.as_str())], 400),
+        (
+            vec![session, origin, absent, ("If-Match", tag.as_str())],
+            400,
+        ),
+    ] {
+        let response = web.put_with(BRIEF, b"new\n", &headers);
+        assert_eq!(response.status, status, "{headers:?}: {}", response.text());
+    }
+    assert!(!web.finding.join(BRIEF).exists());
+}
+
+#[test]
+fn a_new_brief_is_text_of_at_most_one_mebibyte() {
+    let web = Web::start();
+    let over = vec![b'a'; 1024 * 1024 + 1];
+    for (body, status) in [
+        (&b"a\0b"[..], 422),
+        (&b"\xff\xfe"[..], 422),
+        (&over[..], 413),
+    ] {
+        let response = web.create(BRIEF, body);
+        assert_eq!(response.status, status, "{}", response.text());
+    }
+    let left = web.finding.join(".scratch/video/feedback");
+    assert!(fs::read_dir(left).map_or(true, |mut names| names.next().is_none()));
 }

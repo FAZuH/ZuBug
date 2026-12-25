@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { enc, getJSON, s, type AnyObj } from "@/lib/api";
+import { attachmentNote, zipNote } from "@/lib/attachments";
 import { copyText } from "@/lib/clipboard";
 import {
   MAX_TEXT_BYTES,
@@ -491,6 +492,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
     opened && (
       <>
         <h2 className="font-mono text-xs [overflow-wrap:anywhere]">{opened.path}</h2>
+        {list && attachmentNote(list, opened.path) && <Note>{attachmentNote(list, opened.path)}</Note>}
         <FileViewer key={opened.path + ":" + version} finding={finding} file={opened} mode={mode} />
       </>
     );
@@ -521,6 +523,8 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   }, [wide, !!editing]);
 
   const docPath = (d: Doc | Part) => (d === "form" ? "FORM.md" : d === "notes" ? "NOTES.md" : (opened?.path ?? ""));
+
+  const editNotes = editing && list ? [attachmentNote(list, editing.path), zipNote(list, editing.path, slug)] : [];
 
   const open = (file: ReviewFile) => {
     if (editing) {
@@ -576,7 +580,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
 
   return (
     <>
-    {!wide && editing && <FullScreenEditor editor={editor} editing={editing} />}
+    {!wide && editing && <FullScreenEditor editor={editor} editing={editing} notes={editNotes} />}
     <div className={cn("flex min-w-0 flex-col gap-4", !wide && "pb-32", !wide && editing && "hidden")}>
       {header}
       <EditNotices editor={editor} finding={finding} files={list} copy={copy} />
@@ -586,7 +590,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
           <div ref={documentRef} className="flex min-w-0 flex-col gap-4">
             <Panel label="Documents" className={editing ? "overflow-visible" : undefined}>
               {editing ? (
-                <InlineEditor editor={editor} editing={editing} />
+                <InlineEditor editor={editor} editing={editing} notes={editNotes} />
               ) : (
               <>
               <div className="flex flex-wrap items-center gap-2">
