@@ -19,6 +19,9 @@ const MAX_STREAMS: usize = 128;
 /// File transfers last as long as their bytes take, so they have their own
 /// budget too.
 const MAX_TRANSFERS: usize = 64;
+/// The web page's downloads, apart from `zb file`'s: a paused video keeps its
+/// place until the write times out. A browser on HTTP/1.1 opens six at a time.
+const MAX_WEB_DOWNLOADS: usize = 32;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Total budget for reading one request head and body, so a slow-drip client
 /// cannot pin a connection by staying under the per-read timeout forever.
@@ -130,6 +133,7 @@ struct ServerState {
     conns: Arc<AtomicUsize>,
     streams: Arc<AtomicUsize>,
     transfers: Arc<AtomicUsize>,
+    web_downloads: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
     /// Version-accepted MCP session ids issued at initialize; in-memory only.
     mcp_sessions: Arc<Mutex<HashSet<String>>>,
@@ -353,6 +357,7 @@ fn run(
         conns: Arc::new(AtomicUsize::new(0)),
         streams: Arc::new(AtomicUsize::new(0)),
         transfers: Arc::new(AtomicUsize::new(0)),
+        web_downloads: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
         mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
     });
@@ -367,7 +372,10 @@ fn run(
     state.stop.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(2);
     let open = |used: &AtomicUsize| used.load(Ordering::SeqCst) > 0;
-    while (open(&state.conns) || open(&state.streams) || open(&state.transfers))
+    while (open(&state.conns)
+        || open(&state.streams)
+        || open(&state.transfers)
+        || open(&state.web_downloads))
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
@@ -421,8 +429,13 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         let web = early_realm == RouteRealm::SessionFiles;
         let denied = if web && !session_valid(&state, &request) {
             Some(refusal(401, "unauthorized"))
-        } else if web && request.method != "GET" {
-            Some(refusal(405, "method not allowed").with_header("Allow", "GET"))
+        } else if web && !matches!(request.method.as_str(), "GET" | "PUT") {
+            Some(refusal(405, "method not allowed").with_header("Allow", "GET, PUT"))
+        } else if web
+            && request.method == "PUT"
+            && !(request.has_origin() && origin_matches_host(&request))
+        {
+            Some(refusal(403, "a save must come from this server's own page"))
         } else if !web && !token_ok(&state, request.bearer_token()) {
             Some(refusal(401, "unauthorized"))
         } else if !web && request.has_origin() {
@@ -433,16 +446,31 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         if let Some(response) = denied {
             return crate::files::refuse(&mut writer, &mut reader, &request, response);
         }
-        let Some(_transfer) = Slot::acquire(state.transfers.clone(), MAX_TRANSFERS) else {
-            let response = refusal(503, "too many file transfers");
-            return crate::files::refuse(&mut writer, &mut reader, &request, response);
+        // A listing or a save from the web page is as short as any request and
+        // stays one; a download lasts as long as the reader takes.
+        let budget = if !web {
+            Some((&state.transfers, MAX_TRANSFERS))
+        } else if request.method == "GET" && names_a_file(&request) {
+            Some((&state.web_downloads, MAX_WEB_DOWNLOADS))
+        } else {
+            None
         };
-        // The transfer lives on its own budget from here.
-        drop(slot);
-        reader.get_mut().idle_only();
+        let _transfer = match budget {
+            None => None,
+            Some((used, max)) => {
+                let Some(transfer) = Slot::acquire(used.clone(), max) else {
+                    let response = refusal(503, "too many file transfers");
+                    return crate::files::refuse(&mut writer, &mut reader, &request, response);
+                };
+                // The transfer lives on its own budget from here.
+                drop(slot);
+                reader.get_mut().idle_only();
+                Some(transfer)
+            }
+        };
         let root = state.root.as_deref();
         return if web {
-            crate::review::files(&mut writer, &request, &state.web)
+            crate::review::files(&mut writer, &mut reader, &request, &state.web)
         } else {
             crate::files::handle(&mut writer, &mut reader, &request, root)
         };
@@ -528,6 +556,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
 }
 
+/// Whether a web file route asks for one file rather than the list.
+fn names_a_file(request: &httpd::Request) -> bool {
+    let target = request.target.strip_prefix("/api").unwrap_or_default();
+    zb_core::files::FileRoute::parse(target).is_ok_and(|route| route.path.is_some())
+}
+
 fn token_ok(state: &ServerState, presented: Option<&str>) -> bool {
     let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
     auth::token_matches(&token_hash, presented)
@@ -556,7 +590,7 @@ enum RouteRealm {
     GatedMcp,
     GatedGit,
     GatedFiles,
-    /// The web app's file reads, gated by its session.
+    /// The web app's file reads and saves, gated by its session.
     SessionFiles,
     Api,
     Reserved,
@@ -564,8 +598,8 @@ enum RouteRealm {
 }
 
 impl RouteRealm {
-    /// Whether the route moves file bytes, however it is guarded: it then
-    /// takes a transfer slot and times out only on silence.
+    /// Whether the route moves file bytes, however it is guarded: it is then
+    /// gated before the body, and a transfer takes a slot of its own.
     fn is_transfer(self) -> bool {
         matches!(self, RouteRealm::GatedFiles | RouteRealm::SessionFiles)
     }
@@ -1587,6 +1621,7 @@ mod tests {
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             transfers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            web_downloads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         });
@@ -1679,6 +1714,7 @@ mod tests {
             conns: Arc::new(AtomicUsize::new(0)),
             streams: Arc::new(AtomicUsize::new(0)),
             transfers: Arc::new(AtomicUsize::new(0)),
+            web_downloads: Arc::new(AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         })

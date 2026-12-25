@@ -5,7 +5,6 @@ import type { AnchorHTMLAttributes, MouseEvent } from "react";
 // anchors, popstate support, query-string state for list filters.
 
 export type RouteName =
-  | "board"
   | "overview"
   | "active"
   | "agents"
@@ -13,6 +12,7 @@ export type RouteName =
   | "programDetail"
   | "findings"
   | "findingDetail"
+  | "findingReview"
   | "findingById"
   | "hunts"
   | "events"
@@ -35,8 +35,7 @@ function safeDecode(s: string): string {
 
 export function parseRoute(pathname: string): Route {
   const seg = pathname.split("/").filter(Boolean).map(safeDecode);
-  if (seg.length === 0) return { name: "board" };
-  if (seg[0] === "overview") return { name: "overview" };
+  if (seg.length === 0 || seg[0] === "overview") return { name: "overview" };
   if (seg[0] === "active") return { name: "active" };
   if (seg[0] === "agents") return { name: "agents" };
   if (seg[0] === "events") return { name: "events" };
@@ -48,12 +47,14 @@ export function parseRoute(pathname: string): Route {
   if (seg[0] === "findings") {
     if (seg[1] === "by-id" && seg.length >= 3)
       return { name: "findingById", slug: seg[2] };
+    if (seg.length === 5 && seg[4] === "review")
+      return { name: "findingReview", platform: seg[1], handle: seg[2], slug: seg[3] };
     if (seg.length >= 4)
       return { name: "findingDetail", platform: seg[1], handle: seg[2], slug: seg[3] };
     return { name: "findings" };
   }
   if (seg[0] === "hunts") return { name: "hunts" };
-  return { name: "board" };
+  return { name: "overview" };
 }
 
 export type NavType = "push" | "replace" | "pop";

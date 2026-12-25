@@ -76,7 +76,7 @@ function Meta({ item }: { item: WorkItem }) {
           high priority
         </span>
       )}
-      <span className="text-foreground">{item.kind + (item.part ? " " + item.part : "")}</span>
+      <span className="text-foreground">{item.kind}</span>
       {/* The work id is hunt and kind: the kind stands before it already. */}
       {item.hunt ? (
         <Link to={"/hunts?q=" + enc(item.hunt)} className={link} title={"Work " + item.id}>
@@ -196,7 +196,6 @@ function who({ item, agentState, onAgent }: WorkRowProps): ReactNode {
   }
   if (item.ended) return ending({ ...item, ended: item.ended }, { agentState, onAgent });
   if (item.stuck) return <Named word="got stuck:" name={item.stuck} agentState={agentState} onAgent={onAgent} />;
-  if (item.reason === "parked") return <Reason icon="pause">Parked</Reason>;
   if (item.state === "waiting") {
     return <Reason icon="clock">{item.waitsFor?.length ? waitsFor(item.waitsFor) : "Waiting, not claimable yet"}</Reason>;
   }

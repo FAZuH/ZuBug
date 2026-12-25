@@ -3,6 +3,11 @@
 // copy. Token filters serialize as repeated params, with one value kept as a
 // single param so older links keep working.
 
+/** The "no filter" value of a select. */
+export const ALL_FILTER = "all";
+/** Rows on one page of a list. */
+export const PAGE_SIZE = 50;
+
 export type SortDir = "asc" | "desc";
 
 export interface SortState {
@@ -81,4 +86,50 @@ export function appendSort(params: URLSearchParams, sort: SortState): void {
   if (!sort.explicit) return;
   params.set("sort", sort.column);
   params.set("dir", sort.dir);
+}
+
+export interface FindingsFilters {
+  state: string | string[];
+  severity: string | string[];
+  program: string;
+  sort?: string;
+  dir?: string;
+}
+
+/** Trimmed, sentinel-free, de-duplicated values for a token filter. */
+function filterValues(value: string | string[] | undefined): string[] {
+  const list = Array.isArray(value) ? value : value === undefined ? [] : [value];
+  const out: string[] = [];
+  for (const raw of list) {
+    for (const part of String(raw).split(",")) {
+      const v = part.trim();
+      if (v && v !== ALL_FILTER && !out.includes(v)) out.push(v);
+    }
+  }
+  return out;
+}
+
+export function findingsParams(filters: FindingsFilters, page = 1): URLSearchParams {
+  const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  const qs = new URLSearchParams();
+  qs.set("limit", String(PAGE_SIZE));
+  qs.set("offset", String((safePage - 1) * PAGE_SIZE));
+  const put = (key: string, value: string) => {
+    if (value !== "" && value !== ALL_FILTER && value.trim() !== "") qs.set(key, value);
+  };
+  // Token filters repeat: one value stays a single param (legacy links).
+  for (const key of ["state", "severity"] as const) {
+    const values = filterValues(filters[key]);
+    const single = values.length === 1;
+    for (const v of values) {
+      if (single) qs.set(key, v);
+      else qs.append(key, v);
+    }
+  }
+  put("program", filters.program);
+  if (filters.sort && filters.dir) {
+    qs.set("sort", filters.sort);
+    qs.set("dir", filters.dir);
+  }
+  return qs;
 }

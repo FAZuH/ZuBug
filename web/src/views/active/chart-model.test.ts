@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { deriveAgents, needsYou } from "@/lib/agent-machine";
-import { workFromLanes } from "@/lib/work";
+import { claimedWork, ranOutWork } from "@/lib/test-work";
 
 import {
   UNREADABLE,
@@ -25,15 +25,8 @@ const row = (agent: string, state: string, seen = 10, over: Record<string, unkno
   last_seen: ago(seen),
   ...over,
 });
-const lane = (id: string, agent: string, seconds: number, title = "Reproduce the settings form issue") => ({
-  lane: id,
-  title,
-  program: "ferrostack/copperkettle",
-  display_state: "claimed",
-  available: false,
-  claim: { agent, machine: "seedbox-7" },
-  expires_in_seconds: seconds,
-});
+const claimed = (id: string, agent: string, seconds: number, title = "Reproduce the settings form issue") =>
+  claimedWork(id, agent, NOW + seconds * 1000, { title, program: "ferrostack/copperkettle" });
 const DAY = 24 * 3600;
 
 describe("shownAgents", () => {
@@ -47,7 +40,7 @@ describe("shownAgents", () => {
 });
 
 describe("groupAgents", () => {
-  const work = workFromLanes([lane("h/poc", "old-holder", 3600)], NOW);
+  const work = [claimed("h/poc", "old-holder", 3600)];
   const agents = deriveAgents(
     [
       row("b-idle", "idle"),
@@ -78,7 +71,7 @@ describe("groupAgents", () => {
 });
 
 describe("highlight", () => {
-  const [working] = deriveAgents([row("a", "busy")], workFromLanes([lane("h/poc", "a", 3600)], NOW), NOW);
+  const [working] = deriveAgents([row("a", "busy")], [claimed("h/poc", "a", 3600)], NOW);
   const [paused] = deriveAgents([row("b", "paused", 10, { paused_from: "idle" })], [], NOW);
 
   test("a selected agent marches its next moves and dims the rest", () => {
@@ -121,7 +114,7 @@ describe("buttonFor", () => {
 
 describe("spoken", () => {
   test("says name, state, work and time left", () => {
-    const [agent] = deriveAgents([row("hunter-3f2a", "busy")], workFromLanes([lane("h/poc", "hunter-3f2a", 58 * 60)], NOW), NOW);
+    const [agent] = deriveAgents([row("hunter-3f2a", "busy")], [claimed("h/poc", "hunter-3f2a", 58 * 60)], NOW);
     expect(spoken(agent, NOW)).toBe("hunter-3f2a, Working, holds Reproduce the settings form issue, 58 minutes left");
   });
 
@@ -131,7 +124,7 @@ describe("spoken", () => {
   });
 
   test("says that a claim holder sends no heartbeat", () => {
-    const [agent] = deriveAgents([], workFromLanes([lane("h/poc", "ghost", 600)], NOW), NOW);
+    const [agent] = deriveAgents([], [claimed("h/poc", "ghost", 600)], NOW);
     expect(spoken(agent, NOW)).toContain("Working, sends no heartbeat, holds");
   });
 
@@ -149,13 +142,7 @@ describe("spoken", () => {
 
 describe("needsYouFirst", () => {
   test("a lease that ran out on an agent that still runs comes first", () => {
-    const work = workFromLanes(
-      [
-        lane("h/holding", "quiet", 3600, "Map the login flow"),
-        { ...lane("h/stuck", "runner", -60, "Record the steps"), display_state: "expired" },
-      ],
-      NOW,
-    );
+    const work = [claimed("h/holding", "quiet", 3600, "Map the login flow"), ranOutWork("h/stuck", "runner", NOW - 60_000, { title: "Record the steps" })];
     const agents = deriveAgents([row("quiet", "offline", 900), row("runner", "busy")], work, NOW);
     expect(needsYouFirst(needsYou(agents, work, NOW)).map((n) => n.kind)).toEqual(["lease-ended", "offline-holding"]);
   });

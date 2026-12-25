@@ -1,5 +1,6 @@
 use serde_json::{Map, Value};
 
+use crate::record_files::make_record_dir;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
@@ -187,8 +188,7 @@ pub fn cmd_program(
             }
             let record = new_program(&platform, &handle, fields);
             validate_record("program", &record)?;
-            std::fs::create_dir_all(store.program_dir(&platform, &handle)?)
-                .map_err(|e| os_error_text(&e))?;
+            make_record_dir(store, &store.program_dir(&platform, &handle)?)?;
             store.write_record(&path, &record)?;
             println!("{}", path.display());
         }
@@ -482,7 +482,7 @@ pub fn cmd_hunt(
                 ("summary", Value::Null),
             ]);
             validate_record("hunt", &record)?;
-            std::fs::create_dir_all(&directory).map_err(|e| os_error_text(&e))?;
+            make_record_dir(store, &directory)?;
             store.write_record(&path, &record)?;
             println!("{}", directory.display());
         }

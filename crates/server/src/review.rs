@@ -1,13 +1,16 @@
-//! The web review page's routes for one finding: its files, its verdicts and
-//! its check results. The caller has already checked the web session.
+//! The web review page's routes for one finding: its files, saving one, its
+//! verdicts and its check results. The caller has already checked the web
+//! session, and on a save the `Origin` header.
 
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::io::{self};
 use std::net::TcpStream;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde_json::json;
@@ -16,10 +19,14 @@ use zb_core::confined::open_inside;
 use zb_core::files::*;
 use zb_core::record_files::FileError;
 use zb_core::record_files::RecordFiles;
+use zb_core::stages::STAGE_VIEWS;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
+use zb_core::util::sha256_hex;
+use zb_core::util::sha256_reader_hex;
 
 use crate::files::file_error;
+use crate::files::Reader;
 use crate::httpd;
 use crate::store::Store;
 use crate::web::err_response;
@@ -91,8 +98,8 @@ fn may_read(dir: &Path, segments: &[&str]) -> bool {
         })
 }
 
-/// Top-level text files only. Files reached through `attachments/` stay read
-/// only until the page can edit them.
+/// Top-level text files only, and none that zb generates. Files reached
+/// through `attachments/` stay read only until the page can edit them.
 fn may_write(path: &str, kind: &str, attached: &BTreeSet<String>) -> bool {
     let view_only = [".log", ".zip", ".sha256"];
     kind == "text"
@@ -102,6 +109,7 @@ fn may_write(path: &str, kind: &str, attached: &BTreeSet<String>) -> bool {
             .iter()
             .any(|end| path.to_ascii_lowercase().ends_with(end))
         && !attached.contains(path)
+        && !STAGE_VIEWS.iter().any(|view| view.file == path)
 }
 
 /// Where the attachment link at `path` leads, relative to the finding folder,
@@ -195,15 +203,22 @@ fn listing(record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
     Ok(entries)
 }
 
-/// `GET /api/files/finding/<platform>/<handle>/<slug>[?path=<rel>]`.
-pub(crate) fn files(stream: &mut TcpStream, request: &httpd::Request, st: &WebState) {
-    if let Err(response) = respond(stream, request, st) {
-        let _ = httpd::write_response(stream, &response);
+/// `GET /api/files/finding/<platform>/<handle>/<slug>[?path=<rel>]`, and
+/// `PUT` with a `path`.
+pub(crate) fn files(
+    stream: &mut TcpStream,
+    reader: &mut Reader,
+    request: &httpd::Request,
+    st: &WebState,
+) {
+    if let Err(response) = respond(stream, reader, request, st) {
+        crate::files::refuse(stream, reader, request, response);
     }
 }
 
 fn respond(
     stream: &mut TcpStream,
+    reader: &mut Reader,
     request: &httpd::Request,
     st: &WebState,
 ) -> Result<(), httpd::Response> {
@@ -214,6 +229,23 @@ fn respond(
     }
     let store = Store::new(st.root.clone());
     let access = finding_access(st, &store, &route.reference)?;
+    if request.method == "PUT" {
+        let Some(path) = route.path else {
+            return Err(err_response(400, "a save needs `path`"));
+        };
+        let Some(record) = &access.record else {
+            return Err(err_response(404, "file not found"));
+        };
+        return save(
+            stream,
+            reader,
+            request,
+            record,
+            record.dir(),
+            &access,
+            &path,
+        );
+    }
     match (access.record, route.path) {
         (record, None) => {
             let entries = match record {
@@ -250,15 +282,24 @@ fn download(
         path.to_string()
     };
     let read = |segments: &[&str]| may_read(dir, segments);
-    let (mut file, meta) = record.open_with(&shown, &read).map_err(file_error)?;
+    let mut file = record.open_unhashed(&shown, &read).map_err(file_error)?;
     let broken = |e: io::Error| err_response(500, os_error_text(&e));
-    let kind = kind_of(&shown, &mut file, meta.size).map_err(broken)?;
+    let meta = file.metadata().map_err(broken)?;
+    let size = meta.len();
+    let kind = kind_of(&shown, &mut file, size).map_err(broken)?;
     let content_type = match kind {
         "text" => "text/plain; charset=utf-8",
         "image" | "video" => media_type(&shown).unwrap_or("application/octet-stream"),
         _ => "application/octet-stream",
     };
-    let tag = etag(&meta.sha256);
+    // A save names text by its hash. Nothing else is written from the page, and
+    // hashing it would read a whole video for every range of it.
+    let tag = if kind == "text" {
+        let (_, hash) = sha256_reader_hex(&mut file).map_err(broken)?;
+        etag(&hash)
+    } else {
+        stat_tag(&meta)
+    };
     let mut headers = vec![
         ("ETag".to_string(), tag.clone()),
         ("Accept-Ranges".to_string(), "bytes".to_string()),
@@ -275,16 +316,16 @@ fn download(
     let range = request
         .header("range")
         .filter(|_| request.header("if-range").is_none_or(|seen| seen == tag))
-        .and_then(|value| byte_range(value, meta.size));
+        .and_then(|value| byte_range(value, size));
     let (status, first, length) = match range {
-        None => (200, 0, meta.size),
+        None => (200, 0, size),
         Some(Ok((first, last))) => {
-            let range = format!("bytes {first}-{last}/{}", meta.size);
+            let range = format!("bytes {first}-{last}/{size}");
             headers.push(("Content-Range".to_string(), range));
             (206, first, last - first + 1)
         }
         Some(Err(())) => {
-            let range = format!("bytes */{}", meta.size);
+            let range = format!("bytes */{size}");
             return Err(
                 err_response(416, "range past the end").with_header("Content-Range", &range)
             );
@@ -297,6 +338,142 @@ fn download(
         let _ = io::copy(&mut file.take(length), stream);
     }
     Ok(())
+}
+
+/// Where the finding's attachment links lead.
+fn attached(record: &RecordFiles, dir: &Path) -> Result<BTreeSet<String>, FileError> {
+    let read = |segments: &[&str]| segments[0] == "attachments" && may_read(dir, segments);
+    Ok(record
+        .paths(&read)?
+        .iter()
+        .filter(|path| dir.join(path).is_symlink())
+        .filter_map(|path| link_target(dir, path))
+        .collect())
+}
+
+/// Replace one file with the body, if it is still the version the page saw,
+/// and commit that file alone.
+fn save(
+    stream: &mut TcpStream,
+    reader: &mut Reader,
+    request: &httpd::Request,
+    record: &RecordFiles,
+    dir: &Path,
+    access: &FindingAccess<'_>,
+    path: &str,
+) -> Result<(), httpd::Response> {
+    let not_text = || err_response(422, "only UTF-8 text without NUL bytes can be saved");
+    let length = httpd::upload_length(request, MAX_TEXT_BYTES).map_err(|e| {
+        let message = match e {
+            httpd::ReadError::LengthRequired => "a save needs Content-Length",
+            httpd::ReadError::BodyTooLarge => "a saved file may hold at most 1 MiB",
+            _ => "cannot read the request",
+        };
+        err_response(crate::serve::read_error_status(&e), message)
+    })?;
+    let Some(seen) = request.header("if-match") else {
+        return Err(err_response(428, "send If-Match with the version you saw"));
+    };
+    let Some(seen) = parse_etag(seen) else {
+        return Err(err_response(
+            400,
+            "If-Match takes the sha256 of the server copy",
+        ));
+    };
+    check_file_path(path).map_err(|reason| err_response(400, reason))?;
+
+    let broken = |e: io::Error| err_response(500, os_error_text(&e));
+    let read = |segments: &[&str]| may_read(dir, segments);
+    let (kind, permissions) = match record.open_unhashed(path, &read) {
+        Ok(mut file) => {
+            let meta = file.metadata().map_err(broken)?;
+            let kind = kind_of(path, &mut file, meta.len()).map_err(broken)?;
+            (kind, Some(meta.permissions()))
+        }
+        // The precondition below says it is gone.
+        Err(FileError::NotFound(_)) => ("text", None),
+        Err(e) => return Err(file_error(e)),
+    };
+    let attached = attached(record, dir).map_err(file_error)?;
+    let mut upload = record
+        .begin_write(
+            path,
+            |_| may_write(path, kind, &attached),
+            Precondition::Sha256(seen.to_string()),
+        )
+        .map_err(file_error)?;
+
+    if request
+        .header("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let mut content = Vec::new();
+    httpd::copy_body(reader, length, &mut content)
+        .map_err(|e| err_response(crate::serve::read_error_status(&e), "cannot read the file"))?;
+    if content.contains(&0) || std::str::from_utf8(&content).is_err() {
+        return Err(not_text());
+    }
+    upload.write_all(&content).map_err(broken)?;
+    if let Some(permissions) = permissions {
+        upload.set_permissions(permissions).map_err(broken)?;
+    }
+    let (written, committed) = upload
+        .finish_then(&sha256_hex(&content), || {
+            commit(dir, &access.reference, path)
+        })
+        .map_err(file_error)?;
+
+    let mut body = json!({"sha256": written.entry.sha256, "committed": committed.is_ok()});
+    if let Err(why) = committed {
+        body["commit_error"] = Value::String(why);
+    }
+    let response =
+        httpd::Response::json(200, &body).with_header("ETag", &etag(&written.entry.sha256));
+    let _ = httpd::write_response(stream, &response);
+    Ok(())
+}
+
+/// Commit the saved file. The error is for the page, so without server paths.
+fn commit(dir: &Path, reference: &str, path: &str) -> Result<(), String> {
+    let (kind, subject) = match path {
+        "FORM.md" => ("form", "form: update FORM.md".to_string()),
+        _ => ("notes", format!("notes: update {path}")),
+    };
+    let mut body = vec![format!("kind: {kind}"), format!("finding: {reference}")];
+    // The pin is read by name, and a link could lead anywhere.
+    let form = dir.join("FORM.md");
+    if form.is_file() && !form.is_symlink() {
+        if let Ok(pin) = zb_core::stages::form_pin(dir) {
+            let part = |key: &str| pin[key].as_str().unwrap_or("?").to_string();
+            body.push(format!("form-pin: {}:{}", part("kind"), part("value")));
+        }
+    }
+    body.push(format!("files: {path}"));
+    body.push("via: web".to_string());
+    zb_core::git::commit_file(dir, path, &subject, &body.join("\n")).map_err(|why| {
+        eprintln!("zb serve: saved but not committed: {why}");
+        // Git's own words, without the command line and the server's folders.
+        let ran_in = format!(" failed in {}: ", dir.display());
+        let why = why
+            .split_once(&ran_in)
+            .map_or(why.as_str(), |(_, said)| said);
+        why.replace(&format!("{}/", dir.display()), "")
+            .replace(&dir.display().to_string(), "the finding folder")
+    })
+}
+
+/// A strong validator from `stat` alone: a file put in place by a rename has
+/// another inode, and one changed in place another change time.
+fn stat_tag(meta: &std::fs::Metadata) -> String {
+    format!(
+        "\"{:x}-{:x}-{:x}.{:x}\"",
+        meta.ino(),
+        meta.len(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    )
 }
 
 /// The one byte range a `Range` header asks for, as first and last offset.
@@ -340,7 +517,11 @@ pub(crate) fn review(st: &WebState, platform: &str, handle: &str, slug: &str) ->
         .into_iter()
         .map(|v| json!({"name": v.name, "result": v.result, "at": v.at}))
         .collect();
-    let checks = checks(st, &access);
+    let mut checks = checks(st, &access);
+    if let Some(record) = &access.record {
+        let changed = zb_core::review::critic_warnings(record.dir());
+        checks.extend(changed.iter().map(|m| check("CRITIC", "warning", m)));
+    }
     httpd::Response::json(200, &json!({"verdicts": verdicts, "checks": checks}))
 }
 

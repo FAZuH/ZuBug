@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::record_files::require_record_dir;
 use crate::store::Store;
 use crate::util::*;
 
@@ -298,6 +299,7 @@ pub fn record_dir_by(
     find: impl FnOnce(&Store) -> Res<PathBuf>,
 ) -> Res<PathBuf> {
     let dir = find(store)?;
+    require_record_dir(store, &dir)?;
     let kind = kind.name();
     let canon = std::fs::canonicalize(&dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {

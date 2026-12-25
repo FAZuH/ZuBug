@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 
-import { claimHistory, expireWork, joinWork, threadHref, workFromBoard, workFromLanes, type WorkItem } from "./work";
+import { claimHistory, expireWork, threadHref, workFromBoard, type WorkItem } from "./work";
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
 const MIN = 60_000;
@@ -160,7 +160,7 @@ describe("workFromBoard", () => {
         // Throws on a lone surrogate, which the pages' links could not encode.
         texts.forEach((t) => encodeURIComponent(t));
       }
-      expect(() => claimHistory([], items, NOW)).not.toThrow();
+      expect(() => claimHistory(items, NOW)).not.toThrow();
     }),
   );
 });
@@ -185,7 +185,7 @@ describe("threadHref", () => {
 });
 
 describe("claimHistory with board tasks", () => {
-  const spans = (items: WorkItem[], now = NOW) => claimHistory([], items, now).map((s) => [s.agent, s.workId, s.start, s.end, s.outcome, s.note]);
+  const spans = (items: WorkItem[], now = NOW) => claimHistory(items, now).map((s) => [s.agent, s.workId, s.start, s.end, s.outcome, s.note]);
 
   test("a claimed task is a claim still held", () => {
     expect(spans(read([claimed()]))).toEqual([["hunter-1a2b", "#132", NOW - 20 * MIN, null, "open", ""]]);
@@ -218,189 +218,17 @@ describe("claimHistory with board tasks", () => {
     expect(spans(read([entry("7", {}, { "claimed-by": "hunter-1a2b", "claimed-at": at(-60) })]))).toEqual([]);
   });
 
-  test("claims of lanes and of the board stand side by side", () => {
-    const events = [{ seq: 1, ts: at(-30), event: "lane_done", data: { lane: "h/poc", agent: "a" } }];
-    expect(claimHistory(events, read([claimed()]), NOW).map((s) => s.workId)).toEqual(["h/poc", "#132"]);
-  });
-});
-
-describe("joinWork: lanes that scripts/lanes-to-board.py moved", () => {
-  const HUNT = "2026-12-24-example";
-  const LANE = HUNT + "/poc";
-  const MOVED = "made-up title\n\nMoved from lane " + LANE + ".";
-  const lane = (over: Task = {}) => ({ lane: LANE, kind: "poc", display_state: "blocked", state: "blocked", available: false, ...over });
-  /** The task as the script posts and then blocks it: never claimed. */
-  const moved = (task: Task = {}, labels: Record<string, string> = {}, text = MOVED) =>
-    entry("9", { state: "blocked", by: who("switch"), blocked: { reason: "need an account" }, ...task }, { kind: "poc", key: LANE, "blocked-by": "hunter-9f", ...labels }, text);
-  /** A task somebody else made: the script keeps it for the lane if it has the lane's key. */
-  const made = (key: string) => entry("9", { state: "blocked" }, { kind: "poc", key });
-  const ids = (rows: unknown[], tasks: unknown[], events: unknown[] = []) => joinWork(workFromLanes(rows, NOW), read(tasks, events)).map((w) => w.id);
-
-  test("a blocked lane is left out, the task alone says what the work is", () => {
-    expect(ids([lane()], [moved()])).toEqual(["#9"]);
-  });
-
-  test.each(["completed", "failed", "canceled"])("stays out after its task is %s", (state) => {
-    expect(ids([lane()], [moved({ state })])).toEqual(["#9"]);
-  });
-
-  test("stays out when only the event of an ending on the board's page names the task", () => {
-    const task = moved({ state: "canceled" });
-    expect(ids([lane()], [], [event("task.canceled", -5, task, OPERATOR)])).toEqual(["#9"]);
-  });
-
-  test("is found by its task after the lane's focus changed", () => {
-    expect(ids([lane({ focus: "api" })], [moved()])).toEqual(["#9"]);
+  test("claims are listed oldest first", () => {
+    const ended = entry("5", { state: "completed" }, { "claimed-at": at(-90), "ended-by": "scout-2b8e", "ended-at": at(-60) });
+    expect(spans(read([claimed(), ended])).map((s) => s[1])).toEqual(["#5", "#132"]);
   });
 
   test.each([
-    ["no focus", {}, LANE],
-    ["a focus", { focus: "auth" }, LANE + "/focus=auth"],
-  ])("is left out for a task that was there before with its key: %s", (_name, over, key) => {
-    expect(ids([lane(over)], [made(key)])).toEqual(["#9"]);
+    ["claimed", entry("9", { state: "claimed", claim: { actor: who("switch"), until: at(30) } })],
+    ["blocked", entry("9", { state: "blocked" }, { "blocked-by": "switch", "claimed-at": at(-20) })],
+    ["completed", entry("9", { state: "completed" }, { "ended-by": "switch", "ended-at": at(-10) })],
+  ])("the script that moved the work is no agent: its claim of a %s task is not drawn", (_name, task) => {
+    const blockedAt = event("task.blocked", -5, task, who("switch"));
+    expect(spans(read([task, claimed()], [blockedAt])).map((s) => s[0])).toEqual(["hunter-1a2b"]);
   });
-
-  test.each([
-    ["nobody moved anything", [lane()], []],
-    ["an agent quotes the line", [lane()], [entry("9", {}, { kind: "poc" }, MOVED)]],
-    ["the line is part of a longer one", [lane()], [moved({}, { key: "" }, "Was it Moved from lane " + LANE + ". Or not?")]],
-    ["the line names another lane than the labels", [lane()], [moved({}, { kind: "scout", key: "" })]],
-    ["the labels name another lane than the line", [lane({ lane: HUNT + "/scout", kind: "scout" })], [moved({}, { kind: "scout", key: "" })]],
-    ["the key is for another focus", [lane({ focus: "auth" })], [made(LANE + "/focus=api")]],
-    ["the key is for one finding", [lane()], [made(LANE + "/finding=made-up")]],
-    ["the key is for one part of the work", [lane({ lane: LANE + "#1/2" })], [made(LANE)]],
-  ])("a lane stays when %s", (_name, rows, tasks) => {
-    expect(ids(rows, tasks)).toContain((rows[0] as { lane: string }).lane);
-  });
-
-  test.each([
-    ["open", { display_state: "open", state: "open", available: true }],
-    ["done", { display_state: "done", state: "done" }],
-    ["failed", { display_state: "failed", state: "failed" }],
-    ["claimed", { display_state: "claimed", state: "claimed", claim: { agent: "hunter-9f" }, expires_in_seconds: 60 }],
-    ["blocked with a claim that still runs", { claim: { agent: "hunter-9f" }, expires_in_seconds: 60 }],
-    ["blocked with a claim whose end is not known", { claim: { agent: "hunter-9f" } }],
-  ])("a lane that is %s is never left out", (_name, over) => {
-    expect(ids([lane(over)], [moved()])).toEqual([LANE, "#9"]);
-  });
-
-  const events = [
-    { seq: 1, ts: at(-50), event: "lane_claimed", data: { lane: LANE, agent: "hunter-9f" } },
-    { seq: 2, ts: at(-40), event: "lane_blocked", data: { lane: LANE, agent: "hunter-9f", note: "need an account" } },
-  ];
-  const history = (task: ReturnType<typeof entry>) => {
-    const work = joinWork(workFromLanes([lane()], NOW), read([task], [event("task.blocked", -5, task, who("switch"))]));
-    return claimHistory(events, work, NOW).map((s) => [s.workId, s.agent, s.outcome, s.end]);
-  };
-
-  test.each([
-    ["the script's task", moved()],
-    ["a task that was there before", made(LANE)],
-  ])("is blocked once in the claim timeline, as its own events say: %s", (_name, task) => {
-    const named = { ...task, message: { ...task.message, labels: { ...task.message.labels, "blocked-by": "hunter-9f" } } };
-    expect(history(named)).toEqual([[LANE, "hunter-9f", "blocked", NOW - 40 * MIN]]);
-  });
-
-  test("keeps the claim of somebody who took the task on the board and got stuck", () => {
-    expect(history(moved({}, { "claimed-at": at(-20), "blocked-by": "hunter-1a2b" }))).toEqual([
-      [LANE, "hunter-9f", "blocked", NOW - 40 * MIN],
-      ["#9", "hunter-1a2b", "blocked", NOW - 5 * MIN],
-    ]);
-  });
-
-  // As `/api/lanes` answers for a lane the script closed: no claim, and its release note.
-  const closed = (note: string, over: Task = {}) => lane({ display_state: "done", state: "done", board_note: note, handoff: null, ...over });
-  const NOTE = "moved to board task #9";
-
-  test("a lane the script closed is left out without its task, loaded or not", () => {
-    expect(ids([closed(NOTE)], [])).toEqual([]);
-  });
-
-  test("a closed lane that was cancelled afterwards is left out too", () => {
-    expect(ids([closed(NOTE, { display_state: "cancelled", state: "cancelled" })], [])).toEqual([]);
-  });
-
-  test.each([
-    ["done by an agent", closed("Mapped the flow")],
-    ["done with more than the script's note", closed(NOTE + ", and tested")],
-    ["done with a note that only mentions a move", closed("was " + NOTE)],
-    ["done with a note that names no task", closed("moved to board task #")],
-    ["open with those words handed on", lane({ display_state: "open", state: "open", handoff: { note: NOTE } })],
-    ["blocked with those words and no task", lane({ board_note: NOTE })],
-    ["failed with those words", closed(NOTE, { display_state: "failed", state: "failed" })],
-    ["claimed with those words", closed(NOTE, { display_state: "claimed", state: "claimed", claim: { agent: "switch" }, expires_in_seconds: 60 })],
-  ])("a lane stays when it is %s", (_name, row) => {
-    expect(ids([row], [])).toEqual([LANE]);
-  });
-
-  const claim = (seq: number, min: number, agent: string, name = LANE) => ({ seq, ts: at(min), event: "lane_claimed", data: { lane: name, agent, expires_at: at(min + 7 * 24 * 60) } });
-  const done = (seq: number, min: number, agent: string, note: string, name = LANE) => ({ seq, ts: at(min), event: "lane_done", data: { lane: name, agent, note } });
-  const spans = (log: unknown[], rows: unknown[] = [closed(NOTE)]) =>
-    claimHistory(log, joinWork(workFromLanes(rows, NOW), []), NOW).map((s) => [s.agent, s.outcome, s.start, s.end]);
-
-  test("the script's claim is not drawn, and ends the claim an agent handed on before it", () => {
-    expect(spans([claim(1, -90, "hunter-9f"), claim(2, -10, "switch"), done(3, -9, "switch", NOTE)])).toEqual([["hunter-9f", "unknown", NOW - 90 * MIN, NOW - 10 * MIN]]);
-  });
-
-  test.each([
-    ["its claim is older than the loaded events", [done(3, -9, "switch", NOTE)]],
-    ["its ending is not loaded yet", [claim(2, -10, "switch")]],
-  ])("nothing of the script's is drawn when %s", (_name, log) => {
-    expect(spans(log)).toEqual([]);
-  });
-
-  test("a lane the script still holds is drawn as held: it is only half moved", () => {
-    const held = closed("", { display_state: "claimed", state: "claimed", claim: { agent: "switch" }, expires_in_seconds: 60 });
-    expect(spans([claim(2, -10, "switch")], [held])).toEqual([["switch", "open", NOW - 10 * MIN, null]]);
-  });
-
-  const action = gen.record({ done: gen.bool(), agent: gen.constantFrom("switch", "hunter-9f", "scout-2b8e"), lane: gen.constantFrom(LANE, HUNT + "/scout"), min: gen.int({ min: -300, max: 0 }) });
-
-  propTest(
-    "draws no finished claim of the script, and every ending of an agent, whatever was logged",
-    { maxRuns: 500 },
-    property(gen.array(action, { maxLength: 8 }), (actions) => {
-      const log = actions.map((a, i) => (a.done ? done(i, a.min, a.agent, "made-up", a.lane) : claim(i, a.min, a.agent, a.lane)));
-      const drawn = claimHistory(log, [], NOW);
-      expect(drawn.filter((s) => s.agent === "switch")).toEqual([]);
-      expect(drawn.filter((s) => s.outcome === "done").length).toBe(actions.filter((a) => a.done && a.agent !== "switch").length);
-    }),
-  );
-
-  const kind = gen.constantFrom("poc", "scout", "poc-video");
-  const focus = gen.constantFrom("", "api");
-  const laneGen = gen.record({ kind, focus, part: gen.constantFrom("", "#1/2"), state: gen.constantFrom("blocked", "open", "claimed", "done"), held: gen.bool(), note: gen.constantFrom("", NOTE, "mapped") });
-  const taskGen = gen.record({
-    kind,
-    by: gen.constantFrom("switch", "hunter-1a2b"),
-    named: gen.array(kind, { maxLength: 3 }),
-    key: gen.option(gen.tuple(kind, focus)),
-    state: gen.constantFrom("ready", "blocked", "completed"),
-  });
-
-  propTest(
-    "leaves out only blocked or closed lanes without a running claim, and no more blocked ones than there are tasks",
-    { maxRuns: 500 },
-    property(gen.tuple(gen.array(laneGen, { maxLength: 6 }), gen.array(taskGen, { maxLength: 3 })), ([lanes, tasks]) => {
-      const rows = lanes.map((l) => ({ lane: `${HUNT}/${l.kind}${l.part}`, focus: l.focus, display_state: l.state, board_note: l.note, ...(l.held ? { claim: { agent: "hunter-9f" }, expires_in_seconds: 60 } : {}) }));
-      // One lane for each id, as zb keeps them.
-      const items = workFromLanes([...new Map(rows.map((r) => [r.lane, r])).values()], NOW);
-      const board = read(
-        tasks.map((t, i) =>
-          entry(
-            String(i + 1),
-            { state: t.state, by: who(t.by) },
-            { kind: t.kind, ...(t.key ? { key: `${HUNT}/${t.key[0]}${t.key[1] && "/focus=" + t.key[1]}` } : {}) },
-            t.named.map((k) => `Moved from lane ${HUNT}/${k}.`).join("\n"),
-          ),
-        ),
-      );
-      const kept = new Set(joinWork(items, board).map((w) => w.id));
-      const left = items.filter((w) => !kept.has(w.id));
-      expect(left.filter((w) => w.claimRuns || !(w.state === "blocked" || (w.state === "done" && w.note === NOTE)))).toEqual([]);
-      expect(left.filter((w) => w.state === "blocked").length).toBeLessThanOrEqual(board.length);
-      expect(items.filter((w) => w.state === "done" && !w.claimRuns && w.note === NOTE && kept.has(w.id))).toEqual([]);
-      expect(board.every((w) => kept.has(w.id))).toBe(true);
-    }),
-  );
 });

@@ -2,6 +2,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::confined::{read_text_within, read_within};
 use crate::store::Store;
 use crate::util::*;
 
@@ -649,8 +650,7 @@ fn stage_drift_reasons(
             return reasons;
         }
     }
-    let path = dir.join(&rel_path);
-    match std::fs::read(&path) {
+    match read_within(dir, &rel_path) {
         Ok(bytes) => {
             if bytes != regenerated.as_bytes() {
                 reasons.push(format!(
@@ -704,7 +704,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
     let (path, record) = store.load_finding(&reference)?;
     let dir = path.clone();
     let form_path = dir.join("FORM.md");
-    let text = match std::fs::read_to_string(&form_path) {
+    let text = match read_text_within(&dir, "FORM.md") {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return zb_err(format!(
@@ -717,7 +717,17 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             return zb_err(format!("{}: {}", form_path.display(), os_error_text(&e)));
         }
     };
-    let notes_text = std::fs::read_to_string(dir.join("NOTES.md")).unwrap_or_default();
+    let notes_text = match read_text_within(&dir, "NOTES.md") {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            return zb_err(format!(
+                "{}: {}",
+                dir.join("NOTES.md").display(),
+                os_error_text(&e)
+            ));
+        }
+        Err(_) => String::new(),
+    };
     let justified = justified_counts(&notes_text);
 
     let (fm, fm_raw, body, fm_state) = parse_front_matter(&text);

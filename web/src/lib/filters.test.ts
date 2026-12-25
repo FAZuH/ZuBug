@@ -4,6 +4,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import {
   appendMulti,
   appendSort,
+  findingsParams,
   multiValues,
   nextSort,
   sortOf,
@@ -126,4 +127,87 @@ propTest(
     expect(params.get("sort"), "explicit-sort-column").toBe("title");
     expect(params.get("dir"), "explicit-sort-dir").toBe(dir);
   }),
+);
+
+const filtersGen = gen.record({
+  state: gen.constantFrom("", "all", "reportable", "triaged"),
+  severity: gen.constantFrom("", "all", "high", "critical"),
+  program: gen.constantFrom("", "bugcrowd/acme"),
+});
+
+propTest(
+  "findingsParams: limit is always 50, offset follows page, sentinel/empty filters are omitted",
+  property(gen.tuple(filtersGen, gen.int({ min: 1, max: 8 })), ([filters, page]) => {
+    const qs = findingsParams(filters, page);
+    expect(qs.get("limit"), "params-limit-50").toBe("50");
+    expect(qs.get("offset"), "params-offset-follows-page").toBe(String((page - 1) * 50));
+    expect(qs.has("state") === (filters.state !== "" && filters.state !== "all"), "state-param-presence").toBe(true);
+    expect(qs.has("severity") === (filters.severity !== "" && filters.severity !== "all"), "severity-param-presence").toBe(true);
+    expect(qs.has("program") === (filters.program !== ""), "program-param-presence").toBe(true);
+  }),
+);
+
+const filterStringGen = gen.oneOf([
+  gen.constantFrom("", "all", " ", "  ", "reportable", "high", "ALL"),
+  gen.string({ maxLength: 12 }),
+]);
+const programGen = gen.oneOf([
+  gen.constantFrom("", " ", "bugcrowd/acme", "a/b c", "  padded  "),
+  gen.string({ maxLength: 16 }),
+]);
+
+propTest(
+  "findingsParams: never emits empty or sentinel params; program passes through",
+  property(gen.record({ state: filterStringGen, severity: filterStringGen, program: programGen }), (filters) => {
+    const qs = findingsParams(filters);
+    for (const key of ["state", "severity", "program"] as const) {
+      const value = qs.get(key);
+      expect(
+        value === null || (value !== "" && value.trim() !== "" && value !== "all"),
+        "param-" + key + "-never-empty-or-sentinel",
+      ).toBe(true);
+    }
+    expect(qs.get("program") === null || qs.get("program") === filters.program, "program-passthrough-unchanged").toBe(true);
+    expect(qs.has("program") === (filters.program.trim() !== ""), "program-presence-matches-blankness").toBe(true);
+    expect(qs.has("state") === (filters.state.trim() !== "" && filters.state !== "all"), "state-presence-matches-blankness").toBe(true);
+    expect(qs.has("severity") === (filters.severity.trim() !== "" && filters.severity !== "all"), "severity-presence-matches-blankness").toBe(true);
+  }),
+);
+
+propTest(
+  "findingsParams: multiple token values repeat as params, one stays single",
+  property(
+    gen.tuple(
+      gen.constantFrom("open", "draft"),
+      gen.constantFrom("high", "low"),
+    ),
+    ([a, b]) => {
+      const one = findingsParams({ state: [a], severity: [], program: "" });
+      expect(one.getAll("state"), "one-value-single").toEqual([a]);
+      const two = findingsParams({ state: [a, b], severity: [], program: "" });
+      expect(two.getAll("state"), "two-values-repeated").toEqual([a, b]);
+      const comma = findingsParams({ state: [a + "," + b], severity: [], program: "" });
+      expect(comma.getAll("state"), "comma-string-splits").toEqual([a, b]);
+    },
+  ),
+);
+
+propTest(
+  "findingsParams: sort/dir only when both are set; sentinels never leak",
+  property(
+    gen.record({
+      state: gen.array(gen.constantFrom("", " ", "all", "open", "a,b"), { maxLength: 4 }),
+      sort: gen.constantFrom("", "severity", "submitted"),
+      dir: gen.constantFrom("", "asc", "desc"),
+    }),
+    (filters) => {
+      const qs = findingsParams({ ...filters, severity: [], program: "" });
+      expect(qs.has("sort"), "sort-needs-both").toBe(filters.sort !== "" && filters.dir !== "");
+      for (const value of qs.getAll("state")) {
+        expect(value, "no-blank-or-sentinel").not.toBe("");
+        expect(value.trim(), "no-blank").not.toBe("");
+        expect(value, "no-sentinel").not.toBe("all");
+      }
+    },
+  ),
 );

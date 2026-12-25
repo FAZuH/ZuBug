@@ -18,18 +18,15 @@ import {
   type Step,
   type TransitionId,
 } from "./agent-machine";
-import { workFromLanes } from "./work";
+import { claimedWork, ranOutWork, workItem } from "./test-work";
+import { workFromBoard } from "./work";
 
 const NOW = Date.parse("2026-12-23T12:00:00Z");
 
 const presence = (agent: string, state: string, over: Record<string, unknown> = {}) => ({ agent, state, machine: "seedbox-1", session: "s1", project: "synthetic-demo", first_seen: "2026-12-23T10:00:00Z", last_seen: "2026-12-23T11:59:50Z", ...over });
-const lanes = (...claims: [lane: string, agent: string, seconds: number][]) =>
-  workFromLanes(
-    claims.map(([lane, agent, seconds]) => ({ lane, display_state: "claimed", available: false, claim: { agent, machine: "seedbox-7" }, expires_in_seconds: seconds })),
-    NOW,
-  );
-const HELD = lanes(["h/poc", "a", 3600]);
-const derive = (row: Record<string, unknown>, work = lanes()) => deriveAgents([row], work, NOW)[0];
+const claims = (...held: [id: string, agent: string, seconds: number][]) => held.map(([id, agent, seconds]) => claimedWork(id, agent, NOW + seconds * 1000));
+const HELD = claims(["h/poc", "a", 3600]);
+const derive = (row: Record<string, unknown>, work = claims()) => deriveAgents([row], work, NOW)[0];
 
 describe("the state table", () => {
   test.each([
@@ -43,7 +40,7 @@ describe("the state table", () => {
     ["offline", true, "offline"],
     ["sleeping", false, "offline"],
   ])("presence %s, holds work %p -> %s", (reported, holds, state) => {
-    expect(derive(presence("a", reported), holds ? HELD : lanes()).state).toBe(state as AgentStateId);
+    expect(derive(presence("a", reported), holds ? HELD : claims()).state).toBe(state as AgentStateId);
   });
 
   test("a claim without presence is Working and does not report", () => {
@@ -61,12 +58,12 @@ describe("the state table", () => {
   });
 
   test("two claims are one agent, the lease that ends first at the front", () => {
-    const [agent] = deriveAgents([presence("a", "busy")], lanes(["h/poc", "a", 3600], ["h/video", "a", 60]), NOW);
+    const [agent] = deriveAgents([presence("a", "busy")], claims(["h/poc", "a", 3600], ["h/video", "a", 60]), NOW);
     expect(agent.work.map((w) => w.id)).toEqual(["h/video", "h/poc"]);
   });
 
   test("a claim whose lease is over no longer counts", () => {
-    expect(deriveAgents([presence("a", "busy")], lanes(["h/poc", "a", 30]), NOW + 30_000)[0].state).toBe("busy");
+    expect(deriveAgents([presence("a", "busy")], claims(["h/poc", "a", 30]), NOW + 30_000)[0].state).toBe("busy");
   });
 
   test("before the work is loaded nobody holds anything", () => {
@@ -85,7 +82,7 @@ describe("the state table", () => {
     ["idle", true, "holding"],
     [undefined, false, "idle"],
   ])("resume from paused_from %p, holds work %p -> %s", (from, holds, to) => {
-    expect(derive(presence("a", "paused", { paused_from: from }), holds ? HELD : lanes()).resumeTo).toBe(to as AgentStateId);
+    expect(derive(presence("a", "paused", { paused_from: from }), holds ? HELD : claims()).resumeTo).toBe(to as AgentStateId);
   });
 
   test("stopped is a paused agent with stopped_at", () => {
@@ -105,12 +102,31 @@ const rowGen = gen.oneOf([
   junk,
   gen.record({ agent: gen.oneOf([agentName, junk]), state: junk, last_seen: junk, paused_from: junk, _raw: gen.option(gen.string({ maxLength: 4 })) }),
 ]);
-const laneGen = gen.record({ lane: gen.constantFrom("h/poc", "h/video", "x", ""), display_state: gen.constantFrom("claimed", "working", "open", "blocked", "split", "odd"), expires_in_seconds: gen.option(gen.int({ min: -100, max: 100 })), claim: gen.option(gen.record({ agent: agentName, machine: junk })) });
+const taskGen = gen.record({
+  id: gen.constantFrom("1", "2", "3", ""),
+  state: gen.constantFrom("claimed", "ready", "waiting", "blocked", "completed", "odd"),
+  agent: agentName,
+  seconds: gen.option(gen.int({ min: -100, max: 100 })),
+});
 
 propTest(
   "deriveAgents: any rows give each named agent exactly once and counts add up",
-  property(gen.tuple(gen.array(rowGen, { maxLength: 10 }), gen.array(laneGen, { maxLength: 6 })), ([rows, work]) => {
-    const items = workFromLanes(work, NOW);
+  property(gen.tuple(gen.array(rowGen, { maxLength: 10 }), gen.array(taskGen, { maxLength: 6 })), ([rows, tasks]) => {
+    const items = workFromBoard(
+      {
+        tasks: tasks.map((t) => ({
+          message: {
+            id: t.id,
+            channel: "hunts/h",
+            text: "Record the steps",
+            labels: {},
+            task: { state: t.state, claim: { actor: "zubug:user:hunt+" + t.agent, until: t.seconds === null ? null : new Date(NOW + t.seconds * 1000).toISOString() } },
+          },
+        })),
+        events: [],
+      },
+      NOW,
+    );
     const agents = deriveAgents(rows, items, NOW);
     const names = agents.map((a) => a.name);
     const named = [...rows.flatMap((r) => (r !== null && typeof r === "object" && typeof r.agent === "string" && r.agent.trim() ? [r.agent] : [])), ...items.flatMap((w) => (w.holder ? [w.holder.agent] : []))];
@@ -183,7 +199,7 @@ describe("nextMoves", () => {
     ["idle", true, ["start-claimed", "expire", "pause-holding", "lost"]],
     ["offline", false, ["back"]],
   ])("%s, holds work %p", (reported, holds, edges) => {
-    expect(nextMoves(derive(presence("a", reported), holds ? HELD : lanes())).map((m) => m.edge)).toEqual(edges as TransitionId[]);
+    expect(nextMoves(derive(presence("a", reported), holds ? HELD : claims())).map((m) => m.edge)).toEqual(edges as TransitionId[]);
   });
 
   test("a paused agent can only resume to where it was, or be lost", () => {
@@ -209,7 +225,7 @@ describe("movesBetween", () => {
 
 describe("statusSentence", () => {
   const agents = (...states: string[]) => deriveAgents(states.map((s, i) => presence("agent-" + i, s)), [], NOW);
-  const ready = (n: number) => workFromLanes(Array.from({ length: n }, (_, i) => ({ lane: "h/poc-" + i, display_state: "open", available: true })), NOW);
+  const ready = (n: number) => Array.from({ length: n }, (_, i) => workItem("h/poc-" + i));
 
   test("nobody and nothing", () => {
     expect(statusSentence([], [])).toBe("No agents online. No work is ready to claim.");
@@ -234,8 +250,8 @@ describe("statusSentence", () => {
 
 describe("needsYou", () => {
   const work = [
-    ...lanes(["h/away", "gone", 3600], ["h/soon", "resting", 600], ["h/fine", "resting", 3600], ["h/busy", "runner", 60], ["h/parked", "halted", 840], ["h/calm", "halted", 900]),
-    ...workFromLanes([{ lane: "h/stuck", display_state: "blocked" }], NOW),
+    ...claims(["h/away", "gone", 3600], ["h/soon", "resting", 600], ["h/fine", "resting", 3600], ["h/busy", "runner", 60], ["h/parked", "halted", 840], ["h/calm", "halted", 900]),
+    workItem("h/stuck", { state: "blocked" }),
   ];
   const agents = deriveAgents([presence("gone", "offline"), presence("resting", "idle"), presence("runner", "busy"), presence("halted", "paused")], work, NOW);
 
@@ -256,23 +272,15 @@ describe("needsYou", () => {
 
 describe("needsYou: claims that ran out", () => {
   const HOUR = 3600;
-  const ran = (lane: string, agent: string, secondsAgo?: number) => ({
-    lane,
-    display_state: "expired",
-    claim: { agent },
-    expires_in_seconds: secondsAgo === undefined ? undefined : -secondsAgo,
-  });
-  const work = workFromLanes(
-    [
-      ran("h/old", "a", 25 * HOUR),
-      ran("h/hour", "a", HOUR),
-      ran("h/timeless", "nobody-known"),
-      ran("h/minute", "a", 60),
-      ran("h/day", "a", 24 * HOUR),
-      { lane: "h/blocked", display_state: "blocked" },
-    ],
-    NOW,
-  );
+  const ran = (id: string, agent: string, secondsAgo?: number) => ranOutWork(id, agent, secondsAgo === undefined ? null : NOW - secondsAgo * 1000);
+  const work = [
+    ran("h/old", "a", 25 * HOUR),
+    ran("h/hour", "a", HOUR),
+    ran("h/timeless", "nobody-known"),
+    ran("h/minute", "a", 60),
+    ran("h/day", "a", 24 * HOUR),
+    workItem("h/blocked", { state: "blocked" }),
+  ];
   const agents = deriveAgents([{ agent: "a", state: "busy" }], work, NOW);
 
   // Older than a day stays in the work list only; an unknown time is shown.
@@ -289,15 +297,5 @@ describe("needsYou: claims that ran out", () => {
   test("names the agent when the list knows it, else null", () => {
     const items = needsYou(agents, work, NOW).filter((n) => n.kind === "lease-ended");
     expect(items.map((n) => n.agent?.name ?? null)).toEqual(["a", "a", "a", null]);
-  });
-});
-
-describe("statusSentence while some work is missing", () => {
-  test("does not say that none is ready", () => {
-    expect(statusSentence([], [], true)).toBe("No agents online.");
-  });
-
-  test("still counts what is ready", () => {
-    expect(statusSentence([], workFromLanes([{ lane: "h/poc", display_state: "open" }], NOW), true)).toBe("No agents online. 1 piece of work is ready to claim.");
   });
 });

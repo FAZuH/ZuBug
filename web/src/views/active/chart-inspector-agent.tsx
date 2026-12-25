@@ -132,7 +132,6 @@ const OUTCOME: Record<ClaimSpan["outcome"], { icon: IconName; tone: string; text
   canceled: { icon: "hollow", tone: "text-zinc-500", text: "canceled" },
   lapsed: { icon: "clock", tone: "text-state-paused", text: "lease ran out" },
   open: { icon: "square", tone: "text-state-working", text: "still held" },
-  unknown: { icon: "hollow", tone: "text-zinc-400", text: "end not logged" },
 };
 
 function Today({ history, name, now }: { history: HistorySnapshot; name: string; now: number }) {
@@ -191,7 +190,6 @@ function Held({ agent, live, now }: { agent: LiveAgent; live: LiveSnapshot; now:
             <WorkLink work={w} />
             <span className="block text-xs leading-4 text-muted-foreground">
               {w.kind}
-              {w.part && " " + w.part}
               {w.program && " · "}
               {w.program && (
                 <Link to={"/programs/" + w.program.split("/").map(encodeURIComponent).join("/")} className="underline-offset-2 hover:underline">
@@ -360,7 +358,7 @@ export function AgentPanel({ agent, live, history, control }: AgentPanelProps) {
       </div>
       <Next agent={agent} now={now} />
       <Held agent={agent} live={live} now={now} />
-      {known && <Today history={history} name={agent.name} now={now} />}
+      {known && !live.noBoard && <Today history={history} name={agent.name} now={now} />}
       {agent.reports && !agent.broken && <Facts agent={agent} now={now} />}
     </div>
   );

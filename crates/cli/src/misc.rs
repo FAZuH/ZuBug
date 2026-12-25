@@ -1,6 +1,8 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+use crate::confined::read_text_within;
+use crate::record_files::make_record_dir;
 use crate::net::*;
 use crate::secrets::redact;
 use crate::store::*;
@@ -900,14 +902,15 @@ fn import_policy_file(store: &Store, file: &Path, platform: &str) -> Res<String>
         None => false,
         Some(content) => {
             !policy_path.is_file()
-                || std::fs::read_to_string(&policy_path).unwrap_or_default() != *content
+                || read_text_within(path.parent().unwrap(), "policy.md").unwrap_or_default()
+                    != *content
         }
     };
     if !created && changed.is_empty() && !policy_changed {
         return Ok("unchanged".to_string());
     }
     validate_record("program", &record)?;
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| os_error_text(&e))?;
+    make_record_dir(store, path.parent().unwrap())?;
     store.write_record(&path, &record)?;
     if policy_changed {
         atomic_write(&policy_path, policy_content.as_ref().unwrap())?;
@@ -1145,8 +1148,7 @@ pub fn cmd_repo_check(
     }
     let mut mentions: Vec<Value> = vec![];
     let needle = format!("{}/{}", owner.to_lowercase(), repo.to_lowercase());
-    let policy_path = path.parent().unwrap_or(Path::new(".")).join("policy.md");
-    if let Ok(text) = std::fs::read_to_string(&policy_path) {
+    if let Ok(text) = read_text_within(path.parent().unwrap_or(Path::new(".")), "policy.md") {
         for (idx, line) in text.lines().enumerate() {
             if line.to_lowercase().contains(&needle) {
                 let short: String = line.trim().chars().take(200).collect();

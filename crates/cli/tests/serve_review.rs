@@ -337,14 +337,14 @@ fn no_path_leads_to_what_the_listing_hides() {
             "{path}: {body}"
         );
     }
-    let put = http_request(
+    let delete = http_request(
         web.serve.port,
-        "PUT",
+        "DELETE",
         &format!("{FILES}?path=FORM.md"),
         &[("Cookie", &web.cookie)],
-        Some(b"x"),
+        None,
     );
-    assert_eq!(put.status, 405);
+    assert_eq!(delete.status, 405);
     assert!(!web.finding.join("FORM.md").exists());
 }
 
@@ -548,5 +548,28 @@ fn the_session_cookie_is_secure_only_when_set_so() {
                 "{setting:?}: {header}"
             );
         }
+    }
+}
+
+#[test]
+fn a_finding_folder_linked_out_of_the_store_is_not_served() {
+    let web = Web::start();
+    let elsewhere = web.t.tmp.join("outside-finding");
+    write(&elsewhere, "FORM.md", "outside-marker");
+    fs::rename(&web.finding, web.t.tmp.join("moved-finding")).unwrap();
+    symlink(&elsewhere, &web.finding).unwrap();
+
+    for target in [
+        FILES.to_string(),
+        format!("{FILES}?path=FORM.md"),
+        REVIEW.into(),
+    ] {
+        let response = web.get(&target);
+        assert_eq!(response.status, 500, "{target} {}", response.text());
+        assert_eq!(
+            response.json(),
+            json!({"error": "cannot read the finding folder"}),
+            "{target}"
+        );
     }
 }
