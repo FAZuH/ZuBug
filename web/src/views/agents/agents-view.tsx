@@ -51,13 +51,8 @@ function clearFilters() {
 
 function StatusTabs({ query, agents }: { query: AgentQuery; agents: LiveAgent[] }) {
   const counts = statusCounts(agents);
-  const row = useRef<HTMLDivElement>(null);
-  // On a phone the tabs scroll: a link must not leave the chosen one out of sight.
-  useEffect(() => {
-    row.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [query.status]);
   return (
-    <div ref={row} role="group" aria-label="Status" className="-mx-1 flex gap-2 overflow-x-auto px-1 py-1 md:flex-wrap">
+    <div role="group" aria-label="Status" className="-mx-1 flex flex-wrap gap-2 px-1 py-1">
       {STATUS_FILTERS.map((status: StatusFilter) => (
         <PixelToggle
           key={status}

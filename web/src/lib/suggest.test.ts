@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { Ask, AskMeta } from "./ask";
 import type { ReviewFile } from "./review";
 import {
+  ALREADY_APPLIED_TEXT,
   FILE_CHANGED_TEXT,
   NO_LONGER_FITS_TEXT,
   UNSAFE_TEXT,
@@ -14,6 +15,7 @@ import {
   hasUnsafeText,
   parseSuggestion,
   showText,
+  suggestionApplied,
   writableFile,
   type SuggestedEdit,
 } from "./suggest";
@@ -198,11 +200,75 @@ describe("safety and fit", () => {
   });
 
   test("a fitting edit can be accepted", () => {
-    expect(editStatus("one alpha two", EDIT)).toMatchObject({ fit: "fits", unsafe: false, canAccept: true });
+    expect(editStatus("one alpha two", EDIT)).toMatchObject({ fit: "fits", unsafe: false, canAccept: true, applied: false });
   });
 
   test("old text missing does not fit", () => {
-    expect(editStatus("one beta two", EDIT)).toMatchObject({ fit: "missing", canAccept: false });
+    expect(editStatus("one gamma two", EDIT)).toMatchObject({ fit: "missing", applied: false, canAccept: false });
+  });
+
+  test("a replacement whose old text is gone and new text is present is already applied", () => {
+    expect(editStatus("one beta two", EDIT)).toMatchObject({ fit: "missing", applied: true, canAccept: false });
+  });
+
+  test("a deletion whose old text is gone is already applied", () => {
+    expect(editStatus("one two", { old: "alpha", new: "", why: "" })).toMatchObject({ applied: true, canAccept: false });
+  });
+
+  test("a deletion whose old text is still present still fits", () => {
+    expect(editStatus("one alpha two", { old: "alpha", new: "", why: "" })).toMatchObject({
+      fit: "fits",
+      applied: false,
+      canAccept: true,
+    });
+  });
+
+  test("an insertion is not applied while its old text is present", () => {
+    expect(editStatus("line one\nline two", { old: "line one", new: "line one\nline new", why: "" })).toMatchObject({
+      fit: "fits",
+      applied: false,
+      canAccept: true,
+    });
+  });
+
+  test("an insertion never counts as applied because its new text keeps the old text", () => {
+    expect(editStatus("line one\nline new\nline two", { old: "line one", new: "line one\nline new", why: "" })).toMatchObject({
+      applied: false,
+    });
+  });
+
+  test("a replacement keeping part of the old text is applied once the full old text is gone", () => {
+    expect(editStatus("one alpha gamma", { old: "alpha beta", new: "alpha", why: "" })).toMatchObject({
+      applied: true,
+      canAccept: false,
+    });
+  });
+
+  test("an edit whose new text is already there while the old text remains is not applied", () => {
+    expect(editStatus("alpha beta alpha", { old: "alpha", new: "beta", why: "" })).toMatchObject({
+      applied: false,
+      canAccept: false,
+    });
+  });
+
+  test("a suggestion is already applied when every edit is in the file", () => {
+    const edits = [
+      { old: "alpha", new: "beta", why: "" },
+      { old: "gamma", new: "delta", why: "" },
+    ];
+    expect(suggestionApplied("beta and delta", edits)).toBe(true);
+  });
+
+  test("a partly applied suggestion is not already applied", () => {
+    const edits = [
+      { old: "alpha", new: "beta", why: "" },
+      { old: "gamma", new: "delta", why: "" },
+    ];
+    expect(suggestionApplied("beta and gamma", edits)).toBe(false);
+  });
+
+  test("an empty suggestion is not already applied", () => {
+    expect(suggestionApplied("anything", [])).toBe(false);
   });
 
   test("old text repeated does not fit", () => {
@@ -298,6 +364,7 @@ describe("applySuggestedEdits", () => {
   test("reports the changed-file text as a constant for the cards", () => {
     expect(FILE_CHANGED_TEXT).toBe("The file changed since you asked.");
     expect(NO_LONGER_FITS_TEXT).toBe("No longer fits.");
+    expect(ALREADY_APPLIED_TEXT).toBe("Already applied.");
     expect(UNSAFE_TEXT).toBe("Text with control, bidi or zero-width characters cannot be accepted.");
   });
 });
