@@ -145,21 +145,37 @@ pub fn open_lane_input(store: &Store, rel: &str) -> Res<File> {
         })
 }
 
+/// Why a file may not be written to a place in a record folder.
+#[derive(Debug)]
+pub enum Misplaced {
+    /// Links lead it out of the folder.
+    Outside(String),
+    /// No record file can be where it lands.
+    Unfit(&'static str),
+}
+
+/// Whether a write to `target`, following the links on the way, lands where a
+/// record file of the folder `dir` can be.
+pub fn check_destination(target: &Path, dir: &Path, label: &str) -> Result<(), Misplaced> {
+    let inner = require_inside(target, dir, label).map_err(Misplaced::Outside)?;
+    match inner.to_str() {
+        Some("") => Ok(()),
+        Some(inner) => check_file_path(inner).map(drop).map_err(Misplaced::Unfit),
+        None => Err(Misplaced::Unfit("not UTF-8")),
+    }
+}
+
 /// Refuse a lane output that links would write out of its record folder.
 pub fn check_lane_output(store: &Store, rel: &str) -> Res<()> {
     let dir = existing_lane_record(store, rel)?;
-    let inner = require_inside(&store.root.join(rel), &dir, "lane output")?;
-    // A link inside the folder may still lead where no record file can be.
-    match inner.to_str() {
-        Some("") => Ok(()),
-        Some(inner) => check_file_path(inner)
-            .map(drop)
-            .map_err(|reason| format!("lane output {}: {}", mask_value_str(rel), reason)),
-        None => zb_err(format!(
-            "lane output {}: not UTF-8",
-            mask_value_str(rel)
-        )),
-    }
+    check_destination(&store.root.join(rel), &dir, "lane output").map_err(|misplaced| {
+        match misplaced {
+            Misplaced::Outside(message) => message,
+            Misplaced::Unfit(reason) => {
+                format!("lane output {}: {}", mask_value_str(rel), reason)
+            }
+        }
+    })
 }
 
 /// [`lock_record`] for every existing record one of these store files is in,

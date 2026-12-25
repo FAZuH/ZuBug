@@ -2014,6 +2014,9 @@ migrates an old workspace. One JSON object per line:
   (relative to `--src-root` or absolute). Allowed destinations: finding
   `FORM.md`, `NOTES.md`, `.scratch/**`; program `policy.md`, `notes.md`,
   `archive/**`; `archive` entries anywhere under `<store>/archive/**`.
+  A destination follows the same rule as a lane output: it may not lead out of
+  the record folder, and neither its name nor the place it leads to may be
+  `.gitignore` or be in `.git`.
 
 Every line is validated first: shape, schema, enums, refs to the store or an
 earlier line, and file sources. Any invalid line reports every error with its

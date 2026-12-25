@@ -949,6 +949,84 @@ fn import_follows_a_link_that_stays_in_the_record_folder() {
     assert!(scratch.join("runs/new/x.md").is_file());
 }
 
+/// `.scratch/g` in the finding is a link to the finding's own `.git`.
+fn link_into_git(t: &T) {
+    let scratch = finding_dir(t).join(".scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    symlink("../.git", scratch.join("g")).unwrap();
+    assert!(finding_dir(t).join(".git/config").is_file());
+}
+
+const NOT_IN_GIT: &str = ".git and .gitignore are not allowed";
+
+#[test]
+fn import_writes_nothing_when_a_destination_leads_into_git() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    let git = tree_snapshot(&finding_dir(&t).join(".git"));
+    let notes = fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap();
+    assert_refused(
+        import(
+            &t,
+            &[
+                finding_entry("second", &["NOTES.md"]),
+                finding_entry("cache-poison", &["NOTES.md", ".scratch/g/config"]),
+            ],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert_eq!(tree_snapshot(&finding_dir(&t).join(".git")), git);
+    assert_eq!(
+        fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap(),
+        notes
+    );
+    assert!(!t.root.join("findings/hackerone/acme/second").exists());
+}
+
+#[test]
+fn import_makes_no_new_file_below_git_through_a_link() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/g/new/x.md"])],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert!(!finding_dir(&t).join(".git/new").exists());
+}
+
+#[test]
+fn a_dry_run_refuses_a_destination_that_leads_into_git() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/g/config"])],
+            &["--update", "--dry-run"],
+        ),
+        NOT_IN_GIT,
+    );
+}
+
+#[test]
+fn import_refuses_a_destination_named_below_git() {
+    let (t, _) = fixture();
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/clone/.git/config"])],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert!(!finding_dir(&t).join(".scratch/clone").exists());
+}
+
 // ------------------------------------------- other commands that make folders
 
 #[test]
