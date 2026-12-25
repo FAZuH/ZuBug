@@ -35,12 +35,11 @@ pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
 /// The record folder that a file under the store root belongs to, if any.
 fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = file.strip_prefix(&store.root).ok()?.iter().collect();
-    let depth = match parts.first()?.to_str()? {
-        "findings" => 4,
-        "hunts" => 2,
-        "programs" => 3,
-        _ => return None,
-    };
+    let first = parts.first()?.to_str()?;
+    let depth = RecordKind::ALL
+        .into_iter()
+        .map(RecordKind::store_dir)
+        .find_map(|(folder, depth)| (folder == first).then_some(depth + 1))?;
     (parts.len() > depth).then(|| store.root.join(parts[..depth].iter().collect::<PathBuf>()))
 }
 
@@ -95,7 +94,22 @@ impl From<io::Error> for FileError {
     }
 }
 
-/// The files of one existing record.
+/// What a record folder holds, seen from outside.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub files: Vec<FileEntry>,
+    /// Links, and what [`is_cache_dir`] and [`is_cache_file`] leave behind.
+    pub skipped: Vec<String>,
+}
+
+/// Paths below a record folder, sorted; folders are walked, not named.
+#[derive(Default)]
+struct Walked {
+    found: Vec<String>,
+    skipped: Vec<String>,
+}
+
+/// The files of one existing record: in the store, or a copy of one.
 pub struct RecordFiles<'a> {
     store: &'a Store,
     kind: RecordKind,
@@ -119,23 +133,48 @@ impl<'a> RecordFiles<'a> {
         Ok(RecordFiles { store, kind, dir })
     }
 
+    /// A folder laid out like a record of this kind, such as a working copy.
+    /// `store` is where its write locks go.
+    pub fn at(store: &'a Store, kind: RecordKind, dir: PathBuf) -> Self {
+        RecordFiles { store, kind, dir }
+    }
+
     /// The record folder, links followed.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Every file that [`RecordFiles::open`] would hand out, by path.
-    pub fn list(&self) -> Result<Vec<FileEntry>, FileError> {
-        let mut out = vec![];
-        for path in self.paths(&self.download_list())? {
+    /// The record folder below the store root, as [`RECORD_DIR_HEADER`] sends
+    /// it.
+    pub fn store_path(&self) -> Result<String, FileError> {
+        let root = std::fs::canonicalize(&self.store.root)?;
+        self.dir
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                FileError::Refused("the record folder is not under the store".to_string())
+            })
+    }
+
+    /// Every file that [`RecordFiles::open`] would hand out and that is worth
+    /// moving, by path. Cache is not read at all: it can be large.
+    pub fn list(&self) -> Result<Listing, FileError> {
+        let walked = self.walked(&self.download_list(), true)?;
+        let mut files = vec![];
+        for path in walked.found {
             match self.open(&path) {
-                Ok((_, entry)) => out.push(entry),
-                // A link not to be followed, or gone.
+                Ok((_, entry)) => files.push(entry),
+                // Not to be read, a link not to be followed, or gone.
                 Err(FileError::Refused(_) | FileError::NotFound(_)) => {}
                 Err(e) => return Err(e),
             }
         }
-        Ok(out)
+        Ok(Listing {
+            files,
+            skipped: walked.skipped,
+        })
     }
 
     fn download_list(&self) -> impl Fn(&[&str]) -> bool {
@@ -145,34 +184,58 @@ impl<'a> RecordFiles<'a> {
 
     /// Everything but folders that `may_read` allows, links included, unopened.
     pub fn paths(&self, may_read: &dyn Fn(&[&str]) -> bool) -> Result<Vec<String>, FileError> {
-        let mut out = vec![];
-        self.walk(may_read, &mut vec![], &mut out)?;
-        out.sort();
+        Ok(self.walked(may_read, false)?.found)
+    }
+
+    fn walked(
+        &self,
+        may_read: &dyn Fn(&[&str]) -> bool,
+        leave_cache: bool,
+    ) -> Result<Walked, FileError> {
+        let mut out = Walked::default();
+        self.walk(may_read, leave_cache, &mut vec![], &mut out)?;
+        out.found.sort();
+        out.skipped.sort();
         Ok(out)
     }
 
     fn walk(
         &self,
         may_read: &dyn Fn(&[&str]) -> bool,
+        leave_cache: bool,
         above: &mut Vec<String>,
-        out: &mut Vec<String>,
+        out: &mut Walked,
     ) -> Result<(), FileError> {
         for entry in std::fs::read_dir(self.dir.join(above.join("/")))? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
+            let kind = entry.file_type()?;
+            let cache = leave_cache
+                && if kind.is_dir() {
+                    is_cache_dir(above, &name, entry.path().join(".git").exists())
+                } else {
+                    is_cache_file(&name)
+                };
             above.push(name);
             let path = above.join("/");
             if let Ok(mut segments) = check_file_path(&path) {
-                if entry.file_type()?.is_dir() {
-                    // Only walk into a folder that could hold a listed file.
+                // Only walk into a folder that could hold a listed file.
+                if kind.is_dir() {
                     segments.push("x");
-                    if may_read(&segments) {
-                        self.walk(may_read, above, out)?;
+                }
+                if may_read(&segments) {
+                    // An attachment is a link by design.
+                    let link =
+                        leave_cache && kind.is_symlink() && !path.starts_with("attachments/");
+                    if cache || link {
+                        out.skipped.push(path);
+                    } else if kind.is_dir() {
+                        self.walk(may_read, leave_cache, above, out)?;
+                    } else {
+                        out.found.push(path);
                     }
-                } else if may_read(&segments) {
-                    out.push(path.clone());
                 }
             }
             above.pop();
@@ -242,11 +305,23 @@ impl<'a> RecordFiles<'a> {
     }
 
     /// Hash of the file as it is now, `None` when there is none.
-    fn current_hash(&self, segments: &[&str]) -> Result<Option<String>, FileError> {
+    pub fn current_hash(&self, segments: &[&str]) -> Result<Option<String>, FileError> {
         match Dir::open(&self.dir)?.open_rel(segments) {
             Ok(mut file) => Ok(Some(sha256_reader_hex(&mut file)?.1)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Make [`VIDEO_LINK`] in a finding that has its final video.
+    pub fn link_video(&self) -> Result<(), FileError> {
+        if self.kind != RecordKind::Finding || !self.dir.join(FINAL_VIDEO).is_file() {
+            return Ok(());
+        }
+        // Whatever already holds the name is left as it is.
+        match Dir::open(&self.dir)?.symlink(FINAL_VIDEO, VIDEO_LINK) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.into()),
+            _ => Ok(()),
         }
     }
 
@@ -329,12 +404,8 @@ impl Upload<'_> {
         let replaced = record.expect(&segments, &self.expected)?;
         let name = segments.last().copied().unwrap_or_default();
         temp.persist(Path::new(name))?;
-        if record.kind == RecordKind::Finding && self.path == FINAL_VIDEO {
-            // Whatever already holds the name is left as it is.
-            match Dir::open(&record.dir)?.symlink(FINAL_VIDEO, VIDEO_LINK) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
-            }
+        if self.path == FINAL_VIDEO {
+            record.link_video()?;
         }
         Ok(Written {
             entry: FileEntry {

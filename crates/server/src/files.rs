@@ -10,7 +10,7 @@ use serde_json::json;
 use zb_core::files::*;
 use zb_core::record_files::{FileError, RecordFiles};
 use zb_core::store::is_sha256_hex;
-use zb_core::util::os_error_text;
+use zb_core::util::{os_error_text, percent_encode_path};
 
 use crate::httpd;
 use crate::serve::DeadlineReader;
@@ -74,9 +74,12 @@ fn respond(
     let record = RecordFiles::resolve(&store, route.kind, &route.reference).map_err(file_error)?;
     match (access, &route.path) {
         (Access::Download, None) => {
-            let entries = record.list().map_err(file_error)?;
-            let value = entries.iter().map(FileEntry::to_json).collect();
-            let _ = httpd::write_response(stream, &httpd::Response::json(200, &value));
+            let listing = record.list().map_err(file_error)?;
+            let value = listing.files.iter().map(FileEntry::to_json).collect();
+            let dir = record.store_path().map_err(file_error)?;
+            let response = httpd::Response::json(200, &value)
+                .with_header(RECORD_DIR_HEADER, &percent_encode_path(&dir));
+            let _ = httpd::write_response(stream, &response);
         }
         (Access::Download, Some(path)) => download(stream, &record, path)?,
         (Access::Upload, None) => return Err(err_response(400, "an upload needs `path`")),

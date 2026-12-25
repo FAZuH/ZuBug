@@ -113,6 +113,9 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["lane", "stats"],
     &["watch", "lane"],
     &["watch", "events"],
+    &["file", "pull"],
+    &["file", "push"],
+    &["file", "status"],
 ];
 
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
