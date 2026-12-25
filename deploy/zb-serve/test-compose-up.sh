@@ -101,6 +101,20 @@ expect "script with login" "200 text/javascript; charset=utf-8" "$(curl -s -o /d
 expect "script with the token" 403 "$(agent_status agent-a "$BASE/board/app.js")"
 expect "bare /board" "308 $BASE/board/" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/board")"
 
+# The board times: the person saves them, an agent only reads them, and a longer claim is cut to them.
+times='{"claimMinutes":10,"claimWarnMinutes":5,"blockDays":14,"blockWarnHours":48}'
+times_out='"%s %s %s %s" % (d["claimMinutes"], d["claimWarnMinutes"], d["blockDays"], d["blockWarnHours"])'
+settings_of() { agent agent-a "$BASE/board/api/zubug/settings" | json "$times_out"; }
+expect "settings default" "60 20 3 24" "$(settings_of)"
+expect "agent saves settings" 403 "$(agent_status agent-a -X PUT -d "$times" "$BASE/board/api/zubug/settings")"
+expect "save settings" 200 "$(status -b "$WORK/cookies" -X PUT -H 'Content-Type: application/json' -d "$times" "$BASE/board/api/zubug/settings")"
+expect "settings saved" "10 5 14 48" "$(settings_of)"
+expect "settings out of range" 400 "$(status -b "$WORK/cookies" -X PUT -H 'Content-Type: application/json' -d '{"claimMinutes":61,"claimWarnMinutes":5,"blockDays":14,"blockWarnHours":48}' "$BASE/board/api/zubug/settings")"
+capped=$(new_task hunts/x "task-text-marker-$$ capped")
+left=$(agent agent-a -d '{"lease":3600}' "$BASE/board/api/tasks/$capped/claim" |
+  python3 -c 'import datetime, json, sys; d = json.load(sys.stdin); print(int((datetime.datetime.fromisoformat(d["claim"]["until"].replace("Z", "+00:00")) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))')
+expect "claim cut to the setting" 1 "$(python3 -c 'import sys; print(1 if 540 <= int(sys.argv[1]) <= 620 else 0)' "$left")"
+
 # Agents hand over work; manage holds in hunts/ only and nothing a caller sends widens it.
 id=$(new_task hunts/x "$TASK_TEXT")
 claim=$(agent agent-a -d '{"lease":600}' "$BASE/board/api/tasks/$id/claim")
@@ -152,9 +166,13 @@ expect "claim after kill -9" claimed "$(task_state "$held")"
 compose exec -T board rm -f /data/snapshot/local.db
 compose restart board >/dev/null 2>&1
 wait_board
-compose exec -T board sh -c 'cd /data && mkdir -p local && tar -cf - local snapshot/local.db' >"$WORK/board-backup.tar"
+compose exec -T board sh -c \
+  'cd /data && mkdir -p local &&
+   if [ -f zubug-settings.json ]; then tar -cf - local zubug-settings.json snapshot/local.db;
+   else tar -cf - local snapshot/local.db; fi' >"$WORK/board-backup.tar"
 later=$(new_task hunts/x "$TASK_TEXT after the backup")
 expect "task after the backup" 200 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
+expect "settings changed after the backup" 200 "$(status -b "$WORK/cookies" -X PUT -H 'Content-Type: application/json' -d '{"claimMinutes":30,"claimWarnMinutes":5,"blockDays":14,"blockWarnHours":48}' "$BASE/board/api/zubug/settings")"
 restore() { # <backup file>
   compose run --rm --no-deps -T --entrypoint sh board -c \
     'set -e
@@ -167,9 +185,10 @@ restore() { # <backup file>
        const db = new (require(\"node:sqlite\").DatabaseSync)(\"restore/snapshot/local.db\")
        const sound = db.prepare(\"pragma quick_check\").get().quick_check === \"ok\"
        process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
-     rm -rf local local.db local.db-wal local.db-shm
+     rm -rf local local.db local.db-wal local.db-shm zubug-settings.json
      cp restore/snapshot/local.db local.db
-     if [ -d restore/local ]; then mv restore/local local; fi' <"$1" >/dev/null 2>&1
+     if [ -d restore/local ]; then mv restore/local local; fi
+     if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi' <"$1" >/dev/null 2>&1
 }
 compose stop board >/dev/null 2>&1
 # A broken backup changes nothing.
@@ -190,6 +209,7 @@ compose start board >/dev/null 2>&1
 wait_board
 expect "restored task" claimed "$(task_state "$held")"
 expect "later task is gone" 404 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
+expect "restored settings" "10 5 14 48" "$(settings_of)"
 
 # A changed token and a logout count from the next request on.
 cp "$WORK/bearer" "$WORK/old-bearer"
