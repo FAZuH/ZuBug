@@ -1,6 +1,7 @@
 // Reading the hunt channels.
 import { nameOf, type BoardClient, type Message } from "../../lib/board.js"
-import { CHANNELS } from "./settings.js"
+import { PRINCIPAL } from "./names.js"
+import { CHANNELS, REVIEW_ASK, REVIEW_ASSISTANT } from "./settings.js"
 
 const PAGE = 500
 const RANK: Record<string, number> = { high: 0, normal: 1, low: 2 }
@@ -30,6 +31,12 @@ export async function listTasks(
 
 export const readTask = async (client: BoardClient, as: string, id: string): Promise<Message> =>
   (await client.get<{ message: Message }>(as, `/messages/${id}`, { limit: 1 })).message
+
+export const isReviewAssistant = (session: { agent?: string }): boolean => session.agent === REVIEW_ASSISTANT
+/** A task the operator made, with no agent profile. */
+export const isOperator = (task: Message): boolean => task.by.actor === PRINCIPAL
+/** A review-ask task the operator made. */
+export const isOperatorAsk = (task: Message): boolean => label(task, "kind") === REVIEW_ASK && isOperator(task)
 
 export const label = (task: Message, key: string): string | undefined => task.labels?.[key]
 /** A label any agent can write, safe to show outside the fence: a name, or `fallback`. */

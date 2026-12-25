@@ -15,7 +15,7 @@ import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, label, listTasks, readTask, taskLine } from "./tasks.js"
+import { byUrgency, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
 
 export interface ToolContext {
   watcher: Watcher
@@ -34,6 +34,7 @@ export interface ToolContext {
 }
 
 const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "block", "unblock", "reopen", "assign", "cancel"]
+const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
 const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
@@ -44,6 +45,14 @@ const WHERE = "This is the ZuBug board: hunt work goes here. To talk to the chie
 const text = { type: "string" }
 const ID = { type: "string", description: "The task or thread number, such as 14" }
 const texts = { type: "array", items: text }
+
+const CODE = /(```[\s\S]*?```|`[^`\n]*`)/g
+/** Outside a closed code fence or code span, `@` is broken up so a reply cannot mention and wake another agent. */
+const unmention = (body: string): string =>
+  body
+    .split(CODE)
+    .map((part, index) => (index % 2 === 1 ? part : part.replaceAll("@", "@\u200B")))
+    .join("")
 
 function claimedCounts(tasks: Message[]): string {
   const count = (key: string): string => {
@@ -117,6 +126,8 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   const task = async (sessionID: string, session: FrontSession, entry: SessionState, input: Input) => {
     const action = optional(input.action) ?? ""
     if (!ACTIONS.includes(action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`)
+    if (isReviewAssistant(session) && !ASSISTANT_ACTIONS.includes(action))
+      throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
     const before =
       TOLD[action]
         ? await given.programs.holding(sessionID, entry, messageID(input.id), action).catch(() => undefined)
@@ -125,7 +136,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       action === "create"
         ? await create(context, entry, input)
         : action === "claim"
-          ? await claim(context, entry, input)
+          ? await claim(context, session, entry, input)
           : await act(context, sessionID, entry, action, input)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
@@ -185,10 +196,23 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
 
   const write = async (session: FrontSession, entry: SessionState, input: Input) => {
     const me = entry.name
-    const body = required(input, "text", "what to say")
-    const to = listOf(input.to).map((name) => actorOf(plainName(name)))
+    const assistant = isReviewAssistant(session)
+    let body = required(input, "text", "what to say")
+    const toInputs = listOf(input.to)
     const replyTo = optional(input.reply_to)
     const program = optional(input.program)
+    if (assistant) {
+      if (toInputs.length > 0 || optional(input.hunt) !== undefined || program !== undefined)
+        throw new Error("The review assistant may post only a reply to a task it holds: no to, hunt or program.")
+      if (!replyTo) throw new Error("The review assistant may post only a reply to a task it holds.")
+      const id = messageID(replyTo)
+      const held = entry.claims.some(
+        (claim) => claim.task === id && !claim.lapsed && Date.parse(claim.until) > given.now(),
+      )
+      if (!held) throw new Error("The review assistant may post only a reply to a task it holds.")
+      body = unmention(body)
+    }
+    const to = toInputs.map((name) => actorOf(plainName(name)))
     if (!replyTo && !optional(input.hunt) && !program)
       throw new Error("zboard_post needs reply_to (answer a thread), hunt or program (start one)")
     const target = replyTo

@@ -157,7 +157,8 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       return
     }
     // Not busy means `route` went up to a main session.
-    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (session?.wakes ?? 0) < MAX_WAKES
+    const ask = notification.metadata.ask === true
+    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (ask || (session?.wakes ?? 0) < MAX_WAKES)
     await ctx.session.synthetic({
       sessionID: target,
       description: notification.description,
@@ -168,7 +169,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       metadata: notification.metadata,
       resume,
     })
-    if (resume) {
+    if (resume && !ask) {
       // A parent that never used the board still has a budget.
       ;(await create(target)).wakes += 1
       await save()

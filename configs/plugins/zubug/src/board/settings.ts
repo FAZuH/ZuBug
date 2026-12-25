@@ -2,6 +2,8 @@
 import { boardWording, when, type Wording } from "../../lib/notices.js"
 
 export const SOURCE = "zubug"
+export const REVIEW_ASSISTANT = "review-assistant"
+export const REVIEW_ASK = "review-ask"
 export const LABEL = "ZuBug board"
 export const TAG = "zubug-board"
 export const CHANNELS = "hunts/"

@@ -4,12 +4,25 @@ import { when } from "../../lib/notices.js"
 import type { SessionState } from "../../lib/state.js"
 import { postMessage, type Told } from "../../lib/tasks.js"
 import { explain } from "./errors.js"
+import type { FrontSession } from "./front.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
 import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
 import { ClaimOver } from "./late.js"
 import { actorOf } from "./names.js"
-import { DEFAULT_LEASE, fence } from "./settings.js"
-import { byUrgency, claimedBy, holderOf, label, listTasks, nameLabel, ranOut, readTask, takeable } from "./tasks.js"
+import { DEFAULT_LEASE, fence, REVIEW_ASK } from "./settings.js"
+import {
+  byUrgency,
+  claimedBy,
+  holderOf,
+  isOperatorAsk,
+  isReviewAssistant,
+  label,
+  listTasks,
+  nameLabel,
+  ranOut,
+  readTask,
+  takeable,
+} from "./tasks.js"
 import type { ToolContext } from "./tools.js"
 
 const leaseOf = (input: Input): number => wholeNumber(input, "lease", 30, 3600) ?? DEFAULT_LEASE
@@ -40,24 +53,34 @@ function checkMachine(context: ToolContext, task: Message): void {
     throw new Error(`#${task.id} needs files on the machine ${nameLabel(task, "for-machine", "it names")}, and this is ${context.machine}. Leave it to an agent there.`)
 }
 
-export async function claim(context: ToolContext, entry: SessionState, input: Input): Promise<{ id: string; content: string }> {
+export async function claim(
+  context: ToolContext,
+  session: FrontSession,
+  entry: SessionState,
+  input: Input,
+): Promise<{ id: string; content: string }> {
   const { watcher, machine } = context
   const me = entry.name
   const tasks = watcher.tasks(entry)
   const lease = leaseOf(input)
   const wanted = optional(input.id)
+  const assistant = isReviewAssistant(session)
   let got: { task: Message; claim: { until: string } } | null = null
 
   if (wanted !== undefined) {
     const id = messageID(wanted)
-    checkMachine(context, await readTask(watcher.client, me, id))
+    const task = await readTask(watcher.client, me, id)
+    checkMachine(context, task)
+    if (assistant && !isOperatorAsk(task)) throw new Error(`The review assistant can claim only review-ask tasks made by the operator, not #${id}.`)
     got = await tasks.claim(id, { channel: entry.channel, lease })
   } else {
     const kind = optional(input.kind)
     if (!kind) throw new Error("claim needs an id, or a kind to take the next ready task of")
+    if (assistant && kind !== REVIEW_ASK) throw new Error("The review assistant can claim only review-ask tasks made by the operator.")
     const hunt = optional(input.hunt) ? (await context.lookup(optional(input.hunt)!)).id : undefined
     const ready = await listTasks(watcher.client, me, "ready", { kind, hunt })
-    for (const task of ready.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
+    const candidates = assistant ? ready.filter(isOperatorAsk) : ready
+    for (const task of candidates.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
       try {
         got = await tasks.claim(task.id, { channel: entry.channel, lease })
         break
@@ -67,7 +90,7 @@ export async function claim(context: ToolContext, entry: SessionState, input: In
       }
     }
     if (!got) {
-      const left = ready.filter(ranOut)
+      const left = candidates.filter(ranOut)
       const names = left.map((task) => `#${task.id} (${claimedBy(task)})`).join(", ")
       return {
         id: "",

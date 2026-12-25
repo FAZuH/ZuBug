@@ -7,7 +7,7 @@ import type { MoreNotice, Watcher } from "../../lib/watcher.js"
 import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
 import { fence, IDLE_BEFORE_LEAVE_MS, pausedClaimEnding, UNTRUSTED, WARN_BEFORE_MS, wording } from "./settings.js"
-import { claimedBy, epochOf, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import { claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 
 export interface CheckContext {
   front: Front
@@ -88,6 +88,7 @@ export function waitedFor(session: FrontSession, tasks: Message[], machine: stri
         (wait) => label(task, "kind") === wait.kind && (wait.hunt === undefined || label(task, "hunt") === wait.hunt),
       ),
     )
+    .filter((task) => !isReviewAssistant(session) || isOperatorAsk(task))
     .filter((task) => takeable(task, session.name, machine))
     .map((task) => ({ key: `${task.id}:${epochOf(task)}`, task }))
 }
@@ -102,6 +103,7 @@ async function kindNotices(context: CheckContext, session: FrontSession, tasks: 
     await context.save()
   }
   if (fresh.length === 0) return []
+  const ask = fresh.every(({ task }) => isOperatorAsk(task))
   return [
     {
       // `announced` decides what is news: a task blocked and unblocked keeps its epoch.
@@ -113,7 +115,7 @@ async function kindNotices(context: CheckContext, session: FrontSession, tasks: 
         `Take one with zboard_task({"action":"claim","id":"<number>"}).`,
         UNTRUSTED,
       ].join("\n"),
-      metadata: {},
+      metadata: ask ? { ask: true } : {},
     },
   ]
 }
