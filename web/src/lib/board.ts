@@ -18,7 +18,7 @@ export interface BoardAnswer {
   at: number;
 }
 
-/** Below the live store's own limit: lanes are not shown before the board answers. */
+/** Below the live store's own limit, so that the board's read is the one that gives up. */
 const LIMIT_MS = 8_000;
 /** The most one answer holds. */
 const PAGE = 500;
@@ -149,8 +149,6 @@ export class BoardSource {
   private at = 0;
   private error = "";
   private pending: Promise<void> | null = null;
-  /** The last read ran into its time limit: the next one is not waited for. */
-  private slow = false;
 
   constructor(
     private readonly host: PollHost,
@@ -159,11 +157,10 @@ export class BoardSource {
 
   /** Never rejects. */
   read(): Promise<BoardAnswer> {
-    const slow = this.slow;
     this.pending ??= this.fetch().finally(() => {
       this.pending = null;
     });
-    return slow ? Promise.resolve(this.answer()) : this.pending.then(() => this.answer());
+    return this.pending.then(() => this.answer());
   }
 
   private answer(): BoardAnswer {
@@ -173,16 +170,13 @@ export class BoardSource {
   }
 
   private async fetch(): Promise<void> {
-    const startedAt = this.host.now();
     try {
       const items = await withTimeLimit(this.host, LIMIT_MS, this.load);
       this.items = items ?? [];
       this.at = items ? this.host.now() : 0;
       this.error = "";
-      this.slow = false;
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
-      this.slow = this.host.now() - startedAt >= LIMIT_MS;
     }
   }
 }

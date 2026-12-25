@@ -1,8 +1,8 @@
 # zb web
 
 Local read-only web UI over the zb store. Programs, findings, hunts and stats
-are read straight from the store SQLite database; the work Board (lanes) is
-never derived here: it comes from the in-process `zb lane list` operation.
+are read straight from the store SQLite database; work is read from the board
+at /board/api.
 
 The standalone axum API binary from an earlier layout is retired. One
 zb serve process now serves everything on one address: MCP (/mcp), git
@@ -21,7 +21,7 @@ store (zb init once), and a zb serve token file (mode 0600).
     # One process: web UI + API + MCP + git
     zb serve --bind 127.0.0.1 --port 7700 --token-file ~/.config/zubug/serve-token
 
-Open http://127.0.0.1:7700/ (Board is the home view). First run asks you to
+Open http://127.0.0.1:7700/ (Overview is the home view). First run asks you to
 set the single-operator web password (stored as an argon2id credential in
 auth.db under the web state dir, default <store-root> and relocatable with
 ZUBUG_WEB_DATA_DIR); later visits ask for that password. Data endpoints
@@ -68,15 +68,6 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
   live_ro, snapshot (plus snapshot_mtime), or unavailable. Web reads never
   write the live store; only control commands do, and they write to the
   live store even in snapshot mode, where the panel read may lag.
-- Lanes via zb MCP, never reimplemented. Lane derivation (claimable,
-  expiry, focus overlap, priority sort) lives only in zb (`zb lane list`). The
-  /api/lanes handler runs that command in-process, not the paged `list_lanes`
-  tool (3s TTL cache, single-flight) and returns the parsed
-  array projected to the fields the UI reads (claim keeps agent and machine; any
-  nested nonce is stripped recursively), plus a board_note computed with
-  zb's fallback chain (handoff to progress to result to parts). Upstream
-  failures become 502 {error} with a generic message (detail stays in the
-  server log).
 - Auth. Web login uses a separate auth.db in the web state dir (default <root>, relocatable via ZUBUG_WEB_DATA_DIR): one argon2id credential
   and SHA-256-hashed session tokens (7-day zb_session cookie, HttpOnly,
   SameSite=Lax). Setup runs exactly once. State-changing API posts require
@@ -115,17 +106,16 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
-| GET /api/lanes | session | Parsed `zb lane list` array via the in-process operation table; 502 {error} on upstream failure |
-| GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, lanes, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
-| POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message\|focus_lane, command_id, text?/lane?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release the lane claim |
+| GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
+| POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message, command_id, text?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release a claim |
 | GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |
 | GET /api/events?program=&event=&actor=&limit=&offset= | session | Event log newest-first with the filtered total; projects {seq, ts, event, actor, program, finding, data} |
 | POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
-router library; views are Overview, Board, Active, Agents, Programs,
-Findings, Hunts, Events and Settings. Overview and Active live in src/views/,
+router library; views are Overview, Active, Agents, Programs,
+Findings, Hunts, Events and Settings. Overview opens at / and /overview. Overview and Active live in src/views/,
 the other views in src/App.tsx.
 
 Active shows each agent in one state of a state machine (idle, busy, working,
@@ -133,13 +123,11 @@ holding, paused, offline), derived in the browser from /api/agents and the
 work (src/lib/agent-machine.ts). The sidebar and Active share one poller
 (src/lib/live.ts); claim history is in src/lib/history.ts.
 
-Work comes from two places, added together: the lanes (/api/lanes and the
-lane_* events) and the tasks of the board at /board/api (channel hunts/).
-src/lib/work.ts says what both mean; src/lib/board.ts makes the board's
-requests. A server without a board answers /board/api with the web app's own
-page, and the views then show lanes alone. A board that fails leaves the lanes
-on screen with a note. A board task keeps only its newest claim, so the
-timeline shows no earlier ones.
+Work is the tasks of the board at /board/api (channel hunts/). src/lib/work.ts
+says what a task means; src/lib/board.ts makes the board's requests. While the
+board fails, the views keep the last work and say why. On a server without a
+board they say so and show no work counts. A task keeps only its
+newest claim, so the timeline shows no earlier ones.
 
 The pixel font is [Departure Mono](https://departuremono.com/), SIL Open Font
 License 1.1, bundled from the @fontsource/departure-mono package; the licence

@@ -7,13 +7,11 @@ export const AGENT_CONTROL_ACTIONS = [
   "resume",
   "stop",
   "message",
-  "focus_lane",
 ] as const;
 export type AgentControlAction = (typeof AGENT_CONTROL_ACTIONS)[number];
 
 export interface AgentControlArgs {
   text?: string;
-  lane?: string;
 }
 
 export interface AgentControlResult {
@@ -46,7 +44,7 @@ export function commandKey(
   action: AgentControlAction,
   args: AgentControlArgs = {},
 ): string {
-  return JSON.stringify([agent, action, args.text ?? "", args.lane ?? ""]);
+  return JSON.stringify([agent, action, args.text ?? ""]);
 }
 
 /**
@@ -74,7 +72,6 @@ export function controlBody(
 ): AnyObj {
   const body: AnyObj = { action, command_id: commandId };
   if (action === "message") body.text = (args.text ?? "").trim();
-  if (action === "focus_lane") body.lane = (args.lane ?? "").trim();
   return body;
 }
 
@@ -147,10 +144,4 @@ export function applyPresenceOverrides(
     return { ...row, ...override.after };
   });
   return { agents: shown, overrides: kept };
-}
-
-/** One line of held lanes for the panel: joined, or a dash. */
-export function agentLanesText(agent: AnyObj): string {
-  const lanes = Array.isArray(agent.lanes) ? agent.lanes.filter((l) => typeof l === "string" && l) : [];
-  return lanes.length > 0 ? lanes.join(", ") : "-";
 }

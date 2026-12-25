@@ -102,18 +102,6 @@
   background: color-mix(in srgb, var(--state-working) 48%, #0c0c0f);
   border-right: 3px solid #dbeafe;
 }
-/* Ends and starts that were never logged fade in pixel steps, not smoothly. */
-.tl-fill[data-outcome="unknown"] {
-  --r: 0px;
-  /* 8px steps, shorter on a short bar so that half of it stays solid. */
-  background: linear-gradient(
-    to left,
-    color-mix(in srgb, var(--tl-bar) 15%, transparent) 0 min(8px, 17%),
-    color-mix(in srgb, var(--tl-bar) 40%, transparent) min(8px, 17%) min(16px, 34%),
-    color-mix(in srgb, var(--tl-bar) 68%, transparent) min(16px, 34%) min(24px, 50%),
-    var(--tl-bar) min(24px, 50%)
-  );
-}
 .tl-fill[data-unstarted] {
   --l: 0px;
   -webkit-mask-image: linear-gradient(
@@ -136,18 +124,6 @@
   filter: brightness(1.45);
 }
 
-/* In the key the same fade has to show in 18px, in three pixel steps. */
-.tl-key-unknown {
-  --tl-key: color-mix(in srgb, var(--state-working) 60%, #0c0c0f);
-  background: linear-gradient(
-    to right,
-    var(--tl-key) 0 8px,
-    transparent 8px 10px,
-    color-mix(in srgb, var(--tl-key) 75%, transparent) 10px 13px,
-    transparent 13px 15px,
-    color-mix(in srgb, var(--tl-key) 45%, transparent) 15px 18px
-  );
-}
 
 /* A claim that did not work out ends in a solid warm block with its sign. */
 .tl-chip {
