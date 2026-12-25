@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { getBoard, getJSON, isAbortError } from "@/lib/api";
 import {
   ASK_POLL_MS,
+  askBlocksNewQuestion,
   askTaskBody,
   assistantPresence,
   cancelAsk,
@@ -13,6 +14,7 @@ import {
   previousAskId,
   readAskThread,
   readAsks,
+  replaceAsk,
   shownAsk,
   type Ask,
   type AskReply,
@@ -38,7 +40,7 @@ export interface AskState {
   busy: boolean;
   actionError: string;
   reload: () => void;
-  ask: (question: string, openPath: string) => Promise<boolean>;
+  ask: (question: string, openPath: string, edit?: boolean) => Promise<boolean>;
   cancelCurrent: () => Promise<boolean>;
   askAgain: () => Promise<boolean>;
 }
@@ -174,8 +176,8 @@ export function useAsk(finding: FindingRef): AskState {
   }, [board, shownId, shownState]);
 
   const ask = useCallback(
-    async (question: string, openPath: string): Promise<boolean> => {
-      if (busy) return false;
+    async (question: string, openPath: string, edit = false): Promise<boolean> => {
+      if (busy || askBlocksNewQuestion(shown)) return false;
       setBusy(true);
       setActionError("");
       try {
@@ -187,6 +189,9 @@ export function useAsk(finding: FindingRef): AskState {
             if (doc) {
               path = openPath;
               sha = doc.sha;
+            } else if (edit) {
+              setActionError("Couldn't read the version of " + openPath + ".");
+              return false;
             }
           } catch {
             setActionError("Couldn't read the version of " + openPath + ".");
@@ -198,7 +203,7 @@ export function useAsk(finding: FindingRef): AskState {
           question,
           path,
           sha,
-          edit: false,
+          edit,
           follows: previousAskId(asks),
         });
         const result = await createAsk(browserFetch, body);
@@ -212,7 +217,7 @@ export function useAsk(finding: FindingRef): AskState {
         setBusy(false);
       }
     },
-    [busy, finding, asks, reload],
+    [busy, finding, asks, shown, reload],
   );
 
   const cancelCurrent = useCallback(async (): Promise<boolean> => {
@@ -237,24 +242,34 @@ export function useAsk(finding: FindingRef): AskState {
     setBusy(true);
     setActionError("");
     try {
-      const canceled = await cancelAsk(browserFetch, shown.id, "Ask again");
-      if (!canceled.ok) {
-        setActionError(canceled.error || "Couldn't cancel the old question.");
-        return false;
+      let path = shown.meta.path ?? null;
+      let sha = shown.meta.sha ?? null;
+      if (path) {
+        try {
+          const doc = await getDocument(finding, path);
+          if (doc) sha = doc.sha;
+          else {
+            path = null;
+            sha = null;
+          }
+        } catch {
+          // Keep the version the ask had; the page shows that it changed.
+        }
       }
       const body = askTaskBody({
         finding,
         question: shown.question,
-        path: shown.meta.path ?? null,
-        sha: shown.meta.sha ?? null,
-        edit: false,
+        path,
+        sha,
+        edit: shown.meta.edit,
         follows: shown.id,
       });
-      const created = await createAsk(browserFetch, body);
-      if (!created.ok) {
-        setActionError(created.error || "Couldn't ask the question again.");
+      const result = await replaceAsk(browserFetch, shown, body);
+      if (!result.ok && !result.taskId) {
+        setActionError(result.error || "Couldn't ask the question again.");
         return false;
       }
+      if (result.error) setActionError(result.error);
       reload();
       return true;
     } finally {

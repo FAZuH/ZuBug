@@ -655,7 +655,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
           </div>
           <aside className="flex min-w-0 flex-col gap-4">
             <Panel label="Ask">
-              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} />
+              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
             </Panel>
             <Panel label="Files and attachments">
               {filesGate((all) => (
@@ -686,7 +686,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               ) : (
                 filesGate((all) => <FileList files={all} onOpen={open} />)
               ))}
-            {part === "ask" && <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} />}
+            {part === "ask" && <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />}
           </Panel>
           <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
             {((part === "form" && form) || (part === "notes" && editable(list, "NOTES.md"))) && (

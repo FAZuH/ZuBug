@@ -140,6 +140,14 @@ particular store behind it.
 Video comments are added at the current time, kept in that same draft until
 saved as the next feedback brief with `If-None-Match: *` (on 412 the next
 round), and cleared on save or logout.
+The Ask panel (desktop right column, phone Ask tab) asks the review assistant.
+It POSTs a `review-ask` task to `/board/api/tasks` on channel `hunts/review`,
+reads the thread (asking for `latest=true`), polls while the question is open,
+and can cancel or ask again. When the question asked for an edit (`edit:true`),
+one `zb-suggest` block in an assistant reply becomes edit cards (Accept /
+Reject); unsafe control, bidi or zero-width text cannot be accepted, and
+`Open in editor with N changes` applies accepted edits to the draft for the
+normal Save with `If-Match`.
 Documents come from the target: src/components/safe-markdown.tsx renders them
 with raw HTML as text, no images, and only http, https and mailto links.
 

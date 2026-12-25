@@ -1,5 +1,5 @@
 // The Ask panel: one question at a time, its replies, and Ask again.
-import { lazy, Suspense, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 import { Eyebrow } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -10,47 +10,36 @@ import {
   NO_ASSISTANT_TEXT,
   NO_BOARD_TEXT,
   SAVED_VERSION_TEXT,
+  askBlocksNewQuestion,
   askStatus,
   type Ask,
 } from "@/lib/ask";
-import type { FindingRef } from "@/lib/review";
+import type { FindingRef, ReviewFile } from "@/lib/review";
+import { assistantReadable, writableFile } from "@/lib/suggest";
 import { cn } from "@/lib/utils";
-import { Note, RenderGuard, Source, TOUCH } from "./documents";
+import { Note, TOUCH } from "./documents";
+import { ReplyCard } from "./reply-card";
 import { useAsk } from "./use-ask";
-
-const SafeMarkdown = lazy(() => import("@/components/safe-markdown"));
-
-function ReplyText({ text }: { text: string }) {
-  return (
-    <RenderGuard
-      key={text}
-      fallback={
-        <div className="flex flex-col gap-2">
-          <Note>This reply could not be rendered. Its text:</Note>
-          <Source text={text} />
-        </div>
-      }
-    >
-      <Suspense fallback={<Note>Loading reply…</Note>}>
-        <SafeMarkdown text={text} plainLinks />
-      </Suspense>
-    </RenderGuard>
-  );
-}
+import type { Editor } from "./use-editor";
 
 function QuestionCard({
   ask,
+  replies,
+  threadLoading,
   busy,
   onCancel,
   onAskAgain,
 }: {
   ask: Ask;
+  replies: number;
+  threadLoading: boolean;
   busy: boolean;
   onCancel: () => void;
   onAskAgain: () => void;
 }) {
   const status = askStatus(ask);
   const open = status.kind === "waiting" || status.kind === "answering";
+  const answeredWithoutReply = status.kind === "done" && !threadLoading && replies === 0;
   return (
     <div className="flex flex-col gap-2 rounded-md border px-3 py-2">
       <div className="font-mono text-[11px] text-muted-foreground">You</div>
@@ -65,10 +54,20 @@ function QuestionCard({
           {status.text}
         </p>
       )}
-      {status.kind === "failed" && (
-        <p role="alert" className="text-xs text-destructive whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {status.text || "Failed."}
+      {answeredWithoutReply && (
+        <p role="status" className="text-xs text-muted-foreground">
+          The assistant answered, but no reply is shown.
         </p>
+      )}
+      {status.kind === "failed" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-xs text-destructive whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {status.text || "Failed."}
+          </p>
+          <Button type="button" variant="outline" size="sm" className={TOUCH} disabled={busy} onClick={onAskAgain}>
+            Ask again
+          </Button>
+        </div>
       )}
       {status.kind === "stopped" && (
         <div className="flex flex-wrap items-center gap-2">
@@ -100,19 +99,30 @@ export function AskPanel({
   finding,
   openPath,
   unsaved,
+  files,
+  editor,
 }: {
   finding: FindingRef;
   openPath: string;
   unsaved: boolean;
+  files: ReviewFile[] | null;
+  editor: Editor;
 }) {
   const ask = useAsk(finding);
   const [text, setText] = useState("");
   const question = text.trim();
+  const shown = ask.shown;
+  const blocked = askBlocksNewQuestion(shown);
+  const canSuggest = !!openPath && assistantReadable(openPath) && writableFile(files, openPath);
 
-  const submit = async (e: FormEvent) => {
+  const submitWith = async (edit: boolean) => {
+    if (ask.busy || blocked || (!edit && !question)) return;
+    if (await ask.ask(question, openPath, edit)) setText("");
+  };
+
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!question || ask.busy) return;
-    if (await ask.ask(question, openPath)) setText("");
+    void submitWith(false);
   };
 
   const hint =
@@ -145,22 +155,28 @@ export function AskPanel({
               {hint}
             </p>
           )}
-          {ask.shown && (
+          {shown && (
             <div className="flex flex-col gap-2" aria-label="Question and replies">
               <QuestionCard
-                ask={ask.shown}
+                ask={shown}
+                replies={ask.replies.length}
+                threadLoading={ask.threadLoading}
                 busy={ask.busy}
                 onCancel={() => void ask.cancelCurrent()}
                 onAskAgain={() => void ask.askAgain()}
               />
               {ask.threadLoading && ask.replies.length === 0 && <Note>Loading replies…</Note>}
               {ask.replies.map((reply) => (
-                <div key={reply.id} className="flex flex-col gap-1 rounded-md border px-3 py-2">
-                  <div className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
-                    {reply.author}
-                  </div>
-                  <ReplyText text={reply.text} />
-                </div>
+                <ReplyCard
+                  key={reply.id}
+                  reply={reply}
+                  ask={shown}
+                  files={files}
+                  finding={finding}
+                  editor={editor}
+                  busy={ask.busy}
+                  onAskAgain={() => void ask.askAgain()}
+                />
               ))}
             </div>
           )}
@@ -171,16 +187,35 @@ export function AskPanel({
               value={text}
               rows={3}
               maxLength={MAX_QUESTION}
+              disabled={ask.busy || blocked}
               onChange={(e) => setText(e.target.value)}
-              className="min-h-24 w-full min-w-0 rounded-md border bg-zinc-950 p-2 text-base leading-relaxed [overflow-wrap:anywhere] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-h-24 w-full min-w-0 rounded-md border bg-zinc-950 p-2 text-base leading-relaxed [overflow-wrap:anywhere] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
             />
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {text.length > 0 ? text.length + "/" + MAX_QUESTION : ""}
+                {blocked
+                  ? "Wait for this answer or cancel it before asking another."
+                  : text.length > 0
+                    ? text.length + "/" + MAX_QUESTION
+                    : ""}
               </span>
-              <Button type="submit" size="sm" className={TOUCH} disabled={ask.busy || !question}>
-                {ask.busy ? "Sending…" : "Send"}
-              </Button>
+              <div className="flex items-center gap-2">
+                {canSuggest && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className={TOUCH}
+                    disabled={ask.busy || blocked}
+                    onClick={() => void submitWith(true)}
+                  >
+                    Suggest an edit
+                  </Button>
+                )}
+                <Button type="submit" size="sm" className={TOUCH} disabled={ask.busy || blocked || !question}>
+                  {ask.busy ? "Sending…" : "Send"}
+                </Button>
+              </div>
             </div>
             <p className="text-xs text-muted-foreground">
               Replies arrive in a board thread, usually not instantly.
