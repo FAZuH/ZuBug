@@ -20,21 +20,8 @@ export interface Filters {
   kinds: string[];
 }
 
-export function filterOf({ state, thread }: Pick<WorkItem, "state" | "thread">): Filter {
-  switch (state) {
-    case "ready":
-    case "claimed":
-    case "blocked":
-    case "done":
-      return state;
-    case "waiting":
-    case "failed":
-    case "canceled":
-      // Lanes keep their old grouping: without a board the list looks as before.
-      return thread === undefined ? "other" : state;
-    default:
-      return "other";
-  }
+export function filterOf({ state }: Pick<WorkItem, "state">): Filter {
+  return state;
 }
 
 /** A lease that ran out in the last day; an unknown time counts as recent. */
@@ -59,7 +46,7 @@ export function orderWork(items: readonly WorkItem[], now: number): WorkItem[] {
       case "failed":
       case "done":
       case "canceled":
-        // Newest ending first; lanes do not say when.
+        // Newest ending first.
         return (b.ended?.at ?? 0) - (a.ended?.at ?? 0);
       default:
         return 0;

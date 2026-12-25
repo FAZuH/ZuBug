@@ -20,7 +20,7 @@ use crate::web::err_response;
 /// Closing on unread bytes would reset it and lose the answer.
 const LINGER: Duration = Duration::from_secs(2);
 
-type Reader = BufReader<DeadlineReader>;
+pub(crate) type Reader = BufReader<DeadlineReader>;
 
 /// Answer a request whose body has not been read, or only partly.
 pub(crate) fn refuse(

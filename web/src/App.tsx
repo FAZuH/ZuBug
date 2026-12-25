@@ -36,19 +36,14 @@ import { Combobox, MultiSelect, SortableHead } from "@/components/filter-control
 import {
   ALL_FILTER,
   PAGE_SIZE,
-  expiryInfo,
-  findingsParams,
-  laneGroup,
-  type LaneGroupKey,
-} from "@/lib/lanes";
-import {
   appendMulti,
   appendSort,
+  findingsParams,
   multiValues,
   sortOf,
   writeMulti,
 } from "@/lib/filters";
-import { agentLanesText, type AgentControlAction } from "@/lib/agents";
+import type { AgentControlAction } from "@/lib/agents";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
@@ -56,7 +51,6 @@ import { Bug } from "@/components/bug";
 import {
   ActiveIcon,
   AgentsIcon,
-  BoardIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -84,11 +78,13 @@ import {
   huntStateDot,
 } from "@/components/shared";
 import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
-import { UNAUTH_EVENT, enc, getJSON, getLanes, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
-import { applyPresence, refreshLive, useLive } from "@/lib/live";
+import { UNAUTH_EVENT, enc, getJSON, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
+import { NO_BOARD, applyPresence, refreshLive, useLive } from "@/lib/live";
 import { useAgentControl } from "@/lib/use-agent-control";
 import { ActiveView } from "@/views/active/active-view";
 import { OverviewView } from "@/views/overview/overview-view";
+import { ReviewView } from "@/views/review/review-view";
+import { reviewPath } from "@/lib/review";
 
 function pageOf(search: string): number {
   const raw = parseInt(new URLSearchParams(search).get("page") ?? "1", 10);
@@ -285,268 +281,6 @@ function EmptyFiltersRow({
         )}
       </TableCell>
     </TableRow>
-  );
-}
-
-// ------- Board (lanes) -------
-
-function agentOf(lane: AnyObj): string {
-  const claim = lane.claim as AnyObj | undefined;
-  return s(lane.agent ?? claim?.agent);
-}
-
-function handoffText(lane: AnyObj): string {
-  const h = lane.handoff;
-  if (h == null) return "";
-  if (typeof h === "string") return h;
-  if (typeof h === "object") {
-    const o = h as AnyObj;
-    return s(o.note ?? o.text ?? o.message) || JSON.stringify(o).slice(0, 160);
-  }
-  return s(h);
-}
-
-// board_note is computed API-side with zb's chain (handoff -> progress ->
-// result -> parts); fall back to the raw handoff shape when absent.
-function boardNoteText(lane: AnyObj): string {
-  const bn = lane.board_note;
-  if (typeof bn === "string" && bn) return bn;
-  return handoffText(lane);
-}
-
-function laneGroupBadgeClass(group: LaneGroupKey): string {
-  switch (group) {
-    case "claimable":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    case "blocked":
-      return "border-red-500/40 bg-red-500/15 text-red-300";
-    case "working":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-zinc-300";
-  }
-}
-
-const NOTE_LIMIT = 180;
-
-function LaneCard({ lane, elapsedSeconds }: { lane: AnyObj; elapsedSeconds: number }) {
-  const [expanded, setExpanded] = useState(false);
-  const group = laneGroup(lane);
-  const displayState = s(lane.display_state ?? lane.state);
-  const expiry = expiryInfo(lane, elapsedSeconds);
-  const note = boardNoteText(lane);
-  const priority = s(lane.priority);
-  const showSubBadge =
-    group === "claimable" &&
-    (displayState === "expired" || displayState === "parked" || displayState === "open");
-  const noteTruncated = note.length > NOTE_LIMIT;
-  const noteShown = expanded || !noteTruncated ? note : note.slice(0, NOTE_LIMIT) + "…";
-  return (
-    <Card className={cn("min-w-0 gap-0 py-0 shadow-none", group === "claimable" && "border-emerald-500/30")}>
-      <div className="flex flex-col gap-2.5 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", laneGroupBadgeClass(group))}>
-            {group === "claimable" ? "claimable" : displayState || "lane"}
-          </Badge>
-          {showSubBadge && (
-            <Badge variant="outline" className="font-mono text-[11px] whitespace-normal text-muted-foreground">
-              {displayState}
-            </Badge>
-          )}
-          {priority && (
-            <Badge
-              variant="outline"
-              title={priority}
-              className={cn(
-                "max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all",
-                priority === "high"
-                  ? "border-orange-500/40 bg-orange-500/10 text-orange-300"
-                  : "text-muted-foreground"
-              )}
-            >
-              {priority}
-            </Badge>
-          )}
-          <span className="flex-1" />
-          {expiry && (
-            <Badge
-              variant="outline"
-              className={cn(
-                "max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all tabular-nums",
-                expiry.level === "urgent" &&
-                  "border-red-500/50 bg-red-500/20 text-red-200",
-                expiry.level === "soon" &&
-                  "border-amber-500/50 bg-amber-500/15 text-amber-300",
-                expiry.level === "normal" && "text-muted-foreground"
-              )}
-            >
-              {expiry.text}
-            </Badge>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="min-w-0 text-[15px] font-semibold tracking-tight break-all" title={s(lane.program) || undefined}>{s(lane.program) || "(no program)"}</span>
-          {s(lane.focus) && (
-            <Badge variant="secondary" title={s(lane.focus)} className="max-w-full min-w-0 shrink font-mono text-[11px] whitespace-normal break-all">
-              {s(lane.focus)}
-            </Badge>
-          )}
-        </div>
-        {s(lane.title) ? (
-          <p className="text-sm leading-snug break-words text-foreground/90">{s(lane.title)}</p>
-        ) : (
-          <p className="font-mono text-xs break-all text-muted-foreground">{s(lane.lane) || s(lane.id)}</p>
-        )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground">
-          <span className="min-w-0 break-all">{agentOf(lane) ? "agent " + agentOf(lane) : "unclaimed"}</span>
-          {s(lane.lane) && s(lane.title) && <span className="break-all">{s(lane.lane)}</span>}
-        </div>
-        {note && (
-          <div className="border-l-2 border-zinc-700 pl-2.5">
-            <p className="text-xs leading-relaxed break-words text-muted-foreground">{noteShown}</p>
-            {noteTruncated && (
-              <button
-                type="button"
-                className="mt-1 font-mono text-[11px] text-primary underline-offset-2 hover:underline"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((v) => !v)}
-              >
-                {expanded ? "Show less" : "Show more"}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-const LANE_GROUPS: { key: LaneGroupKey; label: string; empty: string }[] = [
-  { key: "claimable", label: "Claimable now", empty: "None claimable right now." },
-  { key: "working", label: "Working", empty: "Nothing in progress." },
-  { key: "blocked", label: "Blocked", empty: "Nothing blocked." },
-  { key: "other", label: "Other", empty: "No other lanes." },
-];
-
-function Board() {
-  const [lanes, setLanes] = useState<AnyObj[] | null>(null);
-  const [fetchedAt, setFetchedAt] = useState(0);
-  const [err, setErr] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setErr("");
-    getLanes(ctrl.signal)
-      .then((d) => {
-        setLanes((d.lanes as AnyObj[]) ?? []);
-        setFetchedAt(Date.now());
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) setErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  // Poll every 60s while visible; refetch when the tab becomes visible again.
-  useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    }, 60000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      clearInterval(iv);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
-  // 1s ticker so expiry labels count down between polls.
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const elapsedSeconds = fetchedAt > 0 ? Math.max(0, Math.floor((now - fetchedAt) / 1000)) : 0;
-  const retry = () => setReloadTick((t) => t + 1);
-
-  if (err && lanes === null) {
-    return (
-      <div className="flex flex-col gap-4">
-        <div>
-          <Eyebrow>Work board</Eyebrow>
-          <ViewTitle>Board</ViewTitle>
-        </div>
-        <ErrorAlert title="Couldn't load lanes right now." onRetry={retry}>
-          <p>Programs, Findings and Hunts are unaffected.</p>
-        </ErrorAlert>
-      </div>
-    );
-  }
-
-  if (lanes === null) {
-    return (
-      <div className="flex flex-col gap-4">
-        <div>
-          <Eyebrow>Work board</Eyebrow>
-          <ViewTitle>Board</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground">Loading lanes…</p>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} className="h-36 w-full" />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  const groups: Record<LaneGroupKey, AnyObj[]> = { claimable: [], working: [], blocked: [], other: [] };
-  for (const lane of lanes) groups[laneGroup(lane)].push(lane);
-
-  return (
-    <div className="flex flex-col gap-7">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <Eyebrow>Work board</Eyebrow>
-          <ViewTitle>Board</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
-            {lanes.length} lanes · {groups.claimable.length} claimable now
-          </p>
-        </div>
-        <RefreshButton onClick={retry} />
-      </div>
-      {err && (
-        <ErrorAlert title="Couldn't refresh lanes." onRetry={retry}>
-          <p>Showing the last loaded lanes.</p>
-        </ErrorAlert>
-      )}
-      {lanes.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No lanes right now.</p>
-      ) : (
-        LANE_GROUPS.map((g) => (
-          <section key={g.key} aria-label={g.label} className="flex flex-col gap-3">
-            <div className="flex items-center gap-3">
-              <h3 className={cn(EYEBROW_CLASS, g.key === "claimable" && "text-emerald-400")}>{g.label}</h3>
-              <span className="text-xs text-muted-foreground tabular-nums">{groups[g.key].length}</span>
-              <Separator className="flex-1" />
-            </div>
-            {groups[g.key].length === 0 ? (
-              <p className="text-sm text-muted-foreground">{g.empty}</p>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {groups[g.key].map((lane, i) => (
-                  <LaneCard key={i} lane={lane} elapsedSeconds={elapsedSeconds} />
-                ))}
-              </div>
-            )}
-          </section>
-        ))
-      )}
-    </div>
   );
 }
 
@@ -1279,6 +1013,15 @@ function FindingDetailView({
           <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
             severity {bucket}
           </span>
+          {s(detail.slug) && (
+            <Link
+              to={reviewPath(s(detail.platform), s(detail.handle), s(detail.slug))}
+              data-nav-link
+              className={cn(buttonVariants({ size: "sm" }), "pointer-coarse:min-h-11")}
+            >
+              Review
+            </Link>
+          )}
         </div>
       </div>
 
@@ -1639,9 +1382,7 @@ function AgentsView({ search }: { search: string }) {
   const [agents, setAgents] = useState<AnyObj[] | null>(null);
   const [err, setErr] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
-  const [dialog, setDialog] = useState<{ agent: string; action: "message" | "focus_lane" } | null>(
-    null,
-  );
+  const [dialog, setDialog] = useState<{ agent: string } | null>(null);
   const [dialogText, setDialogText] = useState("");
 
   useEffect(() => {
@@ -1715,9 +1456,9 @@ function AgentsView({ search }: { search: string }) {
     retry();
   });
 
-  const openDialog = (agent: string, action: "message" | "focus_lane") => {
+  const openDialog = (agent: string) => {
     setDialogText("");
-    setDialog({ agent, action });
+    setDialog({ agent });
   };
 
   return (
@@ -1771,7 +1512,6 @@ function AgentsView({ search }: { search: string }) {
               <TableRow>
                 <SortableHead column="name" sort={sort}>Agent</SortableHead>
                 <SortableHead column="state" sort={sort}>State</SortableHead>
-                <TableHead className="hidden md:table-cell">Lanes</TableHead>
                 <SortableHead column="last_seen" defaultDir="desc" sort={sort} className="hidden sm:table-cell">Last seen</SortableHead>
                 <TableHead>Controls</TableHead>
               </TableRow>
@@ -1801,9 +1541,6 @@ function AgentsView({ search }: { search: string }) {
                         {s(a.state) || "unknown"}
                       </Badge>
                     </TableCell>
-                    <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all md:table-cell">
-                      {agentLanesText(a)}
-                    </TableCell>
                     <TableCell
                       className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground sm:table-cell"
                       title={s(a.last_seen)}
@@ -1829,18 +1566,9 @@ function AgentsView({ search }: { search: string }) {
                           variant="outline"
                           size="sm"
                           disabled={blocked}
-                          onClick={() => openDialog(name, "message")}
+                          onClick={() => openDialog(name)}
                         >
                           Message
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={blocked}
-                          onClick={() => openDialog(name, "focus_lane")}
-                        >
-                          Focus lane
                         </Button>
                       </div>
                     </TableCell>
@@ -1849,7 +1577,7 @@ function AgentsView({ search }: { search: string }) {
               })}
               {visibleAgents.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
                     {agents.length === 0
                       ? "No agents have reported presence yet."
                       : "No agents match that search."}
@@ -1868,9 +1596,7 @@ function AgentsView({ search }: { search: string }) {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>
-              {dialog?.action === "focus_lane" ? "Focus a lane" : "Message the agent"}
-            </DialogTitle>
+            <DialogTitle>Message the agent</DialogTitle>
             <DialogDescription>
               {dialog?.agent} - queued as a control event the plugin injects into its session.
             </DialogDescription>
@@ -1880,22 +1606,18 @@ function AgentsView({ search }: { search: string }) {
             onSubmit={(e) => {
               e.preventDefault();
               if (!dialog || !dialogText.trim()) return;
-              void run(
-                dialog.agent,
-                dialog.action,
-                dialog.action === "message" ? { text: dialogText } : { lane: dialogText },
-              );
+              void run(dialog.agent, "message", { text: dialogText });
             }}
           >
             <Input
               autoFocus
               value={dialogText}
               onChange={(e) => setDialogText(e.target.value)}
-              placeholder={dialog?.action === "focus_lane" ? "hunt1/video" : "what should the agent do next?"}
-              aria-label={dialog?.action === "focus_lane" ? "Lane to focus" : "Message text"}
+              placeholder="what should the agent do next?"
+              aria-label="Message text"
             />
             <Button type="submit" disabled={pending || !dialogText.trim()} className="w-fit">
-              Queue {dialog?.action === "focus_lane" ? "focus" : "message"}
+              Queue message
             </Button>
           </form>
         </DialogContent>
@@ -2411,8 +2133,7 @@ function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
 // ------- App shell -------
 
 const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) => ReactNode }[] = [
-  { id: "overview", label: "Overview", to: "/overview", Icon: OverviewIcon },
-  { id: "board", label: "Board", to: "/", Icon: BoardIcon },
+  { id: "overview", label: "Overview", to: "/", Icon: OverviewIcon },
   { id: "active", label: "Active", to: "/active", Icon: ActiveIcon },
   { id: "agents", label: "Agents", to: "/agents", Icon: AgentsIcon },
   { id: "programs", label: "Programs", to: "/programs", Icon: ProgramsIcon },
@@ -2424,7 +2145,8 @@ const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) 
 
 function navMatches(id: RouteName, route: RouteName): boolean {
   if (id === "programs") return route === "programs" || route === "programDetail";
-  if (id === "findings") return route === "findings" || route === "findingDetail" || route === "findingById";
+  if (id === "findings")
+    return route === "findings" || route === "findingDetail" || route === "findingReview" || route === "findingById";
   return id === route;
 }
 
@@ -2482,7 +2204,6 @@ function SidebarVersion() {
 }
 
 const ROUTE_TITLES: Record<RouteName, string> = {
-  board: "Board · zb web",
   overview: "Overview · zb web",
   active: "Active · zb web",
   agents: "Agents · zb web",
@@ -2490,6 +2211,7 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   programDetail: "Program · zb web",
   findings: "Findings · zb web",
   findingDetail: "Finding · zb web",
+  findingReview: "Review · zb web",
   findingById: "Finding · zb web",
   hunts: "Hunts · zb web",
   events: "Events · zb web",
@@ -2499,7 +2221,7 @@ const ROUTE_TITLES: Record<RouteName, string> = {
 // The sidebar and the phone bar read the live store on their own, so a poll
 // re-renders them and not the whole page.
 function SidebarLive() {
-  const { agents, work, agentsError, workError, boardError, boardAt } = useLive();
+  const { agents, work, noBoard, agentsError, workError } = useLive();
   const count = (state: string) => (work ?? []).filter((w) => w.state === state).length;
   const online = (agents ?? [])
     .filter((a) => a.state !== "offline")
@@ -2508,7 +2230,9 @@ function SidebarLive() {
     <div className="flex flex-col gap-4">
       <div>
         <Eyebrow className="mb-2.5">Live work</Eyebrow>
-        {work === null ? (
+        {noBoard ? (
+          <p className="text-xs text-muted-foreground">{NO_BOARD}</p>
+        ) : work === null ? (
           workError ? (
             <p className="text-xs text-muted-foreground">Work stats unavailable right now.</p>
           ) : (
@@ -2534,11 +2258,6 @@ function SidebarLive() {
               </div>
             ))}
           </dl>
-        )}
-        {boardError && (
-          <p role="status" className="mt-1.5 text-xs text-muted-foreground">
-            {boardAt ? "Work from the board is old." : "Work from the board is missing."}
-          </p>
         )}
       </div>
       <div className="flex flex-col gap-1.5">
@@ -2571,10 +2290,12 @@ function SidebarLive() {
 }
 
 function ReadyCount() {
-  const { work, workError } = useLive();
+  const { work, noBoard, workError } = useLive();
   return (
     <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-      {work === null
+      {noBoard
+        ? "No board"
+        : work === null
         ? workError
           ? "Work unavailable"
           : "Loading work…"
@@ -2610,8 +2331,13 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
-      {/* Mobile top bar */}
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur lg:hidden">
+      {/* Mobile top bar. The review page has its own header and bottom tabs. */}
+      <header
+        className={cn(
+          "sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur lg:hidden",
+          route.name === "findingReview" && "hidden",
+        )}
+      >
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <Brand />
           <ReadyCount />
@@ -2675,11 +2401,10 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
       <main
         className={cn(
           "mx-auto w-full min-w-0 flex-1 px-4 py-6 lg:px-8 lg:py-8",
-          route.name === "active" || route.name === "overview" ? "max-w-[1480px]" : "max-w-6xl",
+          route.name === "active" || route.name === "overview" || route.name === "findingReview" ? "max-w-[1480px]" : "max-w-6xl",
         )}
       >
         {route.name === "overview" && <OverviewView />}
-        {route.name === "board" && <Board />}
         {route.name === "active" && <ActiveView search={loc.search} />}
         {route.name === "agents" && <AgentsView search={loc.search} />}
         {route.name === "programs" && <ProgramsView search={loc.search} />}
@@ -2699,6 +2424,14 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             slug={route.slug ?? ""}
             findingId={findingId}
             viaById={viaById}
+          />
+        )}
+        {route.name === "findingReview" && (
+          <ReviewView
+            key={route.platform + "/" + route.handle + "/" + route.slug}
+            platform={route.platform ?? ""}
+            handle={route.handle ?? ""}
+            slug={route.slug ?? ""}
           />
         )}
         {route.name === "findingById" && (
