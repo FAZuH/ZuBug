@@ -1,6 +1,7 @@
 //! The git history of a store with `history.track=documents`, against the real
 //! binary: what `zb init`, `zb serve` and `zb gc sweep` commit, and what never
-//! enters it. With the default key everything is as before.
+//! enters it. With the default key everything is as before. And the commit made
+//! with a new finding, with either key.
 
 mod common;
 use std::collections::BTreeSet;
@@ -130,6 +131,7 @@ impl Old {
         let leak = t.root.join("findings/hackerone/acme/leak");
         let bare = t.root.join("findings/hackerone/acme/bare");
         let hunt = first_hunt_dir(&t);
+        write(&leak.join("NOTES.md"), "# Token leak\n\nstarted\n");
         t.zb_ok(&["finding", "commit", "leak", "--kind", "notes"]);
         fs::remove_dir_all(bare.join(".git")).unwrap();
         fs::remove_file(bare.join(".gitignore")).unwrap();
@@ -394,7 +396,8 @@ fn the_default_key_keeps_the_history_as_it_was() {
         history(&old.leak),
         set(&[".gitignore", "NOTES.md", "FORM.md", "POC.mp4"])
     );
-    assert_eq!(commits(&old.leak), 2);
+    // Creation, the notes of the fixture, and the video.
+    assert_eq!(commits(&old.leak), 3);
 }
 
 #[test]
@@ -560,4 +563,134 @@ fn history_track_takes_only_its_two_values() {
     t.zb_ok(&["config", "set", "history.track=documents"]);
     let shown: Value = serde_json::from_str(&t.zb_ok(&["config", "show"])).unwrap();
     assert_eq!(shown["history"]["track"], "documents");
+}
+
+/// A store with one new finding, `leak`, and its folder.
+fn new_finding() -> (T, PathBuf) {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/leak", "--title", "Token leak"]);
+    let dir = t.root.join("findings/hackerone/acme/leak");
+    (t, dir)
+}
+
+/// The B16 dirty warning of `check finding`, from a check that ran to its report.
+fn dirty_warning(t: &T) -> Option<String> {
+    let (_, out, err) = t.run(&["check", "finding", "leak"]);
+    assert!(!err.contains("zb: "), "{err}");
+    assert!(out.contains("unjustified"), "no report: {out}");
+    out.lines()
+        .find(|line| line.contains("dirty"))
+        .map(str::to_string)
+}
+
+#[test]
+fn a_new_finding_has_one_commit_of_its_starting_files() {
+    let (_t, dir) = new_finding();
+
+    assert_eq!(commits(&dir), 1);
+    assert_eq!(history(&dir), set(&[".gitignore", "NOTES.md"]));
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%an%n%B"]).trim(),
+        "zubug\ncreate: new finding\n\nkind: create\nfinding: hackerone/acme/leak"
+    );
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn the_creation_commit_does_not_turn_the_dirty_warning_on() {
+    let (t, dir) = new_finding();
+    write(&dir.join("FORM.md"), "# Form\n");
+    write(&dir.join("NOTES.md"), "# Token leak\n\nstarted\n");
+    assert_eq!(dirty_warning(&t), None);
+
+    t.zb_ok(&["finding", "commit", "leak", "--kind", "form"]);
+    write(&dir.join("NOTES.md"), "# Token leak\n\nmore\n");
+
+    let warning = dirty_warning(&t).expect("a changed file after a commit");
+    assert!(warning.contains("dirty (1 uncommitted"), "{warning}");
+}
+
+#[test]
+fn with_documents_server_commits_after_creation_leave_the_dirty_warning_off() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["config", "set", "history.track=documents"]);
+    let dir = t.root.join("findings/hackerone/acme/leak");
+    let serve = Serve::start(&t);
+    let mcp = Mcp::start(serve.port);
+    mcp.ok(
+        "create_finding",
+        json!({"path": "hackerone/acme/leak", "title": "Token leak"}),
+    );
+    write(&dir.join(".scratch/progress.md"), "started\n");
+    mcp.ok("update_finding", json!({"ref": "leak", "set": ["cwe=CWE-200"]}));
+    // A stopping server finishes what it was about to commit.
+    assert_eq!(serve.shutdown(), 0);
+    assert_eq!(
+        history(&dir),
+        set(&[".gitignore", "NOTES.md", ".scratch/progress.md"])
+    );
+    write(&dir.join("FORM.md"), "# Form\n");
+    write(&dir.join("NOTES.md"), "# Token leak\n\nstarted\n");
+    assert_eq!(dirty_warning(&t), None);
+
+    t.zb_ok(&["finding", "commit", "leak", "--kind", "form"]);
+    write(&dir.join("NOTES.md"), "# Token leak\n\nmore\n");
+
+    let warning = dirty_warning(&t).expect("a changed file after a commit");
+    assert!(warning.contains("dirty (1 uncommitted"), "{warning}");
+}
+
+#[test]
+fn commit_finding_on_an_untouched_finding_has_nothing_to_commit() {
+    let (t, dir) = new_finding();
+
+    let (code, _, err) = t.run(&["finding", "commit", "leak", "--kind", "notes"]);
+
+    assert_eq!(code, 1);
+    assert!(err.contains("nothing staged"), "{err}");
+    assert_eq!(commits(&dir), 1);
+    write(&dir.join("NOTES.md"), "# Token leak\n\nstarted\n");
+    t.zb_ok(&["finding", "commit", "leak", "--kind", "notes"]);
+    assert_eq!(commits(&dir), 2);
+}
+
+#[test]
+fn a_finding_whose_first_commit_fails_is_still_created() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    // A folder left behind, with a repository that git cannot write.
+    let dir = t.root.join("findings/hackerone/acme/leak");
+    fs::create_dir_all(&dir).unwrap();
+    run_git(&dir, &["init", "-q"]);
+    fs::write(dir.join(".git/index.lock"), "").unwrap();
+
+    let (code, _, err) = t.run(&["finding", "new", "hackerone/acme/leak", "--title", "Leak"]);
+
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("no first commit"), "{err}");
+    assert_eq!(commits(&dir), 0);
+    t.zb_ok(&["finding", "show", "leak"]);
+}
+
+#[test]
+fn a_history_that_is_already_there_gets_no_creation_commit() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    // As a clone made before the finding was recorded here.
+    let dir = t.root.join("findings/hackerone/acme/leak");
+    write(&dir.join("NOTES.md"), "# Written elsewhere\n");
+    run_git(&dir, &["init", "-q"]);
+    run_git(&dir, &["add", "NOTES.md"]);
+    let name = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    run_git(&dir, &[&name[..], &["commit", "-qm", "notes"]].concat());
+
+    t.zb_ok(&["finding", "new", "hackerone/acme/leak", "--title", "Leak"]);
+
+    assert_eq!(commits(&dir), 1);
 }
