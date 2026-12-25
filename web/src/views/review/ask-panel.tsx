@@ -1,0 +1,198 @@
+// The Ask panel: one question at a time, its replies, and Ask again.
+import { lazy, Suspense, useState, type FormEvent } from "react";
+
+import { Eyebrow } from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import {
+  ASSISTANT_ONLINE_TEXT,
+  ASSISTANT_PAUSED_TEXT,
+  MAX_QUESTION,
+  NO_ASSISTANT_TEXT,
+  NO_BOARD_TEXT,
+  SAVED_VERSION_TEXT,
+  askStatus,
+  type Ask,
+} from "@/lib/ask";
+import type { FindingRef } from "@/lib/review";
+import { cn } from "@/lib/utils";
+import { Note, RenderGuard, Source, TOUCH } from "./documents";
+import { useAsk } from "./use-ask";
+
+const SafeMarkdown = lazy(() => import("@/components/safe-markdown"));
+
+function ReplyText({ text }: { text: string }) {
+  return (
+    <RenderGuard
+      key={text}
+      fallback={
+        <div className="flex flex-col gap-2">
+          <Note>This reply could not be rendered. Its text:</Note>
+          <Source text={text} />
+        </div>
+      }
+    >
+      <Suspense fallback={<Note>Loading reply…</Note>}>
+        <SafeMarkdown text={text} plainLinks />
+      </Suspense>
+    </RenderGuard>
+  );
+}
+
+function QuestionCard({
+  ask,
+  busy,
+  onCancel,
+  onAskAgain,
+}: {
+  ask: Ask;
+  busy: boolean;
+  onCancel: () => void;
+  onAskAgain: () => void;
+}) {
+  const status = askStatus(ask);
+  const open = status.kind === "waiting" || status.kind === "answering";
+  return (
+    <div className="flex flex-col gap-2 rounded-md border px-3 py-2">
+      <div className="font-mono text-[11px] text-muted-foreground">You</div>
+      <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{ask.question}</p>
+      {status.kind === "waiting" && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {status.text}
+        </p>
+      )}
+      {status.kind === "answering" && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {status.text}
+        </p>
+      )}
+      {status.kind === "failed" && (
+        <p role="alert" className="text-xs text-destructive whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {status.text || "Failed."}
+        </p>
+      )}
+      {status.kind === "stopped" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-xs text-amber-300 [overflow-wrap:anywhere]">
+            {status.text}
+          </p>
+          <Button type="button" variant="outline" size="sm" className={TOUCH} disabled={busy} onClick={onAskAgain}>
+            Ask again
+          </Button>
+        </div>
+      )}
+      {status.kind === "other" && status.text && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {status.text}
+        </p>
+      )}
+      {open && (
+        <div>
+          <Button type="button" variant="ghost" size="sm" className={cn(TOUCH, "-ml-2")} disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AskPanel({
+  finding,
+  openPath,
+  unsaved,
+}: {
+  finding: FindingRef;
+  openPath: string;
+  unsaved: boolean;
+}) {
+  const ask = useAsk(finding);
+  const [text, setText] = useState("");
+  const question = text.trim();
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!question || ask.busy) return;
+    if (await ask.ask(question, openPath)) setText("");
+  };
+
+  const hint =
+    ask.presence === "none"
+      ? NO_ASSISTANT_TEXT
+      : ask.presence === "paused"
+        ? ASSISTANT_PAUSED_TEXT
+        : ask.presence === "online"
+          ? ASSISTANT_ONLINE_TEXT
+          : "";
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <Eyebrow>Ask</Eyebrow>
+      {ask.board === "loading" && <Note>Loading questions…</Note>}
+      {ask.board === "none" && <Note>{NO_BOARD_TEXT}</Note>}
+      {ask.board === "error" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Note>Couldn't load the questions. {ask.error}</Note>
+          <Button type="button" variant="outline" size="sm" className={TOUCH} onClick={ask.reload}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {ask.board === "ok" && (
+        <>
+          {unsaved && <Note>{SAVED_VERSION_TEXT}</Note>}
+          {hint && (
+            <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {hint}
+            </p>
+          )}
+          {ask.shown && (
+            <div className="flex flex-col gap-2" aria-label="Question and replies">
+              <QuestionCard
+                ask={ask.shown}
+                busy={ask.busy}
+                onCancel={() => void ask.cancelCurrent()}
+                onAskAgain={() => void ask.askAgain()}
+              />
+              {ask.threadLoading && ask.replies.length === 0 && <Note>Loading replies…</Note>}
+              {ask.replies.map((reply) => (
+                <div key={reply.id} className="flex flex-col gap-1 rounded-md border px-3 py-2">
+                  <div className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                    {reply.author}
+                  </div>
+                  <ReplyText text={reply.text} />
+                </div>
+              ))}
+            </div>
+          )}
+          <form onSubmit={submit} className="flex flex-col gap-2">
+            <textarea
+              aria-label="Question"
+              placeholder="Ask about this finding…"
+              value={text}
+              rows={3}
+              maxLength={MAX_QUESTION}
+              onChange={(e) => setText(e.target.value)}
+              className="min-h-24 w-full min-w-0 rounded-md border bg-zinc-950 p-2 text-base leading-relaxed [overflow-wrap:anywhere] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {text.length > 0 ? text.length + "/" + MAX_QUESTION : ""}
+              </span>
+              <Button type="submit" size="sm" className={TOUCH} disabled={ask.busy || !question}>
+                {ask.busy ? "Sending…" : "Send"}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Replies arrive in a board thread, usually not instantly.
+            </p>
+            {ask.actionError && (
+              <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
+                {ask.actionError}
+              </p>
+            )}
+          </form>
+        </>
+      )}
+    </div>
+  );
+}
