@@ -105,6 +105,16 @@ test("reports a file that changed on the server", async () => {
   expect(await saveFile(finding, "FORM.md", "a", "old")).toEqual({ kind: "changed" });
 });
 
+test("a busy save says nothing was written and to try again in plain words", async () => {
+  reply("", 503, {});
+  const result = await saveFile(finding, "FORM.md", "a", "old");
+  expect(result).toEqual({
+    kind: "failed",
+    message: "The finding's folder is busy, so nothing was written. Try again in a moment.",
+  });
+  expect(result.kind === "failed" && result.message).not.toMatch(/lane|expired|lapsed/i);
+});
+
 test.each([
   [401, "Log in"],
   [403, "not allowed"],
@@ -115,6 +125,7 @@ test.each([
   [422, "UTF-8"],
   [428, "version"],
   [500, "500"],
+  [503, "nothing was written"],
 ])("status %d is a plain failure", async (status, words) => {
   reply("", status, {});
   const result = await saveFile(finding, "FORM.md", "a", "old");

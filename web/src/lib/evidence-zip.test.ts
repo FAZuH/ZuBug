@@ -71,7 +71,7 @@ test.each([
   [404, "evidence folder"],
   [405, "older"],
   [409, "link is in the way"],
-  [413, "too large"],
+  [413, "over 256 mib"],
   [500, "could not be built"],
   [503, "busy"],
   [418, "418"],
