@@ -26,7 +26,6 @@ import {
   tally,
   timeWindow,
   timelineRows,
-  unloadedWidth,
   type Days,
   type Tally,
   type Tick,
@@ -46,7 +45,7 @@ export interface ClaimTimelineProps {
 const SHOWN = 8;
 /** Below this the names stand above the bars. */
 const STACK_UNDER = 560;
-const OUTCOMES = ["done", "blocked", "failed", "canceled", "lapsed", "open", "unknown"] as const;
+const OUTCOMES = ["done", "blocked", "failed", "canceled", "lapsed", "open"] as const;
 
 /** The numbers of the window; the signs beside them are the key to the bars. */
 function Summary({ counts }: { counts: Tally }) {
@@ -112,27 +111,6 @@ function Grid({ ticks, width, left }: { ticks: Tick[]; width: number; left: numb
   );
 }
 
-/** The part of the window that is not loaded: never to be read as quiet hours. */
-function Unloaded({ width, left, failed }: { width: number; left: number; failed: boolean }) {
-  const text = failed ? "Not loaded" : "Loading";
-  return (
-    <div className="pointer-events-none absolute inset-y-0 flex items-start justify-center pt-2.5" style={{ left, width }}>
-      <svg aria-hidden="true" className="absolute inset-0 h-full w-full" shapeRendering="crispEdges">
-        <defs>
-          <pattern id="tl-unloaded" width="8" height="8" patternUnits="userSpaceOnUse">
-            <rect width="2" height="2" fill="#3f3f46" />
-            <rect x="4" y="4" width="2" height="2" fill="#3f3f46" />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#tl-unloaded)" />
-      </svg>
-      {width >= text.length * 7 + 8 && (
-        <span className="relative bg-[#0c0c0f] px-1 font-pixel text-[11px] leading-[14px] text-muted-foreground">{text}</span>
-      )}
-    </div>
-  );
-}
-
 /** Loading and empty stand in the same frame, under the same hours. */
 function Blank({ children, bug }: { children: string; bug?: boolean }) {
   return (
@@ -165,14 +143,12 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
     [history.spans, live.agents, view],
   );
   const counts = useMemo(() => tally(rows), [rows]);
-  // A lane moved to the board is not in the list, but its claims are still drawn.
-  const programs = useMemo(() => new Map((live.work ?? []).flatMap((w) => [[w.movedFrom ?? w.id, w.program], [w.id, w.program]])), [live.work]);
+  const programs = useMemo(() => new Map((live.work ?? []).map((w) => [w.id, w.program])), [live.work]);
 
   const stacked = width > 0 && width < STACK_UNDER;
   const left = stacked ? 0 : LABEL_WIDTH;
   const plot = Math.max(0, width - left);
   const ticks = useMemo(() => axisTicks(view, plot), [view, plot]);
-  const unloaded = unloadedWidth(view, history.from, plot);
 
   const chosen = (name: string, state: string) =>
     selection !== null && (selection.kind === "agent" ? selection.name === name : selection.id === state);
@@ -201,6 +177,7 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
     });
 
   const title = days === 1 ? "Last 24 hours" : "Last 7 days";
+  const weekPending = days === 7 && !history.weekRead;
   const empty = days === 1 ? "No claims in the last 24 hours." : "No claims in the last 7 days.";
 
   return (
@@ -224,7 +201,12 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
           Couldn't refresh the claims. Showing data from {clock(history.at)}.
         </p>
       )}
-      {days === 7 && history.boardError && (
+      {weekPending && rows.length > 0 && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading older claims.
+        </p>
+      )}
+      {days === 7 && history.weekError && (
         <p role="status" className="text-sm text-amber-200">
           Couldn't read older work from the board. Some of this week may be missing.
         </p>
@@ -238,7 +220,7 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
               </div>
               <div className="relative">
                 <Grid ticks={ticks} width={plot} left={left} />
-                {history.spans === null ? (
+                {history.spans === null || (weekPending && rows.length === 0) ? (
                   <Blank>{history.error ? "Not loaded. The claims could not be fetched." : "Loading claims."}</Blank>
                 ) : rows.length === 0 ? (
                   <Blank bug>{empty}</Blank>
@@ -265,9 +247,6 @@ export function ClaimTimeline({ live, search, selection, onSelect }: ClaimTimeli
                       />
                     ))}
                   </ul>
-                )}
-                {unloaded > 0 && history.spans !== null && (
-                  <Unloaded width={unloaded} left={left} failed={history.error !== ""} />
                 )}
               </div>
             </>

@@ -5,7 +5,7 @@ import { ErrorAlert } from "@/components/shared";
 import { statusSentence } from "@/lib/agent-machine";
 import { clock } from "@/lib/format";
 import { useHistory } from "@/lib/history";
-import { applyPresence, refreshLive, useFastLive, useLive } from "@/lib/live";
+import { applyPresence, refreshLive, useFastLive, NO_BOARD, useLive } from "@/lib/live";
 import { updateSearch } from "@/lib/router";
 import { useAgentControl } from "@/lib/use-agent-control";
 
@@ -40,13 +40,12 @@ export function ActiveView({ search }: { search: string }) {
 
   const retry = () => void refreshLive();
   const since = (at: number) => (at > 0 ? "Showing data from " + clock(at) + "." : "Try again in a moment.");
-  const boardMissing = live.boardError !== "" && live.boardAt === 0;
 
   return (
     <div className="@container/page flex flex-col gap-6">
       <PageHeader
         title="Active"
-        sentence={live.agents === null && live.agentsError ? "" : statusSentence(live.agents, live.work, boardMissing)}
+        sentence={live.agents === null && live.agentsError ? "" : statusSentence(live.agents, live.work)}
         updatedAt={live.agentsAt}
         onRefresh={retry}
       />
@@ -60,12 +59,9 @@ export function ActiveView({ search }: { search: string }) {
           <p>{live.workAt ? since(live.workAt) : "Agents that hold work may show as Busy or Idle."}</p>
         </ErrorAlert>
       )}
-      {/* Quiet: the rest of the page is current. */}
-      {live.boardError && (
+      {live.noBoard && (
         <p role="status" className="text-sm text-amber-200">
-          {boardMissing
-            ? "Couldn't read the board. Its work is missing here."
-            : "Couldn't refresh work from the board. It is shown as of " + clock(live.boardAt) + "."}
+          {NO_BOARD}
         </p>
       )}
       {/* The buttons show errors beside themselves; this only tells screen readers. */}
@@ -81,8 +77,13 @@ export function ActiveView({ search }: { search: string }) {
           </div>
         </div>
       </div>
-      <ClaimTimeline live={live} search={search} selection={selection} onSelect={onSelect} />
-      <WorkList live={live} search={search} onSelect={onSelect} />
+      {/* Claims and the list are work: without a board there are none to draw. */}
+      {!live.noBoard && (
+        <>
+          <ClaimTimeline live={live} search={search} selection={selection} onSelect={onSelect} />
+          <WorkList live={live} search={search} onSelect={onSelect} />
+        </>
+      )}
     </div>
   );
 }

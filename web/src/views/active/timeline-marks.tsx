@@ -14,7 +14,6 @@ export function OutcomeMark({ outcome }: { outcome: ClaimSpan["outcome"] }) {
       </span>
     );
   }
-  if (outcome === "unknown") return <span aria-hidden="true" className="tl-key-unknown inline-block h-[11px] w-[18px] shrink-0" />;
   return (
     <span aria-hidden="true" className="relative inline-block h-[11px] w-[18px] shrink-0">
       <span className="tl-fill" data-outcome={outcome} />

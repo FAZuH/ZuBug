@@ -25,7 +25,7 @@ interface NeedsYouProps {
 }
 
 export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProps) {
-  const { agents, work, workError, agentsError, boardError, boardAt } = useLive();
+  const { agents, work, noBoard, workError, agentsError } = useLive();
   const now = useNow(10_000);
   const live = useMemo(() => {
     const items = needsYou(agents, work, now);
@@ -45,8 +45,8 @@ export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProp
     ...live,
   };
   const items = waitingItems(waiting);
-  const loading = !settled || (work === null && !workError) || (agents === null && !agentsError);
-  const unknown = Object.values(counts).includes(null) || work === null || agents === null || (boardError !== "" && boardAt === 0);
+  const loading = !settled || (work === null && !workError && !noBoard) || (agents === null && !agentsError);
+  const unknown = Object.values(counts).includes(null) || work === null || agents === null;
   // "Nothing is waiting" is only said when everything has been counted.
   const sentence = loading ? "Loading overview." : items.length || !unknown ? summarySentence(waiting) : "";
 

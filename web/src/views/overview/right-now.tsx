@@ -6,7 +6,7 @@ import { SectionHeader } from "@/components/page-header";
 import { AGENT_STATES, ROSTER_ORDER, type LiveAgent } from "@/lib/agent-machine";
 import { SPRITE_COLUMNS, SPRITE_ROWS } from "@/lib/bug-sprite";
 import { pixelBox, useDevicePixelRatio } from "@/lib/device-pixels";
-import { useLive } from "@/lib/live";
+import { NO_BOARD, useLive } from "@/lib/live";
 import { Link } from "@/lib/router";
 import { useWidth } from "@/lib/use-width";
 import { cn } from "@/lib/utils";
@@ -44,7 +44,7 @@ function useNudge(): CSSProperties {
 
 export function RightNow() {
   const nudge = useNudge();
-  const { agents, work, agentsError, workError, boardError, boardAt, agentsAt } = useLive();
+  const { agents, work, noBoard, agentsError, workError, agentsAt } = useLive();
   const [ref, width] = useWidth<HTMLUListElement>();
   const room = Math.max(0, width - NAME - COUNT - 22);
 
@@ -103,7 +103,9 @@ export function RightNow() {
           );
         })}
       </ul>
-      {work === null ? (
+      {noBoard ? (
+        <p className="text-sm text-muted-foreground">{NO_BOARD}</p>
+      ) : work === null ? (
         <p className="text-sm text-muted-foreground" role={workError ? "alert" : undefined}>
           {workError ? "Couldn't load the work. Agents that hold work may show as Busy or Idle." : "Loading work."}
         </p>
@@ -119,11 +121,6 @@ export function RightNow() {
             </span>
           ))}
           {workError && <span className="basis-full text-amber-200">Couldn't refresh the work.</span>}
-          {boardError && (
-            <span className="basis-full text-amber-200">
-              {boardAt ? "Work from the board is old." : "Work from the board is missing."}
-            </span>
-          )}
         </p>
       )}
     </section>

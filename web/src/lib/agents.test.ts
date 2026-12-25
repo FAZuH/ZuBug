@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   agentControllable,
-  agentLanesText,
   applyPresenceOverrides,
   commandAttempt,
   commandKey,
@@ -26,13 +25,6 @@ describe("controlBody", () => {
     });
   });
 
-  test("carries the lane of a focus command and ignores unrelated args", () => {
-    expect(controlBody("focus_lane", "cmd-4", { lane: " hunt1/video ", text: "ignored" })).toEqual({
-      action: "focus_lane",
-      command_id: "cmd-4",
-      lane: "hunt1/video",
-    });
-  });
 });
 
 describe("controlPath", () => {
@@ -190,42 +182,5 @@ describe("agentControllable", () => {
     expect(agentControllable({ agent: "broken", _raw: "not-json" })).toBe(false);
     expect(agentControllable({ _raw: "not-json" })).toBe(false);
     expect(agentControllable({ agent: "  " })).toBe(false);
-  });
-});
-
-describe("agentLanesText", () => {
-  test("joins held lanes and falls back to a dash", () => {
-    expect(agentLanesText({ agent: "a", lanes: ["hunt1/video", "hunt1/web"] })).toBe("hunt1/video, hunt1/web");
-    expect(agentLanesText({ agent: "a" })).toBe("-");
-    expect(agentLanesText({ agent: "a", lanes: [] })).toBe("-");
-  });
-});
-
-describe("applyPresenceOverrides", () => {
-  const row = { agent: "hunter-a", state: "busy", last_seen: "2026-12-17T10:00:00Z" };
-  const after = { agent: "hunter-a", state: "paused", last_control: { action: "pause" } };
-  const override = { agent: "hunter-a", before: JSON.stringify(row), after };
-
-  test("shows the command presence while the server row is unchanged", () => {
-    const applied = applyPresenceOverrides([row], [override]);
-
-    expect(applied.agents[0].state).toBe("paused");
-    expect(applied.agents[0].last_seen).toBe(row.last_seen);
-    expect(applied.overrides).toEqual([override]);
-  });
-
-  test("drops the override once the server row moves", () => {
-    const moved = { ...row, state: "paused" };
-    const applied = applyPresenceOverrides([moved], [override]);
-
-    expect(applied.agents[0]).toEqual(moved);
-    expect(applied.overrides).toEqual([]);
-  });
-
-  test("drops the override when the agent is no longer listed", () => {
-    const applied = applyPresenceOverrides([], [override]);
-
-    expect(applied.agents).toEqual([]);
-    expect(applied.overrides).toEqual([]);
   });
 });

@@ -17,7 +17,7 @@ export const MAX_TRACKS = 5;
 /** Side of the result glyph, and the block a failed claim ends in. */
 export const GLYPH = 9;
 export const CHIP = 13;
-/** How long an end or start that was never logged is drawn. */
+/** How long a claim whose start or end is not known is drawn. */
 const STUB: Record<Days, number> = { 1: HOUR, 7: 3 * HOUR };
 
 export type Days = 1 | 7;
@@ -108,11 +108,10 @@ export interface Tally {
   canceled: number;
   lapsed: number;
   open: number;
-  unknown: number;
 }
 
 export function tally(rows: readonly TimelineRow[]): Tally {
-  const out: Tally = { total: 0, done: 0, blocked: 0, failed: 0, canceled: 0, lapsed: 0, open: 0, unknown: 0 };
+  const out: Tally = { total: 0, done: 0, blocked: 0, failed: 0, canceled: 0, lapsed: 0, open: 0 };
   for (const row of rows) {
     for (const bar of row.bars) {
       out.total++;
@@ -154,11 +153,6 @@ export function barGeometry(bar: Bar, next: Bar | null, view: TimeWindow, width:
   if (outcome === "done") glyph = w >= GLYPH + 6 ? "inside" : width >= view.days * 24 * ROOMY_HOUR && room >= GLYPH + 2 ? "after" : "none";
   const taken = chip ? CHIP : glyph === "inside" ? GLYPH + 5 : 0;
   return { left, width: w, glyph, label: w - taken >= kind.length * CHAR + 10 };
-}
-
-/** How much of the plot, from the left, is older than what has been loaded. */
-export function unloadedWidth(view: TimeWindow, from: number, width: number): number {
-  return from > view.start ? xOf(from, view, width) : 0;
 }
 
 export interface Tick {
@@ -250,13 +244,12 @@ export const OUTCOME_WORDS: Record<ClaimSpan["outcome"], string> = {
   canceled: "canceled",
   lapsed: "lease ran out",
   open: "still held",
-  unknown: "end not logged",
 };
 
 /** "14:05 to 14:50, 45 min", "ended 15:20", "14:05 to now, 2 h 15 min". */
 export function spanTimes(span: ClaimSpan, now: number): string {
   const { start, end } = span;
-  if (start === null) return end === null ? "since before what is loaded, until now" : "ended " + stamp(end, now);
+  if (start === null) return end === null ? "start not known, until now" : "ended " + stamp(end, now);
   // The day is not said twice.
   const until = end === null ? "now" : sameDay(start, end) ? clock(end) : stamp(end, now);
   return stamp(start, now) + " to " + until + ", " + timeLeft((end ?? now) - start);

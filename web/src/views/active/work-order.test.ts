@@ -10,7 +10,7 @@ const NOW = Date.parse("2026-12-24T12:00:00Z");
 const MIN = 60_000;
 
 function item(id: string, extra: Partial<WorkItem> = {}): WorkItem {
-  return { id, hunt: "h", kind: "poc", part: "", title: id, program: "", state: "ready", reason: "", holder: null, lapsed: null, leaseEndsAt: null, expiring: false, priority: "normal", focus: "", note: "", ...extra };
+  return { id, hunt: "h", kind: "poc", title: id, program: "", state: "ready", reason: "", holder: null, lapsed: null, leaseEndsAt: null, expiring: false, priority: "normal", focus: "", note: "", thread: "", claim: null, ...extra };
 }
 
 const ids = (list: WorkItem[]) => list.map((w) => w.id);
@@ -43,7 +43,7 @@ describe("orderWork", () => {
   propTest(
     "keeps every item and one block per filter",
     property(gen.array(gen.constantFrom(...states), { maxLength: 30 }), (picked) => {
-      const list = picked.map((state, i) => item("w" + i, { state, thread: i % 2 ? "/board/c/hunts/h?thread=1" : undefined }));
+      const list = picked.map((state, i) => item("w" + i, { state }));
       const out = orderWork(list, NOW);
       expect(ids(out).sort().join(), "same-items").toBe(ids(list).sort().join());
       const blocks = out.map((w) => filterOf(w)).filter((f, i, all) => f !== all[i - 1]);
@@ -58,7 +58,7 @@ describe("groupWork", () => {
     expect(groupWork(list).map((g) => [g.filter, ids(g.rows)])).toEqual([
       ["blocked", ["a"]],
       ["ready", ["b", "c"]],
-      ["other", ["d"]],
+      ["failed", ["d"]],
     ]);
   });
 });
@@ -192,32 +192,27 @@ describe("kindRow", () => {
   );
 });
 
-describe("board tasks", () => {
-  const task = (id: string, extra: Partial<WorkItem> = {}) => item(id, { thread: "/board/c/hunts/h?thread=1", ...extra });
+describe("ended and waiting work", () => {
   const ended = (at: number) => ({ by: "a", you: false, at });
 
   test.each(["waiting", "failed", "canceled"] as const)("give %s work its own filter", (state) => {
-    expect(filterOf(task("a", { state }))).toBe(state);
-  });
-
-  test.each(["waiting", "failed", "canceled"] as const)("leave %s work of lanes under other, as before", (state) => {
-    expect(filterOf(item("a", { state }))).toBe("other");
+    expect(filterOf(item("a", { state }))).toBe(state);
   });
 
   test("list failures with what is stuck, and the newest ending of each kind first", () => {
     const list = [
-      task("canceled", { state: "canceled", ended: ended(NOW) }),
-      task("early", { state: "done", ended: ended(NOW - 60 * MIN) }),
-      task("waits", { state: "waiting" }),
-      task("late", { state: "done", ended: ended(NOW - MIN) }),
-      task("ready"),
-      task("failed", { state: "failed", ended: ended(NOW) }),
+      item("canceled", { state: "canceled", ended: ended(NOW) }),
+      item("early", { state: "done", ended: ended(NOW - 60 * MIN) }),
+      item("waits", { state: "waiting" }),
+      item("late", { state: "done", ended: ended(NOW - MIN) }),
+      item("ready"),
+      item("failed", { state: "failed", ended: ended(NOW) }),
     ];
     expect(ids(orderWork(list, NOW))).toEqual(["failed", "ready", "waits", "late", "early", "canceled"]);
   });
 
   test("show failed work by default and canceled work only when asked", () => {
     const filters = readFilters("");
-    expect(["waiting", "failed", "canceled"].map((state) => matches(task("a", { state: state as WorkState }), filters))).toEqual([true, true, false]);
+    expect(["waiting", "failed", "canceled"].map((state) => matches(item("a", { state: state as WorkState }), filters))).toEqual([true, true, false]);
   });
 });
