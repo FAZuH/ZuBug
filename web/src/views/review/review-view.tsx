@@ -1,0 +1,561 @@
+// Read-only review of one finding. The laptop page is a grid of two columns, so an
+// editor can take a document's place and an Ask panel can join the right column.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
+import { ErrorAlert, Eyebrow, LoadingRows, SeverityBadge, findingStateClass } from "@/components/shared";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { enc, getJSON, s, type AnyObj } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
+import {
+  fileGroups,
+  openTarget,
+  parseForm,
+  queuePosition,
+  reviewPath,
+  sizeText,
+  splitChecks,
+  verdictTone,
+  videoFiles,
+  viewerKind,
+  type FindingRef,
+  type FormDoc,
+  type ReviewFile,
+} from "@/lib/review";
+import { getFiles, getQueue, getReview, recordUrl, type Check, type Review } from "@/lib/review-api";
+import { Link } from "@/lib/router";
+import { useMedia } from "@/lib/use-media";
+import { cn } from "@/lib/utils";
+import {
+  FileViewer,
+  ModeToggle,
+  Note,
+  Rendered,
+  Source,
+  TextBody,
+  TOUCH,
+  Video,
+  useFileText,
+  type Mode,
+} from "./documents";
+import { useLoad, type Load } from "./use-load";
+
+type Doc = "form" | "notes" | "file";
+type Part = "form" | "notes" | "files" | "video";
+
+const PARTS: { id: Part; label: string }[] = [
+  { id: "form", label: "Form" },
+  { id: "notes", label: "Notes" },
+  { id: "files", label: "Files" },
+  { id: "video", label: "Video" },
+];
+
+const LINK_BUTTON =
+  "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-md border px-3 text-sm lg:min-h-8 lg:min-w-0";
+
+// ------- copying -------
+
+type Copy = (id: string, text: string) => void;
+
+function useCopy() {
+  const [copied, setCopied] = useState("");
+  const [manual, setManual] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy: Copy = (id, text) => {
+    void copyText(text).then((ok) => {
+      if (!ok) return setManual(text);
+      setCopied(id);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(""), 2000);
+    });
+  };
+  return { copied, copy, manual, closeManual: () => setManual(null) };
+}
+
+function ManualCopy({ text, onClose }: { text: string | null; onClose: () => void }) {
+  return (
+    <Dialog open={text !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Copy by hand</DialogTitle>
+          <DialogDescription>The browser did not allow copying. Select the text and copy it.</DialogDescription>
+        </DialogHeader>
+        <textarea
+          readOnly
+          value={text ?? ""}
+          aria-label="Text to copy"
+          onFocus={(e) => e.target.select()}
+          className="h-48 w-full min-w-0 rounded-md border bg-zinc-950 p-2 font-mono text-base"
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CopyBodyButton({ form, copied, copy, className }: { form: FormDoc | null; copied: string; copy: Copy; className?: string }) {
+  return (
+    <Button type="button" size="sm" className={cn(TOUCH, className)} disabled={!form?.body} onClick={() => form && copy("body", form.body)}>
+      {copied === "body" ? "Copied" : "Copy form body"}
+    </Button>
+  );
+}
+
+function Fields({ form, copied, copy }: { form: FormDoc; copied: string; copy: Copy }) {
+  if (form.frontMatter === "missing") return <Note>FORM.md has no front matter, so there are no fields to copy.</Note>;
+  if (form.frontMatter === "unclosed")
+    return <Note>The front matter of FORM.md is not closed: fields and form body cannot be told apart. See the source.</Note>;
+  return (
+    <dl aria-label="Form fields" className="divide-y divide-border rounded-md border">
+      {form.fields.map(({ key, value }) => (
+        <div key={key} className="flex items-center gap-3 px-3 py-1.5">
+          <div className="min-w-0 flex-1">
+            <dt className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground [overflow-wrap:anywhere]">{key}</dt>
+            <dd className="text-sm [overflow-wrap:anywhere]">{value || <span className="text-muted-foreground">empty</span>}</dd>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={cn(TOUCH, "min-w-16 shrink-0")}
+            aria-label={"Copy " + key}
+            disabled={!value}
+            onClick={() => copy("field:" + key, value)}
+          >
+            {copied === "field:" + key ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// ------- header -------
+
+function Verdicts({ review }: { review: Load<Review | null> }) {
+  if (review.status !== "ok" || !review.data) return null;
+  if (review.data.verdicts.length === 0) return <Badge variant="outline" className="text-muted-foreground">No review verdicts yet</Badge>;
+  return review.data.verdicts.map((v, i) => {
+    const tone = verdictTone(v.result);
+    return (
+      <Badge
+        key={i}
+        variant="outline"
+        title={v.at || undefined}
+        className={cn(
+          "max-w-full shrink font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere]",
+          tone === "good" && "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+          tone === "bad" && "border-red-500/40 bg-red-500/15 text-red-300",
+        )}
+      >
+        <span className="min-w-0">
+          {v.name} {v.result}
+        </span>
+        {v.at && <span className="shrink-0 whitespace-nowrap text-muted-foreground">{v.at.slice(0, 10)}</span>}
+      </Badge>
+    );
+  });
+}
+
+function Warnings({ review, retry, open }: { review: Load<Review | null>; retry: () => void; open: boolean }) {
+  if (review.status === "loading") return <Note>Loading verdicts and checks…</Note>;
+  if (review.status === "error")
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <Note>Couldn't load verdicts and checks.</Note>
+        <Button type="button" variant="outline" size="sm" className={TOUCH} onClick={retry}>
+          Retry
+        </Button>
+      </div>
+    );
+  if (!review.data) return <Note>Review verdicts and checks are not available on this server.</Note>;
+  const { failed, warnings, explained } = splitChecks(review.data.checks);
+  return (
+    <>
+      {failed.map((c, i) => (
+        <p key={i} role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm [overflow-wrap:anywhere]">
+          The checks could not run: {c.message}
+        </p>
+      ))}
+      {warnings.length > 0 && (
+        <details open={open} className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 text-sm">
+          <summary className={SUMMARY}>
+            {warnings.length} {warnings.length === 1 ? "warning" : "warnings"} from the checks
+          </summary>
+          <CheckList checks={warnings} codeClass="text-amber-300" />
+        </details>
+      )}
+      {failed.length === 0 && warnings.length === 0 && <Note>The checks found nothing to warn about.</Note>}
+      {explained.length > 0 && (
+        <details className="rounded-md border px-3 text-sm text-muted-foreground">
+          <summary className={SUMMARY}>
+            {explained.length} check {explained.length === 1 ? "result" : "results"} already explained
+          </summary>
+          <CheckList checks={explained} />
+        </details>
+      )}
+    </>
+  );
+}
+
+const SUMMARY = "flex min-h-11 cursor-pointer items-center lg:min-h-9";
+
+function CheckList({ checks, codeClass }: { checks: Check[]; codeClass?: string }) {
+  return (
+    <ul className="flex flex-col gap-1.5 pb-2">
+      {checks.map((c, i) => (
+        <li key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className={cn("font-mono text-xs", codeClass)}>{c.code}</span> {c.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Queue({ finding }: { finding: FindingRef }) {
+  const [queue] = useLoad("queue", getQueue);
+  if (queue.status === "loading") return null;
+  if (queue.status === "error") return <span className="text-xs text-muted-foreground">Queue not available</span>;
+  const at = queuePosition(queue.data, finding);
+  const step = (to: FindingRef | null, label: string, children: ReactNode) =>
+    to ? (
+      <Link to={reviewPath(to.platform, to.handle, to.slug)} aria-label={label} className={cn(LINK_BUTTON, "hover:bg-accent")}>
+        {children}
+      </Link>
+    ) : (
+      <span aria-label={label} aria-disabled="true" role="link" className={cn(LINK_BUTTON, "opacity-40")}>
+        {children}
+      </span>
+    );
+  return (
+    <nav aria-label="Review queue" className="flex items-center gap-2">
+      {step(at.previous, "Previous finding", (
+        <>
+          <ChevronLeftIcon className="size-3.5" />
+          <span className="hidden sm:inline">Previous</span>
+        </>
+      ))}
+      <span className="text-xs text-muted-foreground tabular-nums">
+        {at.index >= 0 ? `${at.index + 1} of ${at.total} ready` : `${at.total} ready, not this one`}
+      </span>
+      {step(at.next, "Next finding", (
+        <>
+          <span className="hidden sm:inline">Next</span>
+          <ChevronRightIcon className="size-3.5" />
+        </>
+      ))}
+    </nav>
+  );
+}
+
+// ------- files and video -------
+
+function FileList({ files, onOpen, openPath }: { files: ReviewFile[]; onOpen: (f: ReviewFile) => void; openPath?: string }) {
+  if (files.length === 0) return <Note>This finding has no files.</Note>;
+  const groups = fileGroups(files);
+  const row = (f: ReviewFile) => {
+    const target = openTarget(f, files);
+    const name = (
+      <span className="min-w-0 flex-1 font-mono text-xs [overflow-wrap:anywhere]">
+        {f.path}
+        {!f.outside && f.target && <span className="text-muted-foreground"> → {f.target}</span>}
+      </span>
+    );
+    return (
+      <li key={f.path}>
+        {target ? (
+          <button
+            type="button"
+            onClick={() => onOpen(target)}
+            aria-current={openPath === target.path ? "true" : undefined}
+            className="flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-accent aria-[current]:bg-accent lg:min-h-8"
+          >
+            {name}
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {sizeText(target.size)}
+              {viewerKind(target) === "download" && " · download"}
+            </span>
+          </button>
+        ) : (
+          <div className="flex min-h-11 items-center gap-3 px-2 py-1.5 lg:min-h-8">
+            {name}
+            <span className="max-w-32 text-right text-xs text-amber-300">outside the finding or missing</span>
+          </div>
+        )}
+      </li>
+    );
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      {[
+        ["Attachments", groups.attachments],
+        ["Files", groups.files],
+      ].map(([label, list]) => {
+        const rows = list as ReviewFile[];
+        return (
+          rows.length > 0 && (
+            <section key={label as string} aria-label={label as string} className="flex flex-col gap-1">
+              <Eyebrow>{label as string}</Eyebrow>
+              <ul className="divide-y divide-border">{rows.map(row)}</ul>
+            </section>
+          )
+        );
+      })}
+    </div>
+  );
+}
+
+function Videos({ finding, files }: { finding: FindingRef; files: ReviewFile[] }) {
+  const videos = videoFiles(files);
+  const [chosen, setChosen] = useState(0);
+  if (videos.length === 0) return <Note>This finding has no video.</Note>;
+  const file = videos[chosen] ?? videos[0];
+  return (
+    <div className="flex flex-col gap-2">
+      {videos.length > 1 && (
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Which video">
+          {videos.map((v, i) => (
+            <Button key={v.path} type="button" size="sm" variant={v === file ? "secondary" : "ghost"} className={TOUCH} aria-pressed={v === file} onClick={() => setChosen(i)}>
+              {v.path}
+            </Button>
+          ))}
+        </div>
+      )}
+      <Video finding={finding} file={file} />
+    </div>
+  );
+}
+
+function Panel({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <Card role="region" aria-label={label} className={cn("min-w-0 gap-3 p-3 shadow-none lg:p-4", className)}>
+      {children}
+    </Card>
+  );
+}
+
+// ------- the page -------
+
+export function ReviewView({ platform, handle, slug }: FindingRef) {
+  const finding = { platform, handle, slug };
+  const wide = useMedia("(min-width: 1024px)");
+  const [doc, setDoc] = useState<Doc>("form");
+  const [part, setPart] = useState<Part>("form");
+  const [opened, setOpened] = useState<ReviewFile | null>(null);
+  const [mode, setMode] = useState<Mode>("rendered");
+  const { copied, copy, manual, closeManual } = useCopy();
+  const documentRef = useRef<HTMLDivElement>(null);
+
+  const key = platform + "/" + handle + "/" + slug;
+  const [record, retryRecord] = useLoad(key, (signal) => getJSON(recordUrl(finding), signal));
+  const [files, retryFiles] = useLoad(key, (signal) => getFiles(finding, signal));
+  const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
+
+  const list = files.status === "ok" ? files.data : null;
+  const has = (path: string) => !!list?.some((f) => f.path === path && !f.outside);
+  const [formLoad, retryForm] = useFileText(finding, has("FORM.md") ? "FORM.md" : null);
+  const [notesLoad, retryNotes] = useFileText(finding, has("NOTES.md") ? "NOTES.md" : null);
+  const formText = formLoad.status === "ok" ? formLoad.data : null;
+  const form = formText === null ? null : parseForm(formText);
+
+  const detail: AnyObj = record.status === "ok" ? record.data : {};
+  const title = s(detail.title) || slug;
+  useEffect(() => {
+    document.title = `Review: ${title} · zb web`;
+  }, [title]);
+
+  const norm = (detail.severity_normalized ?? {}) as AnyObj;
+
+  const filesGate = (children: (files: ReviewFile[]) => ReactNode) => {
+    if (files.status === "loading") return <LoadingRows count={3} />;
+    if (files.status === "error")
+      return (
+        <ErrorAlert title="Couldn't load the files of this finding." onRetry={retryFiles}>
+          <p>Try again in a moment.</p>
+        </ErrorAlert>
+      );
+    if (!files.data)
+      return <Note>This server cannot show the files of this finding. It may be older than this page: update it, then reload.</Note>;
+    return children(files.data);
+  };
+
+  const formBody = () =>
+    filesGate(() =>
+      has("FORM.md") ? (
+        <TextBody load={formLoad} retry={retryForm}>
+          {(text) => (
+            <div className="flex min-w-0 flex-col gap-3">
+              {form && <Fields form={form} copied={copied} copy={copy} />}
+              {mode === "rendered" && form?.frontMatter !== "unclosed" ? <Rendered text={form?.body ?? ""} /> : <Source text={text} />}
+            </div>
+          )}
+        </TextBody>
+      ) : (
+        <Note>This finding has no FORM.md yet.</Note>
+      ),
+    );
+
+  const notesBody = () =>
+    filesGate(() =>
+      has("NOTES.md") ? (
+        <TextBody load={notesLoad} retry={retryNotes}>
+          {(text) => (mode === "rendered" ? <Rendered text={text} /> : <Source text={text} />)}
+        </TextBody>
+      ) : (
+        <Note>This finding has no NOTES.md.</Note>
+      ),
+    );
+
+  const openedBody = () =>
+    opened && (
+      <>
+        <h2 className="font-mono text-xs [overflow-wrap:anywhere]">{opened.path}</h2>
+        <FileViewer key={opened.path} finding={finding} file={opened} mode={mode} />
+      </>
+    );
+
+  const showsMarkdown = (d: Doc | Part) =>
+    (d === "form" && has("FORM.md")) ||
+    (d === "notes" && has("NOTES.md")) ||
+    ((d === "file" || d === "files") && !!opened && viewerKind(opened) === "markdown");
+
+  const open = (file: ReviewFile) => {
+    setOpened(file);
+    setDoc("file");
+    if (wide) requestAnimationFrame(() => documentRef.current?.scrollIntoView({ block: "nearest" }));
+    else window.scrollTo(0, 0);
+  };
+
+  const header = (
+    <header className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link
+          to={`/findings/${enc(platform)}/${enc(handle)}/${enc(slug)}`}
+          className="inline-flex min-h-11 items-center gap-1 text-sm text-muted-foreground hover:text-foreground lg:min-h-8"
+        >
+          <ChevronLeftIcon className="size-3.5" /> Finding
+        </Link>
+        <Queue finding={finding} />
+      </div>
+      <h1 tabIndex={-1} data-view-title className="text-lg font-semibold tracking-tight outline-none [overflow-wrap:anywhere] lg:text-2xl">
+        {title}
+      </h1>
+      {record.status === "ok" && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <SeverityBadge
+            label={s(norm.label) || s(detail.severity_raw) || "-"}
+            bucket={s(norm.bucket) || "unknown"}
+            score={typeof norm.score === "number" ? norm.score.toFixed(1) : undefined}
+          />
+          <Badge variant="outline" className={cn("max-w-full shrink font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere]", findingStateClass(s(detail.state)))}>
+            {s(detail.state) || "-"}
+          </Badge>
+          <Verdicts review={review} />
+        </div>
+      )}
+      <Warnings key={String(wide)} review={review} retry={retryReview} open={wide} />
+    </header>
+  );
+
+  if (record.status === "error")
+    return (
+      <div className="flex flex-col gap-4">
+        {header}
+        <ErrorAlert title="Couldn't load this finding." onRetry={retryRecord}>
+          <p>It may not exist under that address.</p>
+        </ErrorAlert>
+      </div>
+    );
+
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-4", !wide && "pb-32")}>
+      {header}
+
+      {wide ? (
+        <div className="grid grid-cols-[minmax(0,1fr)_360px] items-start gap-4">
+          <div ref={documentRef} className="flex min-w-0 flex-col gap-4">
+            <Panel label="Documents">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-wrap gap-1" role="group" aria-label="Document">
+                  {(["form", "notes", ...(opened ? (["file"] as const) : [])] as Doc[]).map((d) => (
+                    <Button key={d} type="button" size="sm" variant={doc === d ? "secondary" : "ghost"} aria-pressed={doc === d} className="max-w-60" onClick={() => setDoc(d)}>
+                      <span className="truncate">{d === "form" ? "FORM.md" : d === "notes" ? "NOTES.md" : opened?.path.split("/").pop()}</span>
+                    </Button>
+                  ))}
+                </div>
+                <span className="flex-1" />
+                {showsMarkdown(doc) && <ModeToggle mode={mode} onMode={setMode} />}
+                <CopyBodyButton form={form} copied={copied} copy={copy} />
+              </div>
+              {doc === "form" ? formBody() : doc === "notes" ? notesBody() : openedBody()}
+            </Panel>
+            <Panel label="Video">
+              <Eyebrow>PoC video</Eyebrow>
+              {filesGate((all) => (
+                <Videos finding={finding} files={all} />
+              ))}
+            </Panel>
+          </div>
+          <aside className="flex min-w-0 flex-col gap-4">
+            <Panel label="Files and attachments">
+              {filesGate((all) => (
+                <FileList files={all} onOpen={open} openPath={doc === "file" ? opened?.path : undefined} />
+              ))}
+            </Panel>
+          </aside>
+        </div>
+      ) : (
+        <>
+          <Panel label={PARTS.find((p) => p.id === part)!.label}>
+            {showsMarkdown(part) && <ModeToggle mode={mode} onMode={setMode} />}
+            {part === "form" && formBody()}
+            {part === "notes" && notesBody()}
+            {part === "video" &&
+              filesGate((all) => <Videos finding={finding} files={all} />)}
+            {part === "files" &&
+              (opened ? (
+                <>
+                  <Button type="button" variant="outline" size="sm" className={cn(TOUCH, "w-fit")} onClick={() => setOpened(null)}>
+                    <ChevronLeftIcon className="size-3.5" /> All files
+                  </Button>
+                  {openedBody()}
+                </>
+              ) : (
+                filesGate((all) => <FileList files={all} onOpen={open} />)
+              ))}
+          </Panel>
+          <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
+            {part === "form" && form && (
+              <div className="border-b px-3 py-2">
+                <CopyBodyButton form={form} copied={copied} copy={copy} className="w-full" />
+              </div>
+            )}
+            <nav aria-label="Parts" className="flex">
+              {PARTS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-current={part === p.id ? "page" : undefined}
+                  onClick={() => {
+                    setPart(p.id);
+                    window.scrollTo(0, 0);
+                  }}
+                  className="min-h-13 flex-1 border-t-2 border-transparent text-sm text-muted-foreground aria-[current]:border-primary aria-[current]:text-foreground"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        </>
+      )}
+      <p role="status" className="sr-only">
+        {copied ? "Copied" : ""}
+      </p>
+      <ManualCopy text={manual} onClose={closeManual} />
+    </div>
+  );
+}

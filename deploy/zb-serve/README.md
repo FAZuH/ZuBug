@@ -65,6 +65,7 @@ regardless of the host shell:
 | `ZB_SERVE_XDG_CACHE_HOME` | `XDG_CACHE_HOME` | empty (`HOME=/data` gives `/data/.cache/zubug`) |
 | `ZB_SERVE_WEB_DATA_DIR` | `ZUBUG_WEB_DATA_DIR` | empty (store root `/data`) |
 | `ZB_SERVE_SNAPSHOT` | `ZUBUG_SNAPSHOT` | empty (`/data/web-snapshot.db` via the store root default; `<web state dir>/snapshot.db` when `ZB_SERVE_WEB_DATA_DIR` is set) |
+| `ZB_SERVE_SECURE_COOKIE` | `ZUBUG_WEB_SECURE_COOKIE` | empty; `1` marks the web login cookie `Secure` |
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
@@ -105,6 +106,8 @@ proxies to; do not publish beyond that. Nothing here does TLS: plain HTTP
 on a private network only, or behind a TLS terminator. A TLS proxy in front
 must pass the original `Host` header on. Otherwise posts from the web app and
 the board's page get `403`.
+Behind a TLS terminator, set `ZB_SERVE_SECURE_COOKIE=1` and send HSTS from the
+terminator.
 
 Optional hard gate: set `ZB_BIN_SHA256` (in the environment Compose reads,
 or as a `--build-arg`) to the sha256 of the expected binary. When set, the

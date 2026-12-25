@@ -12,6 +12,7 @@ export type RouteName =
   | "programDetail"
   | "findings"
   | "findingDetail"
+  | "findingReview"
   | "findingById"
   | "hunts"
   | "events"
@@ -46,6 +47,8 @@ export function parseRoute(pathname: string): Route {
   if (seg[0] === "findings") {
     if (seg[1] === "by-id" && seg.length >= 3)
       return { name: "findingById", slug: seg[2] };
+    if (seg.length === 5 && seg[4] === "review")
+      return { name: "findingReview", platform: seg[1], handle: seg[2], slug: seg[3] };
     if (seg.length >= 4)
       return { name: "findingDetail", platform: seg[1], handle: seg[2], slug: seg[3] };
     return { name: "findings" };

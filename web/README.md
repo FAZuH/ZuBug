@@ -123,6 +123,12 @@ holding, paused, offline), derived in the browser from /api/agents and the
 work (src/lib/agent-machine.ts). The sidebar and Active share one poller
 (src/lib/live.ts); claim history is in src/lib/history.ts.
 
+/findings/{platform}/{handle}/{slug}/review (src/views/review/) is a
+read-only review of one finding. All its calls are in src/lib/review-api.ts;
+a server without /api/files/finding/ or .../review gets a plain message.
+Documents come from the target: src/components/safe-markdown.tsx renders them
+with raw HTML as text, no images, and only http, https and mailto links.
+
 Work is the tasks of the board at /board/api (channel hunts/). src/lib/work.ts
 says what a task means; src/lib/board.ts makes the board's requests. While the
 board fails, the views keep the last work and say why. On a server without a

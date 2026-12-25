@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use zb_core::review::{latest_round, verdict_token, VIDEO_REVIEWS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -2772,91 +2773,6 @@ fn search_prior_work(
     Ok(())
 }
 
-pub(crate) fn notify_latest_review(dir: &Path) -> (Option<(u64, String)>, Vec<String>) {
-    let mut blockers: Vec<String> = Vec::new();
-    let review_root = dir.join(".scratch/video/review");
-    let rd = match std::fs::read_dir(&review_root) {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, blockers),
-        Err(e) => {
-            blockers.push(format!(
-                "video-review: cannot read {}: {}",
-                review_root.display(),
-                os_error_text(&e)
-            ));
-            return (None, blockers);
-        }
-    };
-    let mut best: Option<(u64, String)> = None;
-    for entry in rd {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                blockers.push(format!(
-                    "video-review: cannot read an entry in {}: {}",
-                    review_root.display(),
-                    os_error_text(&e)
-                ));
-                continue;
-            }
-        };
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let file_type = match entry.file_type() {
-            Ok(f) => f,
-            Err(e) => {
-                blockers.push(format!(
-                    "invalid round dir '{}': cannot stat entry: {}",
-                    name,
-                    os_error_text(&e)
-                ));
-                continue;
-            }
-        };
-        if file_type.is_symlink() {
-            blockers.push(format!(
-                "invalid round dir '{}': symlinked round directories are refused",
-                name
-            ));
-            continue;
-        }
-        if !file_type.is_dir() {
-            continue;
-        }
-        match name.parse::<u64>() {
-            Ok(0) => blockers.push(format!(
-                "invalid round dir '{}': round numbers start at 1",
-                name
-            )),
-            Ok(n) => {
-                if best.as_ref().map(|(b, _)| n > *b).unwrap_or(true) {
-                    best = Some((n, name));
-                }
-            }
-            Err(_) => blockers.push(format!(
-                "invalid round dir '{}': numeric round name overflows u64",
-                name
-            )),
-        }
-    }
-    (best, blockers)
-}
-
-/// The verdict line anywhere in REVIEW.md: reviewers often put a heading
-/// before it, so the first non-empty line is not the contract.
-pub(crate) fn notify_review_verdict(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| line.to_ascii_lowercase().starts_with("verdict:"))?;
-    let lower = line.to_ascii_lowercase();
-    let rest = lower.strip_prefix("verdict:")?;
-    let token = rest.split_whitespace().next().unwrap_or("");
-    Some(token.to_uppercase())
-}
-
 fn notify_eligibility(
     store: &Store,
     dir: &Path,
@@ -2889,7 +2805,7 @@ fn notify_eligibility(
             }
         }
     }
-    let (latest, mut round_blockers) = notify_latest_review(dir);
+    let (latest, mut round_blockers) = latest_round(dir, VIDEO_REVIEWS, "video-review");
     blockers.append(&mut round_blockers);
     let latest_round: Option<u64> = latest.as_ref().map(|(n, _)| *n);
     match &latest {
@@ -2911,7 +2827,7 @@ fn notify_eligibility(
                 .join(round_raw)
                 .join("REVIEW.md");
             match std::fs::read_to_string(&review_path) {
-                Ok(text) => match notify_review_verdict(&text) {
+                Ok(text) => match verdict_token(&text) {
                     Some(v) if v == "PASS" => {}
                     Some(v) if v == "REWORK" => blockers.push(format!(
                         "video-review round {} verdict is REWORK, expected PASS",
@@ -3079,7 +2995,7 @@ pub fn cmd_finding_notify_record(
                 ))
             }
             None => {
-                let (latest, round_blockers) = notify_latest_review(&dir);
+                let (latest, round_blockers) = latest_round(&dir, VIDEO_REVIEWS, "video-review");
                 if !round_blockers.is_empty() {
                     return zb_err(format!(
                         "notify-record refused for {}:\n- {}",

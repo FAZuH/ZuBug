@@ -145,6 +145,14 @@ describe("create and claim", () => {
     await expect(plugin.create("ses_one", { hunt: "2026-01-01-nothing" })).rejects.toThrow(/hunt not found/)
   })
 
+  test("the refusal for an unknown hunt says to check the id or register it with add_hunt", async () => {
+    const { plugin } = await world()
+
+    await expect(plugin.create("ses_one", { hunt: "2026-01-01-nothing" })).rejects.toThrow(
+      /hunt not found: 2026-01-01-nothing.*not in the zb store.*Check the id.*add_hunt.*before creating its tasks/,
+    )
+  })
+
   test("a task for a name nobody has posted under is meant for it, and the answer says so", async () => {
     const { board, plugin } = await world()
 

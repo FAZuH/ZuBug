@@ -83,6 +83,8 @@ import { NO_BOARD, applyPresence, refreshLive, useLive } from "@/lib/live";
 import { useAgentControl } from "@/lib/use-agent-control";
 import { ActiveView } from "@/views/active/active-view";
 import { OverviewView } from "@/views/overview/overview-view";
+import { ReviewView } from "@/views/review/review-view";
+import { reviewPath } from "@/lib/review";
 
 function pageOf(search: string): number {
   const raw = parseInt(new URLSearchParams(search).get("page") ?? "1", 10);
@@ -1011,6 +1013,15 @@ function FindingDetailView({
           <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
             severity {bucket}
           </span>
+          {s(detail.slug) && (
+            <Link
+              to={reviewPath(s(detail.platform), s(detail.handle), s(detail.slug))}
+              data-nav-link
+              className={cn(buttonVariants({ size: "sm" }), "pointer-coarse:min-h-11")}
+            >
+              Review
+            </Link>
+          )}
         </div>
       </div>
 
@@ -2134,7 +2145,8 @@ const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) 
 
 function navMatches(id: RouteName, route: RouteName): boolean {
   if (id === "programs") return route === "programs" || route === "programDetail";
-  if (id === "findings") return route === "findings" || route === "findingDetail" || route === "findingById";
+  if (id === "findings")
+    return route === "findings" || route === "findingDetail" || route === "findingReview" || route === "findingById";
   return id === route;
 }
 
@@ -2199,6 +2211,7 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   programDetail: "Program · zb web",
   findings: "Findings · zb web",
   findingDetail: "Finding · zb web",
+  findingReview: "Review · zb web",
   findingById: "Finding · zb web",
   hunts: "Hunts · zb web",
   events: "Events · zb web",
@@ -2318,8 +2331,13 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
-      {/* Mobile top bar */}
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur lg:hidden">
+      {/* Mobile top bar. The review page has its own header and bottom tabs. */}
+      <header
+        className={cn(
+          "sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur lg:hidden",
+          route.name === "findingReview" && "hidden",
+        )}
+      >
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <Brand />
           <ReadyCount />
@@ -2383,7 +2401,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
       <main
         className={cn(
           "mx-auto w-full min-w-0 flex-1 px-4 py-6 lg:px-8 lg:py-8",
-          route.name === "active" || route.name === "overview" ? "max-w-[1480px]" : "max-w-6xl",
+          route.name === "active" || route.name === "overview" || route.name === "findingReview" ? "max-w-[1480px]" : "max-w-6xl",
         )}
       >
         {route.name === "overview" && <OverviewView />}
@@ -2406,6 +2424,14 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             slug={route.slug ?? ""}
             findingId={findingId}
             viaById={viaById}
+          />
+        )}
+        {route.name === "findingReview" && (
+          <ReviewView
+            key={route.platform + "/" + route.handle + "/" + route.slug}
+            platform={route.platform ?? ""}
+            handle={route.handle ?? ""}
+            slug={route.slug ?? ""}
           />
         )}
         {route.name === "findingById" && (
