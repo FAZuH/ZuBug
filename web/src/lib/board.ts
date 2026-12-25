@@ -138,7 +138,12 @@ export function openWork(host: PollHost, get: BoardGet): BoardLoad {
 export function weekOfEndings(host: PollHost, get: BoardGet): BoardLoad {
   return async (signal) => {
     // 7 days back from now reach into an 8th calendar day.
-    const ended = await allTasks(host, get, signal, [["state", "all"], endedOn(8, host.now())]);
+    const read = (day: [string, string]) => allTasks(host, get, signal, [["state", "all"], day]);
+    const asked = endedOn(8, host.now());
+    let ended = await read(asked);
+    // Only an answer says how far the board's clock is off: ask again if that changes the days.
+    const days = ended && endedOn(8, host.now() + ended.skew);
+    if (days && days[1] !== asked[1]) ended = await read(days);
     return ended && workFromBoard({ tasks: ended.tasks, events: [] }, host.now(), ended.skew);
   };
 }

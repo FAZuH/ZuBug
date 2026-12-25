@@ -25,6 +25,7 @@ export interface InspectorProps {
 export function Inspector({ live, history, selection, onSelect, control }: InspectorProps) {
   const agents = useMemo(() => live.agents && shownAgents(live.agents), [live.agents]);
   const [openedAt] = useState(() => Date.now());
+  const [openLists, setOpenLists] = useState({ online: false, gone: false });
   const panel = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const inside = useRef(false);
@@ -77,7 +78,16 @@ export function Inspector({ live, history, selection, onSelect, control }: Inspe
       </div>
     );
   } else {
-    body = <Roster live={live} agents={agents} openedAt={openedAt} onSelect={pick} />;
+    body = (
+      <Roster
+        live={live}
+        agents={agents}
+        openedAt={openedAt}
+        open={openLists}
+        onToggle={(list) => setOpenLists((v) => ({ ...v, [list]: !v[list] }))}
+        onSelect={pick}
+      />
+    );
   }
 
   return (

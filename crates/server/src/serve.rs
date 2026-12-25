@@ -16,6 +16,9 @@ const MAX_CONNECTIONS: usize = 64;
 /// Long-lived SSE streams have their own budget, so open streams can never
 /// take the connection slots short requests need (web app, API, MCP posts).
 const MAX_STREAMS: usize = 128;
+/// File transfers last as long as their bytes take, so they have their own
+/// budget too.
+const MAX_TRANSFERS: usize = 64;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Total budget for reading one request head and body, so a slow-drip client
 /// cannot pin a connection by staying under the per-read timeout forever.
@@ -126,6 +129,7 @@ struct ServerState {
     stop: Arc<AtomicBool>,
     conns: Arc<AtomicUsize>,
     streams: Arc<AtomicUsize>,
+    transfers: Arc<AtomicUsize>,
     events: Arc<Mutex<EventBus>>,
     /// Version-accepted MCP session ids issued at initialize; in-memory only.
     mcp_sessions: Arc<Mutex<HashSet<String>>>,
@@ -219,66 +223,70 @@ fn parse_git_route(request: &httpd::Request) -> Option<GitRoute> {
     })
 }
 
-struct DeadlineReader {
+/// Reads with a limit on each wait and, while `deadline` is set, on the whole.
+pub(crate) struct DeadlineReader {
     stream: TcpStream,
-    deadline: Instant,
+    deadline: Option<Instant>,
+    idle: Duration,
+}
+
+impl DeadlineReader {
+    fn new(stream: TcpStream) -> Self {
+        DeadlineReader {
+            stream,
+            deadline: Some(Instant::now() + REQUEST_DEADLINE),
+            idle: READ_TIMEOUT,
+        }
+    }
+
+    /// From here only a silent client times out: a large file may take longer
+    /// than any total budget.
+    fn idle_only(&mut self) {
+        self.deadline = None;
+    }
+
+    pub(crate) fn stop_within(&mut self, budget: Duration) {
+        self.deadline = Some(Instant::now() + budget);
+    }
 }
 
 impl Read for DeadlineReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let now = Instant::now();
-        if now >= self.deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "request deadline exceeded",
-            ));
+        let mut wait = self.idle;
+        if let Some(deadline) = self.deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "request deadline exceeded",
+                ));
+            }
+            wait = wait.min(deadline - now);
         }
-        self.stream
-            .set_read_timeout(Some((self.deadline - now).min(READ_TIMEOUT)))?;
+        self.stream.set_read_timeout(Some(wait))?;
         self.stream.read(buf)
     }
 }
 
-struct ConnectionSlot {
-    conns: Arc<AtomicUsize>,
+/// One unit of a bounded budget: short requests, open event streams and file
+/// transfers each have one, so none can starve another.
+struct Slot {
+    used: Arc<AtomicUsize>,
 }
 
-impl ConnectionSlot {
-    fn acquire(conns: Arc<AtomicUsize>) -> Option<Self> {
-        if conns.fetch_add(1, Ordering::SeqCst) + 1 > MAX_CONNECTIONS {
-            conns.fetch_sub(1, Ordering::SeqCst);
+impl Slot {
+    fn acquire(used: Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        if used.fetch_add(1, Ordering::SeqCst) + 1 > max {
+            used.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(ConnectionSlot { conns })
+        Some(Slot { used })
     }
 }
 
-impl Drop for ConnectionSlot {
+impl Drop for Slot {
     fn drop(&mut self) {
-        self.conns.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Budget for an open SSE stream, held for as long as the stream lives.
-/// Separate from `ConnectionSlot` so a stream never competes with short
-/// requests for their capacity.
-struct StreamSlot {
-    streams: Arc<AtomicUsize>,
-}
-
-impl StreamSlot {
-    fn acquire(streams: Arc<AtomicUsize>) -> Option<Self> {
-        if streams.fetch_add(1, Ordering::SeqCst) + 1 > MAX_STREAMS {
-            streams.fetch_sub(1, Ordering::SeqCst);
-            return None;
-        }
-        Some(StreamSlot { streams })
-    }
-}
-
-impl Drop for StreamSlot {
-    fn drop(&mut self) {
-        self.streams.fetch_sub(1, Ordering::SeqCst);
+        self.used.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -344,6 +352,7 @@ fn run(
         stop: Arc::new(AtomicBool::new(false)),
         conns: Arc::new(AtomicUsize::new(0)),
         streams: Arc::new(AtomicUsize::new(0)),
+        transfers: Arc::new(AtomicUsize::new(0)),
         events: Arc::new(Mutex::new(EventBus::default())),
         mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
     });
@@ -357,7 +366,8 @@ fn run(
     eprintln!("zb serve: shutting down");
     state.stop.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(2);
-    while (state.conns.load(Ordering::SeqCst) > 0 || state.streams.load(Ordering::SeqCst) > 0)
+    let open = |used: &AtomicUsize| used.load(Ordering::SeqCst) > 0;
+    while (open(&state.conns) || open(&state.streams) || open(&state.transfers))
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
@@ -373,7 +383,7 @@ fn serve_loop(listener: TcpListener, state: Arc<ServerState>) {
     while !state.stop.load(Ordering::SeqCst) && !SIGNAL_STOP.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                let Some(slot) = ConnectionSlot::acquire(state.conns.clone()) else {
+                let Some(slot) = Slot::acquire(state.conns.clone(), MAX_CONNECTIONS) else {
                     let mut stream = stream;
                     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
                     let _ = httpd::write_response(&mut stream, &httpd::Response::empty(503));
@@ -390,38 +400,46 @@ fn serve_loop(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: ConnectionSlot) {
+fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
     let mut writer = stream;
     let Ok(read_side) = writer.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(DeadlineReader {
-        stream: read_side,
-        deadline: Instant::now() + REQUEST_DEADLINE,
-    });
-    let request =
-        match httpd::read_request(&mut reader, httpd::MAX_HEADER_BYTES, httpd::MAX_BODY_BYTES) {
-            Ok(Some(request)) => request,
-            Ok(None) => return,
-            Err(httpd::ReadError::HeadersTooLarge) => {
-                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(431));
-                return;
-            }
-            Err(httpd::ReadError::BodyTooLarge) => {
-                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(413));
-                return;
-            }
-            Err(httpd::ReadError::Timeout) => {
-                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(408));
-                return;
-            }
-            Err(_) => {
-                let _ = httpd::write_response(&mut writer, &httpd::Response::empty(400));
-                return;
-            }
+    let mut reader = BufReader::new(DeadlineReader::new(read_side));
+    let mut request = match httpd::read_request_head(&mut reader, httpd::MAX_HEADER_BYTES) {
+        Ok(Some(request)) => request,
+        Ok(None) => return,
+        Err(e) => return read_failed(&mut writer, &e),
+    };
+    // Transfer routes are gated before the body, which they stream; every
+    // other route reads it here, within the small limit.
+    let early_realm = route_realm(request.path(), false);
+    if early_realm.is_transfer() {
+        let refusal = |status, message: &str| crate::web::err_response(status, message);
+        let denied = if !token_ok(&state, request.bearer_token()) {
+            Some(refusal(401, "unauthorized"))
+        } else if request.has_origin() {
+            Some(refusal(403, "requests with an Origin header are refused"))
+        } else {
+            None
         };
+        if let Some(response) = denied {
+            return crate::files::refuse(&mut writer, &mut reader, &request, response);
+        }
+        let Some(_transfer) = Slot::acquire(state.transfers.clone(), MAX_TRANSFERS) else {
+            let response = refusal(503, "too many file transfers");
+            return crate::files::refuse(&mut writer, &mut reader, &request, response);
+        };
+        // The transfer lives on its own budget from here.
+        drop(slot);
+        reader.get_mut().idle_only();
+        return crate::files::handle(&mut writer, &mut reader, &request, state.root.as_deref());
+    }
+    if let Err(e) = httpd::read_body(&mut reader, &mut request, httpd::MAX_BODY_BYTES) {
+        return read_failed(&mut writer, &e);
+    }
     let git_route = parse_git_route(&request);
     let path = request.path();
     let realm = route_realm(path, git_route.is_some());
@@ -432,8 +450,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
             None if git_route.is_some() => request.basic_password(),
             None => None,
         };
-        let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
-        if !auth::token_matches(&token_hash, presented.as_deref()) {
+        if !token_ok(&state, presented.as_deref()) {
             let response = if git_route.is_some() {
                 httpd::Response::empty(401).with_header("WWW-Authenticate", "Basic realm=\"zb\"")
             } else {
@@ -448,7 +465,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
         }
         match (request.method.as_str(), request.path()) {
             ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-            ("GET", "/mcp") => match StreamSlot::acquire(state.streams.clone()) {
+            ("GET", "/mcp") => match Slot::acquire(state.streams.clone(), MAX_STREAMS) {
                 Some(_stream_slot) => {
                     // The stream lives on the stream budget from here, so
                     // give the request slot back: open streams must not
@@ -501,6 +518,26 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
     let _ = httpd::write_response(&mut writer, &httpd::Response::empty(404));
 }
 
+fn token_ok(state: &ServerState, presented: Option<&str>) -> bool {
+    let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
+    auth::token_matches(&token_hash, presented)
+}
+
+pub(crate) fn read_error_status(e: &httpd::ReadError) -> u16 {
+    match e {
+        httpd::ReadError::HeadersTooLarge => 431,
+        httpd::ReadError::BodyTooLarge => 413,
+        httpd::ReadError::LengthRequired => 411,
+        httpd::ReadError::Timeout => 408,
+        httpd::ReadError::Write(_) => 500,
+        httpd::ReadError::BadRequest(_) | httpd::ReadError::Io => 400,
+    }
+}
+
+fn read_failed(writer: &mut TcpStream, e: &httpd::ReadError) {
+    let _ = httpd::write_response(writer, &httpd::Response::empty(read_error_status(e)));
+}
+
 /// Which realm a request path belongs to, decided before any auth check.
 /// A parsed git route is gated whatever the path; reserved MCP/git/API
 /// prefixes never fall through to the public SPA (Static).
@@ -508,9 +545,18 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Connectio
 enum RouteRealm {
     GatedMcp,
     GatedGit,
+    GatedFiles,
     Api,
     Reserved,
     Static,
+}
+
+impl RouteRealm {
+    /// Whether the route moves file bytes, however it is guarded: it then
+    /// takes a transfer slot and times out only on silence.
+    fn is_transfer(self) -> bool {
+        matches!(self, RouteRealm::GatedFiles)
+    }
 }
 
 fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
@@ -519,6 +565,12 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
     }
     if path == "/mcp" {
         return RouteRealm::GatedMcp;
+    }
+    if path
+        .strip_prefix(zb_core::files::FILES_PREFIX)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        return RouteRealm::GatedFiles;
     }
     if path == "/api" || path.starts_with("/api/") {
         return RouteRealm::Api;
@@ -1327,7 +1379,8 @@ mod tests {
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(DeadlineReader {
             stream,
-            deadline: Instant::now() + Duration::from_millis(300),
+            deadline: Some(Instant::now() + Duration::from_millis(300)),
+            idle: READ_TIMEOUT,
         });
         let started = Instant::now();
         let result =
@@ -1335,6 +1388,37 @@ mod tests {
         assert_eq!(result, Err(httpd::ReadError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(10));
         writer.join().unwrap();
+    }
+
+    /// Without a total deadline a slow but steady sender is read to the end,
+    /// and only a silent one times out.
+    #[test]
+    fn idle_reader_times_out_on_silence_not_on_total_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            for _ in 0..6 {
+                stream.write_all(b"x").unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(DeadlineReader {
+            stream,
+            deadline: Some(Instant::now() + Duration::from_millis(200)),
+            idle: Duration::from_millis(500),
+        });
+        reader.get_mut().idle_only();
+        let mut body = Vec::new();
+        httpd::copy_body(&mut reader, 6, &mut body).unwrap();
+        assert_eq!(body, b"xxxxxx");
+        assert_eq!(
+            httpd::copy_body(&mut reader, 1, &mut body),
+            Err(httpd::ReadError::Timeout)
+        );
+        sender.join().unwrap();
     }
 
     #[tear_pbt::test]
@@ -1382,7 +1466,17 @@ mod tests {
     fn route_realm_reservation_for_generated_paths() {
         use tear_pbt::prelude::*;
         let prefixes = gens::constant_from([
-            "/mcp", "/mcp/", "/git", "/git/", "/api", "/api/", "/assets/", "/programs", "/",
+            "/mcp",
+            "/mcp/",
+            "/git",
+            "/git/",
+            "/api",
+            "/api/",
+            "/files",
+            "/files/",
+            "/assets/",
+            "/programs",
+            "/",
         ]);
         let gen = gens::tuple((
             prefixes,
@@ -1390,57 +1484,52 @@ mod tests {
             gens::bool(),
             gens::bool(),
         ));
-        property(gen, |_cx, (prefix, segment, trailing_slash, has_git): (
-            &str,
-            String,
-            bool,
-            bool,
-        )| {
-            let mut path = format!("{prefix}{segment}");
-            if trailing_slash {
-                path.push('/');
-            }
-            let realm = route_realm(&path, has_git);
-            let reserved = path.starts_with("/mcp/")
-                || path == "/git"
-                || path.starts_with("/git/")
-                || path == "/api"
-                || path.starts_with("/api/");
-            if has_git {
-                prop_assert_eq!(
-                    realm,
-                    RouteRealm::GatedGit,
-                    "git-route-always-gated"
-                );
-            }
-            if path == "/mcp" && !has_git {
-                prop_assert_eq!(
-                    realm,
-                    RouteRealm::GatedMcp,
-                    "mcp-exact-gated"
-                );
-            }
-            if reserved && !has_git {
+        property(
+            gen,
+            |_cx, (prefix, segment, trailing_slash, has_git): (&str, String, bool, bool)| {
+                let mut path = format!("{prefix}{segment}");
+                if trailing_slash {
+                    path.push('/');
+                }
+                let realm = route_realm(&path, has_git);
+                let files = path == "/files" || path.starts_with("/files/");
+                if files && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::GatedFiles, "files-prefix-gated");
+                }
+                let reserved = files
+                    || path.starts_with("/mcp/")
+                    || path == "/git"
+                    || path.starts_with("/git/")
+                    || path == "/api"
+                    || path.starts_with("/api/");
+                if has_git {
+                    prop_assert_eq!(realm, RouteRealm::GatedGit, "git-route-always-gated");
+                }
+                if path == "/mcp" && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::GatedMcp, "mcp-exact-gated");
+                }
+                if reserved && !has_git {
+                    prop_assert!(
+                        realm != RouteRealm::Static,
+                        "reserved-never-classifies-static"
+                    );
+                }
+                if (path == "/api" || path.starts_with("/api/")) && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::Api, "api-prefix-classifies-api");
+                }
+                if !reserved && path != "/mcp" && !has_git {
+                    prop_assert!(realm != RouteRealm::GatedFiles, "files-gate-only-for-files");
+                    prop_assert_eq!(realm, RouteRealm::Static, "unknown-path-classifies-static");
+                }
                 prop_assert!(
-                    realm != RouteRealm::Static,
-                    "reserved-never-classifies-static"
+                    realm != RouteRealm::Api
+                        || has_git
+                        || path == "/api"
+                        || path.starts_with("/api/"),
+                    "api-realm-only-for-api-paths"
                 );
-            }
-            if (path == "/api" || path.starts_with("/api/")) && !has_git {
-                prop_assert_eq!(realm, RouteRealm::Api, "api-prefix-classifies-api");
-            }
-            if !reserved && path != "/mcp" && !has_git {
-                prop_assert_eq!(
-                    realm,
-                    RouteRealm::Static,
-                    "unknown-path-classifies-static"
-                );
-            }
-            prop_assert!(
-                realm != RouteRealm::Api || has_git || path == "/api" || path.starts_with("/api/"),
-                "api-realm-only-for-api-paths"
-            );
-        })
+            },
+        )
         .example(("/mcp/", "x".to_string(), false, false))
         .example(("/git/", "x".to_string(), false, false))
         .example(("/api/", "stats".to_string(), false, false))
@@ -1476,6 +1565,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            transfers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         });
@@ -1567,6 +1657,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(AtomicUsize::new(0)),
             streams: Arc::new(AtomicUsize::new(0)),
+            transfers: Arc::new(AtomicUsize::new(0)),
             events: Arc::new(Mutex::new(EventBus::default())),
             mcp_sessions: Arc::new(Mutex::new(HashSet::new())),
         })
@@ -1624,24 +1715,24 @@ mod tests {
     fn stream_budget_is_separate_from_the_connection_budget() {
         let streams = Arc::new(AtomicUsize::new(0));
         let conns = Arc::new(AtomicUsize::new(0));
-        let held_streams: Vec<StreamSlot> = (0..MAX_STREAMS)
-            .map(|_| StreamSlot::acquire(streams.clone()).expect("stream slot"))
+        let held_streams: Vec<Slot> = (0..MAX_STREAMS)
+            .map(|_| Slot::acquire(streams.clone(), MAX_STREAMS).expect("stream slot"))
             .collect();
         assert!(
-            StreamSlot::acquire(streams.clone()).is_none(),
+            Slot::acquire(streams.clone(), MAX_STREAMS).is_none(),
             "stream budget is bounded"
         );
         // A full stream budget leaves the whole request budget free.
-        let held_conns: Vec<ConnectionSlot> = (0..MAX_CONNECTIONS)
-            .map(|_| ConnectionSlot::acquire(conns.clone()).expect("connection slot"))
+        let held_conns: Vec<Slot> = (0..MAX_CONNECTIONS)
+            .map(|_| Slot::acquire(conns.clone(), MAX_CONNECTIONS).expect("connection slot"))
             .collect();
         assert!(
-            ConnectionSlot::acquire(conns.clone()).is_none(),
+            Slot::acquire(conns.clone(), MAX_CONNECTIONS).is_none(),
             "connection budget is bounded"
         );
         drop(held_streams);
         assert!(
-            StreamSlot::acquire(streams).is_some(),
+            Slot::acquire(streams, MAX_STREAMS).is_some(),
             "a closed stream returns its slot"
         );
         drop(held_conns);

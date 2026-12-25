@@ -1098,7 +1098,46 @@ bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
 
-The MCP and git routes require the same bearer token, including on
+`/files/` moves the files of a record between machines; `<kind>` is `finding`,
+`hunt` or `program`, `<ref>` is any ref of an existing record, and `<path>` is
+relative to its folder and percent-encoded:
+
+| Request | Answer |
+|---|---|
+| `GET /files/<kind>/<ref>` | JSON array of `{path, size, sha256}` |
+| `GET /files/<kind>/<ref>?path=<path>` | the file's bytes |
+| `PUT /files/<kind>/<ref>?path=<path>` | store the body; `201` new, `200` replaced, with `{path, size, sha256}` |
+
+A `PUT` sends `Content-Length` (no chunked encoding, at most 256 MiB),
+`X-Content-SHA256`, and either `If-None-Match: *` for a new file or
+`If-Match: <sha256 of the server copy>`. A server copy that differs answers
+`412` and stays as it is; the answer's `sha256` is the current hash (`null` if
+there is no file). A `PUT` without either header is `428`. A body with another
+hash answers `422`. A file `GET` and a stored `PUT` carry
+`ETag: "<sha256>"`. A transfer may take any length of time but stops after 30 s
+without data.
+
+Uploads, `evidence package` and `lane submit` write a record's files one at a
+time, under a lock in `<store>/.locks/`.
+
+| Record | Upload | Download only |
+|---|---|---|
+| finding | `FORM.md`, `NOTES.md`, `.scratch/**` | `.scratch/stages/**`, `.scratch/video/video-commands.txt`, `attachments/<name>` |
+| hunt | every path with no dot-prefixed part | |
+| program | `notes.md` | `policy.md` |
+
+A path through a symlink is refused and not listed; an `attachments/` link is
+served when it leads to a file inside the same finding. `.git`, `.gitignore`,
+`..` and control characters are refused. Uploading `.scratch/video/final.mp4`
+creates the `POC.mp4` link.
+
+Over HTTP, a file named in a tool argument (`attach`, `evidence`, `file`,
+`sectionsFile`, `checklistFile`, `fromFile`) is read from the finding folder
+when relative, and must be inside it. Over stdio it is any file the server can
+read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
+`script`, as JSON text. One value holds at most 131071 bytes.
+
+The MCP, file and git routes require the same bearer token, including on
 loopback; there is no unauthenticated MCP endpoint and no separate MCP
 OAuth layer. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
@@ -1112,7 +1151,7 @@ file must be mode
 `0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401` with an empty body. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
-there is no CORS surface for MCP or git. Rotate by replacing the file and
+there is no CORS surface for MCP, files or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
@@ -1219,9 +1258,9 @@ value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
 Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
-64 concurrent requests and 128 concurrent SSE streams (`503` beyond each;
-streams have their own budget so they cannot starve requests), 15 s SSE
-keepalive, and
+64 concurrent requests, 128 concurrent SSE streams and 64 concurrent file
+transfers (`503` beyond each; streams and transfers have their own budgets so
+they cannot starve requests), 15 s SSE keepalive, and
 `SIGINT`/`SIGTERM` shut the listener and streams down with exit 0. Errors
 are JSON-RPC errors; a malformed body is `-32700`, an oversized one is
 HTTP `413`.
@@ -1379,8 +1418,9 @@ Three behaviors deserve a second look:
   (`commit` when FORM is committed+clean, else `sha256`), title/body lengths,
   attachment hashes, gate state, scan outcome), so its view renders purely
   from the record and `view_sha256` is validator-checked like the other
-  blocks; `zb check finding` warns B18 only when the current pin differs
-  from the snapshot. The report view is the one D8 exception: it renders
+  blocks; `zb check finding` warns B18 only when the content of `FORM.md`
+  differs from the pinned content, so committing unchanged text does not warn
+  (the video FORM pin, B21, is compared the same way). The report view is the one D8 exception: it renders
   live finding-dir facts (FORM steps, evidence hashes), so
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
   `finding set` rejects an explicit forged hash, `zb check finding` warns

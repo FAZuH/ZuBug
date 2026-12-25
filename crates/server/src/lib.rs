@@ -1,4 +1,5 @@
 pub mod auth;
+mod files;
 pub mod httpd;
 pub mod serve;
 pub mod web;

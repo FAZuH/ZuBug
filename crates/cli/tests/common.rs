@@ -4,10 +4,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -869,4 +873,200 @@ pub fn validate_json_schema(schema: &Value, value: &Value, path: &str) -> Result
         }
     }
     Ok(())
+}
+
+/// The bearer token every `Serve` accepts.
+pub const SERVE_TOKEN: &str = "test-serve-token-0123456789";
+
+pub fn write_token(dir: &Path, mode: u32) -> PathBuf {
+    let path = dir.join("server-token");
+    fs::write(&path, format!("{}\n", SERVE_TOKEN)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    path
+}
+
+pub struct Serve {
+    pub child: Child,
+    pub port: u16,
+    pub log: Arc<Mutex<String>>,
+}
+
+impl Serve {
+    pub fn start(t: &T) -> Self {
+        let token = write_token(&t.tmp, 0o600);
+        let mut cmd = Command::new(zb_bin());
+        cmd.args([
+            "--root",
+            &t.root.display().to_string(),
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-file",
+            &token.display().to_string(),
+        ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        let mut child = cmd
+            .current_dir(&t.tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn zb serve");
+        let stderr = child.stderr.take().expect("serve stderr");
+        let mut reader = BufReader::new(stderr);
+        let mut seen = String::new();
+        let mut port = None;
+        for _ in 0..20 {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            seen.push_str(&line);
+            if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                port = digits.parse::<u16>().ok();
+                if port.is_some() {
+                    break;
+                }
+            }
+        }
+        let port = port.unwrap_or_else(|| {
+            panic!(
+                "zb serve did not print a listening address; stderr so far: {}",
+                seen
+            )
+        });
+        let log = Arc::new(Mutex::new(seen));
+        let drain_log = log.clone();
+        std::thread::spawn(move || {
+            let mut rest = String::new();
+            let _ = reader.read_to_string(&mut rest);
+            drain_log.lock().unwrap().push_str(&rest);
+        });
+        Serve { child, port, log }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn shutdown(mut self) -> i32 {
+        let status = kill_and_wait(&mut self.child, "TERM");
+        let code = status.expect("serve exits after SIGTERM");
+        self.child.wait().ok();
+        code
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+pub fn kill_and_wait(child: &mut Child, signal: &str) -> Option<i32> {
+    let status = Command::new("kill")
+        .args([&format!("-{}", signal), &child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(status.success(), "kill -{} failed", signal);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("response is not JSON ({}): {:?}", e, self.text()))
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+pub fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to serve");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
+        method, path, port
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{}: {}\r\n", name, value));
+    }
+    if let Some(body) = body {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    if let Some(body) = body {
+        stream.write_all(body).unwrap();
+    }
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line: {:?}", status_line));
+    let mut response_headers = vec![];
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').expect("response header");
+        response_headers.push((name.trim().to_string(), value.trim().to_string()));
+    }
+    let length = response_headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value.parse::<usize>().unwrap())
+        .unwrap_or(0);
+    let mut response_body = vec![0u8; length];
+    reader.read_exact(&mut response_body).unwrap();
+    HttpResponse {
+        status,
+        headers: response_headers,
+        body: response_body,
+    }
 }

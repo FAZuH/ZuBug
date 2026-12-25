@@ -368,10 +368,12 @@ pub fn handle_value(
             id,
             json!({"tools": tools::tools_json(scope)}),
         )),
-        "tools/call" => match tools::handle_call(obj.get("params"), root, executor, scope) {
-            Ok(result) => Some(result_response(id, result)),
-            Err((code, message)) => Some(error_response(id, code, &message)),
-        },
+        "tools/call" => {
+            match tools::handle_call(obj.get("params"), root, executor, scope, transport) {
+                Ok(result) => Some(result_response(id, result)),
+                Err((code, message)) => Some(error_response(id, code, &message)),
+            }
+        }
         "resources/list" => Some(result_response(id, resources_list_result(scope))),
         "resources/templates/list" => Some(result_response(id, json!({"resourceTemplates": []}))),
         "resources/read" => match handle_resources_read(obj.get("params"), scope) {
