@@ -1369,8 +1369,9 @@ is a link out of the store's record folders is `500` (see
   outside `attachments/`, everything in `attachments/` that is not a link, and
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
-- `write` marks what `PUT` takes: top-level text files other than dot files,
-  `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment targets.
+- `write` marks what `PUT` can replace: top-level text files other than dot
+  files, `*.log`, `*.zip`, `*.sha256`, generated stage views and attachment
+  targets.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
@@ -1397,20 +1398,27 @@ is a link out of the store's record folders is `500` (see
 
 A save:
 
-- `PUT` needs an `Origin` header that matches `Host` (`403` otherwise) and
-  `If-Match: "<sha256>"` of the version that was read (`428` without it). It
-  never creates a file.
+- `PUT` needs an `Origin` header that matches `Host` (`403` otherwise) and one
+  of `If-Match: "<sha256>"` of the version that was read, or `If-None-Match: *`
+  for a new file (`428` with neither, `400` with both).
+- With `If-Match` it replaces a file that `write` marks. It never creates one.
+- With `If-None-Match: *` it creates one kind of file, a video brief:
+  `.scratch/video/feedback/<NN>.md`, the user's comments on the video. `NN` is
+  two digits, `01` to `99`. Any other path is `403`. A number that is taken is
+  `412`, so try the next one. A brief that exists is read only. No video file
+  changes.
 - The body is the whole file: UTF-8 without NUL bytes (`422`), at most 1 MiB
   (`413`). It is stored byte for byte; the file keeps its permissions.
-- `200` answers `{"sha256","committed"}` with `ETag`. `412` means nothing was
-  written; its `sha256` is the server's copy, or `null` when the file is gone.
-  `503` means another writer holds the finding.
+- `200` (replaced) or `201` (new) answers `{"sha256","committed"}` with `ETag`.
+  `412` means nothing was written; its `sha256` is the server's copy, or `null`
+  when the file is gone. `503` means another writer holds the finding.
 - The saved file alone is committed to the finding's repository, with `via: web`
   in the message; other changes stay as they are. `committed` is `false` with
   `commit_error` when the file was saved but not committed, for example because
   the finding's `.gitignore` leaves it out (with the default `history.track`
   it lets in only `FORM.md` and `NOTES.md`) or a commit of the server held the
-  repository for too long.
+  repository for too long. So a new brief is committed only with
+  `history.track=documents`.
 
 Limits:
 
