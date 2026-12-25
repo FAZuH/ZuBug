@@ -1,11 +1,12 @@
 // The phone's navigation: a button in the top bar that opens the views in a
 // drawer. From the lg breakpoint up the sidebar takes its place.
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CloseIcon, MenuIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DialogOverlay, DialogPortal } from "@/components/ui/dialog";
+import { dismissHistoryMarker, hasHistoryMarker, pushHistoryMarker } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 
@@ -18,12 +19,42 @@ interface NavDrawerProps {
 
 export function NavDrawer({ path, children }: NavDrawerProps) {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
   const button = useRef<HTMLButtonElement>(null);
   const wide = useMedia("(min-width: 1024px)");
-  useEffect(() => setOpen(false), [path, wide]);
+
+  const show = useCallback(() => {
+    openRef.current = true;
+    pushHistoryMarker();
+    setOpen(true);
+  }, []);
+
+  const hide = useCallback(() => {
+    openRef.current = false;
+    setOpen(false);
+    // Let a link tap's navigate() replace the marker before deciding to go back.
+    queueMicrotask(() => {
+      if (!openRef.current) dismissHistoryMarker();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (openRef.current) hide();
+  }, [path, wide, hide]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPop = () => {
+      if (hasHistoryMarker()) return;
+      openRef.current = false;
+      setOpen(false);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [open]);
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => (next ? show() : hide())}>
       {/* A plain button: Button drops a ref, and the focus has to come back here. */}
       <DialogPrimitive.Trigger
         ref={button}
@@ -52,7 +83,7 @@ export function NavDrawer({ path, children }: NavDrawerProps) {
               </Button>
             </DialogPrimitive.Close>
           </div>
-          {children(() => setOpen(false))}
+          {children(hide)}
         </DialogPrimitive.Content>
       </DialogPortal>
     </DialogPrimitive.Root>
