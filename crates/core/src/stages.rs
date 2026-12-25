@@ -6,6 +6,7 @@ use crate::files::{FINAL_VIDEO, VIDEO_LINK};
 use crate::git::git_line;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
+use crate::within::require_inside;
 
 /// Form-scan seam: the two form helpers live in the cli check module
 /// (they share its front-matter/scanner machinery), so stages records
@@ -289,6 +290,10 @@ fn form_expected_actual_markers(text: &str) -> Vec<String> {
 
 fn evidence_package_lines(dir: &Path) -> String {
     let ev = dir.join(".scratch").join("evidence");
+    let inside = |path: &Path| require_inside(path, dir, "evidence").is_ok();
+    if !inside(&ev) {
+        return "No evidence directory.\n".to_string();
+    }
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     match std::fs::read_dir(&ev) {
         Ok(rd) => {
@@ -297,7 +302,7 @@ fn evidence_package_lines(dir: &Path) -> String {
                 let is_file = std::fs::metadata(&path)
                     .map(|m| m.is_file())
                     .unwrap_or(false);
-                if is_file {
+                if is_file && inside(&path) {
                     entries.push((entry.file_name().to_string_lossy().to_string(), path));
                 }
             }

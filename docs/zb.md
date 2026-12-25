@@ -285,6 +285,8 @@ zb evidence package <finding>              # deterministic stored-entry zip of <
 zb evidence check <finding>                # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
 #   ^ stored entries only: legacy deflate bundles fail check; remedy is
 #   `zb evidence package <finding>` (repackage), which changes recorded hashes.
+#   Links inside the evidence folder are skipped; a `.scratch` or evidence
+#   folder that is a link out of the finding is refused.
 
 zb import policies .scratch/policies --platform hackerone
 zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
@@ -2500,7 +2502,8 @@ MVP). `--priority normal|high|low`, `--requires <lane>`
 name, or a JSON object `{event, finding, ts}`), `--input PATH` and
 `--output PATH` (repeatable, store-relative) fill the optional fields.
 `--input` records the file's `sha256` and size for `materialize`;
-`--output` names a file `submit` writes back. `--parts N` (1 to 1000)
+`--output` names a file `submit` writes back. Both take only files of one
+finding, hunt or program folder (see Materialize and submit). `--parts N` (1 to 1000)
 creates one parent lane plus N part lanes sharing it; `--parts 1` or no
 flag creates the single lane.
 
@@ -2652,9 +2655,13 @@ records each output's `sha256` and size in the lane record.
 
 Both commands require the current claim nonce (a stale nonce is `claim lost
 (fenced)`, an expired lease is refused) and both append a `materialize` or
-`submit` event. Manifest paths are store-relative: absolute paths, `.` and
-`..` are refused, and the resolved path must stay inside the store (and,
-for local work, inside `--to`/`--from`).
+`submit` event. A manifest path must be a file of one finding
+(`findings/<platform>/<handle>/<slug>/...`), hunt (`hunts/<name>/...`) or
+program (`programs/<platform>/<handle>/...`) folder, outside `.git`, and
+links must not lead it out of that folder. The serve token, databases,
+config and lane state are therefore never readable or writable through a
+lane. Manifest paths are store-relative: absolute paths, `.` and
+`..` are refused. For local work the files also stay inside `--to`/`--from`.
 
 ### Stats
 

@@ -7,6 +7,7 @@ use crate::record_files::lock_records_of;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
+use crate::within::*;
 
 pub const LANE_RECORD_VERSION: i64 = 1;
 pub const LANE_STATES: &[&str] = &[
@@ -1083,47 +1084,6 @@ pub fn check_store_relative_path(value: &str) -> Res<String> {
     Ok(text.to_string())
 }
 
-fn store_rooted(store: &Store, rel: &str) -> Res<PathBuf> {
-    let rel = check_store_relative_path(rel)?;
-    let full = store.root.join(&rel);
-    if !is_relative_to(&full, &store.root) {
-        return zb_err(format!("path escapes the store: {}", mask_value_str(&rel)));
-    }
-    Ok(full)
-}
-
-fn require_within(path: &Path, base: &Path, label: &str) -> Res<()> {
-    let canon = path
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, path.display(), os_error_text(&e)))?;
-    let base = base
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, base.display(), os_error_text(&e)))?;
-    if !is_relative_to(&canon, &base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-/// Canonical form of the deepest existing ancestor of a path, without
-/// creating anything.
-fn existing_ancestor(path: &Path) -> Res<PathBuf> {
-    let mut current = path;
-    while !current.exists() {
-        current = current
-            .parent()
-            .ok_or_else(|| format!("no existing ancestor for {}", path.display()))?;
-    }
-    current
-        .canonicalize()
-        .map_err(|e| format!("{}: {}", current.display(), os_error_text(&e)))
-}
-
 /// Create a path's parent only after proving the intended location is inside
 /// the canonical base. A symlinked ancestor that points elsewhere is refused
 /// before any directory is created; the parent is checked again afterwards.
@@ -1131,27 +1091,9 @@ fn ensure_parent_within(path: &Path, base: &Path, label: &str) -> Res<()> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent: {}", label, path.display()))?;
-    if !is_relative_to(&existing_ancestor(parent)?, base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
+    require_inside(parent, base, label)?;
     ensure_parent(path)?;
-    let created = parent
-        .canonicalize()
-        .map_err(|e| format!("{} {}: {}", label, parent.display(), os_error_text(&e)))?;
-    if !is_relative_to(&created, base) {
-        return zb_err(format!(
-            "{} escapes {}: {}",
-            label,
-            base.display(),
-            path.display()
-        ));
-    }
-    Ok(())
+    require_inside(parent, base, label)
 }
 
 fn manifest_entries(record: &Value, key: &str) -> Res<Vec<Value>> {
@@ -1177,13 +1119,12 @@ fn manifest_entry_hash(entry: &Value) -> Option<String> {
 }
 
 fn hash_store_file(store: &Store, rel: &str) -> Res<Value> {
-    let full = store_rooted(store, rel)?;
+    let full = lane_store_file(store, rel)?;
     let md =
         std::fs::metadata(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
     if !md.is_file() {
         return zb_err(format!("input is not a file: {}", rel));
     }
-    require_within(&full, &store.root, "input")?;
     let data = std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
     Ok(make_obj(vec![
         ("path", Value::String(rel.to_string())),
@@ -1261,6 +1202,7 @@ pub fn cmd_lane_open(store: &Store, opts: OpenOpts) -> Res<i32> {
     let mut outputs: Vec<Value> = vec![];
     for path in opts.outputs {
         let rel = check_store_relative_path(&path)?;
+        lane_record_dir(store, &rel)?;
         if outputs
             .iter()
             .any(|e| get_str(e, "path").as_deref() == Some(rel.as_str()))
@@ -2826,8 +2768,7 @@ pub fn cmd_lane_materialize(store: &Store, opts: MaterializeOpts) -> Res<i32> {
         let rel = manifest_entry_path(entry, "inputs")?;
         let expected = manifest_entry_hash(entry)
             .ok_or_else(|| format!("input {} has no sha256 in the record", rel))?;
-        let full = store_rooted(store, &rel)?;
-        require_within(&full, &store.root, "input")?;
+        let full = lane_store_file(store, &rel)?;
         let data =
             std::fs::read(&full).map_err(|e| format!("input {}: {}", rel, os_error_text(&e)))?;
         let actual = sha256_hex(&data);
@@ -2976,7 +2917,8 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
-        let target = store_rooted(store, &rel)?;
+        let target = store.root.join(&rel);
+        lane_record_dir(store, &rel)?;
         if let Ok(md) = std::fs::symlink_metadata(&target) {
             if md.file_type().is_symlink() {
                 return zb_err(format!(
@@ -2991,6 +2933,7 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
                 ));
             }
         }
+        lane_store_file(store, &rel)?;
         match &finding_base {
             Some(base) => {
                 ensure_parent_within(&target, base, "output outside source_event.finding")?

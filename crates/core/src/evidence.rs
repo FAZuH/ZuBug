@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::record_files::lock_record;
 use crate::store::Store;
 use crate::util::*;
+use crate::within::require_inside;
 
 // DOS date for 1980-01-01 00:00:00: ((1980-1980) << 9) | (1 << 5) | 1.
 const DOS_DATE_1980: u16 = 0x21;
@@ -227,10 +228,15 @@ fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
 }
 
 fn require_evidence_dir(finding_dir: &Path) -> Res<PathBuf> {
-    let evidence = finding_dir.join(".scratch").join("evidence");
+    let scratch = finding_dir.join(".scratch");
+    let evidence = scratch.join("evidence");
     if !evidence.is_dir() {
         return zb_err(format!("no evidence directory: {}", evidence.display()));
     }
+    // Links may lead neither the files read, nor the zip written beside them,
+    // out of the finding.
+    require_inside(&scratch, finding_dir, "evidence directory")?;
+    require_inside(&evidence, finding_dir, "evidence directory")?;
     Ok(evidence)
 }
 
