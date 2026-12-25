@@ -50,6 +50,11 @@ export function withServerText(s: Session): Session {
   return openSession(s.server, null);
 }
 
+/** Changing a file's edits must wait while that same file is being saved. */
+export function blocksApply(editing: { path: string; saving: boolean } | null, path: string): boolean {
+  return !!editing && editing.saving && editing.path === path;
+}
+
 /** Changing these changes what was recorded as proof of a run. */
 export function isEvidence(path: string): boolean {
   return /^(evidence|attachments|\.scratch)\//.test(path);

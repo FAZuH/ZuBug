@@ -2,7 +2,9 @@
 // rest of the API, so an older server answers them with 404.
 import { enc, notifyUnauthenticated, type AnyObj } from "./api";
 import type { ServerDoc } from "./edit-session";
+import { parseEvidenceZip, type EvidenceZip } from "./evidence-zip";
 import { QUEUE_STATE, type FindingRef, type ReviewFile } from "./review";
+import { MAX_BRIEF_ROUND, briefPath, briefText, type VideoComment } from "./video-feedback";
 
 /** null: the server does not have this. */
 export type Maybe<T> = T | null;
@@ -49,17 +51,26 @@ const objects = (v: unknown): AnyObj[] =>
   Array.isArray(v) ? v.filter((x): x is AnyObj => !!x && typeof x === "object") : [];
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-export async function getFiles(f: FindingRef, signal?: AbortSignal): Promise<Maybe<ReviewFile[]>> {
+export interface FilesListing {
+  files: ReviewFile[];
+  /** null: the server has no evidence_zip field (older server), or no evidence folder. */
+  evidenceZip: EvidenceZip | null;
+}
+
+export async function getFiles(f: FindingRef, signal?: AbortSignal): Promise<Maybe<FilesListing>> {
   const body = await getObject(filesUrl(f), signal);
   if (!body) return null;
-  return objects(body.files).map((x) => ({
-    path: str(x.path),
-    size: typeof x.size === "number" ? x.size : 0,
-    kind: x.kind === "text" || x.kind === "image" || x.kind === "video" ? x.kind : "other",
-    write: x.write === true,
-    target: str(x.target) || null,
-    outside: x.outside === true,
-  }));
+  return {
+    files: objects(body.files).map((x) => ({
+      path: str(x.path),
+      size: typeof x.size === "number" ? x.size : 0,
+      kind: x.kind === "text" || x.kind === "image" || x.kind === "video" ? x.kind : "other",
+      write: x.write === true,
+      target: str(x.target) || null,
+      outside: x.outside === true,
+    })),
+    evidenceZip: parseEvidenceZip(body.evidence_zip),
+  };
 }
 
 export async function getFileText(f: FindingRef, path: string, signal?: AbortSignal): Promise<Maybe<string>> {
@@ -88,6 +99,7 @@ const REFUSALS: Record<number, string> = {
   403: "Saving this file is not allowed.",
   404: "The file was not found on the server.",
   405: "This server cannot save files. It may be older than this page.",
+  409: "The server could not keep the original file, so nothing was saved. Reload the page, then try again.",
   413: "The file is too large to save.",
   422: "The text is not valid UTF-8 or has a NUL character, so it was not saved.",
   428: "The server did not get the file's version. Reload the page, then save again.",
@@ -118,6 +130,51 @@ export async function saveFile(f: FindingRef, path: string, raw: string, sha: st
     committed: body?.committed === true,
     commitError: str(body?.commit_error),
   };
+}
+
+export type BriefSaveResult =
+  | { kind: "saved"; path: string; sha: string; committed: boolean; commitError: string }
+  | { kind: "failed"; message: string };
+
+const BRIEF_REFUSALS: Record<number, string> = {
+  ...REFUSALS,
+  403: "The server does not allow saving a feedback brief here.",
+  409: "This finding's folder cannot take a new brief.",
+  428: "This server cannot save a feedback brief. It may be older than this page; update it, then save again.",
+};
+
+/** Save all comments as the next new feedback brief: 01, then 02 after a 412, and so on. */
+export async function saveBrief(f: FindingRef, comments: VideoComment[]): Promise<BriefSaveResult> {
+  const failed = (message: string): BriefSaveResult => ({ kind: "failed", message });
+  if (comments.length === 0) return failed("There are no comments to save.");
+  const text = briefText(comments);
+  for (let round = 1; round <= MAX_BRIEF_ROUND; round++) {
+    const path = briefPath(round);
+    let r: Response;
+    try {
+      r = await fetch(fileUrl(f, path), {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "text/plain; charset=utf-8", "If-None-Match": "*" },
+        body: text,
+      });
+    } catch {
+      return failed("Couldn't reach the server.");
+    }
+    if (r.status === 401) notifyUnauthenticated();
+    if (r.status === 412) continue;
+    if (!r.ok) return failed(BRIEF_REFUSALS[r.status] ?? `The server refused the save (${r.status}).`);
+    const body = (await r.json().catch(() => null)) as AnyObj | null;
+    if (!str(body?.sha256)) return failed("The server's answer was not understood. Reload to see what was saved.");
+    return {
+      kind: "saved",
+      path,
+      sha: str(body?.sha256),
+      committed: body?.committed === true,
+      commitError: str(body?.commit_error),
+    };
+  }
+  return failed(`Every feedback brief number, 01 to ${MAX_BRIEF_ROUND}, is taken.`);
 }
 
 export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Maybe<Review>> {

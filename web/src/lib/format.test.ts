@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { ago, clock, plural, timeLeft, updatedLabel } from "./format";
+import { ago, clock, plural, reopensIn, timeLeft, updatedLabel } from "./format";
 
 const S = 1000;
 const MIN = 60 * S;
@@ -20,6 +20,23 @@ describe("ago", () => {
     [Number.NaN, "0 s"],
   ])("%p ms -> %s", (ms, text) => {
     expect(ago(ms)).toBe(text);
+  });
+});
+
+describe("reopensIn", () => {
+  test.each([
+    [-MIN, "reopens soon"],
+    [0, "reopens soon"],
+    [59 * S, "reopens in under 1 min"],
+    [45 * MIN, "reopens in 45 min"],
+    [5 * H + 20 * MIN, "reopens in 5 h 20 min"],
+    [24 * H - MIN, "reopens in 23 h 59 min"],
+    [24 * H, "reopens in 1 d"],
+    [25 * H, "reopens in 1 d"],
+    // A block of 3 days, a minute after it was made.
+    [72 * H - MIN, "reopens in 3 d"],
+  ])("%p ms -> %s", (ms, text) => {
+    expect(reopensIn(ms)).toBe(text);
   });
 });
 

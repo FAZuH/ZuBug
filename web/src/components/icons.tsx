@@ -17,6 +17,22 @@ function svgBase(props: IconProps) {
   };
 }
 
+export function MenuIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+
+export function CloseIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
 export function ProgramsIcon(props: IconProps) {
   return (
     <svg {...svgBase(props)}>

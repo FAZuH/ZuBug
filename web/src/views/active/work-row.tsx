@@ -7,7 +7,7 @@ import { PixelIcon, type IconName } from "@/components/pixel-icon";
 import type { AgentStateId } from "@/lib/agent-machine";
 import { snap, useDevicePixelRatio } from "@/lib/device-pixels";
 import { enc } from "@/lib/api";
-import { ago, timeLeft } from "@/lib/format";
+import { ago, reopensIn, timeLeft } from "@/lib/format";
 import { Link } from "@/lib/router";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
@@ -131,6 +131,11 @@ function Ran({ at }: { at: number | null }) {
   return at === null ? null : <> {ago(now - at)} ago</>;
 }
 
+function Reopens({ at }: { at: number }) {
+  const now = useNow(30_000);
+  return <Reason icon="clock">{reopensIn(at - now)}</Reason>;
+}
+
 function Reason({ icon, tone = "text-muted-foreground", children }: { icon: IconName; tone?: string; children: ReactNode }) {
   return (
     <p className={cn("flex items-center gap-1.5 text-[13px] leading-[21px]", tone)}>
@@ -195,7 +200,14 @@ function who({ item, agentState, onAgent }: WorkRowProps): ReactNode {
     );
   }
   if (item.ended) return ending({ ...item, ended: item.ended }, { agentState, onAgent });
-  if (item.stuck) return <Named word="got stuck:" name={item.stuck} agentState={agentState} onAgent={onAgent} />;
+  if (item.stuck || item.reopensAt !== undefined) {
+    return (
+      <>
+        {item.stuck && <Named word="got stuck:" name={item.stuck} agentState={agentState} onAgent={onAgent} />}
+        {item.reopensAt !== undefined && <Reopens at={item.reopensAt} />}
+      </>
+    );
+  }
   if (item.state === "waiting") {
     return <Reason icon="clock">{item.waitsFor?.length ? waitsFor(item.waitsFor) : "Waiting, not claimable yet"}</Reason>;
   }
@@ -253,7 +265,7 @@ export const WorkRow = memo(function WorkRow(props: WorkRowProps) {
         <p className={cn("text-sm leading-[22px] [overflow-wrap:anywhere]", filterOf(item) === "canceled" && "text-muted-foreground")}>
           {/* The thread is a page of the board, another app: a plain link. */}
           {item.thread ? (
-            <a href={item.thread} className="work-link">
+            <a href={item.thread} className="work-link pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center">
               {item.title}
             </a>
           ) : (

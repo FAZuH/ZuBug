@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isDirty, isEvidence, openSession, rebase, sessionRaw, withServerText } from "./edit-session";
+import { blocksApply, isDirty, isEvidence, openSession, rebase, sessionRaw, withServerText } from "./edit-session";
 
 const server = { raw: "\uFEFFa\r\nb\r\n", sha: "s1" };
 
@@ -40,4 +40,11 @@ test.each([
   ["evidence-notes.md", false],
 ])("%s counts as captured evidence: %p", (path, expected) => {
   expect(isEvidence(path)).toBe(expected);
+});
+
+test("apply waits while the same file is saving, and not for another file", () => {
+  expect(blocksApply({ path: "FORM.md", saving: true }, "FORM.md")).toBe(true);
+  expect(blocksApply({ path: "FORM.md", saving: true }, "NOTES.md")).toBe(false);
+  expect(blocksApply({ path: "FORM.md", saving: false }, "FORM.md")).toBe(false);
+  expect(blocksApply(null, "FORM.md")).toBe(false);
 });

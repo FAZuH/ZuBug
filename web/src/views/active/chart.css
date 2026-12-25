@@ -113,7 +113,7 @@
 /* "9 in 24 h" and "5 ready" lead below; keep the phone's top bar clear. */
 #history,
 #work {
-  scroll-margin-top: 130px;
+  scroll-margin-top: 72px;
 }
 @media (min-width: 1024px) {
   #history,

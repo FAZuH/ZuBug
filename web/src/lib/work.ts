@@ -35,6 +35,8 @@ export interface WorkItem {
   waitsFor?: string[];
   /** Blocked work: who got stuck on it, "" if it does not say. */
   stuck?: string;
+  /** Blocked work: when the server ends the block (epoch ms), absent if it never does or does not say. */
+  reopensAt?: number;
   /** Done, failed or canceled work. `you`: ended by the operator, on the board's page. */
   ended?: { by: string; you: boolean; at: number | null };
   /** The newest claim, as the task records it. `end` null and not "open": the time is not known. */
@@ -141,7 +143,7 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
 
   const titleOf = (id: string, card: Card) => boardText(boardText(card.message.text, 2000).split("\n")[0].trim(), 300) || "#" + id;
 
-  return [...cards].map(([id, card]) => {
+  const items = [...cards].map(([id, card]) => {
     const { message, task } = card;
     const labels = obj(message.labels) ?? {};
     const label = (key: string) => boardText(labels[key]);
@@ -225,10 +227,14 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
       item.state = "blocked";
       item.note = [boardText(blocked?.kind), boardText(blocked?.reason, 2000)].filter(Boolean).join(": ");
       item.stuck = label("blocked-by");
+      // The board's own safety hold, on text somebody else changed, never ends.
+      const until = blocked?.kind === "edited" ? null : time(labels["block-until"]);
+      if (until !== null) item.reopensAt = until;
       record(item.stuck, sinceClaim("task.blocked"), "blocked");
     }
     return item;
   });
+  return items.filter((item) => item.kind !== "review-ask");
 }
 
 /** True while the claim on this item still holds at `now`. */

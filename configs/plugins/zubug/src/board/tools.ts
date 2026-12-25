@@ -16,6 +16,7 @@ import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
 import { byUrgency, label, listTasks, readTask, taskLine } from "./tasks.js"
+import type { BoardTimes } from "./times.js"
 
 export interface ToolContext {
   watcher: Watcher
@@ -24,6 +25,7 @@ export interface ToolContext {
   join: (sessionID: string) => Promise<{ session: FrontSession; entry: SessionState }>
   lookup: (hunt: string) => Promise<{ id: string; program: string }>
   now: () => number
+  times: () => Promise<BoardTimes>
   machine: string
   hooks: ClaimHooks
   programs: Programs
@@ -276,12 +278,13 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     for (const definition of [
       tool(
         "zboard_task",
-        "Work with a hunt task. create: needs hunt, kind and text; the same hunt, kind, finding, focus and round give the same task. claim: by id, or the next ready one of a kind. renew: hold it longer. release, complete, fail, block: end your claim, or your subagent's, with a note. unblock, reopen, assign, cancel: tidy up.",
+        "Work with a hunt task. create: needs hunt, kind and text; the same hunt, kind, finding, focus and round give the same task. claim: by id, or the next ready one of a kind. renew: hold it longer, or extend a block. release, complete, fail, block: end your claim, or your subagent's, with a note. unblock, reopen, assign, cancel: tidy up.",
         {
           action: { type: "string", enum: ACTIONS },
           id: ID,
-          note: { type: "string", description: "Result, reason or where you stopped. Required for release, complete, fail, block and cancel. renew: shown as progress" },
-          lease: { type: "integer", description: "claim, renew: seconds, 30 to 3600. Default 3600" },
+          note: { type: "string", description: "Result, reason or where you stopped. Required for release, complete, fail, block and cancel. renew: shown as progress or in the block's reply" },
+          lease: { type: "integer", description: "claim, renew: seconds, 30 to 3600. Default the board's claim length" },
+          hours: { type: "integer", description: "block, renew on a blocked task: hours, 1 to 720. Default the board's block length" },
           hunt: { type: "string", description: "create, claim by kind: the hunt id" },
           kind: { type: "string", description: "create, claim: the sort of work, such as poc-video" },
           text: { type: "string", description: "create: what is to be done, first line as the title" },

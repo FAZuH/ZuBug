@@ -4,6 +4,7 @@ import type { Claim } from "../../lib/state.js"
 import type { Notification, Storage } from "../../lib/host.js"
 import type { Message } from "../../lib/board.js"
 import { asRecord } from "../json.js"
+import type { BoardTimes } from "./times.js"
 
 export interface Wait {
   kind: string
@@ -75,6 +76,8 @@ export interface Front {
   syncs: Map<string, Promise<unknown>>
   /** By session id, the last task action or post: a model may call several in one step. */
   turns: Map<string, Promise<unknown>>
+  /** The board times, shared by every instance of this server in the process. */
+  times?: { value: BoardTimes; at: number; loading?: Promise<void> }
 }
 
 /** Agents the operator paused, by name, across every instance in the process. */

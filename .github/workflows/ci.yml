@@ -203,6 +203,9 @@ jobs:
       - name: Install board server dependencies
         working-directory: deploy/zb-serve/board
         run: npm ci
+      - name: Board server tests
+        working-directory: deploy/zb-serve/board
+        run: node --test
       # The ZuBug plugin has no dependencies: bun alone runs its suites.
       - name: ZuBug plugin tests
         working-directory: configs/plugins/zubug
