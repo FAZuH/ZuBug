@@ -289,11 +289,51 @@ fn form_expected_actual_markers(text: &str) -> Vec<String> {
     out
 }
 
-fn evidence_package_lines(dir: &Path) -> String {
-    let ev = dir.join(".scratch").join("evidence");
+/// The folder the report view lists its evidence files from.
+#[derive(Clone, Copy)]
+enum EvidenceFolder {
+    Scratch,
+    /// `<finding>/evidence`, which zb listed up to 0.6.
+    Finding,
+}
+
+impl EvidenceFolder {
+    fn path(self, dir: &Path) -> PathBuf {
+        match self {
+            Self::Scratch => dir.join(".scratch").join("evidence"),
+            Self::Finding => dir.join("evidence"),
+        }
+    }
+
+    // The two layouts word every case differently, so a view saved now cannot
+    // pass for a 0.6 view of `<finding>/evidence`.
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Scratch => "Files in .scratch/evidence:\n\n",
+            Self::Finding => "",
+        }
+    }
+
+    fn missing(self) -> &'static str {
+        match self {
+            Self::Scratch => "No .scratch/evidence directory.\n",
+            Self::Finding => "No evidence directory.\n",
+        }
+    }
+
+    fn empty(self) -> &'static str {
+        match self {
+            Self::Scratch => "No files in .scratch/evidence.\n",
+            Self::Finding => "No evidence files.\n",
+        }
+    }
+}
+
+fn evidence_package_lines(dir: &Path, folder: EvidenceFolder) -> String {
+    let ev = folder.path(dir);
     let inside = |path: &Path| require_inside(path, dir, "evidence").is_ok();
     if !inside(&ev) {
-        return "No evidence directory.\n".to_string();
+        return folder.missing().to_string();
     }
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     match std::fs::read_dir(&ev) {
@@ -308,13 +348,13 @@ fn evidence_package_lines(dir: &Path) -> String {
                 }
             }
         }
-        Err(_) => return "No evidence directory.\n".to_string(),
+        Err(_) => return folder.missing().to_string(),
     }
     entries.sort();
     if entries.is_empty() {
-        return "No evidence files.\n".to_string();
+        return folder.empty().to_string();
     }
-    let mut out = String::new();
+    let mut out = folder.heading().to_string();
     for (name, path) in &entries {
         match sha256_file_hex(path) {
             Ok(hash) => out.push_str(&format!("- {} {}\n", name, hash)),
@@ -325,6 +365,10 @@ fn evidence_package_lines(dir: &Path) -> String {
 }
 
 pub fn render_report(dir: &Path, record: &Value) -> String {
+    render_report_layout(dir, record, EvidenceFolder::Scratch)
+}
+
+fn render_report_layout(dir: &Path, record: &Value, folder: EvidenceFolder) -> String {
     let block = block_of(record, "report");
     let fingerprint = block.and_then(|b| b.get("fingerprint"));
     let form_text = read_text_within(dir, "FORM.md").unwrap_or_default();
@@ -405,7 +449,7 @@ pub fn render_report(dir: &Path, record: &Value) -> String {
     out.push_str("\n\n## Remediation\n\n");
     out.push_str(&bstr(block, "remediation"));
     out.push_str("\n\n## Evidence package\n\n");
-    out.push_str(&evidence_package_lines(dir));
+    out.push_str(&evidence_package_lines(dir, folder));
     out.push_str("\n## Submission status\n\n");
     out.push_str(&format!("- State: {}\n", get_str_or_empty(record, "state")));
     out.push_str(&format!(
@@ -427,8 +471,36 @@ pub fn render_report(dir: &Path, record: &Value) -> String {
     out
 }
 
-pub fn report_expected_hash(dir: &Path, record: &Value) -> String {
-    sha256_hex(render_report(dir, record).as_bytes())
+/// The rendering a stored `view_sha256` is checked against: the one an earlier
+/// zb wrote when the hash is of that text, else the current one. A changed
+/// record matches neither.
+fn saved_view(
+    record: &Value,
+    block_name: &str,
+    current: String,
+    earlier: impl FnOnce() -> String,
+) -> String {
+    let Some(stored) = block_of(record, block_name)
+        .and_then(|b| b.get("view_sha256"))
+        .and_then(|v| v.as_str())
+    else {
+        return current;
+    };
+    if stored == sha256_hex(current.as_bytes()) {
+        return current;
+    }
+    let earlier = earlier();
+    if stored == sha256_hex(earlier.as_bytes()) {
+        earlier
+    } else {
+        current
+    }
+}
+
+pub fn saved_report_view(dir: &Path, record: &Value) -> String {
+    saved_view(record, "report", render_report(dir, record), || {
+        render_report_layout(dir, record, EvidenceFolder::Finding)
+    })
 }
 
 pub fn report_doctor_problem(dir: &Path, record: &Value) -> Option<String> {
@@ -445,7 +517,7 @@ pub fn report_doctor_problem(dir: &Path, record: &Value) -> Option<String> {
             ));
         }
     }
-    let regenerated = render_report(dir, record);
+    let regenerated = saved_report_view(dir, record);
     if let Some(hash) = block.get("view_sha256").and_then(|v| v.as_str()) {
         let expected = sha256_hex(regenerated.as_bytes());
         if hash != expected {
@@ -552,10 +624,16 @@ pub fn render_poc(record: &Value) -> String {
     render_poc_layout(record, false)
 }
 
-/// The view as zb rendered it up to 0.6, with the checklist inside the steps
-/// section. Stores still hold `view_sha256` values of this text.
-pub fn render_poc_checklist_in_steps(record: &Value) -> String {
-    render_poc_layout(record, true)
+pub fn saved_poc_view(record: &Value) -> String {
+    // Up to 0.6 the checklist was inside the steps section.
+    saved_view(record, "poc", render_poc(record), || {
+        render_poc_layout(record, true)
+    })
+}
+
+/// The receipt has no hash of its own: it has the layout of the saved PoC view.
+pub fn saved_poc_receipt(record: &Value) -> String {
+    render_poc_receipt_layout(record, saved_poc_view(record) != render_poc(record))
 }
 
 fn render_poc_layout(record: &Value, checklist_in_steps: bool) -> String {
@@ -574,6 +652,10 @@ fn render_poc_layout(record: &Value, checklist_in_steps: bool) -> String {
 }
 
 pub fn render_poc_receipt(record: &Value) -> String {
+    render_poc_receipt_layout(record, false)
+}
+
+fn render_poc_receipt_layout(record: &Value, checklist_in_steps: bool) -> String {
     let block = block_of(record, "poc");
     let mut out = header(
         record,
@@ -620,7 +702,7 @@ pub fn render_poc_receipt(record: &Value) -> String {
         }
     }
     out.push_str("- **Submit was not clicked; the user performs the final submit.**\n\n");
-    out.push_str(&poc_ten_sections(block, false));
+    out.push_str(&poc_ten_sections(block, checklist_in_steps));
     out.push_str(&poc_deviations_section(block));
     out
 }

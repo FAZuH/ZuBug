@@ -1612,8 +1612,13 @@ Three behaviors deserve a second look:
   `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
   `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
   `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
-  all present views. A `poc.view_sha256` of the layout used up to 0.6
-  (checklist inside Steps) stays valid; `zb stages generate` replaces it.
+  all present views. PoC and report views saved by zb up to 0.6 stay valid while
+  the record is unchanged: `zb doctor` accepts their `view_sha256`, and
+  `zb check finding` B12 and B14 accept the files. `zb stages generate` replaces
+  them. Up to 0.6 the PoC view and receipt had the checklist inside Steps, and
+  the report view listed the files of `<finding>/evidence` instead of
+  `.scratch/evidence`. Files added to `.scratch/evidence` therefore do not make
+  a 0.6 report view stale.
   Compliance stores version + rule numbers only (statuses
   `PASS`, `PASS_NOTE`, `FLAG`, `NA`); rule texts come from the versioned Rust
   registry (v1 = the 27 texts in `compliance-checklist.md`). The draft receipt
