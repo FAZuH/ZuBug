@@ -254,10 +254,8 @@ jobs:
           body: ${{ steps.changelog.outputs.changelog }}
           files: release-assets/zb-linux-x86_64
 
-      # The release is public once the tag is pushed. Neither step below may
-      # fail the run: a failed run would skip the jobs after the release (the
-      # Docker image push), and a re-run would stop at the guard on the pushed
-      # tag.
+      # The release is public once the tag is pushed. These steps must not
+      # fail the run: a re-run would stop at the guard on the pushed tag.
       - name: Open the release PR back to main
         continue-on-error: true
         env:

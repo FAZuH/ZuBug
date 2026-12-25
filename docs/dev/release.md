@@ -31,8 +31,9 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
    `github-actions[bot]`;
 8. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
 
-Steps 7 and 8 are best-effort: a failure there fails the step with a warning
-but not the release, because the release is already public.
+Steps 7 and 8 are best-effort: a failure there fails the step but not the
+release, because the release is already public. The PR step prints a warning
+with the manual recovery.
 
 The ruleset rejects direct pushes to `main`, so the release commit reaches
 `main` through that PR. Merge it with a merge commit: a squash or rebase
@@ -59,9 +60,9 @@ pushed: delete the tag and the `chore/release-vX.Y.Z` branch if it was
 pushed, then dispatch again.
 
 If opening the release PR or posting to Discord fails, the step shows failed
-with a warning and the run still succeeds, because the release is already
-public. Open the release PR by hand from `chore/release-vX.Y.Z`, or from the
-tag if the branch was not pushed.
+and the run still succeeds, because the release is already public. The PR
+step prints a warning with the manual recovery. Open the release PR by hand
+from `chore/release-vX.Y.Z`, or from the tag if the branch was not pushed.
 
 ## Running a release
 
