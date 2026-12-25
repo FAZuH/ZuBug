@@ -969,6 +969,47 @@ and the readback postcheck accepts exactly that ssh command shape. The
 same-host entry above stays the default: no `--remote` means a local
 stdio server.
 
+#### Server workspaces
+
+A workspace is a server workspace when its `.opencode/opencode.json` has an
+enabled zb entry that runs `zb mcp proxy --url` or `ssh`. Its records are on the
+server, so without `--root` the CLI refuses record commands there, reads
+included, and exits 1:
+
+```text
+zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" would use the local store.
+Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
+```
+
+The workspace counts when the current directory is in it (the nearest `.zubug`
+marker), or when the resolved store's `config.json` names it, so a command run
+from the cache folder counts too. A project config that exists but is not strict
+JSON is refused the same way: zb cannot tell which store is meant.
+
+| Still runs | Refused |
+|---|---|
+| `init`, `workspace`, `mcp`, `auth`, `serve`, `gc` | `platform`, `vendor`, `program`, `hunt`, `ledger`, `policy`, `gate` |
+| `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
+| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent`, `lane`, `watch` |
+| `wiki` except notes | `status`, `doctor`, `path` |
+| `finding git-init`/`commit`/`sync-setup`/`remote` | every other `finding` command |
+
+`zb serve` and `zb mcp` pin their own store for the commands they run, so their
+tools are not affected.
+
+To add a platform or a program on the server, register the admin toolset:
+
+```bash
+zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+```
+
+A URL with its own `toolsets=` is registered as given. The connection serves the
+whole workspace: the shipped subagents deny zb tools they do not list, but the
+`review-desk` and other primary agents get the admin tools unless their own
+rules deny them. Connect again
+without the query to drop them. The `--remote` (ssh) registration has no admin
+switch.
+
 Registration always writes the exact project path directly, under a
 file lock — it never delegates to `opencode mcp add`. Delegating would
 depend on that command's cwd config discovery and file precedence,

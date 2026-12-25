@@ -353,6 +353,41 @@ fn entry_of<'a>(config: &'a Value, server_name: &str) -> Option<&'a Value> {
     config.get("mcp")?.get("servers")?.get(server_name)
 }
 
+/// The server an entry reaches: the URL of a `zb mcp proxy` entry, without its
+/// query, or the destination of an ssh one. `None` for a local or disabled entry.
+fn entry_server(entry: &Value) -> Option<String> {
+    if entry.get("disabled") == Some(&Value::Bool(true))
+        || entry.get("enabled") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    let command: Vec<&str> = entry
+        .get("command")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    match command.as_slice() {
+        [_, "mcp", "proxy", "--url", url, ..] => url.split('?').next().map(str::to_string),
+        ["ssh", .., dest, _] => Some(dest.to_string()),
+        _ => None,
+    }
+}
+
+/// The server the workspace's zb entry points at, if it uses one. A project
+/// config that exists but cannot be read is an error, not "no server".
+pub fn workspace_server(workspace: &Path) -> Res<Option<String>> {
+    let config = read_strict_config_if_present(&project_config_path_for_resolved(workspace))?;
+    let mcp = config.get("mcp");
+    let server = [mcp.and_then(|mcp| mcp.get("servers")), mcp]
+        .into_iter()
+        .filter_map(|entries| entries?.as_object())
+        .flatten()
+        .filter(|(key, _)| is_zb_family_key(key))
+        .find_map(|(_, entry)| entry_server(entry));
+    Ok(server)
+}
+
 /// Whether any stale zb-family key remains besides the suffixed server
 /// being registered: a direct "mcp" zb key of any shape, or a
 /// "mcp.servers" zb key other than the new suffixed name.

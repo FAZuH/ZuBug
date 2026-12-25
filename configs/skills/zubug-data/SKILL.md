@@ -46,6 +46,33 @@ Calls below use `tool(field: value)`. Record references are `ref`, free text is
 `query`, a `set` field takes the same `key=value` strings as the CLI, and long
 lists page with `limit` and `offset`.
 
+## Server workspace
+
+A workspace whose zb MCP entry runs `zb mcp proxy --url` or `ssh` keeps its
+records on the server. There the CLI refuses every record command, reads
+included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
+`ledger`, `policy`, `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`,
+`check`, `video set`, `wiki note`, `import`, `evidence`, `agent`, `lane`,
+`watch`, `status`, `doctor` and `path`. Use the MCP tool the message names.
+`--root DIR` targets a local store on purpose: never add it to get past the
+refusal.
+
+These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `gc`, `schema`,
+`cvss score`, `config` (this machine's settings; the server's are
+`get_config`), `video record`/`frames`/`scan`/`fillcheck`, `wiki` except notes,
+and `finding git-init`/`commit`/`sync-setup`/`remote`.
+
+Adding or setting a platform, vendor or program on the server takes the admin
+toolset, which the operator registers:
+
+```bash
+zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+```
+
+The connection serves the whole workspace. The shipped subagents have no admin
+tool, but `review-desk` and other primary agents do, so the operator connects again without the query
+when done.
+
 ## Resume and overview
 
 - `get_status()`: open and blocked hunts, findings by state, gate attention.

@@ -1,0 +1,652 @@
+mod common;
+use std::fs;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::ChildStdin;
+use std::process::ChildStdout;
+use std::process::Command;
+use std::process::Stdio;
+
+use common::*;
+use serde_json::json;
+use serde_json::Value;
+
+const URL: &str = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops";
+
+fn proxy_command(url: &str) -> Value {
+    json!(["/opt/zb/bin/zb", "mcp", "proxy", "--url", url])
+}
+
+fn local_command() -> Value {
+    json!(["/opt/zb/bin/zb", "mcp"])
+}
+
+/// A workspace marked for the test store, with no MCP config yet.
+fn workspace(t: &T, name: &str) -> PathBuf {
+    let ws = t.tmp.join(name);
+    fs::create_dir_all(&ws).unwrap();
+    let marker = json!({"role": "workspace", "store": t.root.display().to_string()});
+    fs::write(ws.join(".zubug"), marker.to_string()).unwrap();
+    ws
+}
+
+fn write_config(ws: &Path, text: &str) {
+    fs::create_dir_all(ws.join(".opencode")).unwrap();
+    fs::write(ws.join(".opencode/opencode.json"), text).unwrap();
+}
+
+fn register(ws: &Path, command: Value) {
+    let config =
+        json!({"mcp": {"servers": {"zb-0123abcd": {"type": "local", "command": command}}}});
+    write_config(ws, &config.to_string());
+}
+
+/// Make `ws` the workspace the store itself names, as `zb init DIR` does.
+fn point_store_at(t: &T, ws: &Path) {
+    let config = json!({"workspace": ws.display().to_string()});
+    fs::write(t.root.join("config.json"), config.to_string()).unwrap();
+}
+
+/// `zb` without `--root`, finding the store the way a shell would.
+fn zb_in(t: &T, args: &[&str], cwd: &Path) -> (i32, String, String) {
+    t.run_cwd(args, cwd, false)
+}
+
+fn server_workspace(t: &T) -> PathBuf {
+    let ws = workspace(t, "ws");
+    register(&ws, proxy_command(URL));
+    ws
+}
+
+fn refusal(command: &str, advice: &str) -> String {
+    format!(
+        "zb: this workspace uses the server at http://127.0.0.1:8765/mcp; \"{command}\" would use the local store.\n{advice} --root DIR targets a local store on purpose.\n"
+    )
+}
+
+#[test]
+fn a_write_in_a_server_workspace_is_refused_and_names_the_tool() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, out, err) = zb_in(&t, &["program", "add", "hackerone/example"], &ws);
+
+    assert_eq!(code, 1, "{out} {err}");
+    assert_eq!(
+        err,
+        refusal(
+            "program add",
+            "Use the MCP tool add_program (admin toolset)."
+        )
+    );
+}
+
+#[test]
+fn a_read_in_a_server_workspace_is_refused() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, out, err) = zb_in(&t, &["finding", "list"], &ws);
+
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        refusal("finding list", "Use the MCP tool list_findings.")
+    );
+}
+
+#[test]
+fn a_command_without_a_tool_says_to_run_it_on_the_server() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, _out, err) = zb_in(&t, &["import", "records", "old.json"], &ws);
+
+    assert_eq!(code, 1);
+    assert_eq!(
+        err,
+        refusal(
+            "import records",
+            "No MCP tool does this: run it on the server."
+        )
+    );
+}
+
+#[test]
+fn every_refused_command_leaves_the_store_untouched() {
+    let t = T::new();
+    t.init();
+    t.zb_ok(&["platform", "add", "hackerone", "--name", "HackerOne"]);
+    let ws = server_workspace(&t);
+    let before = tree_snapshot(&t.root);
+
+    let runs: Vec<(i32, String)> = REFUSED
+        .iter()
+        .map(|leaf| {
+            let args: Vec<&str> = leaf.split(' ').collect();
+            let (code, _out, err) = zb_in(&t, &args, &ws);
+            (code, err)
+        })
+        .collect();
+
+    let accepted: Vec<&str> = REFUSED
+        .iter()
+        .zip(&runs)
+        .filter(|(leaf, (code, err))| {
+            *code != 1 || !err.contains(&format!("\"{leaf}\" would use the local store"))
+        })
+        .map(|(leaf, _)| *leaf)
+        .collect();
+    assert_eq!(accepted, Vec::<&str>::new());
+    assert_eq!(tree_snapshot(&t.root), before);
+}
+
+#[test]
+fn every_leaf_is_either_refused_or_runs() {
+    let mut listed: Vec<&str> = REFUSED.iter().chain(RUNS).copied().collect();
+    listed.sort_unstable();
+    let mut leaves: Vec<String> = zb_cli::CLI_LEAVES.iter().map(|l| l.join(" ")).collect();
+    leaves.sort();
+    assert_eq!(listed, leaves);
+}
+
+#[test]
+fn commands_about_this_machine_still_run_in_a_server_workspace() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let refused: Vec<&str> = RUNS
+        .iter()
+        .copied()
+        // Long-running or waiting on stdin; their help is enough to reach the check.
+        .filter(|leaf| !matches!(*leaf, "serve" | "mcp proxy" | "auth git-credential"))
+        .filter(|leaf| {
+            let mut args: Vec<&str> = leaf.split(' ').collect();
+            // Without arguments these stop at parsing or do nothing harmful.
+            if matches!(*leaf, "init" | "mcp connect" | "auth logout") {
+                args.push("--no-such-option");
+            }
+            let empty = t.tmp.join("empty-path").display().to_string();
+            let (_code, _out, err) = t.run_opts(&args, false, Some(&ws), &[("PATH", &empty)]);
+            err.contains("would use the local store")
+        })
+        .collect();
+
+    assert_eq!(refused, Vec::<&str>::new());
+}
+
+#[test]
+fn an_ssh_entry_makes_a_server_workspace() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    register(
+        &ws,
+        json!(["ssh", "hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"]),
+    );
+
+    let (code, _out, err) = zb_in(&t, &["status"], &ws);
+
+    assert_eq!(code, 1);
+    assert!(
+        err.starts_with("zb: this workspace uses the server at hunt-host; \"status\""),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_workspace_is_found_from_a_folder_below_it() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+    let below = ws.join("notes/today");
+    fs::create_dir_all(&below).unwrap();
+
+    let (code, _out, err) = zb_in(&t, &["doctor"], &below);
+
+    assert_eq!(code, 1);
+    assert!(err.contains("would use the local store"), "{err}");
+}
+
+#[test]
+fn the_stores_own_workspace_counts_from_any_folder() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+    point_store_at(&t, &ws);
+    let elsewhere = t.tmp.join("cache");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let store = t.root.display().to_string();
+
+    let (code, _out, err) = t.run_opts(
+        &["program", "list"],
+        false,
+        Some(&elsewhere),
+        &[("ZUBUG_DATA", &store)],
+    );
+
+    assert_eq!(code, 1);
+    assert!(err.contains("would use the local store"), "{err}");
+}
+
+#[test]
+fn a_disabled_server_entry_is_ignored() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    let config = json!({"mcp": {"servers": {"zb-0123abcd":
+        {"type": "local", "command": proxy_command(URL), "disabled": true}}}});
+    write_config(&ws, &config.to_string());
+
+    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn another_mcp_servers_proxy_is_not_zbs() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    let config = json!({"mcp": {"servers": {
+        "zb-backup": {"type": "local", "command": proxy_command(URL)},
+        "other": {"type": "local", "command": ["ssh", "host", "run"]},
+    }}});
+    write_config(&ws, &config.to_string());
+
+    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn a_local_entry_or_no_entry_keeps_the_local_store() {
+    let t = T::new();
+    t.init();
+    let local = workspace(&t, "local");
+    register(&local, local_command());
+    let bare = workspace(&t, "bare");
+
+    let (first, _out, first_err) = zb_in(&t, &["platform", "add", "one", "--name", "One"], &local);
+    let (second, _out, second_err) = zb_in(&t, &["platform", "add", "two", "--name", "Two"], &bare);
+
+    assert_eq!((first, second), (0, 0), "{first_err} {second_err}");
+}
+
+#[test]
+fn root_targets_a_local_store_on_purpose() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+    point_store_at(&t, &ws);
+
+    let (code, _out, err) = t.run_cwd(&["platform", "add", "one", "--name", "One"], &ws, true);
+
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn an_empty_root_is_not_an_override() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, _out, err) = zb_in(&t, &["--root=", "program", "list"], &ws);
+
+    assert_eq!(code, 1);
+    assert!(err.contains("would use the local store"), "{err}");
+}
+
+#[test]
+fn an_unreadable_workspace_config_is_not_taken_for_local() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    write_config(&ws, "{ // a comment\n}");
+
+    let (code, _out, err) = zb_in(&t, &["platform", "add", "one", "--name", "One"], &ws);
+
+    assert_eq!(code, 1);
+    assert!(
+        err.starts_with("zb: cannot tell whether this workspace uses a server: "),
+        "{err}"
+    );
+    assert!(err.contains("opencode.json"), "{err}");
+    assert!(err.contains("--root DIR"), "{err}");
+}
+
+#[test]
+fn help_is_still_shown_in_a_server_workspace() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, out, err) = zb_in(&t, &["program", "add", "--help"], &ws);
+
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("usage: zb program add"), "{out}");
+}
+
+#[test]
+fn a_help_flag_used_as_a_value_does_not_skip_the_check() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    let (code, _out, err) = zb_in(&t, &["wiki", "note", "add", "xss", "--text", "-h"], &ws);
+
+    assert_eq!(code, 1);
+    assert!(err.contains("would use the local store"), "{err}");
+}
+
+/// A running `zb mcp`, spoken to one JSON-RPC line at a time.
+struct Stdio1 {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Stdio1 {
+    fn start(t: &T, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Stdio1 {
+        let mut cmd = Command::new(zb_bin());
+        cmd.args(args);
+        isolate_zb_env(&mut cmd, &t.home);
+        cmd.env_remove("ZB_MCP_TOOLSETS")
+            .env_remove("ZB_MCP_READ_ONLY");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let mut child = cmd
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn zb");
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut server = Stdio1 {
+            child,
+            stdin,
+            stdout,
+        };
+        let init = server.request(
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
+        );
+        assert!(init["result"].is_object(), "initialize: {init}");
+        server
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(self.stdin.as_mut().expect("stdin"), "{line}").expect("write request");
+        let mut reply = String::new();
+        self.stdout.read_line(&mut reply).expect("read reply");
+        serde_json::from_str(&reply).unwrap_or_else(|e| panic!("bad reply to {line}: {e}"))
+    }
+}
+
+impl Drop for Stdio1 {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_local_mcp_server_keeps_working_when_the_store_names_a_server_workspace() {
+    let t = T::new();
+    t.init();
+    let remote = workspace(&t, "remote");
+    register(&remote, proxy_command(URL));
+    point_store_at(&t, &remote);
+    let local = workspace(&t, "local");
+    register(&local, local_command());
+    let store = t.root.display().to_string();
+    let mut mcp = Stdio1::start(
+        &t,
+        &["mcp", "--toolsets", "admin"],
+        &local,
+        &[("ZUBUG_DATA", &store)],
+    );
+
+    let reply = mcp.request(
+        "tools/call",
+        json!({"name": "add_platform", "arguments": {"id": "one", "name": "One"}}),
+    );
+
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+}
+
+/// A `zb serve` on a loopback port the system picked.
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Server {
+    fn start(t: &T, cwd: &Path, token: &str) -> Server {
+        let token_file = t.tmp.join("server-token");
+        fs::write(&token_file, format!("{token}\n")).unwrap();
+        fs::set_permissions(
+            &token_file,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        let mut cmd = Command::new(zb_bin());
+        cmd.args(["--root", &t.root.display().to_string(), "serve"]);
+        cmd.args(["--port", "0", "--token-file", token_file.to_str().unwrap()]);
+        isolate_zb_env(&mut cmd, &t.home);
+        let mut child = cmd
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn zb serve");
+        let mut reader = BufReader::new(child.stderr.take().expect("stderr"));
+        let port = (&mut reader)
+            .lines()
+            .map(|line| line.expect("read stderr"))
+            .find_map(|line| {
+                let rest = line.split("http://127.0.0.1:").nth(1)?;
+                rest.split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .expect("zb serve prints its address");
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        Server { child, port }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn the_admin_url_registers_as_given_and_reaches_add_program_on_the_server() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    point_store_at(&t, &ws);
+    register(&ws, proxy_command(URL));
+    let token = "server-refusal-test-token-0123456789";
+    // The server's own tool processes start inside a server workspace.
+    let server = Server::start(&t, &ws, token);
+    let origin = format!("http://127.0.0.1:{}", server.port);
+    let url = format!("{origin}/mcp?toolsets=default,stages,wiki,ops,admin");
+    let token_file = t.tmp.join("server-token").display().to_string();
+    let empty = t.tmp.join("empty-path").display().to_string();
+    let credentials = t.home.join(".config/zubug").display().to_string();
+    let env = [
+        ("PATH", empty.as_str()),
+        ("ZUBUG_CONFIG_DIR", credentials.as_str()),
+    ];
+    let (code, out, err) = t.run_opts(
+        &[
+            "auth",
+            "login",
+            "--url",
+            &origin,
+            "--token-file",
+            &token_file,
+        ],
+        false,
+        Some(&ws),
+        &env,
+    );
+    assert_eq!(code, 0, "{out} {err}");
+
+    let (code, out, err) = t.run_opts(
+        &["mcp", "connect", "--http", &url, "--json"],
+        false,
+        Some(&ws),
+        &env,
+    );
+    assert_eq!(code, 0, "{out} {err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["url"], json!(url));
+
+    let mut proxy = Stdio1::start(&t, &["mcp", "proxy", "--url", &url], &ws, &env);
+    let listed = proxy.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"add_program"), "{names:?}");
+    let added = proxy.request(
+        "tools/call",
+        json!({"name": "add_platform", "arguments": {"id": "one", "name": "One"}}),
+    );
+    assert_eq!(added["result"]["isError"], json!(false), "{added}");
+}
+
+/// Commands that read or write records: refused in a server workspace.
+const REFUSED: &[&str] = &[
+    "agent events",
+    "agent status",
+    "check finding",
+    "compliance set",
+    "doctor",
+    "evidence check",
+    "evidence package",
+    "finding artifact list",
+    "finding artifact show",
+    "finding attach",
+    "finding list",
+    "finding migrate",
+    "finding new",
+    "finding notify-check",
+    "finding notify-record",
+    "finding price",
+    "finding review",
+    "finding search",
+    "finding set",
+    "finding show",
+    "finding stats",
+    "finding video-check",
+    "gate check",
+    "hunt add",
+    "hunt link",
+    "hunt list",
+    "hunt set",
+    "hunt show",
+    "import policies",
+    "import records",
+    "lane claim",
+    "lane heartbeat",
+    "lane list",
+    "lane load",
+    "lane materialize",
+    "lane open",
+    "lane release",
+    "lane show",
+    "lane stats",
+    "lane submit",
+    "ledger add",
+    "ledger search",
+    "path",
+    "platform add",
+    "platform list",
+    "platform show",
+    "poc checklist",
+    "poc section",
+    "poc set",
+    "poc verdict",
+    "policy fetch",
+    "policy show",
+    "program add",
+    "program list",
+    "program repo-check",
+    "program set",
+    "program show",
+    "receipt set",
+    "report set",
+    "stages generate",
+    "status",
+    "vendor add",
+    "vendor list",
+    "vendor set",
+    "vendor show",
+    "video set",
+    "watch events",
+    "watch lane",
+    "wiki note add",
+    "wiki note list",
+    "wiki note remove",
+    "wiki note show",
+];
+
+/// Commands about this machine, or the moving of files: they still run.
+const RUNS: &[&str] = &[
+    "auth git-credential",
+    "auth login",
+    "auth logout",
+    "auth status",
+    "config set",
+    "config show",
+    "cvss score",
+    "finding commit",
+    "finding git-init",
+    "finding remote",
+    "finding sync-setup",
+    "gc dedup",
+    "gc plan",
+    "gc register",
+    "gc registry list",
+    "gc sweep",
+    "init",
+    "mcp connect",
+    "mcp proxy",
+    "schema",
+    "serve",
+    "video fillcheck",
+    "video frames",
+    "video record",
+    "video scan",
+    "wiki init",
+    "wiki list",
+    "wiki pull",
+    "wiki search",
+    "wiki show",
+    "wiki status",
+    "workspace check",
+    "workspace move",
+    "workspace show",
+];
