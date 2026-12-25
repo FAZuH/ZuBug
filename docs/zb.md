@@ -390,6 +390,9 @@ otherwise it is a string. The resulting record is validated. Every program,
 `finding new` also makes the finding directory a git repo with a whitelist
 `.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and
 the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
+It commits the starting files (`.gitignore` and `NOTES.md`) as `create: new
+finding`, with a `kind: create` line. If that fails, it warns and the finding is
+still created.
 The finding record is a row in `store.db`; it is never written into the
 finding directory (a leftover pre-SQLite `finding.json` there is never read,
 and doctor warns on it as an unexpected entry).
@@ -408,10 +411,9 @@ labels the commit subject prefix and body: staging is always the whitelist,
 so the kind does not scope what is committed.
 `zb check finding` warns (B16) on uncommitted whitelist files or `FORM.vN`
 files when a git repo is present: the dirty warning fires only once
-`FORM.md`, `NOTES.md` or `POC.mp4` has a commit (pre-first-commit drafts stay
-silent), while the `FORM.vN` warning fires regardless. Tracked finding files
-sync over the
-authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
+`FORM.md`, `NOTES.md` or `POC.mp4` has a commit other than the creation one
+(drafts before that stay silent), while the `FORM.vN` warning fires regardless.
+Tracked finding files sync over the authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
 `finding sync-setup <ref> [--url URL]
 [--remote-name NAME]` clones or adds the remote from
 `<origin>/git/<platform>/<handle>/<slug>`, fetches, and, when attaching an
@@ -1138,7 +1140,7 @@ store, not only what `finding commit` records. It is meant for a store that
 
 | Repository | Holds | Committed by |
 |---|---|---|
-| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding commit` and the web save, as before |
+| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding new` once, then `finding commit` and the web save |
 | each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep` |
 | store root | `hunts/`, `programs/`, `archive/`, `wiki-notes/` | `zb serve`, `zb init`, `zb gc sweep` |
 
@@ -1484,6 +1486,19 @@ ignore rules leave out.
 With `history.track=documents` a clone holds the documents too, evidence
 included. The server commits on its own, so a clone can fall behind without
 anyone committing: pull, then push. The store repository is not served.
+
+A new finding has a creation commit, so two pushes can be refused before the
+first `commit_finding`:
+
+- `non-fast-forward`, when both machines ran `finding new` for the same finding:
+  each has its own creation commit. Run `git pull --rebase host main`, then push.
+  If the titles differ, the pull stops on `NOTES.md`, and if `history.track`
+  differs, on `.gitignore`: edit that file, `git add` it, `git rebase
+  --continue`, then push.
+- `Working directory has unstaged changes`, when the server's `NOTES.md` was
+  edited since creation. On the server, run `commit_finding` (or `zb finding
+  commit <ref> --kind notes`). Then pull with `--rebase` and push again.
+
 `zb finding remote <ref>` and
 `zb finding sync-setup <ref>` build `<origin>/git/<platform>/<handle>/<slug>`:
 `--url` wins, then `server.origin` (http or https, optional path prefix),

@@ -679,12 +679,7 @@ fn test_finding_git_new_tracks_only_user_facing_files() {
     symlink(".scratch/video-v1/final.mp4", directory.join("POC.mp4")).unwrap();
     assert_eq!(
         git_status(&directory),
-        vec![
-            ".gitignore".to_string(),
-            "FORM.md".to_string(),
-            "NOTES.md".to_string(),
-            "POC.mp4".to_string()
-        ]
+        vec!["FORM.md".to_string(), "POC.mp4".to_string()]
     );
 }
 
