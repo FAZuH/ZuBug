@@ -89,6 +89,7 @@ const REFUSALS: Record<number, string> = {
   404: "The file was not found on the server.",
   405: "This server cannot save files. It may be older than this page.",
   413: "The file is too large to save.",
+  422: "The text is not valid UTF-8 or has a NUL character, so it was not saved.",
   428: "The server did not get the file's version. Reload the page, then save again.",
   503: "The server is busy with this file. Save again in a moment.",
 };

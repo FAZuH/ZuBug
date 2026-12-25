@@ -99,6 +99,7 @@ test.each([
   [404, "not found"],
   [405, "cannot save"],
   [413, "too large"],
+  [422, "UTF-8"],
   [428, "version"],
   [500, "500"],
 ])("status %d is a plain failure", async (status, words) => {
