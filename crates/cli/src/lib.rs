@@ -37,14 +37,14 @@ use zb_core::store::*;
 
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
+use zb_core::cvss::*;
+use zb_core::secrets::redact;
+use zb_core::util::*;
 pub use zb_core::{
     confined, cvss, dirs, evidence, files, git, github, price, record_files, scope, secrets,
     severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
-use zb_core::cvss::*;
-use zb_core::secrets::redact;
-use zb_core::util::*;
 
 #[derive(Debug)]
 enum ParseErr {
@@ -369,7 +369,6 @@ fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
     )
 }
 
-
 /// Leaves that work but are omitted from `-h`: operator maintenance that
 /// should not be advertised to agents. They stay in CLI_LEAVES so the MCP
 /// parity test still accounts for them.
@@ -440,7 +439,10 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         )));
     };
     let store = Store::new(resolve_root(root_arg.as_deref()));
-    if root_arg.as_deref().map_or(true, |root| root.trim().is_empty()) {
+    if root_arg
+        .as_deref()
+        .map_or(true, |root| root.trim().is_empty())
+    {
         zb(server_guard::check(&store, verb, &cleaned))?;
     }
     match command.as_str() {
@@ -541,15 +543,16 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             let port = parse_i64_opt(&parsed, "port")?;
-            zb(resolve_serve_config(
-                &store,
-                parsed.get("bind"),
-                port,
-                parsed.get("token-file"),
+            zb(
+                resolve_serve_config(&store, parsed.get("bind"), port, parsed.get("token-file"))
+                    .and_then(|config| {
+                        zb_server::serve::cmd_serve(
+                            &store,
+                            config,
+                            std::sync::Arc::new(CurrentExeExecutor),
+                        )
+                    }),
             )
-            .and_then(|config| {
-                zb_server::serve::cmd_serve(&store, config, std::sync::Arc::new(CurrentExeExecutor))
-            }))
         }
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
