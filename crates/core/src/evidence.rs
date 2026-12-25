@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::record_files::lock_record;
 use crate::store::Store;
 use crate::util::*;
 
@@ -299,6 +300,8 @@ fn build_zip_bytes(finding_dir: &Path) -> Res<Vec<u8>> {
 
 pub fn cmd_evidence_package(store: &Store, reference: &str) -> Res<i32> {
     let layout = evidence_layout(store, reference)?;
+    // A client may be uploading the evidence, or an older package.
+    let _lock = lock_record(store, &layout.finding_dir)?;
     let bytes = build_zip_bytes(&layout.finding_dir)?;
     atomic_write_bytes(&layout.zip_path, &bytes)?;
     let sidecar = format!("{}  {}\n", sha256_hex(&bytes), layout.zip_path.display());

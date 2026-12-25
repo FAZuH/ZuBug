@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::program_ref_matches;
 use crate::misc::load_config;
+use crate::record_files::lock_records_of;
 use crate::secrets::refuse_secrets;
 use crate::store::*;
 use crate::util::*;
@@ -2998,9 +2999,12 @@ pub fn cmd_lane_submit(store: &Store, opts: SubmitOpts) -> Res<i32> {
         }
         writes.push((target, rel, data, hash));
     }
+    // Outputs inside a record may be files a client is uploading.
+    let record_locks = lock_records_of(store, writes.iter().map(|w| w.0.as_path()))?;
     for (target, _, data, _) in &writes {
         atomic_write_bytes(target, data)?;
     }
+    drop(record_locks);
     let mut updated: Vec<Value> = vec![];
     for (index, entry) in outputs.iter().enumerate() {
         let mut entry = entry.clone();

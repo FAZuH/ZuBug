@@ -20,6 +20,7 @@ HOSTILE_ENV=(
   "ZUBUG_BIN_DIR=/host/bin"
   "ZUBUG_WEB_DATA_DIR=/host/web-data"
   "ZUBUG_SNAPSHOT=/host/snapshot.db"
+  "ZUBUG_WEB_SECURE_COOKIE=1"
   "ZUBUG_SERVE_TOKEN_FILE=/host/serve-token"
   "ZUBUG_SERVE_PORT=9999"
   "ZUBUG_SERVE_BIND=10.9.9.9"
@@ -36,6 +37,7 @@ RELOCATED_ENV=(
   "ZB_SERVE_XDG_CACHE_HOME=/srv/xdg-cache"
   "ZB_SERVE_WEB_DATA_DIR=/srv/web-data"
   "ZB_SERVE_SNAPSHOT=/srv/snapshot.db"
+  "ZB_SERVE_SECURE_COOKIE=1"
   "ZB_SERVE_TOKEN_FILE=/srv/serve-token"
   "ZB_SERVE_PORT=7800"
   "ZB_SERVE_BIND=10.1.2.3"
@@ -62,6 +64,7 @@ if mode == "default":
         "XDG_CACHE_HOME": "",
         "ZUBUG_WEB_DATA_DIR": "",
         "ZUBUG_SNAPSHOT": "",
+        "ZUBUG_WEB_SECURE_COOKIE": "",
         "ZUBUG_SERVE_TOKEN_FILE": "",
         "ZUBUG_SERVE_BIND": "0.0.0.0",
         "ZUBUG_SERVE_PORT": "7700",
@@ -78,6 +81,7 @@ elif mode == "relocated":
         "XDG_CACHE_HOME": "/srv/xdg-cache",
         "ZUBUG_WEB_DATA_DIR": "/srv/web-data",
         "ZUBUG_SNAPSHOT": "/srv/snapshot.db",
+        "ZUBUG_WEB_SECURE_COOKIE": "1",
         "ZUBUG_SERVE_TOKEN_FILE": "/srv/serve-token",
         "ZUBUG_SERVE_BIND": "127.0.0.1",
         "ZUBUG_SERVE_PORT": "7800",

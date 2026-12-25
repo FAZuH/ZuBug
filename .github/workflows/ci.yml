@@ -316,6 +316,8 @@ jobs:
             exit 1
           fi
           echo "rendered compose healthcheck passed"
+          # The video check of a finding runs both on the server.
+          docker exec "$CONTAINER_NAME" sh -c 'ffmpeg -version >/dev/null && ffprobe -version >/dev/null'
           # Save the smoke credential under an isolated HOME; the proxy
           # reads it from there. The probe goes through the zb proxy, never
           # a raw initialize: the proxy supplies its own zb_api client

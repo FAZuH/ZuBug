@@ -39,11 +39,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     if [ -n "$ZB_BIN_SHA256" ]; then printf '%s  %s\n' "$ZB_BIN_SHA256" /zb | sha256sum -c -; fi
 
 # Runtime stage: slim Debian with the tools zb serve shells out to (git
-# smart-HTTP routes run git; the healthcheck probe uses curl).
+# smart-HTTP routes run git; the healthcheck probe uses curl; the video check
+# runs ffmpeg and ffprobe).
 FROM debian:bookworm-slim AS runtime
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git
 RUN groupadd --system --gid 10001 zb && \
     useradd --system --uid 10001 --gid zb --home-dir /data --no-create-home --shell /usr/sbin/nologin zb && \
     mkdir -p /data && chown zb:zb /data && chmod 0750 /data

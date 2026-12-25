@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use zb_core::review::{latest_round, verdict_token, VIDEO_REVIEWS};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -497,7 +498,7 @@ pub fn form_excerpt(text: &str) -> Option<String> {
 }
 
 fn video_review_next(dir: &Path) -> Option<String> {
-    let (latest, _blockers) = crate::commands2::notify_latest_review(dir);
+    let (latest, _blockers) = latest_round(dir, VIDEO_REVIEWS, "video-review");
     let (round, raw) = latest?;
     let path = dir
         .join(".scratch/video/review")
@@ -507,7 +508,7 @@ fn video_review_next(dir: &Path) -> Option<String> {
         Ok(text) => text,
         Err(_) => return Some(format!("Video review round {} REVIEW.md missing", round)),
     };
-    match crate::commands2::notify_review_verdict(&text) {
+    match verdict_token(&text) {
         Some(verdict) if verdict == "PASS" => None,
         Some(verdict) if verdict == "REWORK" => {
             Some(format!("Video review round {} REWORK", round))

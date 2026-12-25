@@ -1,6 +1,6 @@
 // Creating a task under a key, so that it exists once.
 import { createHash } from "node:crypto"
-import { BoardError, messageID, plainName, type Message } from "../../lib/board.js"
+import { BoardError, errorMessage, messageID, plainName, type Message } from "../../lib/board.js"
 import type { SessionState } from "../../lib/state.js"
 import { listOf, optional, required, shaped, wholeNumber, type Input } from "./input.js"
 import { LABEL_MAX } from "./labels.js"
@@ -83,7 +83,13 @@ export async function create(
   if (input.parts !== undefined && (parts.length < 2 || parts.length > MAX_PARTS || parts.some((part) => !part)))
     throw new Error(`parts takes 2 to ${MAX_PARTS} texts, none of them empty`)
 
-  const hunt = await lookup(required(input, "hunt", "the hunt this work belongs to"))
+  const hunt = await lookup(required(input, "hunt", "the hunt this work belongs to")).catch((error: unknown) => {
+    const said = errorMessage(error)
+    if (!said.includes("hunt not found")) throw error
+    throw new Error(
+      `${said}. This hunt is not in the zb store, so nothing was created. Check the id, or register the hunt with zb's add_hunt tool before creating its tasks.`,
+    )
+  })
   const base: Key = { hunt: hunt.id, kind, finding, focus, round }
   const channel = channelOf(hunt.id)
   const labels = {

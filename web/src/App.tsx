@@ -1524,7 +1524,7 @@ function HuntsView({ search }: { search: string }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Eyebrow>History</Eyebrow>
           <ViewTitle>Hunts</ViewTitle>
@@ -1532,7 +1532,7 @@ function HuntsView({ search }: { search: string }) {
             {items === null || total === null ? "Loading…" : pageRangeText(items.length, page, total, "hunts")}
           </p>
         </div>
-        <div className="flex items-end gap-3">
+        <div className="flex min-w-0 flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="hunts-program" className={EYEBROW_CLASS}>Program</label>
             <Combobox id="hunts-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
@@ -1733,7 +1733,7 @@ function AgentsView({ search }: { search: string }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Eyebrow>Agent presence</Eyebrow>
           <ViewTitle>Agents</ViewTitle>
@@ -1747,8 +1747,8 @@ function AgentsView({ search }: { search: string }) {
                 : visibleAgents.length + " of " + agents.length + " agents"}
           </p>
         </div>
-        <div className="flex items-end gap-3">
-          <div className="flex flex-col gap-1.5">
+        <div className="flex min-w-0 items-end gap-3">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label htmlFor="agents-q" className={EYEBROW_CLASS}>Search</label>
             <Input
               id="agents-q"
