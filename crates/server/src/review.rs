@@ -3,6 +3,8 @@
 //! session, and on a save the `Origin` header.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::io::Seek;
@@ -13,11 +15,15 @@ use std::net::TcpStream;
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::Path;
+use std::sync::Condvar;
+use std::sync::Mutex;
 
 use serde_json::json;
 use serde_json::Value;
 use zb_core::confined::open_inside;
 use zb_core::confined::Dir;
+use zb_core::evidence::EvidenceZipFingerprint;
+use zb_core::evidence::EvidenceZipStamp;
 use zb_core::evidence::PackageError;
 use zb_core::files::*;
 use zb_core::git::Repo;
@@ -46,6 +52,184 @@ use crate::web::WebState;
 
 /// The largest file shown and edited as text.
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+
+/// How many findings keep a cached evidence-zip stale answer.
+const EVIDENCE_ZIP_CACHE_MAX: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ZipCacheKey {
+    reference: String,
+    fingerprint: EvidenceZipFingerprint,
+}
+
+struct CachedZip {
+    fingerprint: EvidenceZipFingerprint,
+    stale: bool,
+}
+
+struct ZipCacheState {
+    entries: HashMap<String, CachedZip>,
+    order: VecDeque<String>,
+    busy: Option<ZipCacheKey>,
+    waiting: usize,
+    epoch: u64,
+    last: Option<(ZipCacheKey, Option<bool>)>,
+}
+
+/// The server's per-finding cache for the evidence-zip stale answer. The
+/// stat-only stamp decides when the answer may be reused; one full compare
+/// runs at a time, and a recent change is never cached.
+pub(crate) struct EvidenceZipCache {
+    state: Mutex<ZipCacheState>,
+    wake: Condvar,
+}
+
+impl EvidenceZipCache {
+    pub(crate) fn new() -> EvidenceZipCache {
+        EvidenceZipCache {
+            state: Mutex::new(ZipCacheState {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                busy: None,
+                waiting: 0,
+                epoch: 0,
+                last: None,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ZipCacheState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn lookup(
+        state: &ZipCacheState,
+        reference: &str,
+        fingerprint: &EvidenceZipFingerprint,
+    ) -> Option<bool> {
+        state
+            .entries
+            .get(reference)
+            .filter(|entry| &entry.fingerprint == fingerprint)
+            .map(|entry| entry.stale)
+    }
+
+    fn remove_entry(state: &mut ZipCacheState, reference: &str) {
+        if state.entries.remove(reference).is_some() {
+            state.order.retain(|key| key != reference);
+        }
+    }
+
+    fn remember(
+        state: &mut ZipCacheState,
+        reference: &str,
+        fingerprint: EvidenceZipFingerprint,
+        stale: bool,
+    ) {
+        if let Some(entry) = state.entries.get_mut(reference) {
+            entry.fingerprint = fingerprint;
+            entry.stale = stale;
+            return;
+        }
+        while state.entries.len() >= EVIDENCE_ZIP_CACHE_MAX {
+            let Some(oldest) = state.order.pop_front() else {
+                break;
+            };
+            state.entries.remove(&oldest);
+        }
+        state.order.push_back(reference.to_string());
+        state
+            .entries
+            .insert(reference.to_string(), CachedZip { fingerprint, stale });
+    }
+
+    pub(crate) fn status(&self, reference: &str, dir: &Path) -> Option<(String, bool)> {
+        self.status_with(
+            reference,
+            dir,
+            zb_core::evidence::evidence_zip_stamp,
+            |path| zb_core::evidence::evidence_zip_status(path).map(|status| status.stale),
+        )
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn status_with<F, G>(
+        &self,
+        reference: &str,
+        dir: &Path,
+        stamp: F,
+        compare: G,
+    ) -> Option<(String, bool)>
+    where
+        F: Fn(&Path) -> Option<EvidenceZipStamp>,
+        G: Fn(&Path) -> Option<bool>,
+    {
+        let arrived_epoch = self.lock().epoch;
+        let stamp_before = stamp(dir)?;
+        let key = ZipCacheKey {
+            reference: reference.to_string(),
+            fingerprint: stamp_before.fingerprint.clone(),
+        };
+        let cacheable = stamp_before.cacheable;
+        let mut state = self.lock();
+        if cacheable {
+            if let Some(stale) = Self::lookup(&state, reference, &stamp_before.fingerprint) {
+                return Some((stamp_before.path, stale));
+            }
+        } else {
+            Self::remove_entry(&mut state, reference);
+        }
+        loop {
+            if let Some((last_key, last_result)) = &state.last {
+                if state.epoch > arrived_epoch && last_key == &key {
+                    return (*last_result).map(|stale| (stamp_before.path.clone(), stale));
+                }
+            }
+            if state.busy.is_none() {
+                state.busy = Some(key.clone());
+                break;
+            }
+            state.waiting += 1;
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+            state.waiting -= 1;
+        }
+        drop(state);
+        let computed = compare(dir);
+        let stamp_after = if cacheable && computed.is_some() {
+            stamp(dir)
+        } else {
+            None
+        };
+        let mut state = self.lock();
+        state.busy = None;
+        state.epoch += 1;
+        state.last = Some((key.clone(), computed));
+        if cacheable {
+            match (computed, stamp_after) {
+                (Some(stale), Some(after))
+                    if after.cacheable && after.fingerprint == stamp_before.fingerprint =>
+                {
+                    Self::remember(
+                        &mut state,
+                        reference,
+                        stamp_before.fingerprint.clone(),
+                        stale,
+                    );
+                }
+                _ => Self::remove_entry(&mut state, reference),
+            }
+        }
+        self.wake.notify_all();
+        drop(state);
+        computed.map(|stale| (stamp_before.path, stale))
+    }
+}
 
 /// What one caller may do with the files of one finding. Every route here asks
 /// this, so that accounts and roles (#375) need no other place.
@@ -462,11 +646,14 @@ fn respond(
     }
     match (access.record, route.path) {
         (record, None) => {
+            let reference = access.reference.clone();
             let (entries, evidence_zip) = match record {
                 Some(record) => {
                     let entries = listing(&store, &record, record.dir()).map_err(file_error)?;
-                    let evidence_zip = zb_core::evidence::evidence_zip_status(record.dir())
-                        .map(|zip| json!({"path": zip.path, "stale": zip.stale}))
+                    let evidence_zip = st
+                        .evidence_zip_cache
+                        .status(&reference, record.dir())
+                        .map(|(path, stale)| json!({"path": path, "stale": stale}))
                         .unwrap_or(Value::Null);
                     (entries, evidence_zip)
                 }
@@ -1045,5 +1232,167 @@ mod tests {
         .example((".scratch/critic".to_string(), "text"))
         .example((".scratch/video/feedback".to_string(), "text"))
         .check();
+    }
+
+    fn test_stamp(bytes: &[u8], cacheable: bool) -> EvidenceZipStamp {
+        EvidenceZipStamp {
+            path: ".scratch/leak-evidence.zip".to_string(),
+            fingerprint: EvidenceZipFingerprint::from(bytes.to_vec()),
+            cacheable,
+        }
+    }
+
+    #[test]
+    fn an_unchanged_finding_does_not_compare_the_zip_again() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+        let cache = EvidenceZipCache::new();
+        let compares = AtomicUsize::new(0);
+        let compare = |_: &Path| {
+            compares.fetch_add(1, Ordering::SeqCst);
+            Some(false)
+        };
+        let stamp = |_: &Path| Some(test_stamp(b"same", true));
+
+        let first = cache.status_with("leak", Path::new("."), stamp, compare);
+        let second = cache.status_with("leak", Path::new("."), stamp, compare);
+
+        assert_eq!(
+            first,
+            Some((".scratch/leak-evidence.zip".to_string(), false))
+        );
+        assert_eq!(second, first);
+        assert_eq!(
+            compares.load(Ordering::SeqCst),
+            1,
+            "second listing compared again"
+        );
+    }
+
+    #[test]
+    fn a_recent_change_is_not_cached() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+        let cache = EvidenceZipCache::new();
+        let compares = AtomicUsize::new(0);
+        let compare = |_: &Path| {
+            compares.fetch_add(1, Ordering::SeqCst);
+            Some(true)
+        };
+        let stamp = |_: &Path| Some(test_stamp(b"recent", false));
+
+        cache.status_with("leak", Path::new("."), stamp, compare);
+        cache.status_with("leak", Path::new("."), stamp, compare);
+
+        assert_eq!(compares.load(Ordering::SeqCst), 2);
+        assert!(cache.lock().entries.is_empty());
+    }
+
+    #[test]
+    fn a_changed_fingerprint_does_not_reuse_the_cached_answer() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+        let cache = EvidenceZipCache::new();
+        let compares = AtomicUsize::new(0);
+        let compare = |_: &Path| {
+            let call = compares.fetch_add(1, Ordering::SeqCst);
+            Some(call > 0)
+        };
+        let same = |_: &Path| Some(test_stamp(b"first", true));
+        let changed = |_: &Path| Some(test_stamp(b"second", true));
+
+        let first = cache.status_with("leak", Path::new("."), same, compare);
+        let second = cache.status_with("leak", Path::new("."), changed, |_| {
+            compares.fetch_add(1, Ordering::SeqCst);
+            Some(true)
+        });
+
+        assert_eq!(first.map(|(_, stale)| stale), Some(false));
+        assert_eq!(second.map(|(_, stale)| stale), Some(true));
+        assert_eq!(compares.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn concurrent_listings_for_the_same_state_compare_once() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        let cache = Arc::new(EvidenceZipCache::new());
+        let compares = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let started = Arc::new((Mutex::new(false), Condvar::new()));
+        let stamp = |_: &Path| Some(test_stamp(b"busy", false));
+        let make_compare = |started: Arc<(Mutex<bool>, Condvar)>,
+                            release: Arc<(Mutex<bool>, Condvar)>,
+                            compares: Arc<AtomicUsize>| {
+            move |_: &Path| {
+                compares.fetch_add(1, Ordering::SeqCst);
+                {
+                    let mut seen = started.0.lock().unwrap();
+                    *seen = true;
+                    started.1.notify_all();
+                }
+                let mut go = release.0.lock().unwrap();
+                while !*go {
+                    go = release.1.wait(go).unwrap();
+                }
+                Some(false)
+            }
+        };
+        let mut handles = vec![];
+        handles.push({
+            let cache = cache.clone();
+            let compare = make_compare(started.clone(), release.clone(), compares.clone());
+            std::thread::spawn(move || cache.status_with("leak", Path::new("."), stamp, compare))
+        });
+        {
+            let mut seen = started.0.lock().unwrap();
+            while !*seen {
+                seen = started.1.wait(seen).unwrap();
+            }
+        }
+        handles.push({
+            let cache = cache.clone();
+            let compare = make_compare(started.clone(), release.clone(), compares.clone());
+            std::thread::spawn(move || cache.status_with("leak", Path::new("."), stamp, compare))
+        });
+        let waited = std::time::Instant::now();
+        while cache.lock().waiting == 0 {
+            assert!(
+                waited.elapsed().as_secs() < 10,
+                "second listing did not wait"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        {
+            let mut go = release.0.lock().unwrap();
+            *go = true;
+            release.1.notify_all();
+        }
+        for handle in handles {
+            assert_eq!(
+                handle.join().unwrap(),
+                Some((".scratch/leak-evidence.zip".to_string(), false))
+            );
+        }
+        assert_eq!(
+            compares.load(Ordering::SeqCst),
+            1,
+            "both listings read the evidence"
+        );
+    }
+
+    #[test]
+    fn the_cached_answers_are_bounded() {
+        let cache = EvidenceZipCache::new();
+        for index in 0..EVIDENCE_ZIP_CACHE_MAX + 5 {
+            let reference = format!("finding-{index}");
+            let fingerprint = format!("stamp-{index}");
+            let stamp = move |_: &Path| Some(test_stamp(fingerprint.as_bytes(), true));
+            cache.status_with(&reference, Path::new("."), stamp, |_| Some(false));
+        }
+        let state = cache.lock();
+        assert_eq!(state.entries.len(), EVIDENCE_ZIP_CACHE_MAX);
+        assert_eq!(state.order.len(), EVIDENCE_ZIP_CACHE_MAX);
     }
 }

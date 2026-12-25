@@ -24,6 +24,53 @@ use libc::__error as errno_location;
 use crate::files::check_file_path;
 use crate::util::*;
 
+/// The stat data of one entry in a folder, without following links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+    pub mode: u32,
+}
+
+impl EntryStat {
+    pub fn from_metadata(meta: &std::fs::Metadata) -> EntryStat {
+        use std::os::unix::fs::MetadataExt;
+        EntryStat {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            mode: meta.mode(),
+        }
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    fn from_stat(stat: &libc::stat) -> EntryStat {
+        EntryStat {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            size: stat.st_size as u64,
+            mtime: stat.st_mtime as i64,
+            mtime_nsec: stat.st_mtime_nsec as i64,
+            ctime: stat.st_ctime as i64,
+            ctime_nsec: stat.st_ctime_nsec as i64,
+            mode: stat.st_mode as u32,
+        }
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        (self.mode & libc::S_IFMT) == libc::S_IFLNK
+    }
+}
+
 /// An open folder.
 pub struct Dir(File);
 
@@ -72,9 +119,9 @@ impl Dir {
         Ok(dir)
     }
 
-    /// Whether `name` in this folder is a symbolic link, without following it.
-    /// A missing entry is `false`.
-    pub fn is_symlink(&self, name: &str) -> io::Result<bool> {
+    /// The stat data of `name` in this folder, without following a link.
+    /// `None` when the entry is not there.
+    pub fn entry_stat(&self, name: &str) -> io::Result<Option<EntryStat>> {
         let c_name = c_path(Path::new(name))?;
         let mut stat: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: both the descriptor and the name are valid here.
@@ -87,13 +134,19 @@ impl Dir {
             )
         };
         if rc == 0 {
-            return Ok((stat.st_mode & libc::S_IFMT) == libc::S_IFLNK);
+            return Ok(Some(EntryStat::from_stat(&stat)));
         }
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::NotFound {
-            return Ok(false);
+            return Ok(None);
         }
         Err(error)
+    }
+
+    /// Whether `name` in this folder is a symbolic link, without following it.
+    /// A missing entry is `false`.
+    pub fn is_symlink(&self, name: &str) -> io::Result<bool> {
+        Ok(self.entry_stat(name)?.is_some_and(|stat| stat.is_symlink()))
     }
 
     /// [`Dir::child`], making the folder when it is not there.

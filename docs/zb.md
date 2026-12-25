@@ -1385,12 +1385,16 @@ is a link out of the store's record folders is `500` (see
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
-- `evidence_zip` is `null` without `.scratch/evidence/`. Otherwise `path` is
+- `evidence_zip` is `null` without `.scratch/evidence/`, and also when
+  `.scratch` or `.scratch/evidence/` is a link leading out of the finding (the
+  rebuild route answers `409` for that state). Otherwise `path` is
   `.scratch/<slug>-evidence.zip` and `stale` is true when the zip or its
   `.sha256` is missing, is a link, or differs from what `zb evidence package`
   would write now. The comparison streams the evidence and the zip with bounded
   memory, and does not apply the 256 MiB rebuild cap: a valid zip that
-  `zb evidence package` wrote over that size is not stale.
+  `zb evidence package` wrote over that size is not stale. The server caches
+  the answer per finding by stat data only; files changed within the last two
+  seconds are compared again and not cached.
 - File bytes carry an `ETag`, `nosniff` and `Content-Security-Policy: sandbox`,
   and answer one `Range` with `206`. Text is sent as
   `text/plain; charset=utf-8`, images and videos as their type, anything else

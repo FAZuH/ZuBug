@@ -1321,3 +1321,85 @@ fn a_target_with_glob_characters_keeps_its_original() {
     assert_eq!(web.git(&["show", &format!("HEAD~1:{path}")]), "original");
     assert_eq!(web.git(&["show", "--name-only", "--format="]), path);
 }
+
+fn read_chars(pid: u32) -> u64 {
+    let text = fs::read_to_string(format!("/proc/{pid}/io")).unwrap();
+    text.lines()
+        .find_map(|line| line.strip_prefix("rchar: "))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn the_second_listing_of_an_unchanged_finding_reads_no_evidence() {
+    let web = Web::start();
+    web.write(".scratch/evidence/run.txt", "old\n");
+    web.write(".scratch/evidence/big.txt", vec![b'a'; 2 * 1024 * 1024]);
+    assert_eq!(web.rebuild_zip().status, 200);
+    // Let every stat get older than the cache quiet window.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let pid = web.serve.child.id();
+
+    let before_first = read_chars(pid);
+    let first = web.listing();
+    let first_read = read_chars(pid) - before_first;
+
+    assert_eq!(first["evidence_zip"]["stale"], false);
+    assert!(
+        first_read > 2 * 1024 * 1024,
+        "the first listing did not compare the zip: {first_read} bytes read"
+    );
+    let before_second = read_chars(pid);
+    let second = web.listing();
+    let second_read = read_chars(pid) - before_second;
+    assert_eq!(second["evidence_zip"]["stale"], false);
+    assert!(
+        second_read < 256 * 1024,
+        "the second listing read evidence contents: {second_read} bytes read"
+    );
+}
+
+#[test]
+fn the_listing_answers_follow_evidence_and_zip_changes() {
+    let web = Web::start();
+    let evidence = ".scratch/evidence/run.txt";
+    let zip = ".scratch/leak-evidence.zip";
+    let sidecar = ".scratch/leak-evidence.zip.sha256";
+    web.write(evidence, "old\n");
+    let stale = || {
+        web.listing()["evidence_zip"]["stale"]
+            .as_bool()
+            .expect("evidence_zip in listing")
+    };
+
+    assert!(stale());
+    assert_eq!(web.rebuild_zip().status, 200);
+    assert!(!stale(), "rebuild must show at once");
+
+    web.write(evidence, "new\n");
+    assert!(stale(), "same-size evidence edit");
+    assert_eq!(web.rebuild_zip().status, 200);
+    assert!(!stale());
+
+    web.write(".scratch/evidence/extra.txt", "x\n");
+    assert!(stale(), "added evidence file");
+    fs::remove_file(web.finding.join(".scratch/evidence/extra.txt")).unwrap();
+    assert!(!stale(), "removed extra file matches the zip again");
+
+    fs::remove_file(web.finding.join(evidence)).unwrap();
+    assert!(stale(), "removed evidence file");
+    assert_eq!(web.rebuild_zip().status, 200);
+    assert!(!stale());
+
+    web.write(zip, "not the zip");
+    assert!(stale(), "replaced zip");
+    assert_eq!(web.rebuild_zip().status, 200);
+    assert!(!stale());
+
+    web.write(sidecar, "bad sha\n");
+    assert!(stale(), "replaced .sha256");
+    assert_eq!(web.rebuild_zip().status, 200);
+    assert!(!stale());
+}

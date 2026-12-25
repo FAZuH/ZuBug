@@ -95,6 +95,7 @@ pub struct WebState {
     pub store_mode: String,
     pub root: PathBuf,
     by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
+    pub(crate) evidence_zip_cache: crate::review::EvidenceZipCache,
 }
 
 impl WebState {
@@ -106,6 +107,7 @@ impl WebState {
             store_mode,
             root,
             by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            evidence_zip_cache: crate::review::EvidenceZipCache::new(),
         }
     }
 }

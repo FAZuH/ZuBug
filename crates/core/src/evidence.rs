@@ -5,6 +5,8 @@ use std::io::{self};
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use sha2::Digest;
 use sha2::Sha256;
@@ -12,6 +14,7 @@ use sha2::Sha256;
 use crate::confined::read_within;
 use crate::confined::require_inside;
 use crate::confined::Dir;
+use crate::confined::EntryStat;
 
 #[cfg(test)]
 thread_local! {
@@ -355,6 +358,27 @@ pub struct EvidenceZipStatus {
     pub stale: bool,
 }
 
+/// A key made of stat data only, for the cached stale answer of one finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceZipFingerprint(Vec<u8>);
+
+impl From<Vec<u8>> for EvidenceZipFingerprint {
+    fn from(bytes: Vec<u8>) -> EvidenceZipFingerprint {
+        EvidenceZipFingerprint(bytes)
+    }
+}
+
+/// A finding's evidence stat stamp, taken before a full stale compare.
+#[derive(Clone, Debug)]
+pub struct EvidenceZipStamp {
+    /// The zip's path relative to the finding folder.
+    pub path: String,
+    pub fingerprint: EvidenceZipFingerprint,
+    /// False while any of these files changed within the last couple of
+    /// seconds: a result must not be cached then.
+    pub cacheable: bool,
+}
+
 const SCRATCH_DIR: &str = ".scratch";
 const EVIDENCE_DIR: &str = "evidence";
 const SUMS_NAME: &str = "SHA256SUMS.txt";
@@ -452,12 +476,13 @@ fn skip_entry(error: &io::Error) -> bool {
         )
 }
 
+struct EvidenceFile {
+    rel: String,
+    stat: EntryStat,
+}
+
 /// Walk the opened evidence folder without following links, by relative path.
-fn walk_evidence(
-    dir: &Dir,
-    prefix: &str,
-    out: &mut Vec<(String, u64)>,
-) -> Result<(), PackageError> {
+fn walk_evidence(dir: &Dir, prefix: &str, out: &mut Vec<EvidenceFile>) -> Result<(), PackageError> {
     let mut names = dir
         .names()
         .map_err(|e| PackageError::Failed(os_error_text(&e)))?;
@@ -481,11 +506,13 @@ fn walk_evidence(
                             "evidence filename contains newline or carriage return: {rel}"
                         )));
                     }
-                    let size = file
+                    let meta = file
                         .metadata()
-                        .map_err(|e| PackageError::Failed(os_error_text(&e)))?
-                        .len();
-                    out.push((rel, size));
+                        .map_err(|e| PackageError::Failed(os_error_text(&e)))?;
+                    out.push(EvidenceFile {
+                        rel,
+                        stat: EntryStat::from_metadata(&meta),
+                    });
                 }
                 Err(file_error) => {
                     if skip_entry(&child_error) && skip_entry(&file_error) {
@@ -499,10 +526,10 @@ fn walk_evidence(
     Ok(())
 }
 
-fn scan_evidence(evidence: &Dir) -> Result<Vec<(String, u64)>, PackageError> {
+fn scan_evidence(evidence: &Dir) -> Result<Vec<EvidenceFile>, PackageError> {
     let mut files = Vec::new();
     walk_evidence(evidence, "", &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
     Ok(files)
 }
 
@@ -530,10 +557,11 @@ fn sums_for(entries: &[FileEntry]) -> String {
     out
 }
 
-fn hash_evidence(evidence: &Dir, files: &[(String, u64)]) -> Result<Vec<FileEntry>, PackageError> {
+fn hash_evidence(evidence: &Dir, files: &[EvidenceFile]) -> Result<Vec<FileEntry>, PackageError> {
     let mut entries = Vec::with_capacity(files.len());
     let mut buf = vec![0u8; READ_BUFFER];
-    for (rel, _) in files {
+    for file_entry in files {
+        let rel = &file_entry.rel;
         let segments: Vec<&str> = rel.split('/').collect();
         let mut file = evidence
             .open_rel(&segments)
@@ -788,10 +816,14 @@ pub fn package_evidence(
     }
     run_test_hook();
     let files = scan_evidence(&dirs.evidence)?;
-    let planned_sums = files.iter().fold(0u64, |total, (rel, _)| {
-        total.saturating_add(sums_len_for(rel.len() as u64))
+    let planned_sums = files.iter().fold(0u64, |total, file| {
+        total.saturating_add(sums_len_for(file.rel.len() as u64))
     });
-    let planned = planned_zip_bytes(&files, planned_sums)?;
+    let sizes: Vec<(String, u64)> = files
+        .iter()
+        .map(|file| (file.rel.clone(), file.stat.size))
+        .collect();
+    let planned = planned_zip_bytes(&sizes, planned_sums)?;
     check_zip_limit(planned, limit)?;
     let entries = hash_evidence(&dirs.evidence, &files)?;
     let sizes: Vec<(String, u64)> = entries
@@ -884,6 +916,113 @@ fn zip_stale(
     write_zip_to_sink(&mut sink, &dirs.evidence, &entries)?;
     let (expected_size, expected_hash) = sink.finish();
     Ok(expected_size != zip_size || expected_hash != zip_hash)
+}
+
+const CACHE_QUIET_SECS: u64 = 2;
+
+fn append_name(out: &mut Vec<u8>, name: &str) {
+    out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+}
+
+fn append_stat(out: &mut Vec<u8>, stat: &EntryStat) {
+    out.extend_from_slice(&stat.dev.to_le_bytes());
+    out.extend_from_slice(&stat.ino.to_le_bytes());
+    out.extend_from_slice(&stat.size.to_le_bytes());
+    out.extend_from_slice(&stat.mtime.to_le_bytes());
+    out.extend_from_slice(&stat.mtime_nsec.to_le_bytes());
+    out.extend_from_slice(&stat.ctime.to_le_bytes());
+    out.extend_from_slice(&stat.ctime_nsec.to_le_bytes());
+    out.extend_from_slice(&stat.mode.to_le_bytes());
+}
+
+fn stat_is_recent(stat: &EntryStat, now: SystemTime) -> bool {
+    [(stat.mtime, stat.mtime_nsec), (stat.ctime, stat.ctime_nsec)]
+        .into_iter()
+        .any(|(seconds, nanos)| {
+            if seconds < 0 || nanos < 0 {
+                return true;
+            }
+            let when = SystemTime::UNIX_EPOCH
+                + Duration::new(seconds as u64, u32::try_from(nanos).unwrap_or(0));
+            match now.duration_since(when) {
+                Ok(age) => age < Duration::from_secs(CACHE_QUIET_SECS),
+                Err(_) => true,
+            }
+        })
+}
+
+fn now() -> SystemTime {
+    #[cfg(test)]
+    {
+        if let Some(now) = TEST_NOW.with(|slot| *slot.borrow()) {
+            return now;
+        }
+    }
+    SystemTime::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NOW: std::cell::RefCell<Option<SystemTime>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Fixes the clock for stamp tests on this thread; `None` restores the real one.
+#[cfg(test)]
+fn set_test_now(time: Option<SystemTime>) {
+    TEST_NOW.with(|slot| *slot.borrow_mut() = time);
+}
+
+/// The stat stamp of a finding's evidence, zip and checksum, taken through the
+/// no-follow folder handles and the same evidence walker as the full compare.
+/// `None` without an evidence folder inside the finding.
+pub fn evidence_zip_stamp(finding_dir: &Path) -> Option<EvidenceZipStamp> {
+    let dirs = open_evidence(finding_dir).ok()?;
+    let (zip_name, sidecar_name, relative) = zip_names(finding_dir);
+    let taken = now();
+    let mut bytes = Vec::new();
+    let mut cacheable = true;
+    append_name(&mut bytes, "evidence");
+    match scan_evidence(&dirs.evidence) {
+        Ok(files) => {
+            bytes.extend_from_slice(&(files.len() as u64).to_le_bytes());
+            for file in &files {
+                append_name(&mut bytes, &file.rel);
+                append_stat(&mut bytes, &file.stat);
+                if stat_is_recent(&file.stat, taken) {
+                    cacheable = false;
+                }
+            }
+        }
+        Err(_) => {
+            bytes.extend_from_slice(b"error");
+            cacheable = false;
+        }
+    }
+    for (label, name) in [("zip", &zip_name), ("sidecar", &sidecar_name)] {
+        append_name(&mut bytes, label);
+        append_name(&mut bytes, name);
+        match dirs.scratch.entry_stat(name) {
+            Ok(Some(stat)) => {
+                bytes.push(1);
+                append_stat(&mut bytes, &stat);
+                if stat_is_recent(&stat, taken) {
+                    cacheable = false;
+                }
+            }
+            Ok(None) => bytes.push(0),
+            Err(_) => {
+                bytes.push(2);
+                cacheable = false;
+            }
+        }
+    }
+    Some(EvidenceZipStamp {
+        path: relative,
+        fingerprint: EvidenceZipFingerprint(bytes),
+        cacheable,
+    })
 }
 
 /// The evidence zip of a finding folder as the page lists it: `None` without
@@ -1095,5 +1234,62 @@ mod tests {
             !status.stale,
             "a valid zip must not be stale just because of the web cap"
         );
+    }
+
+    #[test]
+    fn the_stamp_changes_for_evidence_zip_and_sidecar_changes() {
+        use std::time::Duration;
+        use std::time::SystemTime;
+        let (store, finding, _outside) = package_fixture("stamp");
+        package_evidence(&store, &finding, false, None).unwrap();
+        set_test_now(Some(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000),
+        ));
+
+        let base = evidence_zip_stamp(&finding).expect("stamp");
+        assert!(base.cacheable);
+        let same = evidence_zip_stamp(&finding).expect("stamp");
+        assert_eq!(base.fingerprint, same.fingerprint);
+        assert_eq!(base.path, ".scratch/leak-evidence.zip");
+
+        let evidence = finding.join(".scratch/evidence/inside.txt");
+        std::fs::write(&evidence, "INSIDE\n").unwrap();
+        let changed = evidence_zip_stamp(&finding).expect("stamp");
+        assert_ne!(base.fingerprint, changed.fingerprint, "same size edit");
+        assert!(changed.cacheable);
+
+        let more = finding.join(".scratch/evidence/more.txt");
+        std::fs::write(&more, "more\n").unwrap();
+        let added = evidence_zip_stamp(&finding).expect("stamp");
+        assert_ne!(changed.fingerprint, added.fingerprint, "added file");
+        std::fs::remove_file(&more).unwrap();
+        let removed = evidence_zip_stamp(&finding).expect("stamp");
+        assert_ne!(added.fingerprint, removed.fingerprint, "removed file");
+        assert_eq!(
+            changed.fingerprint, removed.fingerprint,
+            "back to the prior state"
+        );
+
+        let zip = finding.join(".scratch/leak-evidence.zip");
+        let sidecar = finding.join(".scratch/leak-evidence.zip.sha256");
+        std::fs::write(&zip, "not a zip").unwrap();
+        let replaced_zip = evidence_zip_stamp(&finding).expect("stamp");
+        assert_ne!(
+            removed.fingerprint, replaced_zip.fingerprint,
+            "replaced zip"
+        );
+        std::fs::write(&sidecar, "bad  path\n").unwrap();
+        let replaced_sidecar = evidence_zip_stamp(&finding).expect("stamp");
+        assert_ne!(
+            replaced_zip.fingerprint, replaced_sidecar.fingerprint,
+            "replaced sidecar"
+        );
+
+        set_test_now(Some(SystemTime::UNIX_EPOCH + Duration::from_secs(100)));
+        assert!(
+            !evidence_zip_stamp(&finding).expect("stamp").cacheable,
+            "recent files must not be cached"
+        );
+        set_test_now(None);
     }
 }
