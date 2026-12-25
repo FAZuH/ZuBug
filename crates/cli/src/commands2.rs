@@ -2024,7 +2024,8 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             if skip_hash_blocks.contains(&"report") {
                 if let Some(Value::Object(report_block)) = record.get("report") {
                     if let Some(Value::String(given)) = report_block.get("view_sha256") {
-                        let expected = crate::stages::report_expected_hash(&stage_dir, &record);
+                        let view = crate::stages::saved_report_view(&stage_dir, &record);
+                        let expected = sha256_hex(view.as_bytes());
                         if *given != expected {
                             return zb_err(format!(
                                 "finding: report.view_sha256 is a derived read-only field (expected: sha256 of the generated view, {})",

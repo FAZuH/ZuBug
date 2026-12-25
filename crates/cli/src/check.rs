@@ -1407,7 +1407,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             "report",
             "10_HUNTER_REPORT.md",
             &dir,
-            &crate::stages::render_report(&dir, &record),
+            &crate::stages::saved_report_view(&dir, &record),
             Some(stage_stored_hash(block)),
             &reference,
         );
