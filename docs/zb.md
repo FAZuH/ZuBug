@@ -1878,7 +1878,7 @@ rely on these names.
 | `claimed-by` | after a claim; removed by release, block, complete, fail and cancel | agent name |
 | `claimed-at`, `machine` | after a claim; kept until the next claim replaces them | ISO time in UTC, claimer's machine |
 | `blocked-by` | on block | agent name |
-| `block-until` | server, on block or extend | ISO time in UTC, when the block ends |
+| `block-until` | server, on block or extend; removed when the block ends or is unblocked | ISO time in UTC, when the block ends; never on an `edited` hold |
 | `blocked-at` | server or plugin, on block or extend | ISO time in UTC, when the block period started |
 | `block-ended` | server, when a block ends by timer; removed by claim or release | presence means the task is taken by number only |
 | `ended-by`, `ended-at`, `ended-day` | on complete, fail and cancel | agent name, ISO time in UTC, UTC day `YYYY-MM-DD` |

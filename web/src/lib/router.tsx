@@ -70,6 +70,29 @@ export interface LocationState {
 let lastNav: NavType = "push";
 const listeners = new Set<() => void>();
 let popRegistered = false;
+const HISTORY_MARKER = "__zbHistoryMarker";
+
+function markerState(state: Record<string, unknown>): Record<string, unknown> {
+  return { ...state, [HISTORY_MARKER]: true };
+}
+
+/** Whether the current history entry is the same-page marker pushed on open. */
+export function hasHistoryMarker(): boolean {
+  const state = window.history.state as Record<string, unknown> | null;
+  return state?.[HISTORY_MARKER] === true;
+}
+
+/** Push a same-URL entry so Back closes the overlay instead of leaving the page. */
+export function pushHistoryMarker(): void {
+  if (hasHistoryMarker()) return;
+  saveScroll();
+  window.history.pushState(markerState((window.history.state ?? {}) as Record<string, unknown>), "", window.location.href);
+}
+
+/** Move back off the marker, if it is still the current entry. */
+export function dismissHistoryMarker(): void {
+  if (hasHistoryMarker()) window.history.back();
+}
 
 function snapshot(): LocationState {
   return {
@@ -133,7 +156,11 @@ export function useLocation(): LocationState {
 export function navigate(to: string, opts?: { state?: Record<string, unknown> }) {
   if (guard && !guard.allow()) return;
   saveScroll();
-  window.history.pushState({ ...(opts?.state ?? {}) }, "", to);
+  const state = { ...(opts?.state ?? {}) };
+  // A marker is a duplicate of the page it opened over: replace it, so Back
+  // after the new page goes to the previous page with no dead step.
+  if (hasHistoryMarker()) window.history.replaceState(state, "", to);
+  else window.history.pushState(state, "", to);
   lastNav = "push";
   notify();
 }
