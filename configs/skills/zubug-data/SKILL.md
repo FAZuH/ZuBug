@@ -48,7 +48,7 @@ lists page with `limit` and `offset`.
 
 ## Server workspace
 
-A workspace whose zb MCP entry runs `zb mcp proxy --url` or `ssh` keeps its
+A workspace whose zb MCP entry runs `zb mcp proxy` or `ssh` keeps its
 records on the server. There the CLI refuses every record command, reads
 included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
 `ledger`, `policy`, `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`,
@@ -58,9 +58,10 @@ included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
 refusal.
 
 These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `gc`, `schema`,
-`cvss score`, `config` (this machine's settings; the server's are
-`get_config`), `video record`/`frames`/`scan`/`fillcheck`, `wiki` except notes,
-and `finding git-init`/`commit`/`sync-setup`/`remote`.
+`cvss score`, `config`, `video record`/`frames`/`scan`/`fillcheck`, `wiki`
+except notes, and `finding git-init`/`commit`/`sync-setup`/`remote`. `config
+show`/`set` reads and writes the local store's `config.json`, not the server's,
+which is `get_config`/`set_config`.
 
 Adding or setting a platform, vendor or program on the server takes the admin
 toolset, which the operator registers:

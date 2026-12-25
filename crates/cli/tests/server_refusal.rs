@@ -34,16 +34,36 @@ fn workspace(t: &T, name: &str) -> PathBuf {
     ws
 }
 
-fn write_config(ws: &Path, text: &str) {
+fn write_project_file(ws: &Path, name: &str, text: &str) {
     fs::create_dir_all(ws.join(".opencode")).unwrap();
-    fs::write(ws.join(".opencode/opencode.json"), text).unwrap();
+    fs::write(ws.join(".opencode").join(name), text).unwrap();
+}
+
+fn write_config(ws: &Path, text: &str) {
+    write_project_file(ws, "opencode.json", text);
+}
+
+fn config_with(entry: Value) -> String {
+    json!({"mcp": {"servers": {"zb-0123abcd": entry}}}).to_string()
+}
+
+fn server_config() -> String {
+    config_with(json!({"type": "local", "command": proxy_command(URL)}))
 }
 
 fn register(ws: &Path, command: Value) {
-    let config =
-        json!({"mcp": {"servers": {"zb-0123abcd": {"type": "local", "command": command}}}});
-    write_config(ws, &config.to_string());
+    write_config(
+        ws,
+        &config_with(json!({"type": "local", "command": command})),
+    );
 }
+
+/// A server entry in a file only a JSONC parser can read.
+fn commented_server_config() -> String {
+    format!("// written by hand\n{}", server_config())
+}
+
+const COMMENTED_WITHOUT_ZB: &str = "{\n  // theme only\n  \"theme\": \"dark\",\n}\n";
 
 /// Make `ws` the workspace the store itself names, as `zb init DIR` does.
 fn point_store_at(t: &T, ws: &Path) {
@@ -305,22 +325,187 @@ fn an_empty_root_is_not_an_override() {
     assert!(err.contains("would use the local store"), "{err}");
 }
 
+fn assert_cannot_tell(run: (i32, String, String), file: &str) {
+    let (code, out, err) = run;
+    assert_eq!(code, 1, "{out} {err}");
+    assert!(
+        err.starts_with("zb: cannot tell whether this workspace uses a server: "),
+        "{err}"
+    );
+    assert!(err.contains(file), "{err}");
+    assert!(err.contains("--root DIR"), "{err}");
+}
+
+fn add_platform_in(t: &T, ws: &Path) -> (i32, String, String) {
+    zb_in(t, &["platform", "add", "one", "--name", "One"], ws)
+}
+
 #[test]
 fn an_unreadable_workspace_config_is_not_taken_for_local() {
     let t = T::new();
     t.init();
     let ws = workspace(&t, "ws");
-    write_config(&ws, "{ // a comment\n}");
+    write_config(&ws, &commented_server_config());
 
-    let (code, _out, err) = zb_in(&t, &["platform", "add", "one", "--name", "One"], &ws);
+    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.json");
+}
+
+#[test]
+fn a_server_entry_in_jsonc_alone_is_found() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    write_project_file(&ws, "opencode.jsonc", &server_config());
+
+    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
 
     assert_eq!(code, 1);
-    assert!(
-        err.starts_with("zb: cannot tell whether this workspace uses a server: "),
-        "{err}"
+    assert_eq!(
+        err,
+        refusal("program list", "Use the MCP tool list_records.")
     );
-    assert!(err.contains("opencode.json"), "{err}");
-    assert!(err.contains("--root DIR"), "{err}");
+}
+
+#[test]
+fn a_server_entry_in_jsonc_beside_a_local_json_is_found() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    register(&ws, local_command());
+    write_project_file(&ws, "opencode.jsonc", &server_config());
+
+    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+
+    assert_eq!(code, 1);
+    assert_eq!(
+        err,
+        refusal("program list", "Use the MCP tool list_records.")
+    );
+}
+
+#[test]
+fn a_commented_jsonc_that_names_zb_is_not_taken_for_local() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    write_project_file(&ws, "opencode.jsonc", &commented_server_config());
+
+    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.jsonc");
+}
+
+#[test]
+fn a_commented_jsonc_that_names_zb_beside_a_local_json_is_not_taken_for_local() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    register(&ws, local_command());
+    write_project_file(&ws, "opencode.jsonc", &commented_server_config());
+
+    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.jsonc");
+}
+
+#[test]
+fn a_jsonc_that_cannot_hold_a_zb_entry_is_ignored() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    register(&ws, local_command());
+    write_project_file(&ws, "opencode.jsonc", COMMENTED_WITHOUT_ZB);
+
+    let (code, _out, err) = add_platform_in(&t, &ws);
+
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn a_commented_json_that_cannot_hold_a_zb_entry_is_ignored() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    write_config(&ws, COMMENTED_WITHOUT_ZB);
+
+    let (code, _out, err) = add_platform_in(&t, &ws);
+
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
+fn an_unreadable_store_config_is_not_taken_for_no_server() {
+    let t = T::new();
+    t.init();
+    fs::write(t.root.join("config.json"), "{\"workspace\": ").unwrap();
+    let elsewhere = t.tmp.join("cache");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let store = t.root.display().to_string();
+
+    let run = t.run_opts(
+        &["program", "list"],
+        false,
+        Some(&elsewhere),
+        &[("ZUBUG_DATA", &store)],
+    );
+
+    assert_cannot_tell(run, "config.json");
+}
+
+#[test]
+fn a_server_entry_edited_by_hand_still_counts() {
+    let t = T::new();
+    t.init();
+    let ws = workspace(&t, "ws");
+    let local = |command: Value| json!({"type": "local", "command": command});
+    let joined = format!("--url={URL}");
+    let shell = format!("zb mcp proxy --url '{URL}'");
+    let proxy = "http://127.0.0.1:8765/mcp";
+    let ssh = "hunt-host";
+    let entries = [
+        (local(json!(["zb", "mcp", "proxy", joined])), proxy),
+        (
+            local(json!(["npx", "zb", "mcp", "proxy", "--url", URL])),
+            proxy,
+        ),
+        (
+            local(json!(["zb", "mcp", "proxy", "--x", "--url", URL])),
+            proxy,
+        ),
+        (
+            local(json!(["zb", "mcp", "--root", "/s", "proxy", "--url", URL])),
+            proxy,
+        ),
+        (local(json!(["sh", "-c", shell])), proxy),
+        (json!({"type": "remote", "url": URL}), proxy),
+        (local(json!(["/usr/bin/ssh", "hunt-host", "zb mcp"])), ssh),
+        (local(json!(["ssh", "hunt-host", "zb", "mcp"])), ssh),
+        (
+            local(json!(["ssh", "-p", "2222", "-T", "hunt-host", "zb mcp"])),
+            ssh,
+        ),
+        (
+            local(json!([
+                "ssh",
+                "-Ti",
+                "key",
+                "-p2222",
+                "hunt-host",
+                "zb mcp"
+            ])),
+            ssh,
+        ),
+        (local(json!(["ssh", "hunt-host"])), ssh),
+        (local(json!(["sh", "-c", "exec ssh hunt-host zb mcp"])), ssh),
+    ];
+
+    let missed: Vec<String> = entries
+        .iter()
+        .filter_map(|(entry, server)| {
+            write_config(&ws, &config_with(entry.clone()));
+            let (_code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+            let expected = format!("zb: this workspace uses the server at {server}; ");
+            (!err.starts_with(&expected)).then(|| format!("{entry}: {err}"))
+        })
+        .collect();
+
+    assert_eq!(missed, Vec::<String>::new());
 }
 
 #[test]

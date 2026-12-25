@@ -971,9 +971,9 @@ stdio server.
 
 #### Server workspaces
 
-A workspace is a server workspace when its `.opencode/opencode.json` has an
-enabled zb entry that runs `zb mcp proxy --url` or `ssh`. Its records are on the
-server, so without `--root` the CLI refuses record commands there, reads
+A workspace is a server workspace when its `.opencode/opencode.json` or
+`.opencode/opencode.jsonc` has an enabled zb entry that reaches a server. Its
+records are there, so without `--root` the CLI refuses record commands, reads
 included, and exits 1:
 
 ```text
@@ -981,10 +981,23 @@ zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" w
 Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
 ```
 
+A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
+`zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
+
+- it has a `url` (OpenCode's `"type": "remote"`);
+- its command has `mcp` and later `proxy` (`--url URL` or `--url=URL`); or
+- its command runs `ssh`, by name or path.
+
+zb does not look inside a wrapper script, at another entry name, at the global
+OpenCode config, or at an `opencode.json` in the workspace root.
+
 The workspace counts when the current directory is in it (the nearest `.zubug`
 marker), or when the resolved store's `config.json` names it, so a command run
-from the cache folder counts too. A project config that exists but is not strict
-JSON is refused the same way: zb cannot tell which store is meant.
+from the cache folder counts too.
+
+zb refuses the same way when it cannot tell which store is meant: the store's
+`config.json` is unreadable, or one of the two project files is not strict JSON
+(zb reads no comments or trailing commas) and mentions `zb`.
 
 | Still runs | Refused |
 |---|---|

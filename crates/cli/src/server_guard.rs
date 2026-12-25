@@ -263,20 +263,16 @@ fn asks_for_help(args: &[String]) -> bool {
 /// directory is in, or the one the store names (so that a command run from the
 /// cache folder counts too).
 fn server_of(store: &Store) -> Res<Option<String>> {
-    let named = crate::misc::load_config(store)
-        .ok()
-        .and_then(|config| get_str(&config, "workspace"))
-        .filter(|path| !path.is_empty())
-        .map(|path| expanduser_str(&path));
-    for workspace in [crate::dirs::enclosing_workspace(), named]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(workspace) = crate::dirs::enclosing_workspace() {
         if let Some(server) = workspace_server(&workspace)? {
             return Ok(Some(server));
         }
     }
-    Ok(None)
+    let config = crate::misc::load_config(store)?;
+    match get_str(&config, "workspace").filter(|path| !path.is_empty()) {
+        Some(path) => workspace_server(&expanduser_str(&path)),
+        None => Ok(None),
+    }
 }
 
 /// Refuse a record command in a server workspace. `words` is the command line
