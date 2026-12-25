@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::committer::{self, Written};
+use zb_core::git::Repo;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
 use crate::auth;
@@ -123,6 +125,7 @@ impl EventBus {
 }
 
 struct ServerState {
+    written: Written,
     executor: Arc<dyn crate::mcp::ToolExecutor>,
     token_hash: Arc<RwLock<[u8; 32]>>,
     /// Serializes token resets so the token-file write and the in-memory
@@ -347,7 +350,9 @@ fn run(
             "zb serve: note: plain HTTP on a non-loopback address; the bearer token is not encrypted, so use a trusted network (tailnet) or a TLS terminator in front"
         );
     }
+    let (written, writes) = Written::channel();
     let state = Arc::new(ServerState {
+        written: written.clone(),
         executor,
         token_hash: Arc::new(RwLock::new(auth::hash_token(&token))),
         token_reset_lock: Mutex::new(()),
@@ -369,6 +374,9 @@ fn run(
         let stop = state.stop.clone();
         std::thread::spawn(move || watch_events(&root, bus, stop))
     };
+    let committer = committer::start(store.root.clone(), state.stop.clone(), writes);
+    // What an earlier server, or a `zb` command on the server, left uncommitted.
+    written.signal();
     serve_loop(listener, state.clone());
     eprintln!("zb serve: shutting down");
     state.stop.store(true, Ordering::SeqCst);
@@ -383,6 +391,7 @@ fn run(
         std::thread::sleep(Duration::from_millis(10));
     }
     let _ = watcher.join();
+    let _ = committer.join();
     Ok(0)
 }
 
@@ -471,11 +480,16 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
             }
         };
         let root = state.root.as_deref();
-        return if web {
-            crate::review::files(&mut writer, &mut reader, &request, &state.web)
+        if web {
+            // A save from the page commits itself.
+            crate::review::files(&mut writer, &mut reader, &request, &state.web);
         } else {
-            crate::files::handle(&mut writer, &mut reader, &request, root)
-        };
+            crate::files::handle(&mut writer, &mut reader, &request, root);
+            if request.method == "PUT" {
+                state.written.signal();
+            }
+        }
+        return;
     }
     if let Err(e) = httpd::read_body(&mut reader, &mut request, httpd::MAX_BODY_BYTES) {
         return read_failed(&mut writer, &e);
@@ -942,6 +956,10 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
             return;
         }
     };
+    let writes = method_name.as_deref() == Some("tools/call")
+        && value["params"]["name"]
+            .as_str()
+            .is_some_and(crate::mcp::is_write_tool);
     let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::mcp::handle_value(
             value,
@@ -951,6 +969,10 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
             crate::mcp::Transport::Http,
         )
     }));
+    // A refused or failed call may have written part of what it does.
+    if writes {
+        state.written.signal();
+    }
     match dispatched {
         Ok(Some(response_value)) => {
             let mut response = httpd::Response::json(200, &response_value);
@@ -1149,7 +1171,7 @@ fn handle_git(
     }
     match route.action {
         GitAction::InfoRefs(service) => advertise_refs(stream, &repo, service),
-        GitAction::Rpc(service) => git_rpc(stream, request, &repo, service),
+        GitAction::Rpc(service) => git_rpc(stream, request, &store, &repo, service),
     }
 }
 
@@ -1181,19 +1203,24 @@ fn advertise_refs(stream: &mut TcpStream, repo: &Path, service: GitService) {
     let _ = httpd::write_response(stream, &response);
 }
 
-fn git_rpc(stream: &mut TcpStream, request: &httpd::Request, repo: &Path, service: GitService) {
-    if service == GitService::ReceivePack {
+fn git_rpc(
+    stream: &mut TcpStream,
+    request: &httpd::Request,
+    store: &crate::store::Store,
+    repo: &Path,
+    service: GitService,
+) {
+    // Held for a push, so that no commit of zb runs in the middle of it. A
+    // repository that stays busy is left to git's own locks.
+    let held = (service == GitService::ReceivePack).then(|| Repo::lock(store, repo));
+    if let Some(held) = &held {
         // A finding directory is a checkout, so a push must update the
         // working tree the same way finding git-init configures it.
-        let configured = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["config", "receive.denyCurrentBranch", "updateInstead"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !matches!(configured, Ok(status) if status.success()) {
+        let configured = held
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(Repo::accept_pushes);
+        if configured.is_err() {
             eprintln!(
                 "zb serve: warning: could not set receive.denyCurrentBranch=updateInstead in {}; a push may be refused",
                 repo.display()
@@ -1623,6 +1650,7 @@ mod tests {
         let token_path = root.join("serve-token");
         std::fs::write(&token_path, "initial-token\n").unwrap();
         let state = Arc::new(ServerState {
+            written: Written::channel().0,
             executor: Arc::new(NoopExecutor),
             token_hash: Arc::new(RwLock::new(auth::hash_token("initial-token"))),
             token_reset_lock: Mutex::new(()),
@@ -1713,6 +1741,7 @@ mod tests {
     fn stream_test_state(root: &Path) -> Arc<ServerState> {
         crate::store::Store::new(root.to_path_buf()).init().unwrap();
         Arc::new(ServerState {
+            written: Written::channel().0,
             executor: Arc::new(NoopExecutor),
             token_hash: Arc::new(RwLock::new(auth::hash_token("stream-token"))),
             token_reset_lock: Mutex::new(()),

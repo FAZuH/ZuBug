@@ -1,24 +1,52 @@
+use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
+use std::process::Stdio;
 
+use crate::record_files::lock_repo;
 use crate::record_files::require_own_git_dir;
+use crate::store::Store;
 use crate::util::*;
 
 pub fn git_line(repo: &Path, args: &[&str]) -> Res<String> {
-    let output = match Command::new("git").arg("-C").arg(repo).args(args).output() {
-        Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return zb_err("git is not installed")
+    let stdout = git_output(repo, args, None)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
+
+/// Run git in `repo`, with `input` on its stdin, and return its stdout as is.
+fn git_output(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Res<Vec<u8>> {
+    let failed = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return "git is not installed".to_string();
         }
-        Err(e) => {
-            return zb_err(format!(
-                "git {} failed in {}: {}",
-                args.join(" "),
-                repo.display(),
-                os_error_text(&e)
-            ))
-        }
+        format!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            repo.display(),
+            os_error_text(&e)
+        )
     };
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // Git reads a list from stdin to its end before it answers. One that
+    // stops early says why in its exit status.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        let _ = stdin.write_all(input);
+    }
+    let output = child.wait_with_output().map_err(failed)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -35,79 +63,144 @@ pub fn git_line(repo: &Path, args: &[&str]) -> Res<String> {
             message
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout)
 }
 
-pub const FINDING_GITIGNORE: &str = "/*\n!/.gitignore\n!/FORM.md\n!/NOTES.md\n!/POC.mp4\n";
+/// A folder of the store that zb may run a writing git in: its `.git` is a
+/// directory of its own (or not there yet), and no other zb writer holds it.
+pub struct Repo {
+    dir: PathBuf,
+    _lock: FileLock,
+}
 
-pub fn finding_git_init(directory: &Path) -> Res<Vec<String>> {
-    require_own_git_dir(directory)?;
-    let mut notes: Vec<String> = vec![];
-    let ignore = directory.join(".gitignore");
-    if !ignore.exists() {
-        atomic_write(&ignore, FINDING_GITIGNORE)?;
-        notes.push("wrote .gitignore".to_string());
-    } else {
-        let current = std::fs::read_to_string(&ignore).unwrap_or_default();
-        if current != FINDING_GITIGNORE {
-            atomic_write(&ignore, FINDING_GITIGNORE)?;
-            notes.push("updated .gitignore to the zb whitelist".to_string());
+impl Repo {
+    pub fn lock(store: &Store, dir: &Path) -> Res<Repo> {
+        require_own_git_dir(dir)?;
+        Ok(Repo {
+            dir: dir.to_path_buf(),
+            _lock: lock_repo(store, dir)?,
+        })
+    }
+
+    pub fn has_git(&self) -> bool {
+        self.dir.join(".git").exists()
+    }
+
+    /// Write the ignore file and make the repository, each only if needed.
+    /// Returns what was done.
+    pub fn setup(&self, ignore: &str) -> Res<Vec<&'static str>> {
+        let mut done = vec![];
+        let path = self.dir.join(".gitignore");
+        if !path.exists() {
+            atomic_write(&path, ignore)?;
+            done.push("wrote .gitignore");
+        } else if std::fs::read_to_string(&path).unwrap_or_default() != ignore {
+            atomic_write(&path, ignore)?;
+            done.push("updated .gitignore");
         }
+        if !self.has_git() {
+            git_line(&self.dir, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+            done.push("initialized git repo");
+        }
+        Ok(done)
     }
-    if !directory.join(".git").exists() {
-        git_line(directory, &["-c", "init.defaultBranch=main", "init", "-q"])?;
-        notes.push("initialized git repo".to_string());
-    }
-    if directory.join(".git").exists() {
+
+    /// Let a push over `/git/` update the working tree.
+    pub fn accept_pushes(&self) -> Res<()> {
         git_line(
-            directory,
+            &self.dir,
             &["config", "receive.denyCurrentBranch", "updateInstead"],
-        )?;
+        )
+        .map(|_| ())
     }
-    Ok(notes)
+
+    /// Run git on paths taken as they are written. Without a repository of its
+    /// own, git would act on the one above, such as the store's.
+    fn paths_git(&self, args: &[&str], input: Option<&[u8]>) -> Res<Vec<u8>> {
+        if !self.has_git() {
+            return zb_err(format!("{} is not a git repository", self.dir.display()));
+        }
+        git_output(&self.dir, &[&["--literal-pathspecs"], args].concat(), input)
+    }
+
+    /// Whether `path` is in a folder that has a `.git` of its own.
+    fn in_nested_repo(&self, path: &[u8]) -> bool {
+        path.iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'/')
+            .any(|(end, _)| {
+                let folder = self.dir.join(OsStr::from_bytes(&path[..end]));
+                std::fs::symlink_metadata(folder.join(".git")).is_ok()
+            })
+    }
+
+    /// Stage what changed under `specs`, except nested repositories, and
+    /// return every staged path under them. The rest is left as it is.
+    pub fn stage(&self, specs: &[&str]) -> Res<Vec<Vec<u8>>> {
+        let status = [
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+        ];
+        let status = self.paths_git(&[&status[..], specs].concat(), None)?;
+        if status.is_empty() {
+            return Ok(vec![]);
+        }
+        // `XY path`: a blank Y has nothing left to stage.
+        let changed: Vec<&[u8]> = nul_list(&status)
+            .filter(|entry| entry.len() > 3 && entry[1] != b' ')
+            .map(|entry| &entry[3..])
+            .filter(|path| !self.in_nested_repo(path))
+            .collect();
+        if !changed.is_empty() {
+            let add = ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"];
+            self.paths_git(&add, Some(&changed.join(&0)))?;
+        }
+        let staged = [
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--",
+        ];
+        let staged = self.paths_git(&[&staged[..], specs].concat(), None)?;
+        Ok(nul_list(&staged).map(<[u8]>::to_vec).collect())
+    }
+
+    /// Commit these staged paths, and nothing else, under zb's own identity.
+    pub fn commit(&self, paths: &[Vec<u8>], subject: &str, body: &str) -> Res<()> {
+        // Git reads an empty list as "everything staged".
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let args = [
+            "-c",
+            "user.name=zubug",
+            "-c",
+            "user.email=zubug@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            subject,
+            "-m",
+            body,
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        self.paths_git(&args, Some(&paths.join(&0))).map(|_| ())
+    }
 }
 
-/// Commit under zb's own identity: everything staged, or `only` these paths.
-pub fn zubug_commit(dir: &Path, subject: &str, body: &str, only: &[&str]) -> Res<()> {
-    let mut args = vec![
-        "--literal-pathspecs",
-        "-c",
-        "user.name=zubug",
-        "-c",
-        "user.email=zubug@localhost",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-q",
-        "-m",
-        subject,
-        "-m",
-        body,
-    ];
-    if !only.is_empty() {
-        args.push("--");
-        args.extend(only);
-    }
-    git_line(dir, &args).map(|_| ())
-}
-
-/// Commit one file of a finding as it is on disk; whatever else is staged or
-/// changed stays that way. Nothing to commit is not an error.
-pub fn commit_file(dir: &Path, path: &str, subject: &str, body: &str) -> Res<()> {
-    require_own_git_dir(dir)?;
-    if !dir.join(".git").exists() {
-        finding_git_init(dir)?;
-    }
-    // Exit 0 means ignored. `./` keeps a leading `:` from being pathspec magic.
-    if git_line(dir, &["check-ignore", "-q", "--", &format!("./{path}")]).is_ok() {
-        return zb_err("not in the finding's history: its .gitignore leaves this file out");
-    }
-    git_line(dir, &["--literal-pathspecs", "add", "--", path])?;
-    let staged = ["diff", "--cached", "--name-only", "--", path];
-    if git_line(dir, &[&["--literal-pathspecs"], &staged[..]].concat())?.is_empty() {
-        return Ok(());
-    }
-    zubug_commit(dir, subject, body, &[path])
+fn nul_list(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
 }
 
 pub fn form_backup_files(dir: &Path) -> Vec<String> {

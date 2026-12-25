@@ -160,7 +160,7 @@ platform draft:
 ## Inputs
 
 - Finding directory: top-level `FORM.md`, `NOTES.md`, `POC.mp4`,
-  `attachments/` (relative symlinks only, gitignored); `.scratch/`
+  `attachments/` (relative symlinks only); `.scratch/`
   holds `evidence/`, `stages/` generated views (report, compliance, poc),
   and may hold `video/` (with `review/<round>/REVIEW.md`).
 - Program ref and the engagement URL.

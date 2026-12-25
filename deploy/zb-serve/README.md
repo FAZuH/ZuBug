@@ -258,6 +258,22 @@ To settle one, `zb file pull --finding <ref> <path>`, merge the old store's file
 into the working copy, and `zb file push --finding <ref> <path>`.
 See "Record files" in [docs/zb.md](../../docs/zb.md).
 
+## History of the documents
+
+By default git keeps only `FORM.md`, `NOTES.md` and `POC.mp4` of each finding,
+on `commit_finding`. To have the server keep every document in git, back up the
+`data` volume, then:
+
+    docker compose exec zb-serve zb config set history.track=documents
+    docker compose exec zb-serve zb init
+
+From then on the server commits after each upload and each write. Evidence and
+videos go into plain git, so the volume grows with every take, and deleting a
+file does not erase it. The token, the databases and the config and cache
+folders under `/data` stay out of every history. Records are not in git: back
+up `store.db` too. See "History of the documents" in
+[docs/zb.md](../../docs/zb.md).
+
 ## The board
 
 The board is at `/board/`. `proxy` asks `zb serve`

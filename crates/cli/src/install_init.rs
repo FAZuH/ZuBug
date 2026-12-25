@@ -700,6 +700,7 @@ pub fn cmd_init(store: &Store, dir: Option<String>, rollback: bool) -> Res<i32> 
         return rollback_release(store, &mut config);
     }
     store.init()?;
+    crate::history::update(store, "zb init");
     let mut config = load_config(store)?;
     let has_pointer = get_str(&config, "workspace")
         .map(|s| !s.is_empty())

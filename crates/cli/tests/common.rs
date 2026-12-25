@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -946,10 +946,13 @@ impl Serve {
         });
         let log = Arc::new(Mutex::new(seen));
         let drain_log = log.clone();
+        // Line by line, so that a test can wait for a message.
         std::thread::spawn(move || {
-            let mut rest = String::new();
-            let _ = reader.read_to_string(&mut rest);
-            drain_log.lock().unwrap().push_str(&rest);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+                drain_log.lock().unwrap().push_str(&line);
+                line.clear();
+            }
         });
         Serve { child, port, log }
     }
@@ -1074,5 +1077,64 @@ pub fn http_request(
         status,
         headers: response_headers,
         body: response_body,
+    }
+}
+
+/// One MCP session over HTTP.
+pub struct Mcp {
+    port: u16,
+    session: String,
+}
+
+impl Mcp {
+    pub fn start(port: u16) -> Mcp {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"zb_api": {"protocol": 1}}}});
+        let response = Self::post(port, None, &body);
+        let session = response
+            .header("mcp-session-id")
+            .expect("a session")
+            .to_string();
+        Mcp { port, session }
+    }
+
+    fn post(port: u16, session: Option<&str>, body: &Value) -> HttpResponse {
+        let auth = format!("Bearer {SERVE_TOKEN}");
+        let mut headers = vec![
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        if let Some(session) = session {
+            headers.push(("Mcp-Session-Id", session));
+        }
+        http_request(
+            port,
+            "POST",
+            "/mcp?toolsets=default,stages",
+            &headers,
+            Some(body.to_string().as_bytes()),
+        )
+    }
+
+    /// The text of a tool call, and whether it failed.
+    pub fn call(&self, name: &str, arguments: Value) -> (String, bool) {
+        let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+        let response = Self::post(self.port, Some(&self.session), &body).json();
+        assert!(response["result"].is_object(), "{name}: {response}");
+        (
+            response["result"]["content"].to_string(),
+            response["result"]["isError"].as_bool().unwrap(),
+        )
+    }
+
+    pub fn ok(&self, name: &str, arguments: Value) -> String {
+        let (text, failed) = self.call(name, arguments.clone());
+        assert!(!failed, "{name} {arguments}: {text}");
+        text
+    }
+
+    pub fn refused(&self, name: &str, arguments: Value, reason: &str) {
+        let (text, failed) = self.call(name, arguments.clone());
+        assert!(failed, "{name} {arguments} was accepted: {text}");
+        assert!(text.contains(reason), "{name} {arguments}: {text}");
     }
 }

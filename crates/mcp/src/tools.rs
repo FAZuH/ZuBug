@@ -1044,6 +1044,13 @@ fn error_result(text: String) -> Value {
     json!({"content": [text_block(text)], "isError": true})
 }
 
+/// Whether a call of this tool can change the store.
+pub fn is_write_tool(name: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|tool| tool.name == name && !tool.hints.read_only)
+}
+
 fn find_op(name: &str) -> &'static Op {
     ops::OPS
         .iter()

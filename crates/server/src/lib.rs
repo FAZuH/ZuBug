@@ -1,4 +1,5 @@
 pub mod auth;
+mod committer;
 mod files;
 pub mod httpd;
 mod review;

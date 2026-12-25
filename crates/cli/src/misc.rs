@@ -2,6 +2,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 use crate::confined::read_text_within;
+use crate::history::{Track, TRACK_KEY};
 use crate::record_files::make_record_dir;
 use crate::net::*;
 use crate::secrets::redact;
@@ -225,6 +226,9 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             }
         }
     }
+    if let Err(problem) = Track::of_config(config) {
+        problems.push(format!("config.json: {problem}"));
+    }
     problems.extend(crate::hooks::hook_config_problems(config));
     problems
 }
@@ -237,6 +241,7 @@ const CONFIG_KEYS: &[&str] = &[
     "server.port",
     "server.token_file",
     "server.origin",
+    TRACK_KEY,
 ];
 
 fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
@@ -357,6 +362,12 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                     Value::Array(cats.into_iter().map(Value::String).collect()),
                 );
             }
+            continue;
+        }
+        if key == TRACK_KEY {
+            let track = Track::parse(pair[eq + 1..].trim())?;
+            let history = serde_json::json!({ "track": track.name() });
+            obj_mut(&mut config)?.insert("history".to_string(), history);
             continue;
         }
         if key.starts_with("server.") {
