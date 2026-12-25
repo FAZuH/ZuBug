@@ -290,6 +290,18 @@ or
 VERDICT: REWORK <stage>
 ```
 
+Directly below the verdict line, record what you read:
+
+```
+Reviewed: FORM.md sha256:<hex>
+Reviewed: NOTES.md sha256:<hex>
+```
+
+Get each `<hex>` from `sha256sum <finding dir>/FORM.md <finding dir>/NOTES.md`,
+run before you read the two files. Run it again before you write the verdict;
+if a hash changed, read that file again and use the new hash. Copy the hashes
+from the command output only. For a missing file write `Reviewed: <file> missing`.
+
 Then:
 
 ```

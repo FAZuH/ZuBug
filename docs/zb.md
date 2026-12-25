@@ -1418,8 +1418,9 @@ Three behaviors deserve a second look:
   (`commit` when FORM is committed+clean, else `sha256`), title/body lengths,
   attachment hashes, gate state, scan outcome), so its view renders purely
   from the record and `view_sha256` is validator-checked like the other
-  blocks; `zb check finding` warns B18 only when the current pin differs
-  from the snapshot. The report view is the one D8 exception: it renders
+  blocks; `zb check finding` warns B18 only when the content of `FORM.md`
+  differs from the pinned content, so committing unchanged text does not warn
+  (the video FORM pin, B21, is compared the same way). The report view is the one D8 exception: it renders
   live finding-dir facts (FORM steps, evidence hashes), so
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
   `finding set` rejects an explicit forged hash, `zb check finding` warns

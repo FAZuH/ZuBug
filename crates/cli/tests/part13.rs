@@ -681,6 +681,53 @@ fn video_pin_drift_warns_b21_and_recapture_clears() {
 }
 
 #[test]
+fn committing_the_unchanged_form_keeps_the_video_pin_current() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    video_set_from_file(&t, &valid_video_block());
+
+    run_git(&dir, &["add", "-A"]);
+    run_git(
+        &dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    );
+
+    check_clean(&t, "x");
+}
+
+#[test]
+fn finding_set_on_the_video_block_accepts_the_pin_after_an_unchanged_commit() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    video_set_from_file(&t, &valid_video_block());
+    run_git(&dir, &["add", "-A"]);
+    run_git(
+        &dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    );
+
+    t.zb_ok(&["finding", "set", "x", "video.duration_s=20"]);
+
+    assert_eq!(finding_record(&t, "x")["video"]["duration_s"], 20);
+}
+
+#[test]
 fn video_geometry_and_pane_name_parity() {
     let t = T::new();
     let dir = plant(&t, "x");

@@ -1317,6 +1317,44 @@ pub fn form_pin(dir: &Path) -> Res<Value> {
     ]))
 }
 
+/// Compare a stored FORM pin with FORM.md by content: a sha256 pin taken before
+/// a commit still matches the committed file. Returns the current pin when the
+/// content differs or the stored commit cannot be read.
+pub fn stale_form_pin(dir: &Path, stored: &Value) -> Res<Option<Value>> {
+    let value = stored.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let matches = match stored.get("kind").and_then(|v| v.as_str()) {
+        Some("sha256") => {
+            std::fs::read(dir.join("FORM.md")).is_ok_and(|bytes| sha256_hex(&bytes) == value)
+        }
+        Some("commit") => {
+            let pinned = git_line(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("{}:./FORM.md", value),
+                ],
+            );
+            let current = git_line(dir, &["hash-object", "--", "FORM.md"]);
+            matches!((pinned, current), (Ok(a), Ok(b)) if a == b)
+        }
+        _ => false,
+    };
+    if matches {
+        return Ok(None);
+    }
+    form_pin(dir).map(Some)
+}
+
+pub fn pin_text(pin: &Value) -> String {
+    format!(
+        "{} {}",
+        pin.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
+        pin.get("value").and_then(|v| v.as_str()).unwrap_or("?")
+    )
+}
+
 pub fn ensure_video_dir_safe(dir: &Path) -> Res<()> {
     let path = dir.join(".scratch/video");
     match std::fs::symlink_metadata(&path) {
