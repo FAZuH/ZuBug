@@ -40,18 +40,19 @@ for that platform.
   `github.com/<owner>` row covers it, and the exact row wins first.
 - Absence from the structured or live scope list means BLOCKED: not a
   candidate, not reportable.
-- The matched row can exclude the tested asset, in `run_gate`
-  only: an `excluded_assets` entry on the matched row matching it (or the
+- The matched row can exclude the tested asset, which `run_gate`
+  blocks on: an `excluded_assets` entry on the matched row matching it (or the
   repository or owner it sits under),
   or `exclude_archived: true` on the matched row (typically the
   org/wildcard row) when the tested asset, or the repository a
   tested path sits in, has a row with `archived: true` in any
   form, or GitHub reports the repository archived. The archived
   row supplies the archived fact only — alone it never
-  blocks. A repository named in the
-  catch-all row's `excluded_assets` stays excluded even when a
-  better row covers it, and a broader wildcard row that a narrower one
-  outranks still excludes. Exclusion BLOCKs with the
+  blocks. The catch-all row's `excluded_assets` and
+  `exclude_archived` apply to every asset, of every kind, even when
+  a better row covers it: a domain, app or repository named there is
+  excluded. A broader wildcard row that a narrower one outranks
+  still excludes. Exclusion BLOCKs with the
   reason recorded on the event, with no fall-through to another
   row. Translate a row instruction that excludes assets into these
   fields with `zb program set` (`scope=[...]`) instead of relying on
@@ -108,7 +109,8 @@ On submission day, before the packet is called ready:
    its exact row, else the narrowest wildcard or bare owner rows, else the
    org-level row.
 3. Require the covering row to be live with `bounty: true`, without
-   `submission: false`, and not to exclude the asset; on HackerOne the program
+   `submission: false`, and neither it nor the org-level row to exclude the
+   asset; on HackerOne the program
    must also be open and offer bounties. No covering row, no bounty, no
    submission, an exclusion or such a program means BLOCKED; stop and report,
    do not substitute another asset.

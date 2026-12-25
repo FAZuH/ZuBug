@@ -140,3 +140,76 @@ fn finding_new_refuses_a_host_a_narrower_row_rules_out_of_the_hunt_asset() {
     assert_ne!(code, 0);
     assert!(err.contains("conflicts with hunt asset"), "{}", err);
 }
+
+/// A wildcard row and a catch-all row that excludes `HOST`, in both orders.
+fn excluded_by_the_catch_all() -> [Value; 2] {
+    let catch_all = json!({"asset": "*", "bounty": true, "excluded_assets": [HOST]});
+    [
+        json!([broad(true), catch_all.clone()]),
+        json!([catch_all, broad(true)]),
+    ]
+}
+
+#[test]
+fn gate_blocks_a_host_the_catch_all_excludes() {
+    let codes = excluded_by_the_catch_all().map(gate);
+
+    assert_eq!(codes, [2, 2]);
+}
+
+#[test]
+fn finding_price_does_not_price_an_excluded_host() {
+    let prices = excluded_by_the_catch_all().map(|scope| {
+        let t = ready_program(scope);
+        t.zb_ok(&[
+            "finding",
+            "new",
+            "hackerone/org-alpha/leak",
+            "--title",
+            "Leak",
+            "--asset",
+            HOST,
+        ]);
+        serde_json::from_str::<Value>(&t.zb_ok(&["finding", "price", "leak", "--json"])).unwrap()
+    });
+
+    for price in prices {
+        assert_eq!(price["status"], "not-eligible", "{}", price);
+        assert!(
+            price["warnings"].to_string().contains("excluded_assets"),
+            "{}",
+            price
+        );
+    }
+}
+
+#[test]
+fn check_finding_warns_about_an_excluded_asset() {
+    let [scope, _] = excluded_by_the_catch_all();
+    let t = ready_program(scope);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/org-alpha/leak",
+        "--title",
+        "Leak",
+        "--asset",
+        HOST,
+    ]);
+
+    let form = t
+        .root
+        .join("findings/hackerone/org-alpha/leak")
+        .join("FORM.md");
+    t.write_text(&form, "---\ntarget: x.corp.example.com\n---\n");
+
+    let (_, out, err) = t.run(&["check", "finding", "leak"]);
+
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("B9 ") && l.contains("excluded_assets")),
+        "{} {}",
+        out,
+        err
+    );
+}

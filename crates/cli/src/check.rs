@@ -1292,6 +1292,12 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             ),
         ),
         (Some(_), Some(_)) => {
+            let exclusion = finding_asset
+                .as_deref()
+                .and_then(|asset| crate::price::scope_exclusion(&scope_rows, asset));
+            if let Some(reason) = exclusion {
+                warn(&mut warnings, "B9", reason);
+            }
             if let Some(target) = &form_target {
                 match &finding_asset {
                     Some(asset) => {

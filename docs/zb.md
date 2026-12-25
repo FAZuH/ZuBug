@@ -573,16 +573,15 @@ object) `severity_derived` added to each record, plus `price` with
  "warnings": ["severity capped from critical to high"]}
 ```
 
-One resolver serves `list --with-price`, `finding price` and the
-submission snapshot; `gate check` and `check finding` (B9) share its
-scope-row matching. B9 accepts a `FORM.md` `target` that is the finding's
-asset, in any form, or a scope row `gate check` passes that asset on; any other
-target warns. The asset is matched against the program's scope
-rows in this order:
-exact asset, then a wildcard row (`*` glob, e.g. `*.example.com`, or a bare
-`github.com/<owner>` row, which means `github.com/<owner>/*`), then an
-org-level row (`*` or an empty asset). Matching is case-insensitive, and there
-are no fuzzy matches.
+One resolver serves `list --with-price`, `finding price` and the submission
+snapshot; `gate check` and `check finding` (B9) share its scope-row matching.
+B9 accepts a `FORM.md` `target` that is the finding's asset, in any form, or a
+scope row `gate check` passes that asset on; any other target warns, and so
+does a finding asset that a scope row excludes. The asset is matched against
+the program's scope rows in this order: exact asset, then a wildcard row (`*`
+glob, e.g. `*.example.com`, or a bare `github.com/<owner>` row, which means
+`github.com/<owner>/*`), then an org-level row (`*` or an empty asset).
+Matching is case-insensitive, and there are no fuzzy matches.
 
 Among wildcard rows the narrowest decide, in any row order: a row that
 contains another matching row is overridden by it. With `*.example.com` paying
@@ -591,8 +590,9 @@ eligible; with those two values swapped it is. Rows where neither contains the
 other, or that match the same assets (duplicate rows too), all decide, and
 `gate check` and `repo-check` need all of them to allow the asset. The price
 is read from a deciding row with `bounty` or `submission` false, else one with
-`null`, if there is one; otherwise from the row written like the tested asset
-(same scheme and suffix), a glob before a bare owner row, then in row order.
+`bounty` null or missing, if there is one; otherwise from the row written like
+the tested asset (same scheme and suffix), a glob before a bare owner row,
+then in row order.
 
 For `github.com` owners and repositories the scheme (`https://`, `http://` or
 none) does not matter, nor do a trailing slash or a repository's `.git`; a
@@ -1890,20 +1890,21 @@ HackerOne scope that may be truncated (more pages, the 500-row cap reached, no
 `pageInfo`, or a row that cannot be read). A truncated list judges no row;
 program state and `offers_bounties` still BLOCK.
 
-Scope-row exclusions apply to asset-bound `gate check` only (price resolution,
-the submission snapshot, and `check finding` ignore them), after precedence
-selects the row: an `excluded_assets` entry on that row matching the tested
-asset (case-insensitive exact or `*` glob, in any form), or `exclude_archived:
-true` on that row when the tested asset has an `archived: true` scope row,
-BLOCKs the check with a reason naming the row and the matched exclusion. An
-entry that names a repository or owner also excludes everything under it.
-There is no fall-through to another row, but three kinds of overridden row
-still exclude: a wildcard row that a narrower one outranks, a row written in
-another form than the exact match, and, for a repository, the catch-all row.
-Rows without these fields behave as before; an unbound check likewise counts
-only live rows with `bounty: true`. Set the fields with `program set <ref>
-scope=[...]` (the `update_program` tool takes the same pairs in `set`); clear
-by omitting a field or setting it null. The exact `archived: true` row
+Scope-row exclusions apply to asset-bound `gate check`, to price resolution
+and the submission snapshot (not eligible, with the reason in `warnings`) and
+to `check finding` (a B9 warning), after precedence selects the row: an
+`excluded_assets` entry on that row matching the tested asset
+(case-insensitive exact or `*` glob, in any form), or `exclude_archived: true`
+on that row when the tested asset has an `archived: true` scope row, BLOCKs
+the check with a reason naming the row and the matched exclusion. An entry
+that names a repository or owner also excludes everything under it. There is
+no fall-through to another row, but three kinds of overridden row still
+exclude: a wildcard row that a narrower one outranks, a row written in another
+form than the exact match, and the catch-all row, whatever kind of asset is
+tested. Rows without these fields behave as before; an unbound check likewise
+counts only live rows with `bounty: true`. Set the fields with `program set
+<ref> scope=[...]` (the `update_program` tool takes the same pairs in `set`);
+clear by omitting a field or setting it null. The exact `archived: true` row
 supplies only the archived fact — alone it never blocks; `exclude_archived:`
 `true` itself must sit on the precedence-selected row (typically the org or
 wildcard row that matched) or on an overridden row that still excludes. A

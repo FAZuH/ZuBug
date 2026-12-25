@@ -257,11 +257,9 @@ pub fn scope_hits<'a>(rows: &'a [Value], asset: &str) -> ScopeHits<'a> {
         }
         return hits;
     };
-    // The catch-all row's exclusions name assets outright: no better match,
-    // in any form, lifts one off a repository.
-    if key.is_some() {
-        hits.shadowed.extend(catch_all);
-    }
+    // The catch-all row's exclusions name assets outright: no better match
+    // lifts one.
+    hits.shadowed.extend(catch_all);
     let tested = spelling(&asset);
     found.sort_by_key(|hit| (standing(hit.3), hit.2 != tested, hit.1));
     let globs: Vec<String> = found
@@ -359,6 +357,15 @@ pub fn scope_row_exclusion(row: &Value, rows: &[Value], asset: &str) -> Option<S
     None
 }
 
+/// Why a row that applies to `asset`, deciding or overridden, excludes it.
+pub fn scope_exclusion(rows: &[Value], asset: &str) -> Option<String> {
+    let hits = scope_hits(rows, asset);
+    hits.deciding
+        .iter()
+        .chain(&hits.shadowed)
+        .find_map(|row| scope_row_exclusion(row, rows, asset))
+}
+
 /// The scope half of `gate check`: the row that lets `asset` pass, or why
 /// the gate blocks it.
 pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, String> {
@@ -376,12 +383,7 @@ pub fn gate_scope_row<'a>(rows: &'a [Value], asset: &str) -> Result<&'a Value, S
             asset
         ));
     }
-    match hits
-        .deciding
-        .iter()
-        .chain(&hits.shadowed)
-        .find_map(|r| scope_row_exclusion(r, rows, asset))
-    {
+    match scope_exclusion(rows, asset) {
         Some(reason) => Err(reason),
         None => Ok(row),
     }
@@ -548,13 +550,17 @@ pub fn resolve_price(store: &Store, finding: &Value) -> Value {
             .unwrap_or(Value::Null);
         let bounty = opt(row, "bounty");
         let submission = opt(row, "submission");
-        bounty_eligible = bounty != &Value::Bool(false) && submission != &Value::Bool(false);
+        let exclusion = scope_exclusion(&rows, &asset);
+        bounty_eligible = bounty != &Value::Bool(false)
+            && submission != &Value::Bool(false)
+            && exclusion.is_none();
         if bounty.is_null() || submission.is_null() {
             warnings.push(
                 "scope row does not state bounty/submission; treated as eligible".to_string(),
             );
         }
         if !bounty_eligible {
+            warnings.extend(exclusion);
             warnings.push("scope row is not eligible for a bounty submission".to_string());
             band_low = Value::from(0);
             band_high = Value::from(0);
@@ -889,12 +895,67 @@ mod tests {
     }
 
     #[test]
-    fn a_catch_all_exclusion_still_yields_to_a_non_repository_row() {
+    fn a_catch_all_exclusion_beats_any_row_covering_any_asset() {
+        for (asset, row) in [
+            ("api.example.com", "*.example.com"),
+            ("api.example.com", "api.example.com"),
+            ("com.example.app", "com.example.app"),
+            ("com.example.app", "com.example.*"),
+            ("https://web.example.com/admin", "https://web.example.com/*"),
+        ] {
+            let scope = json!([
+                {"asset": row, "bounty": true},
+                {"asset": "*", "bounty": true, "excluded_assets": [asset]}
+            ]);
+            assert_eq!(
+                passing_in_any_order(scope, &[asset]),
+                Vec::<&str>::new(),
+                "row {row}, tested {asset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catch_all_without_an_entry_for_the_asset_changes_nothing() {
+        let scope = json!([
+            {"asset": "*.example.com", "bounty": true},
+            {"asset": "*", "bounty": false, "excluded_assets": ["other.example.com"],
+             "exclude_archived": true}
+        ]);
+        let tested = ["api.example.com"];
+        assert_eq!(passing_in_any_order(scope, &tested), tested);
+    }
+
+    #[test]
+    fn a_catch_all_exclude_archived_applies_to_any_asset() {
+        for (asset, row) in [
+            ("old.example.com", "*.example.com"),
+            ("old.example.com", "old.example.com"),
+        ] {
+            let scope = json!([
+                {"asset": row, "bounty": true},
+                {"asset": "*", "bounty": true, "exclude_archived": true},
+                {"asset": asset, "bounty": true, "archived": true}
+            ]);
+            assert_eq!(
+                passing_in_any_order(scope, &[asset]),
+                Vec::<&str>::new(),
+                "row {row}, tested {asset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catch_all_excluded_asset_is_not_stood_in_for() {
         let scope = rows(json!([
             {"asset": "*.example.com", "bounty": true},
             {"asset": "*", "bounty": true, "excluded_assets": ["api.example.com"]}
         ]));
-        assert!(passes(&scope, "api.example.com"));
+        assert!(!covered_by_wildcard(
+            &scope,
+            "*.example.com",
+            "api.example.com"
+        ));
     }
 
     #[test]
