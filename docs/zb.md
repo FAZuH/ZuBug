@@ -2539,7 +2539,8 @@ python3 scripts/archive-lane-data.py --root <store> --out <dir> --apply
 
 - Run it once every `zb` that uses the store is one without lanes. An older one
   writes lane data again.
-- `<dir>` must exist, outside the store and outside any git work tree.
+- `<dir>` must be outside the store and any git work tree. For the direct run
+  above it must already exist.
 - `--apply` writes `zubug-lanes-<UTC time>.tar.gz` (mode 0600) with `lanes/` and
   one `db/<table>.jsonl` per table, holding the rows as they were. It reads the
   archive back, compares it with what it read from the store, and only then
