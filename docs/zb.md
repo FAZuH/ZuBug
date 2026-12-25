@@ -35,9 +35,6 @@ separate.
 ├── programs/<platform>/<handle>/ {policy.md, notes.md}
 ├── hunts/<YYYY-MM-DD>-<slug>/    {notes.md}  (hunt record is in store.db)
 ├── findings/<platform>/<handle>/<slug>/  {FORM.md, NOTES.md, POC.mp4, attachments/, .gitignore, .git/, .scratch/}
-├── lanes/
-│   ├── events.jsonl              append-only lane event log (file-based in v1)
-│   └── <hunt-ref>/{<kind>.json, <kind>.lock}
 └── archive/
 ```
 
@@ -162,10 +159,8 @@ Required keys are marked `*`. Extra keys are allowed and preserved.
 | finding | `id*` (slug), `program*` (`platform/handle`), `title*`, `state*` (`provisional\|poc\|poc_verified\|verified\|draft\|reportable\|submitted\|duplicate\|informative\|not_applicable\|resolved\|blocked\|stale`), `hunt`, `cwe`, `severity` (typed object: `{type: cvss, version, vector, uncertain, note}`, `{type: vendor, vendor, label, min_label, max_label, source, note}` or `{type: text, value, note}`; `null`, or a free string before `finding migrate`), `severity_raw` (the pre-migration free string), `severity_type` (`text\|cvss-2.0\|cvss-3.0\|cvss-3.1\|cvss-4.0`; legacy pair, absent or null reads as `text`), `cvss_vector` (legacy pair), `risk{level, reasons{}, note}` (`level` `low\|medium\|high` or null, all keys optional; `reasons` maps a code slug to its own non-empty note), `report_id`, `duplicate_of`, `submitted`, `closed`, `payout` (the agent's subjective estimate, never the resolved price), `fingerprint`, `flags[]` (short flag strings, each ≤160 chars, ≤2000 total), `legacy{}`, `scan_exempt[]`, `price_resolution` (submission-time price snapshot: the resolver object plus `resolved_at`) |
 | ledger line | `ts*`, `target*`, `component`, `entry`, `sink`, `root_cause`, `cwe`, `impact`, `prereqs`, `verdict*` (`finding\|rejected\|duplicate\|provisional\|partial\|escalated\|not_escalated`), `reason`, `program`, `finding`, `hunt`, `source` |
 | event row (events table) | `ts*` (UTC ISO8601 `Z`), `event*`, `actor`, `data{}`, `finding` (optional) |
-| lane | `version*` (1), `lane*` (`<hunt>/<kind>`, or `<hunt>/<kind>#<i>/<n>` for a part lane), `hunt*`, `kind*` (`[a-z0-9-]+`), `part` (`{index,total}` or null), `parent` (lane id or null), `state*` (`open\|claimed\|working\|parked\|blocked\|done\|cancelled`), `priority` (`normal\|high\|low`), `created_at*`, `source_event` (`{event*, finding, ts}` or null), `requires[]` (lane ids), `claim` (`{agent*, machine*, session, user, nonce*, attempt*, claimed_at*, heartbeat_at*, lease_until*, ttl_seconds*}` or null), `progress` (`{phase, percent, note, updated_at}` or null), `inputs[]`, `outputs[]`, `result` (`{outcome*, note, by, at}` or null), `focus` (string or null), `title` (string or null), `handoff` (`{note*, by*, at*}` or null) |
-| lane events.jsonl line | `ts*`, `lane*`, `hunt*`, `kind*`, `action*` (`open\|claim\|heartbeat\|expiring\|expire\|release\|done\|park\|block\|cancel\|materialize\|submit`), `agent`, `machine`, `nonce`, `attempt`, `data{}` |
 
-Ledger verdicts: `provisional` is the uncertain middle (a candidate, not decided), `partial` means work was done but the outcome is not a full finding, `escalated` means the item was handed to an escalation lane, and `not_escalated` means an escalation check decided the item cannot be raised.
+Ledger verdicts: `provisional` is the uncertain middle (a candidate, not decided), `partial` means work was done but the outcome is not a full finding, `escalated` means the item was handed to escalation, and `not_escalated` means an escalation check decided the item cannot be raised.
 
 Dates are ISO8601. `legacy` is an optional object on program, hunt and finding
 records that keeps the old workspace coordinates during a migration:
@@ -210,7 +205,7 @@ zb program set example offers_bounties=true 'tags=["web"]' gate.state=pass
 zb program set example state=ineligible --reason "team rejects all reports"
 zb program list --platform hackerone --state open
 zb program list --state ineligible
-# Pre-lane repo eligibility: scope rows (archived, excluded_assets,
+# Repo eligibility: scope rows (archived, excluded_assets,
 # submission) plus the GitHub archived/disabled/private flags.
 # Exit 0 eligible, 1 ineligible, 2 unknown.
 zb program repo-check github.com/example/tool --program example
@@ -306,22 +301,10 @@ zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/v
 zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
 #   video record: a failed `run` step, or a `run-fail` step that exits 0, stops the take
 
-zb lane open lane1 --kind video           # <store>/lanes/<hunt>/<kind>.json; --focus, --title, --priority, --requires, --source-event, --parts N, --input, --output
-zb lane list [--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]
-zb lane load [--json]                    # live claims per machine (working/claimed/expired)
-zb lane show <lane> [--json]              # lane id: <hunt-ref>/<kind>[#<i>/<n>]
-zb lane claim <lane> --agent ID [--focus F] [--ttl 2h] [--session S] [--json]
-zb lane heartbeat <lane> --nonce N [--focus F] [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
-zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
-zb lane materialize <lane> --nonce N --to DIR   # copy the input manifest out, hash-verified
-zb lane submit <lane> --nonce N --from DIR      # verify and write the outputs back
-zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]
-zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
-zb watch events [--since OFFSET] [--count N] [--follow] [--json]
-zb agent status --agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]
+zb agent status --agent NAME [--machine M] [--session S] [--project P] [--state busy|idle|paused] [--json]
 #   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the report_presence MCP tool runs it
 zb agent events --agent NAME [--cursor N] [--ack N] [--limit N] [--json]
-#   ^ poll this agent's addressed event channel; every poll also enqueues claim-expiry warnings
+#   ^ poll this agent's addressed event channel
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb schema                                 # JSON Schema for finding, program and price-resolution
@@ -526,9 +509,9 @@ pair becomes `cvss` (the original vector is kept in `severity_raw`) and the
 pair is cleared to `text`/`null`. `uncertain` is never invented. Records
 that already carry a typed severity are left untouched, so a second run
 reports zero changes. The first write copies the store root next to itself
-as `<store>.migrate-backup-<UTC stamp>` and prints the path, and `--apply`
-refuses while another agent holds a live lane claim. `zb doctor` stays
-quiet after a successful run, except for a preserved `severity_raw` whose
+as `<store>.migrate-backup-<UTC stamp>` and prints the path. Run `--apply`
+with hunts stopped: nothing keeps agents from writing during it. `zb doctor`
+stays quiet after a successful run, except for a preserved `severity_raw` whose
 embedded CVSS vector does not parse: the raw value is kept verbatim, so the
 existing doctor error for it still applies.
 
@@ -645,8 +628,8 @@ line. An unknown severity is its own bucket, so the counts always sum to
 
 `finding show <ref>` prints the record as JSON. When the record has a
 `report` block it also carries `report_body`: the rendered hunter report
-(the same renderer that writes `.scratch/stages/10_HUNTER_REPORT.md`), so a
-lane reads a prior finding's report text in one call. The record's `report`
+(the same renderer that writes `.scratch/stages/10_HUNTER_REPORT.md`), so an
+agent reads a prior finding's report text in one call. The record's `report`
 block and `FORM.md` are the source; the generated view is a cache of that
 render, and `finding show` renders on demand instead of reading the view
 back (`finding search --in reports` is the reader of the generated view).
@@ -1013,7 +996,7 @@ zb refuses the same way when it cannot tell which store is meant: the store's
 |---|---|
 | `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `gate` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
-| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent`, `lane`, `watch` |
+| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent` |
 | `wiki` except notes | `status`, `doctor`, `path` |
 
 For `finding git-init` and `commit` the message names `commit_finding`; for
@@ -1129,6 +1112,24 @@ workspace around the current folder, else from the workspace that the store's
   stops after 30 s without data. The client waits up to 300 s for an answer to
   start, because the server hashes what it lists.
 
+### Record folders and links
+
+A record folder that is itself a link must lead to a record folder of the
+store, or every command that resolves the record refuses it. The same holds
+for a link higher up: a platform or handle folder under `findings/` or
+`programs/` that leads outside is refused too. A whole `findings/`, `hunts/`
+or `programs/` folder may be a link to another place. `import records` checks
+every record folder before it writes anything.
+A record without a folder on disk works as usual.
+
+A record file that a report, a stage view or a check reads (`FORM.md`,
+`NOTES.md`, `policy.md`, review and capture files, evidence packages) is not
+read when links lead it out of its record folder; `zb doctor` names such a
+`FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
+such a `FORM.md`. Entries in `attachments/` are the exception: `finding
+attach` without `--own-files` may link any file on the machine, and draft
+receipts and checks read through those links.
+
 ### HTTP endpoint (zb serve)
 
 `zb serve` runs a long-lived server that owns the store and exposes the
@@ -1182,7 +1183,7 @@ answers `422`. A file `GET` and a stored `PUT` carry
 `ETag: "<sha256>"`. A transfer may take any length of time but stops after 30 s
 without data.
 
-Uploads, `evidence package` and `lane submit` write a record's files one at a
+Uploads and `evidence package` write a record's files one at a
 time, under a lock in `<store>/.locks/`.
 
 | Record | Upload | Download only |
@@ -1230,47 +1231,32 @@ serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
 data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
-`/api/hunts`, `/api/lanes`, `/api/agents`, `/api/overview`, `/api/events`,
+`/api/hunts`, `/api/agents`, `/api/overview`, `/api/events`,
 `/api/values`)
 require a web session cookie and answer `401` JSON without one; handlers
 read the store read-only (with the snapshot fallback when the live
-database cannot be opened read-only), and `/api/lanes` runs `zb lane list`
-through the in-process operation table. List endpoints accept repeated or
+database cannot be opened read-only). List endpoints accept repeated or
 comma-joined token filters (`state`, `severity`, `event`, `actor`) with
 single values unchanged, plus a whitelisted `sort`/`dir` ordering per
 endpoint; `/api/values?field=platforms|tags|events|actors|programs&q=&limit=`
 returns distinct stored spellings (`programs` as `platform/handle`) for
 filter autocomplete. `/api/agents` lists the agent
-presence registry (`agent`, `machine`, `session`, `project`, `lanes`,
+presence registry (`agent`, `machine`, `session`, `project`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
 never rewrites the stored row. `POST /api/agents/{name}/control` is the one
 write route: with the session cookie it queues one addressed `control` event
-for that agent (`pause`, `resume`, `stop`, `message`, `focus_lane`) in a single
+for that agent (`pause`, `resume`, `stop`, `message`) in a single
 transaction that also writes an `agent_control_audit` row, keyed by the
 caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
-presence `paused` and never release the lane claim; `resume` restores the
+presence `paused`; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
 agent only through the plugin that injects it.
 
 Addressed agent events (`poll_events` MCP tool, `zb agent events`) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
 and gets only its own events, acks what it processed, and unacked events are
-redelivered (at-least-once). A successful lane claim (including a
-reassignment after an expiry) also enqueues one `assignment` event for the
-claiming agent, carrying the lane, attempt, nonce and lease deadline; the
-dedupe key is the claim identity, so a replayed claim cannot wake the agent
-twice. Every poll also runs the claim-expiry producer:
-each live lane claim whose lease enters the warning window
-`min(ttl/4, 900)` seconds enqueues exactly one `claim_expiring` event per
-claim identity and lease deadline, deduped in the store, so a restarted
-server needs no background scanner. A poll costs O(lanes + events): it
-parses every lane record and scans the agent's event rows (the `created_at`
-index keeps retention pruning cheap), so keep lane files bounded on very
-large stores. Exactly one warning per window is best-effort when the poll
-interval exceeds the window (very short TTLs): the producer only sees a
-claim when someone polls, so a window shorter than the interval can be
-missed - the `min(ttl/4, 900)` formula is deliberately unchanged. Events are
+redelivered (at-least-once). Events are
 retained 7 days; a cursor older than that is refused instead of silently
 skipping events, including when the rows it points at were already acked
 (acked rows age out too). Recover from that error by polling with a large
@@ -1477,10 +1463,10 @@ matching `zb` leaves. `tools/list` carries every schema.
 
 | Toolset | Tools |
 |---|---|
-| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`, `list_lanes`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding`, `open_lane`, `claim_lane`, `heartbeat_lane`, `release_lane`, `copy_lane_files` |
+| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding` |
 | `stages` | `set_report`, `set_compliance`, `set_poc`, `set_receipt`, `set_video`, `render_stages`, `package_evidence` |
 | `wiki` | `read_wiki`, `add_wiki_note` |
-| `ops` | `review_findings`, `get_finding_stats`, `get_lane_stats`, `record_notify`, `plan_gc`, `register_gc` |
+| `ops` | `review_findings`, `get_finding_stats`, `record_notify`, `plan_gc`, `register_gc` |
 | `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
 | `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
 
@@ -1505,12 +1491,12 @@ taking turns.
 These have no MCP tool: `file pull|push|status`, `gc dedup`, `gc sweep`, `finding migrate`,
 `finding remote`, `finding sync-setup`, `init`, `import policies`,
 `import records`, `workspace move`, `mcp connect`, `serve`, `mcp proxy`,
-`watch events`, `auth login`, `auth logout`, `auth git-credential` and
+`auth login`, `auth logout`, `auth git-credential` and
 `video record|frames|scan|fillcheck`: operator setup, credentials,
 long-running processes and host-bound video work.
 
-`readOnlyHint` marks reads. `destructiveHint: true` only for `fetch_policy`,
-`copy_lane_files` and `delete_wiki_note`, which overwrite or delete.
+`readOnlyHint` marks reads. `destructiveHint: true` only for `fetch_policy`
+and `delete_wiki_note`, which overwrite or delete.
 `openWorldHint: true` only for `check_repo`, `fetch_policy` and `pull_wiki`,
 which reach the network. `idempotentHint: true` for `render_stages`,
 `register_gc`, `update_vendor`, `set_config` and `report_presence`. There is
@@ -1766,15 +1752,7 @@ compares it, `update <commit>` replaces it.
 ### Board task labels
 
 The labels on a task in a hunt channel. The web app, the plugin and the skills
-rely on these names. `scripts/lanes-to-board.py` also writes the create labels
-(except `for-machine`) and `blocked-by`.
-
-That script moves the open lanes to the board, once: without `--apply` it only
-shows the result. A lane's `requires` becomes the task's `needs`; where the
-required lane has no task, the lane id stays in the task text and the output
-says why. A split lane and its parts are left alone: finish or move them by
-hand. A blocked lane becomes a blocked task and also stays in lanes. `--ended`
-lists what going back has to fix by hand.
+rely on these names.
 
 | Label | Written | Value |
 | --- | --- | --- |
@@ -1852,10 +1830,6 @@ Events over the budget stay unacked and are injected after the next prompt.
 The fence is `<zubug ...>...</zubug>`: a payload that contains a closing tag
 is escaped, and attribute values are flattened to one line.
 
-Events about lanes (`claim_expiring`, `assignment` and a `focus_lane`
-control), which a server with lanes still queues, are acked without a notice.
-The board's notices take the place of the first two; `focus_lane` has none.
-
 Controls (`control` with `action`): `pause` and `resume` also change the
 presence state and drive the control gate below; `stop` and `message` are notice-only.
 
@@ -1888,10 +1862,10 @@ Re-check the WAF bypass before you submit.
 `pause` is enforced, not only announced: while the agent is paused, the
 plugin's `execute.before` tool hook refuses every tool call except the
 read-only built-ins (`read`, `grep`, `glob`, `list`, `webfetch`),
-`zubug_whoami`, `heartbeat_lane` and the zb tools the server marks read-only
+`zubug_whoami` and the zb tools the server marks read-only
 (`get_record`, `list_records`, `search_records`, `get_path`, `get_status` and
-the rest) - so the claim stays renewable and the resume notice stays
-deliverable. For a server from before the toolsets, `lane_heartbeat`, `path`
+the rest) - so the resume notice stays deliverable. The board tools have their
+own rule, above. For a server from before the toolsets, `path`
 and names ending in `_list`, `_show`, `_search` or `_status` also pass. A tool
 call names an MCP tool `zb-<server id>_<tool>` and Code Mode names it
 `zb-<server id>.<tool>`: every spelling normalizes to the bare tool name
@@ -2055,18 +2029,9 @@ refuses it.
   "hooks": [{"event": "finding_set:verified", "type": "discord", "preset": "discord", "url_env": "ZB_DISCORD_WEBHOOK_URL"}],
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
-  "gc": {"retention_days": 14, "sweep_categories": []},
-  "lanes": {"default_ttl_seconds": 7200, "heartbeat_seconds": 300, "stale_lock_seconds": 60, "watch_poll_seconds": 2}
+  "gc": {"retention_days": 14, "sweep_categories": []}
 }
 ```
-
-The `lanes` key is optional; each entry defaults as shown when absent, and
-the lane CLI flags override them per run. `stale_lock_seconds` is how old a
-lock file must be before a waiter may break it, and a lock is only ever
-broken when no live process holds it (the holder keeps a kernel `flock`):
-a crashed process's lock is reclaimed after that age, a wedged but live
-process keeps its lock until it exits, and a waiter gives up after about a
-second with `another writer holds it`.
 
 The optional `server` block holds `zb serve` settings (`bind`, `port`,
 `token_file`) and `origin`: the public http or https origin (optional path
@@ -2169,7 +2134,7 @@ another host, an owner or a glob), an unbound check and a `RULED_OUT` program
 ask nothing.
 
 `zb program repo-check <repo> --program <ref>` is the same eligibility test
-for a GitHub repository before a lane is spawned on it. The repo reference may
+for a GitHub repository before work starts on it. The repo reference may
 be `owner/repo`, `github.com/owner/repo` or a GitHub URL; it is judged by the
 gate's own verdict, so both pick the same rows and refuse for the same
 reasons. Unlike `gate check`, it also BLOCKs on an `archived: true` row for
@@ -2315,8 +2280,8 @@ and `registry_entries`) and groups clone copies by the registry
 copies group by their raw remote. A bare mirror is never a sweep
 candidate, a pinned worktree is never eligible, and cache paths absent
 from the registry stay plan-only legacy until registered. The
-environment lane owns clone creation and registration; hunter and poc
-lanes use the registered worktree path and never clone fresh copies.
+environment agent owns clone creation and registration; hunter and poc
+agents use the registered worktree path and never clone fresh copies.
 
 Worktrees are created detached (`git worktree add --detach <path> <head>`):
 git derives a branch name from the path basename (`<remote-hash>`), so a
@@ -2559,285 +2524,59 @@ skipped silently (doctor reports config problems); if the
 written. `hook_failed` events themselves never dispatch hooks.
 
 
-## Lanes (`zb lane`)
+## Old lane data
 
-A lane is one unit of work on a hunt, held exclusively by one agent at a
-time, so several machines can work one hunt pipeline without stepping on
-each other. Records are plain files under the store:
-
-```
-lanes/<hunt-ref>/<kind>.json            lane record (schema v1, atomic write)
-lanes/<hunt-ref>/<kind>-p<i>-<n>.json   part lane record of a split lane
-lanes/<hunt-ref>/<kind>.lock           per-lane lock (O_EXCL, flock-guarded stale break)
-lanes/<hunt-ref>/<kind>/handoff.md     the record's handoff, projected as a file
-lanes/<hunt-ref>/<kind>-p<i>-<n>/handoff.md  the same for a part lane
-lanes/events.jsonl                     append-only lane event log
-```
-
-A lane id is `<hunt-ref>/<kind>`: the hunt resolves like any hunt ref (the
-exact directory name or a unique slug) and the kind is an open token,
-`[a-z0-9-]+` (`scout`, `poc`, `video`, `review`, `draft`, `submit`, ...).
-Both components are validated, so a lane id can never traverse outside
-`lanes/`. A part lane adds `#<index>/<total>`, e.g.
-`2026-12-13-h1-x/video#2/3`, stored as `video-p2-3.json`; `-p<i>-<n>` is
-reserved, so a kind cannot end that way.
-
-`zb lane open <hunt> --kind K` creates the record in state `open` with
-`claim: null`. `--focus F` stores a short area slug (`[a-z0-9][a-z0-9-]*`,
-max 48 chars, trimmed and lowercased; an invalid value is refused) and
-`--title T` a single trimmed line (blank stores null; immutable in the
-MVP). `--priority normal|high|low`, `--requires <lane>`
-(repeatable; canonicalized to the hunt directory, so `lane1/poc` and
-`<resolved-hunt>/poc` name the same lane), `--source-event E` (an event
-name, or a JSON object `{event, finding, ts}`), `--input PATH` and
-`--output PATH` (repeatable, store-relative) fill the optional fields.
-`--input` records the file's `sha256` and size for `materialize`;
-`--output` names a file `submit` writes back. Both take only files of one
-finding, hunt or program folder (see Materialize and submit). `--parts N` (1 to 1000)
-creates one parent lane plus N part lanes sharing it; `--parts 1` or no
-flag creates the single lane.
-
-### Parts and rollup
-
-`zb lane open <hunt> --kind video --parts 2` creates the parent
-`<hunt>/video` and the parts `<hunt>/video#1/2` and `<hunt>/video#2/2`.
-Parts are separate records with separate locks, so each claims
-independently - two machines can split one lane - while the parent is
-coordination only: it refuses claims while parts exist. Releasing a part
-with `--outcome done` updates the parent's progress (`parts` phase, percent,
-note) and, when every part is done, rolls the parent up to `done` with
-`result.note` `all N parts done` and one `done` event. `zb lane show
-<parent>` lists the parts and their states, and `--json` adds
-`parts: {done, total}`.
-
-`zb lane list --available` and `zb watch lane` skip split parents, since
-their parts are the claimable work.
-
-### The work board
-
-`zb lane list` is the shared work board. All filters compose with AND and
-none excludes another: `--kind`, `--hunt`, `--state` (the stored state),
-`--agent A` (the claim names A, even an expired one), `--program P` (the
-hunt's program; a bare handle matches its `platform/handle` ref), `--focus F`
-(exact match after trimming and lowercasing), `--available` (claimable right
-now) and `--mine` (claimed by `$ZB_AGENT_ID`, which must be set). So
-`--agent A --available` finds A's expired, reclaimable claim.
-
-The text board is one tab-separated line per lane with 14 fixed fields in
-this order, `-` for absent values: lane id, stored state, holder
-(`agent@machine attempt N`), display state (`expired` when a claim's lease
-passed on a claimed/working lane, `split` for a parts parent, `working` for a
-claimed lane whose current claim carries activity recorded after the claim
-itself - a lease heartbeat, progress, result or handoff - and otherwise the
-stored state), program, focus, focus overlap, priority, title, last activity, available,
-expires in seconds, expiring, board note. The board note is the handoff note,
-else the progress note, else the result note, else `k/N done` for a split
-parent. Claimable lanes sort first (priority `high`, `normal`, `low`, then
-lane id); everything else follows in lane-id order.
-
-`--json` keeps every stored field and adds `program`, `available`,
-`display_state`, `last_activity_at` (the newest of the record's own
-timestamps: created, claim heartbeat, progress, result, handoff - the event
-log is never scanned), `expires_in_seconds`/`expiring` for every claimed
-lane, `focus_overlap` and the split parent's `parts: {done, total}`.
-`focus_overlap` is advisory only: it is true when another agent holds a
-live claimed/working lane on the same program with the same normalised focus.
-
-`zb lane show <lane>` prints a summary (adding `program:`, `focus:`,
-`title:` and `handoff:` lines when present), or the full record with
-`--json`.
-
-### Claims, fencing and expiry
+Board tasks replaced lanes. A store that had lanes still holds the `lanes/`
+folder, a `lanes` field on presence rows, lane agent events and control audit
+rows, and `lane_claimed`, `lane_done` and `lane_blocked` program events. zb
+reads none of it, and `zb doctor` accepts it. The `lanes` key in `config.json`
+is ignored. `scripts/archive-lane-data.py` moves the data out, once:
 
 ```bash
-zb lane claim <lane> --agent ID [--ttl 2h] [--session S] [--json]
-zb lane heartbeat <lane> --nonce N [--ttl 2h] [--phase P] [--percent N] [--note TEXT]
-zb lane release <lane> --nonce N [--outcome done|parked|blocked] [--note TEXT]
+python3 scripts/archive-lane-data.py --root <store> --out <dir>          # dry run
+python3 scripts/archive-lane-data.py --root <store> --out <dir> --apply
 ```
 
-- **claim** takes the per-lane lock, reads the record and is eligible when
-  the lane is unclaimed in state `open` or `parked`, or when the current
-  lease has expired. `done` and `cancelled` lanes are never claimable. The
-  claim records the agent, machine, session, user, a fresh random `nonce`,
-  an `attempt`, `lease_until = now + ttl` and `ttl_seconds`; `--focus F`
-  overwrites the stored focus. A claim clears progress and result but
-  preserves a handoff note. TTL accepts
-  `2h`, `30m`, `90s`, `1d` or plain seconds, at most 30 days (a larger
-  value is refused, including a configured default); the default comes from
-  config. A winning claim also enqueues an addressed `assignment` event for
-  the claiming agent (deduped by claim identity) so an idle hunter wakes; a
-  failed enqueue rolls the claim back. The claim file and the event table are
-  separate stores, so a crash between the two writes can still leave a claim
-  without its event; nothing else is left half-written.
-- **Exclusivity** is the O_EXCL lock: exactly one process wins, the loser
-  re-reads and reports `lane claimed by <agent>`.
-- **Fencing**: heartbeat and release require the current nonce and refuse a
-  stale one with `claim lost (fenced)`; the error names the reason (no
-  live claim, or a nonce mismatch with the attempt number) and tells the
-  caller to re-read `lane show --json` for the current nonce.
-- **attempt** increases on every claim. Because a release clears the claim,
-  the next attempt is derived from the highest attempt in the event log, so
-  it stays strictly increasing per lane across releases.
-- **heartbeat** renews the lease to `now + ttl` (the claim's ttl when
-  `--ttl` is omitted), optionally records progress (`--phase`,
-  `--percent 0-100`, `--note`) and moves `claimed` to `working`.
-  `--focus F` corrects the stored focus mid-work. The first progress
-  heartbeat clears a handoff note; a focus-only or lease-only heartbeat
-  leaves it.
-- **release** clears the claim and sets the lane `done`, `parked` or
-  `blocked` with a `result` (clearing any handoff); without `--outcome` the
-  lane goes back to `open` so another agent can take it: `--note` is stored
-  as `handoff {note, by, at}` with progress and result cleared, and without
-  a note (or with a blank one) the handoff is cleared too.
-  The stored handoff is also projected to the lane dir as
-  `lanes/<hunt-ref>/<kind>/handoff.md` (the dir is the record stem, so a
-  part lane uses `<kind>-p<i>-<n>/`), and a write that clears the handoff -
-  a release, or the first progress heartbeat - removes that file: the record
-  stays authoritative and `zb lane show` prints the same handoff. A failed
-  projection is a warning, never a failed write (the record is already saved
-  and the nonce consumed). Only a write projects a handoff: lanes closed
-  before this version are not retro-materialized, and `zb lane show` is the
-  read path for them.
-- **Expiry is lazy**: an expired lease is treated as free, and the takeover
-  writes an `expire` event and increments `attempt`, fencing the old
-  holder. A heartbeat on an expired but not-yet-taken claim still renews it
-  when the nonce matches (the holder may self-recover before anyone else
-  claims); after a takeover the old nonce is fenced forever, even if its
-  lease would not yet have mattered to it.
-- **Expiry warning**: within `min(ttl/4, 900s)` of `lease_until`,
-  heartbeat prints `expires_in_seconds` and `expiring=true` plus a WARNING
-  line, and appends exactly one `expiring` event per attempt. `show` and
-  every board row report the same two fields.
-
-Every mutation appends one line to `lanes/events.jsonl`
-(`{ts, lane, hunt, kind, action, agent, machine, nonce, attempt, data}`).
-The `claim`, `release` with outcome `done` and `release` with outcome
-`blocked` events are also mirrored into the hunt program's
-`events.jsonl` as `lane_claimed`, `lane_done` and `lane_blocked` (with
-`lane`, `kind`, `agent`, `machine`, `attempt`, `expires_at`/`note`, and the
-source finding ref in `data.finding`), so existing command hooks and the
-Discord preset fire; the nonce never leaves the lane log. Clock rule: lane
-mutations run on the store host, so one clock decides expiry; machines that
-drive the store through `zb serve` depend on that host's clock, and their
-own clocks only matter for what they print locally (keep them NTP-synced).
-The store itself is never shared over a mount (see Store and workspace).
-
-### Materialize and submit
+- Run it once every `zb` that uses the store is one without lanes. An older one
+  writes lane data again.
+- `<dir>` must be outside the store and any git work tree. For the direct run
+  above it must already exist.
+- `--apply` writes `zubug-lanes-<UTC time>.tar.gz` (mode 0600) with `lanes/` and
+  one `db/<table>.jsonl` per table, holding the rows as they were. It reads the
+  archive back, compares it with what it read from the store, and only then
+  deletes. An archive that does not read back complete deletes nothing.
+- The server image has no python3. For the server's store, run the block below
+  from a checkout of this repo on the server. It runs the script in a container
+  that mounts the data volume (`<project>_data` under Compose), as the server's
+  user, uid 10001.
+- The container cannot see the host, so the block checks on the host that
+  `<dir>` is in no git work tree and no store. It makes `<dir>` if it is new and
+  gives it to uid 10001. Give it a new folder: an existing one that uid 10001
+  cannot write stops `--apply` before anything is deleted.
 
 ```bash
-zb lane materialize <lane> --nonce N --to DIR
-zb lane submit <lane> --nonce N --from DIR
+( set -eu
+  out=$(realpath -m <dir>)    # the folder for the archive
+  apply=                      # dry run; then run the block again with apply=--apply
+  d=$out
+  while [ "$d" != / ]; do
+    if [ -e "$d/.git" ] || [ -e "$d/store.db" ]; then
+      echo "$out is inside the git work tree or store $d" >&2
+      exit 1
+    fi
+    d=$(dirname "$d")
+  done
+  if [ ! -e "$out" ]; then
+    mkdir -m 700 "$out"
+    docker run --rm -v "$out:/out" python:3-slim chown 10001:10001 /out
+  fi
+  docker run --rm -i --user 10001:10001 -v <data volume>:/data -v "$out:/out" \
+    python:3-slim python - --root /data --out /out $apply < scripts/archive-lane-data.py
+)
 ```
 
-These move a lane's media between machines that do not share a filesystem.
-`materialize` copies the lane's `inputs` manifest (`{path, sha256, bytes}`,
-store-relative) out of the store into `DIR` under the same relative paths,
-verifying every source hash before writing anything and each copy after it;
-a hash mismatch refuses with nothing written. `submit` takes the files named
-by the lane's `outputs` from `DIR`, requires each to be a regular file, and
-refuses a hash mismatch against an already-recorded output hash, a symlink,
-or a path that resolves outside the store - all checks run before any write.
-When the lane's `source_event.finding` is set, every output must also
-resolve inside that finding's directory (an unresolvable finding refuses
-the submit rather than widening the scope).
-It then writes the files into the store atomically under the lane lock and
-records each output's `sha256` and size in the lane record.
+The folder and the archive belong to uid 10001, so read them with `sudo`.
 
-Both commands require the current claim nonce (a stale nonce is `claim lost
-(fenced)`, an expired lease is refused) and both append a `materialize` or
-`submit` event. A manifest path must be a file of one finding
-(`findings/<platform>/<handle>/<slug>/...`), hunt (`hunts/<name>/...`) or
-program (`programs/<platform>/<handle>/...`) folder, and links must not lead
-it out of that folder. The serve token, databases, config and lane state are
-therefore never readable or writable through a lane. Manifest paths are
-store-relative: absolute paths, backslashes and empty, `.` or `..` segments
-are refused. So are `.git` and `.gitignore` in any letter case, names that
-start with `.zb-tmp-`, control characters, names over 200 bytes and paths
-over 1024 bytes. For local work the files also stay inside `--to`/`--from`.
-
-### Record folders and links
-
-A record folder that is itself a link must lead to a record folder of the
-store, or every command that resolves the record refuses it. The same holds
-for a link higher up: a platform or handle folder under `findings/` or
-`programs/` that leads outside is refused too. A whole `findings/`, `hunts/`
-or `programs/` folder may be a link to another place. `import records` checks
-every record folder before it writes anything.
-A record without a folder on disk works as usual.
-
-A record file that a report, a stage view or a check reads (`FORM.md`,
-`NOTES.md`, `policy.md`, review and capture files, evidence packages) is not
-read when links lead it out of its record folder; `zb doctor` names such a
-`FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
-such a `FORM.md`. Entries in `attachments/` are the exception: `finding
-attach` without `--own-files` may link any file on the machine, and draft
-receipts and checks read through those links.
-
-### Stats
-
-`zb lane stats [--since 7d] [--group-by agent|machine|kind|day] [--json]`
-aggregates `lanes/events.jsonl`: `claims` (claim events), `completions`
-(release with outcome `done`), `blocked` (release with outcome `blocked`),
-`expired` (expire events) and `working_seconds` (release time minus claim
-time, paired per lane, nonce and attempt). `--since` keeps events newer
-than the duration (`7d`, `24h`, `90m`); `--group-by` splits the totals by
-the claim's agent, machine, kind or calendar day. Without it there is one
-total row.
-
-### Load
-
-`zb lane load [--json]` reports the live board per machine: for every
-machine named by a claim (and `-` for claims without one) the number of
-live claims split into `working` and `claimed`, plus `expired` claims,
-which are counted apart because their lane is claimable again. A
-leftover claim on a done/blocked lane is not load. The text form is a
-header plus one tab-separated row per machine; `--json` is an array of
-`{machine, live, working, claimed, expired}`. With several machines
-claiming from one board this is the live counterpart of
-`zb lane stats --group-by machine`.
-
-### Watching (`zb watch`)
-
-```bash
-zb watch lane [--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]
-zb watch events [--since OFFSET] [--count N] [--follow] [--json]
-```
-
-`zb watch lane` blocks until a claimable lane appears - state `open` or
-`parked` with no claim, or any claim whose lease expired - and prints the
-lane record (summary, or the JSON record with `--json`). `--kind` and
-`--hunt` filter candidates. With `--claim --agent ID` it claims the lane
-atomically on wake through the same lock, nonce and attempt protocol as
-`zb lane claim` (so the printed record carries the nonce to heartbeat
-with); losing the race to another watcher just keeps watching. Malformed
-lanes are skipped and named once on stderr; lanes that are not claimable are
-skipped silently. `--timeout` (default 10m) bounds the wait: on timeout it
-prints nothing to stdout and exits with status 8, distinct from a command
-failure (1) or a parse error (2).
-
-Wake-up uses inotify on the lanes tree (the lanes root plus each hunt
-directory) with no extra dependency; when the filesystem does not support it
-(network mounts), the kernel refuses it, or `ZB_WATCH_FORCE_POLL` is set, it
-falls back to polling every `lanes.watch_poll_seconds` (default 2). The store
-is scanned again after the watch is armed, so a lane created between the
-first scan and the watch setup is still seen.
-
-`zb watch events` tails `lanes/events.jsonl` from a byte offset: without
-`--since` it starts at the end of the log, with `--since OFFSET` at that
-offset (which must be a line boundary, or it errors). It prints the new
-lines and exits; `--follow` keeps streaming until interrupted, and
-`--count N` stops after N events (`0` prints none). `--json` collects the
-selected events into one JSON array when not following; while following the
-output stays JSONL. An incomplete last line is held back until its newline
-arrives, so a cursor never prints half an event; a log that shrank
-(truncation) resets the cursor to 0 with a note on stderr.
-
-Over MCP, `claim_lane` without `lane` waits for a matching card and claims it,
-with `timeout` 60s by default (the CLI watcher defaults to 10m; pass a larger
-value to wait longer). Through `zb mcp proxy` a single call is capped at
-120 s total, so a larger `claim_lane` wait fails with a JSON-RPC error at
-120 s; the generated OpenCode entry's `timeout.execution` of 180000 ms
-bounds it at 3 minutes otherwise. `watch events` has no MCP tool.
 
 ## Install and workspace
 
@@ -2966,8 +2705,6 @@ through `zb`.
 - Artifact files (`policy.md`, `FORM.md`, generated views, imports): written to
   `<dir>/.zb-tmp-<random>`, flushed, `fsync`ed, then `os.replace`d over the
   target. Never `/tmp`.
-- Lane-log appends: exclusive `fcntl.flock`, one write of `line + "\n"`.
-  History is never rewritten.
 - Any record whose keys or string values look like secrets is refused. Key
   prefixes (`sk-`, `sk_live_`, `ghp_`, `AKIA` and the like) count only at the
   start of a token, including after a `%XX`, `\n` or `\uXXXX` escape, so a slug
@@ -3028,16 +2765,12 @@ refs (`program.vendor`, `vendor.programs`, `hunt.program`, `hunt.findings`,
 program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
 `.zb-tmp-*` files, broken `POC.mp4` symlinks, a bad `config.json` shape, a
 missing or broken `configs/current`, writable release directories, broken
-workspace links or marker, malformed lane records (named by path), a lane
-record whose file path does not match its id, and malformed lane event
-lines. A program snapshot whose frontmatter `sha256:`
+workspace links or marker. A program snapshot whose frontmatter `sha256:`
 does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
 Warnings: no workspace configured, policy snapshot older than 30 days, program
-without `policy.md` (ineligible programs are exempt), an expired lane claim,
-an orphan lane lock (a `.lock` with no lane record), a part lane whose
-parent is missing or done, an open bounty program with no payout band recorded
+without `policy.md` (ineligible programs are exempt), an open bounty program with no payout band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
 `payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.

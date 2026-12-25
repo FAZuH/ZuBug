@@ -26,8 +26,6 @@ fn agent_status_upsert_is_restart_safe() {
         "--machine", "machine-a",
         "--session", "session-a",
         "--project", "project-a",
-        "--lane", "hunt1/video",
-        "--lane", "hunt1/web",
         "--state", "busy",
         "--json",
     ]);
@@ -36,7 +34,6 @@ fn agent_status_upsert_is_restart_safe() {
     assert_eq!(first["machine"], json!("machine-a"));
     assert_eq!(first["session"], json!("session-a"));
     assert_eq!(first["project"], json!("project-a"));
-    assert_eq!(first["lanes"], json!(["hunt1/video", "hunt1/web"]));
     assert_eq!(first["state"], json!("busy"));
     assert!(first["last_seen"].is_string(), "{}", first);
     assert_eq!(first["first_seen"], first["last_seen"], "{}", first);
@@ -45,13 +42,12 @@ fn agent_status_upsert_is_restart_safe() {
     // not in the calling process.
     assert_eq!(presence_json(&t, AGENT), first);
 
-    // A later report updates state and lanes and keeps first_seen.
+    // A later report updates the state and keeps first_seen.
     let out = t.zb_ok(&[
-        "agent", "status", "--agent", AGENT, "--state", "idle", "--lane", "hunt1/web", "--json",
+        "agent", "status", "--agent", AGENT, "--state", "idle", "--json",
     ]);
     let second: Value = serde_json::from_str(&out).expect("agent status --json prints JSON");
     assert_eq!(second["state"], json!("idle"));
-    assert_eq!(second["lanes"], json!(["hunt1/web"]));
     assert_eq!(second["first_seen"], first["first_seen"]);
     assert!(
         second["last_seen"].as_str().unwrap() >= first["last_seen"].as_str().unwrap(),
@@ -63,13 +59,12 @@ fn agent_status_upsert_is_restart_safe() {
 }
 
 #[test]
-fn agent_status_defaults_machine_state_and_empty_lanes() {
+fn agent_status_defaults_machine_and_state() {
     let t = T::new();
     t.init();
     let out = t.zb_ok(&["agent", "status", "--agent", AGENT, "--json"]);
     let record: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(record["state"], json!("idle"));
-    assert_eq!(record["lanes"], json!([]));
     assert_eq!(record["session"], json!(null));
     assert_eq!(record["project"], json!(null));
     assert!(
@@ -89,16 +84,14 @@ fn agent_status_heartbeat_keeps_identity_fields() {
         "--machine", "machine-a",
         "--session", "session-a",
         "--project", "project-a",
-        "--lane", "hunt1/video",
         "--state", "busy",
     ]);
-    // A later state-only report must not reset machine, session or lanes.
+    // A later state-only report must not reset machine or session.
     t.zb_ok(&["agent", "status", "--agent", AGENT, "--state", "idle"]);
     let record = presence_json(&t, AGENT);
     assert_eq!(record["machine"], json!("machine-a"), "{}", record);
     assert_eq!(record["session"], json!("session-a"), "{}", record);
     assert_eq!(record["project"], json!("project-a"), "{}", record);
-    assert_eq!(record["lanes"], json!(["hunt1/video"]), "{}", record);
     assert_eq!(record["state"], json!("idle"), "{}", record);
 }
 

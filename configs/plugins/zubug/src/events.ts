@@ -116,14 +116,6 @@ function controlNotice(payload: Record<string, unknown>, seq: number): Notice | 
   return { text: fence({ event: "control", action }, [CONTROL_LINES[action]]), description, metadata, control: action }
 }
 
-/** An event about a lane, which gets no notice. */
-export function isLaneEvent(raw: unknown): boolean {
-  const record = asRecord(raw)
-  if (record?.kind === "claim_expiring" || record?.kind === "assignment") return true
-  const action = nonEmptyText(asRecord(record?.payload)?.action)?.toLowerCase().replaceAll("-", "_")
-  return record?.kind === "control" && action === "focus_lane"
-}
-
 // One control event to one notice, or undefined when the event is another kind
 // or malformed (no seq, no payload object, a missing field for its action).
 export function formatNotice(raw: unknown): Notice | undefined {
@@ -185,11 +177,6 @@ export async function processEventPage(options: ProcessOptions): Promise<Process
     const seq = finiteNumber(asRecord(raw)?.seq)
     if (seq !== undefined && state.notified.includes(seq)) {
       handle(seq)
-      continue
-    }
-    // A server that still has lanes queues these. Nothing here uses lanes.
-    if (isLaneEvent(raw)) {
-      if (seq !== undefined) handle(seq)
       continue
     }
     const notice = formatNotice(raw)

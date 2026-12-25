@@ -326,7 +326,6 @@ fn api_data_requires_session_and_health_is_public() {
         "/api/programs",
         "/api/findings",
         "/api/hunts",
-        "/api/lanes",
         "/api/agents",
         "/api/overview",
         "/api/events",
@@ -419,9 +418,8 @@ fn setup_login_data_logout_flow() {
         let resp = get(server.port, path, Some(&cookie));
         assert_eq!(resp.status, 200, "{} -> {}", path, resp.text());
     }
-    let lanes = get(server.port, "/api/lanes", Some(&cookie));
-    assert_eq!(lanes.status, 200, "{}", lanes.text());
-    assert!(lanes.json()["lanes"].is_array(), "{}", lanes.text());
+    let removed = get(server.port, "/api/lanes", Some(&cookie));
+    assert_eq!(removed.status, 404, "{}", removed.text());
 
     let logout = post_json(server.port, "/api/auth/logout", Some(&cookie), &json!({}));
     assert_eq!(logout.status, 200, "{}", logout.text());
@@ -529,7 +527,7 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     assert_eq!(list.status, 200);
     let list_body = list.json();
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 25, "tool count unchanged");
+    assert_eq!(tools.len(), 19, "tool count unchanged");
 }
 
 #[test]
@@ -1103,7 +1101,6 @@ fn api_agents_lists_presence_and_flips_stale_to_offline() {
         "--machine", "machine-a",
         "--session", "session-a",
         "--project", "project-a",
-        "--lane", "hunt1/video",
         "--state", "busy",
         "--json",
     ]);
@@ -1118,7 +1115,6 @@ fn api_agents_lists_presence_and_flips_stale_to_offline() {
         .find(|a| a["agent"] == json!("hunter-a"))
         .unwrap_or_else(|| panic!("hunter-a missing from /api/agents: {}", body));
     assert_eq!(hunter["state"], json!("busy"));
-    assert_eq!(hunter["lanes"], json!(["hunt1/video"]));
     assert_eq!(hunter["machine"], json!("machine-a"));
     assert_eq!(hunter["project"], json!("project-a"));
 
@@ -1288,13 +1284,13 @@ fn api_agent_control_requires_session_and_validates_input() {
     );
     assert_eq!(empty_message.status, 400, "{}", empty_message.text());
 
-    let no_lane = control_post(
+    let removed_action = control_post(
         server.port,
         "hunter-a",
         Some(&cookie),
-        &json!({"action": "focus_lane", "command_id": "cmd-4"}),
+        &json!({"action": "focus_lane", "command_id": "cmd-4", "lane": "hunt1/video"}),
     );
-    assert_eq!(no_lane.status, 400, "{}", no_lane.text());
+    assert_eq!(removed_action.status, 400, "{}", removed_action.text());
 
     let bad_json = http_request(
         server.port,
@@ -1336,21 +1332,9 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
     let server = Serve::start(&t);
     let cookie = setup_session(server.port);
     t.zb_ok(&[
-        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--lane",
-        "hunt1/video", "--state", "busy",
+        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a",
+        "--state", "busy",
     ]);
-    t.program("hackerone/acme", &[]);
-    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
-    let hunt_dir = t.zb_ok(&["path", "--hunt", "lane1"]).trim().to_string();
-    let hunt_name = Path::new(&hunt_dir)
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
-    t.zb_ok(&["lane", "claim", "lane1/video", "--agent", "hunter-a", "--ttl", "2h"]);
-    let lane_path = t.root.join("lanes").join(&hunt_name).join("video.json");
-    let claim_before = fs::read_to_string(&lane_path).unwrap();
     let seen_before = agent_row(server.port, &cookie, "hunter-a")["last_seen"].clone();
 
     // pause: presence paused, notice queued, audited.
@@ -1369,12 +1353,6 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
 
     let hunter = agent_row(server.port, &cookie, "hunter-a");
     assert_eq!(hunter["state"], json!("paused"), "{}", hunter);
-    assert_eq!(
-        hunter["lanes"],
-        json!(["hunt1/video"]),
-        "pause never drops the lanes the agent holds: {}",
-        hunter
-    );
 
     let (kind, payload) = control_event(&t, pause_seq);
     assert_eq!(kind, "control");
@@ -1410,13 +1388,6 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
         .unwrap();
     assert_eq!(audit, ("hunter-a".to_string(), "pause".to_string(), pause_seq));
 
-    // The lane claim is neither released nor rewritten by a control command.
-    assert_eq!(
-        fs::read_to_string(&lane_path).unwrap(),
-        claim_before,
-        "pause must never release or rewrite the lane claim"
-    );
-
     // resume: back to the state reported before the pause.
     let resume = control_post(
         server.port,
@@ -1442,15 +1413,10 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
     assert_eq!(stopped["state"], json!("paused"), "{}", stopped);
     assert_eq!(stopped["last_control"]["action"], json!("stop"));
     assert!(stopped["stopped_at"].is_string(), "{}", stopped);
-    assert_eq!(
-        fs::read_to_string(&lane_path).unwrap(),
-        claim_before,
-        "stop must never release or rewrite the lane claim"
-    );
 }
 
 #[test]
-fn api_agent_control_message_and_focus_lane_carry_their_arguments() {
+fn api_agent_control_message_carries_its_text() {
     let t = T::new();
     t.init();
     let server = Serve::start(&t);
@@ -1475,20 +1441,9 @@ fn api_agent_control_message_and_focus_lane_carry_their_arguments() {
         "a message never changes the reported state"
     );
 
-    let focus = control_post(
-        server.port,
-        "hunter-a",
-        Some(&cookie),
-        &json!({"action": "focus_lane", "command_id": "cmd-focus", "lane": "hunt1/video"}),
-    );
-    assert_eq!(focus.status, 200, "{}", focus.text());
-    let focus_seq = focus.json()["event_seq"].as_i64().expect("focus event_seq");
-    let (_, payload) = control_event(&t, focus_seq);
-    assert_eq!(payload["action"], json!("focus_lane"));
-    assert_eq!(payload["lane"], json!("hunt1/video"));
     assert_eq!(
         count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
-        2,
+        1,
         "every accepted command is audited"
     );
 }

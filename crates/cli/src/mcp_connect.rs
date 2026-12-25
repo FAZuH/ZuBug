@@ -12,7 +12,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_EXECUTION_TIMEOUT_MS: u64 = 180_000;
 
 /// What `zb mcp connect` offers: the default tools plus report stages, the
-/// wiki and lane and finding operations. Admin and presence stay opt-in.
+/// wiki and finding operations. Admin and presence stay opt-in.
 pub const REGISTERED_TOOLSETS: &str = "default,stages,wiki,ops";
 
 /// Map an executable under `<root>/configs/releases/<release>/bin/<name>`

@@ -44,11 +44,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Store init and doctor](./01-store-init-doctor.md) covers bare store initialization, `zb path`, and a clean `doctor` on a fresh store.
 - [Program, hunt and finding](./02-program-hunt-finding.md) covers the offline seed: program add and set, hunt add, finding new, and reading every record back.
 - [Gate check](./03-gate-check.md) covers the honest pure-CLI `BLOCKED` outcome (exit 2) and the seeded-snapshot `PASS`.
-- [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (25 tools), ping, and a `get_path` call.
-- [Serve: HTTP MCP endpoint](./07-serve-http-mcp.md) covers `zb serve` over loopback in three auth realms: public shell/health/setup/login with no credential, Bearer-auth MCP and parseable git routes, and `zb_session` cookie-auth `/api` data (MCP over HTTP with the same 25 tools, MCP token rotation, the SSE event stream, clean SIGTERM, and the client credential commands).
+- [MCP parity](./04-mcp-parity.md) covers the stdio MCP surface: initialize, tools/list (19 tools), ping, and a `get_path` call.
+- [Serve: HTTP MCP endpoint](./07-serve-http-mcp.md) covers `zb serve` over loopback in three auth realms: public shell/health/setup/login with no credential, Bearer-auth MCP and parseable git routes, and `zb_session` cookie-auth `/api` data (MCP over HTTP with the same 19 tools, MCP token rotation, the SSE event stream, clean SIGTERM, and the client credential commands).
 - [GC plan, dedup, and sweep](./06-gc.md) covers `zb gc plan` no-write proof, `zb gc dedup` inode/hash checks, and `zb gc sweep` dry-run vs approved-only keep-list behavior via `gc-probe`.
-- [Lane claims, parts, media transfer and stats](./08-lane-claims.md) covers `zb lane open --parts`, independent part claims and parent rollup, `materialize`/`submit` with hash refusals, `stats` and a clean `doctor`.
-- [Lane watch and events](./07-lane-watch.md) covers `zb watch lane` (wake, claim race, timeout exit 8, forced polling) and the `zb watch events` byte cursor, follow stream and refusal of a mid-line offset.
 - [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (Verified by literal replay.)
 - [Agent workspaces](./09-agent-workspaces.md) covers one-command isolated workspaces for parallel agents: `ws-create`/`ws-env`/`ws-list`/`ws-remove`, cross-workspace isolation proof, and evidence kept on remove.
 - [Record files](./10-record-files.md) covers `zb file pull`/`push`/`status` from a client workspace against `zb serve`: a round trip, a conflict settled with `--overwrite`, and the local-store refusal.

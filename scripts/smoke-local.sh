@@ -223,8 +223,6 @@ findings="$(get_json findings /api/findings "$COOKIE")"
 assert_gt0 "$findings" total "findings list"
 hunts="$(get_json hunts /api/hunts "$COOKIE")"
 assert_gt0 "$hunts" total "hunts list"
-lanes="$(get_json lanes /api/lanes "$COOKIE")"
-assert_gt0 "$lanes" count "lanes list"
 agents="$(get_json agents /api/agents "$COOKIE")"
 assert_gt0 "$agents" count "agents presence"
 

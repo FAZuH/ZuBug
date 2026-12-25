@@ -49,7 +49,7 @@ zb doctor
 
 - [zb CLI and store](docs/zb.md): layout, records, commands, MCP and HTTP endpoints.
 - [Layout](docs/layout.md): repo paths, store and workspace layout, and hunt-data rules.
-- [Agent workflow](configs/skills/zubug-workflow/SKILL.md): waves, lanes, claims, review.
+- [Agent workflow](configs/skills/zubug-workflow/SKILL.md): waves, tasks, claims, review.
 - [Workflow diagrams](docs/diagrams/bounty-workflow.mmd): bounty workflow flowchart, scout discovery to submission.
 - [Draft guidelines](configs/skills/submit-report/DRAFT_GUIDELINES.md): rules for writing and validating submission text (`FORM.md`).
 - [Changelog guide](docs/dev/commit-changelog.md): commit message format and automated changelog generation.
