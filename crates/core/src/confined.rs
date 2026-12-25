@@ -7,7 +7,7 @@ use std::ffi::CStr;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -180,6 +180,35 @@ pub fn require_inside(path: &Path, base: &Path, label: &str) -> Res<PathBuf> {
     }
 }
 
+/// The content of a file of a record folder, for a report, a view or a check.
+/// Links are followed only while they stay in the folder; one that leads out is
+/// an error of kind `PermissionDenied`.
+pub fn read_within(dir: &Path, rel: &str) -> io::Result<Vec<u8>> {
+    let base = std::fs::canonicalize(dir)?;
+    let path = std::fs::canonicalize(base.join(rel))?;
+    let leads_out =
+        || io::Error::new(io::ErrorKind::PermissionDenied, "leads out of its folder");
+    let inner = path.strip_prefix(&base).ok().and_then(Path::to_str);
+    let segments = inner
+        .and_then(|inner| check_file_path(inner).ok())
+        .ok_or_else(leads_out)?;
+    let mut data = Vec::new();
+    Dir::open(&base)?
+        .open_rel(&segments)?
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// [`read_within`] as text.
+pub fn read_text_within(dir: &Path, rel: &str) -> io::Result<String> {
+    String::from_utf8(read_within(dir, rel)?).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
+}
+
 /// Open a file that another machine named: a relative path is read from `dir`,
 /// and what the path leads to must be a file inside it. Returns the file's
 /// canonical path too.
@@ -202,7 +231,7 @@ pub fn open_inside(dir: &Path, given: &str) -> Res<(PathBuf, File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::unix::fs::symlink;
 
     /// `<base>/record` with a secret beside it.

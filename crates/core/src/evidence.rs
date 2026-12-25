@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::confined::require_inside;
-use crate::files::record_dir;
-use crate::files::RecordKind;
+use crate::confined::{read_within, require_inside};
 use crate::record_files::lock_record;
 use crate::store::Store;
 use crate::util::*;
@@ -214,8 +212,12 @@ struct EvidenceLayout {
 
 fn evidence_layout(store: &Store, reference: &str) -> Res<EvidenceLayout> {
     let finding_dir = store.resolve_finding(reference)?;
-    // The folder itself may be a link: it must stay a record folder.
-    record_dir(store, RecordKind::Finding, reference)?;
+    if !finding_dir.is_dir() {
+        return zb_err(format!(
+            "finding directory not found: {}",
+            finding_dir.display()
+        ));
+    }
     let slug = finding_dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -237,11 +239,17 @@ fn require_evidence_dir(finding_dir: &Path) -> Res<PathBuf> {
     if !evidence.is_dir() {
         return zb_err(format!("no evidence directory: {}", evidence.display()));
     }
-    // Links may lead neither the files read, nor the zip written beside them,
-    // out of the finding.
-    require_inside(&scratch, finding_dir, "evidence directory")?;
-    require_inside(&evidence, finding_dir, "evidence directory")?;
+    require_inside_finding(finding_dir)?;
     Ok(evidence)
+}
+
+/// Links may lead neither the files read, nor the zip written beside them, out
+/// of the finding.
+fn require_inside_finding(finding_dir: &Path) -> Res<()> {
+    let scratch = finding_dir.join(".scratch");
+    require_inside(&scratch, finding_dir, "evidence directory")?;
+    require_inside(&scratch.join("evidence"), finding_dir, "evidence directory")?;
+    Ok(())
 }
 
 fn collect_evidence_files(evidence: &Path) -> Res<Vec<(String, PathBuf)>> {
@@ -322,6 +330,7 @@ pub fn cmd_evidence_package(store: &Store, reference: &str) -> Res<i32> {
 
 pub fn cmd_evidence_check(store: &Store, reference: &str) -> Res<i32> {
     let layout = evidence_layout(store, reference)?;
+    require_inside_finding(&layout.finding_dir)?;
     if !layout.zip_path.is_file() {
         return zb_err(format!(
             "evidence zip not found: {}",
@@ -334,15 +343,20 @@ pub fn cmd_evidence_check(store: &Store, reference: &str) -> Res<i32> {
             layout.sidecar_path.display()
         ));
     }
-    let sidecar_text =
-        std::fs::read_to_string(&layout.sidecar_path).map_err(|e| os_error_text(&e))?;
+    let read = |path: &Path| {
+        let rel = path.strip_prefix(&layout.finding_dir).ok();
+        let rel = rel.and_then(Path::to_str).unwrap_or_default();
+        read_within(&layout.finding_dir, rel)
+            .map_err(|e| format!("{}: {}", path.display(), os_error_text(&e)))
+    };
+    let sidecar_text = String::from_utf8_lossy(&read(&layout.sidecar_path)?).into_owned();
     let Some(recorded_hash) = sidecar_text.split_whitespace().next() else {
         return zb_err(format!(
             "evidence sidecar invalid: {}",
             layout.sidecar_path.display()
         ));
     };
-    let zip_bytes = std::fs::read(&layout.zip_path).map_err(|e| os_error_text(&e))?;
+    let zip_bytes = read(&layout.zip_path)?;
     let actual_hash = sha256_hex(&zip_bytes);
     if actual_hash != recorded_hash {
         return zb_err(format!(

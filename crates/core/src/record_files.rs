@@ -32,30 +32,73 @@ pub fn lock_record(store: &Store, dir: &Path) -> Res<FileLock> {
     )
 }
 
+/// The trees of record folders, and how many names a record folder of each has.
+const RECORD_TREES: [(&str, usize); 3] = [("findings", 4), ("hunts", 2), ("programs", 3)];
+
 /// The record folder that a file under the store root belongs to, if any.
 pub fn record_dir_of(store: &Store, file: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = file.strip_prefix(&store.root).ok()?.iter().collect();
-    let depth = match parts.first()?.to_str()? {
-        "findings" => 4,
-        "hunts" => 2,
-        "programs" => 3,
-        _ => return None,
-    };
+    let tree = parts.first()?.to_str()?;
+    let depth = RECORD_TREES.iter().find(|(name, _)| *name == tree)?.1;
     (parts.len() > depth).then(|| store.root.join(parts[..depth].iter().collect::<PathBuf>()))
 }
 
-/// Refuse a record folder, links followed (`canon`), that is not one of this
-/// store: a linked record folder must not hand out the store's own files.
-pub fn require_record_dir(store: &Store, canon: &Path, dir: &Path) -> Res<()> {
-    let root = std::fs::canonicalize(&store.root)
-        .map_err(|e| format!("{}: {}", store.root.display(), os_error_text(&e)))?;
-    if record_dir_of(&Store::new(root), &canon.join("file")).as_deref() != Some(canon) {
-        return zb_err(format!(
-            "resolves outside the store's record folders: {}",
-            dir.display()
-        ));
+/// Refuse a record folder that links lead out of the store's record folders: a
+/// linked record folder must not hand out, or take, other files. A whole
+/// `findings`, `hunts` or `programs` tree may be a link. A folder that is not
+/// there is checked at its deepest existing part, so nothing is made through a
+/// link either.
+pub fn require_record_dir(store: &Store, dir: &Path) -> Res<()> {
+    if record_dir_is_inside(store, dir) {
+        return Ok(());
     }
-    Ok(())
+    zb_err(format!(
+        "resolves outside the store's record folders: {}",
+        dir.display()
+    ))
+}
+
+fn record_dir_is_inside(store: &Store, dir: &Path) -> bool {
+    // The names of `dir` must be those of a record folder.
+    if record_dir_of(store, &dir.join("file")).as_deref() != Some(dir) {
+        return false;
+    }
+    let mut there = dir;
+    let mut missing = 0;
+    while matches!(std::fs::symlink_metadata(there), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        let Some(parent) = there.parent() else {
+            return false;
+        };
+        there = parent;
+        missing += 1;
+    }
+    let Ok(rel) = dir.strip_prefix(&store.root) else {
+        return false;
+    };
+    let own_tree = rel.iter().next();
+    // Not even the tree is there.
+    if missing >= rel.iter().count() {
+        return true;
+    }
+    let Ok(reached) = std::fs::canonicalize(there) else {
+        return false;
+    };
+    // `reached` must be as many folders below a tree as `dir` is, less those
+    // that are not there. An existing folder may be in another tree.
+    RECORD_TREES.iter().any(|(tree, depth)| {
+        (missing == 0 || own_tree == Some(tree.as_ref()))
+            && std::fs::canonicalize(store.root.join(tree))
+                .ok()
+                .and_then(|base| reached.strip_prefix(base).ok().map(|p| p.iter().count()))
+                == Some(depth - 1 - missing)
+    })
+}
+
+/// Make the folder of a new record, not through a link that leads elsewhere.
+pub fn make_record_dir(store: &Store, dir: &Path) -> Res<()> {
+    require_record_dir(store, dir)?;
+    std::fs::create_dir_all(dir).map_err(|e| os_error_text(&e))
 }
 
 /// The record folder of a store path that a lane names: a file of one finding,
@@ -75,9 +118,9 @@ pub fn lane_record_dir(store: &Store, rel: &str) -> Res<PathBuf> {
 /// [`lane_record_dir`] that is there, and is still a record folder.
 fn existing_lane_record(store: &Store, rel: &str) -> Res<PathBuf> {
     let dir = lane_record_dir(store, rel)?;
-    let canon = std::fs::canonicalize(&dir)
+    std::fs::metadata(&dir)
         .map_err(|e| format!("{}: {}", mask_value_str(rel), os_error_text(&e)))?;
-    require_record_dir(store, &canon, &dir)?;
+    require_record_dir(store, &dir)?;
     Ok(dir)
 }
 

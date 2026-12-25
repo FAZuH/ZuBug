@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::confined::read_text_within;
 use crate::secrets::refuse_secrets;
 use crate::store::{actor_name, split_program_ref, Store};
 use crate::util::*;
@@ -500,11 +501,8 @@ pub fn form_excerpt(text: &str) -> Option<String> {
 fn video_review_next(dir: &Path) -> Option<String> {
     let (latest, _blockers) = latest_round(dir, VIDEO_REVIEWS, "video-review");
     let (round, raw) = latest?;
-    let path = dir
-        .join(".scratch/video/review")
-        .join(&raw)
-        .join("REVIEW.md");
-    let text = match std::fs::read_to_string(&path) {
+    let rel = format!("{}/{}/REVIEW.md", VIDEO_REVIEWS, raw);
+    let text = match read_text_within(dir, &rel) {
         Ok(text) => text,
         Err(_) => return Some(format!("Video review round {} REVIEW.md missing", round)),
     };

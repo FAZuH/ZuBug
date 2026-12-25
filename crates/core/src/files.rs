@@ -238,8 +238,7 @@ pub fn may_access(kind: RecordKind, segments: &[&str], access: Access) -> bool {
     }
 }
 
-/// The canonical folder of an existing record. A record folder that is a link
-/// must lead to a record folder of this store.
+/// The canonical folder of an existing record.
 pub fn record_dir(store: &Store, kind: RecordKind, reference: &str) -> Res<PathBuf> {
     let parent = |file: PathBuf| file.parent().map(PathBuf::from).unwrap_or(file);
     record_dir_by(store, kind, |store| {
@@ -259,6 +258,7 @@ pub fn record_dir_by(
     find: impl FnOnce(&Store) -> Res<PathBuf>,
 ) -> Res<PathBuf> {
     let dir = find(store)?;
+    require_record_dir(store, &dir)?;
     let kind = kind.name();
     let canon = std::fs::canonicalize(&dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -279,7 +279,6 @@ pub fn record_dir_by(
             dir.display()
         ));
     }
-    require_record_dir(store, &canon, &dir)?;
     Ok(canon)
 }
 

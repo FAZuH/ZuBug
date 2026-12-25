@@ -13,6 +13,9 @@ use serde_json::Value;
 const FINDING: &str = "hackerone/acme/cache-poison";
 const FINDING_DIR: &str = "findings/hackerone/acme/cache-poison";
 const TOKEN: &str = "fake-serve-token-0123456789";
+const BAD_FOLDER: &str = "resolves outside the store's record folders";
+const BAD_FILE: &str = "leads out of its folder";
+const MARKER: &str = "outside-marker-9431";
 
 /// A store with a hunt, a finding and a fake serve token in its root.
 fn fixture() -> (T, String) {
@@ -200,7 +203,7 @@ fn lane_submit_refuses_an_output_through_a_link_out_of_the_record_folder() {
         "--from",
         work.to_str().unwrap(),
     ]);
-    assert_refused(run, "escapes");
+    assert_refused(run, "lane output escapes");
     assert_eq!(
         fs::read_to_string(t.root.join("serve-token")).unwrap(),
         TOKEN
@@ -349,7 +352,7 @@ fn evidence_package_refuses_a_linked_evidence_folder_outside_the_finding() {
     let outside = outside_folder(&t);
     let evidence = finding_dir(&t).join(".scratch/evidence");
     symlink(outside.join("evidence"), &evidence).unwrap();
-    assert_refused(package(&t), "escapes");
+    assert_refused(package(&t), "evidence directory escapes");
     assert!(!finding_dir(&t)
         .join(".scratch/cache-poison-evidence.zip")
         .exists());
@@ -362,7 +365,7 @@ fn evidence_package_refuses_a_linked_scratch_folder_outside_the_finding() {
     let scratch = finding_dir(&t).join(".scratch");
     fs::remove_dir_all(&scratch).unwrap();
     symlink(&outside, &scratch).unwrap();
-    assert_refused(package(&t), "escapes");
+    assert_refused(package(&t), "evidence directory escapes");
     assert!(!outside.join("cache-poison-evidence.zip").exists());
 }
 
@@ -438,4 +441,342 @@ fn report_view_lists_no_files_from_outside_the_finding() {
     let view =
         fs::read_to_string(finding_dir(&t).join(".scratch/stages/10_HUNTER_REPORT.md")).unwrap();
     assert!(!view.contains("private.txt"), "{view}");
+}
+
+// ---------------------------------------------- every reader of a record folder
+
+fn form_with_marker() -> String {
+    format!("# Title\n\n## Steps to Reproduce\n\n{MARKER}\n")
+}
+
+/// The finding folder replaced by a link to a folder outside the store.
+fn linked_out_finding(t: &T) -> PathBuf {
+    let outside = t.tmp.join("outside-finding");
+    t.write_text(&outside.join("FORM.md"), &form_with_marker());
+    t.write_text(&outside.join("NOTES.md"), "# Notes\n");
+    link_finding_to(t, &outside);
+    outside
+}
+
+fn assert_no_marker(run: &(i32, String, String)) {
+    assert!(!run.1.contains(MARKER), "outside content: {}", run.1);
+}
+
+fn write_report(t: &T) {
+    t.zb_ok(&[
+        "report",
+        "set",
+        FINDING,
+        "--target",
+        "api.example.test",
+        "--component",
+        "cache",
+        "--entry-point",
+        "header",
+        "--sink",
+        "response",
+        "--root-cause",
+        "unkeyed input",
+        "--cwe",
+        "CWE-444",
+        "--impact",
+        "poisoned page",
+        "--prerequisites",
+        "none",
+    ]);
+}
+
+#[test]
+fn finding_show_and_set_refuse_a_linked_folder() {
+    let (t, _) = fixture();
+    linked_out_finding(&t);
+    let show = t.run(&["finding", "show", FINDING]);
+    assert_no_marker(&show);
+    assert_refused(show, BAD_FOLDER);
+    assert_refused(
+        t.run(&["finding", "set", FINDING, "title=Renamed"]),
+        BAD_FOLDER,
+    );
+}
+
+#[test]
+fn finding_attach_writes_nothing_through_a_linked_folder() {
+    let (t, _) = fixture();
+    let outside = linked_out_finding(&t);
+    let source = t.tmp.join("source.txt");
+    t.write_text(&source, "source");
+    assert_refused(
+        t.run(&["finding", "attach", FINDING, source.to_str().unwrap()]),
+        BAD_FOLDER,
+    );
+    assert!(!outside.join("attachments").exists());
+}
+
+#[test]
+fn stages_generate_writes_nothing_through_a_linked_folder() {
+    let (t, _) = fixture();
+    write_report(&t);
+    let outside = linked_out_finding(&t);
+    assert_refused(t.run(&["stages", "generate", FINDING]), BAD_FOLDER);
+    assert!(!outside.join(".scratch").exists());
+}
+
+#[test]
+fn check_finding_refuses_a_linked_folder() {
+    let (t, _) = fixture();
+    linked_out_finding(&t);
+    assert_refused(t.run(&["check", "finding", FINDING]), BAD_FOLDER);
+}
+
+#[test]
+fn git_commands_refuse_a_linked_folder() {
+    let (t, _) = fixture();
+    let outside = linked_out_finding(&t);
+    assert_refused(t.run(&["finding", "git-init", FINDING]), BAD_FOLDER);
+    assert!(!outside.join(".git").exists());
+    assert_refused(t.run(&["finding", "remote", FINDING]), BAD_FOLDER);
+}
+
+#[test]
+fn the_git_route_does_not_serve_a_linked_folder() {
+    let (t, _) = fixture();
+    // The finding's own repository, moved out of the store and linked back.
+    link_finding_to(&t, &t.tmp.join("moved-finding"));
+    assert!(finding_dir(&t).join(".git").exists());
+    let server = Serve::start(&t);
+    let response = http_request(
+        server.port,
+        "GET",
+        &format!("/git/{FINDING}/info/refs?service=git-upload-pack"),
+        &[("Authorization", &format!("Bearer {SERVE_TOKEN}"))],
+        None,
+    );
+    assert_eq!(response.status, 404);
+}
+
+#[test]
+fn gc_plan_does_not_walk_a_linked_folder() {
+    let (t, _) = fixture();
+    let outside = linked_out_finding(&t);
+    t.write_text(&outside.join(".scratch/logs/outside.log"), "log");
+    let plan = t.zb_ok(&["gc", "plan", "--min-bytes", "0", "--json"]);
+    assert!(!plan.contains(".scratch/logs"), "{plan}");
+}
+
+#[test]
+fn doctor_reports_a_linked_folder() {
+    let (t, _) = fixture();
+    linked_out_finding(&t);
+    let (code, out, err) = t.run(&["doctor"]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(format!("{out}{err}").contains(BAD_FOLDER), "{out}{err}");
+}
+
+#[test]
+fn a_record_whose_folder_is_absent_still_loads() {
+    let (t, _) = fixture();
+    fs::remove_dir_all(finding_dir(&t)).unwrap();
+    t.zb_ok(&["finding", "show", FINDING]);
+    t.zb_ok(&["finding", "set", FINDING, "title=Renamed"]);
+}
+
+#[test]
+fn a_new_finding_is_not_created_through_a_linked_parent_folder() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside-platform");
+    fs::create_dir_all(&outside).unwrap();
+    t.program("bugcrowd/acme", &[]);
+    fs::create_dir_all(t.root.join("findings")).unwrap();
+    symlink(&outside, t.root.join("findings/bugcrowd")).unwrap();
+    assert_refused(
+        t.run(&["finding", "new", "bugcrowd/acme/x", "--title", "New"]),
+        BAD_FOLDER,
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn a_linked_hunt_or_program_folder_is_refused() {
+    let (t, hunt) = fixture();
+    let outside = t.tmp.join("outside-record");
+    t.write_text(&outside.join("policy.md"), MARKER);
+    let program = t.root.join("programs/hackerone/acme");
+    fs::rename(&program, t.tmp.join("moved-program")).unwrap();
+    symlink(&outside, &program).unwrap();
+    let hunt_dir = t.root.join("hunts").join(&hunt);
+    fs::rename(&hunt_dir, t.tmp.join("moved-hunt")).unwrap();
+    symlink(&outside, &hunt_dir).unwrap();
+    let policy = t.run(&["policy", "show", "acme"]);
+    assert_no_marker(&policy);
+    assert_refused(policy, BAD_FOLDER);
+    assert_refused(t.run(&["hunt", "show", "lane1"]), BAD_FOLDER);
+}
+
+#[test]
+fn a_findings_tree_moved_elsewhere_behind_a_link_still_works() {
+    let (t, _) = fixture();
+    let moved = t.tmp.join("disk/findings");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(t.root.join("findings"), &moved).unwrap();
+    symlink(&moved, t.root.join("findings")).unwrap();
+    write_report(&t);
+    t.zb_ok(&["finding", "show", FINDING]);
+    t.zb_ok(&["finding", "artifact", "list", FINDING]);
+}
+
+// ---------------------------------------------------------------- record files
+
+/// Replace a finding file with a link to a file outside the store.
+fn link_file_out(t: &T, rel: &str, text: &str) -> PathBuf {
+    let outside = t.tmp.join("outside-file");
+    t.write_text(&outside, text);
+    let file = finding_dir(t).join(rel);
+    let _ = fs::remove_file(&file);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    symlink(&outside, &file).unwrap();
+    outside
+}
+
+fn report_view(t: &T) -> String {
+    fs::read_to_string(finding_dir(t).join(".scratch/stages/10_HUNTER_REPORT.md")).unwrap()
+}
+
+#[test]
+fn a_linked_form_is_not_copied_into_the_report_view() {
+    let (t, _) = fixture();
+    write_report(&t);
+    link_file_out(&t, "FORM.md", &form_with_marker());
+    t.zb_ok(&["stages", "generate", FINDING]);
+    assert!(!report_view(&t).contains(MARKER), "{}", report_view(&t));
+    assert_no_marker(&t.run(&["finding", "show", FINDING]));
+}
+
+#[test]
+fn check_finding_refuses_a_linked_form() {
+    let (t, _) = fixture();
+    link_file_out(&t, "FORM.md", &form_with_marker());
+    assert_refused(t.run(&["check", "finding", FINDING]), BAD_FILE);
+}
+
+#[test]
+fn a_form_link_that_stays_in_the_finding_is_read() {
+    let (t, _) = fixture();
+    write_report(&t);
+    t.write_text(&finding_dir(&t).join(".scratch/form.md"), &form_with_marker());
+    let form = finding_dir(&t).join("FORM.md");
+    let _ = fs::remove_file(&form);
+    symlink(".scratch/form.md", &form).unwrap();
+    t.zb_ok(&["stages", "generate", FINDING]);
+    assert!(report_view(&t).contains(MARKER), "{}", report_view(&t));
+}
+
+#[test]
+fn report_search_does_not_read_linked_notes() {
+    let (t, _) = fixture();
+    link_file_out(&t, "NOTES.md", MARKER);
+    let hits = t.zb_ok(&["finding", "search", MARKER, "--in", "reports", "--json"]);
+    assert!(!hits.contains("cache-poison"), "{hits}");
+}
+
+#[test]
+fn policy_show_does_not_print_a_linked_policy() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside-policy.md");
+    t.write_text(&outside, MARKER);
+    let policy = t.root.join("programs/hackerone/acme/policy.md");
+    let _ = fs::remove_file(&policy);
+    symlink(&outside, &policy).unwrap();
+    assert_no_marker(&t.run(&["policy", "show", "acme"]));
+}
+
+#[test]
+fn doctor_reports_a_record_file_that_leads_out_of_its_folder() {
+    let (t, _) = fixture();
+    link_file_out(&t, "NOTES.md", "# Notes\n");
+    let (code, out, err) = t.run(&["doctor"]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(format!("{out}{err}").contains(BAD_FILE), "{out}{err}");
+}
+
+#[test]
+fn a_linked_video_review_is_not_read() {
+    let (t, _) = fixture();
+    link_file_out(&t, ".scratch/video/review/1/REVIEW.md", "Verdict: PASS\n");
+    let (_, out, err) = t.run(&["finding", "notify-check", FINDING]);
+    assert!(
+        format!("{out}{err}").contains("REVIEW.md is missing or unreadable"),
+        "{out}{err}"
+    );
+}
+
+#[test]
+fn evidence_check_refuses_linked_folders_before_reading_the_zip() {
+    let (t, _) = fixture();
+    let outside = outside_folder(&t);
+    t.write_text(&outside.join("cache-poison-evidence.zip"), "zip");
+    t.write_text(&outside.join("cache-poison-evidence.zip.sha256"), "0  zip\n");
+    let scratch = finding_dir(&t).join(".scratch");
+    fs::remove_dir_all(&scratch).unwrap();
+    symlink(&outside, &scratch).unwrap();
+    assert_refused(t.run(&["evidence", "check", FINDING]), "evidence directory escapes");
+}
+
+#[test]
+fn evidence_check_does_not_read_a_linked_zip() {
+    let (t, _) = fixture();
+    fs::create_dir_all(finding_dir(&t).join(".scratch/evidence")).unwrap();
+    t.zb_ok(&["evidence", "package", FINDING]);
+    let zip = finding_dir(&t).join(".scratch/cache-poison-evidence.zip");
+    fs::rename(&zip, t.tmp.join("outside.zip")).unwrap();
+    symlink(t.tmp.join("outside.zip"), &zip).unwrap();
+    assert_refused(t.run(&["evidence", "check", FINDING]), BAD_FILE);
+}
+
+#[test]
+fn a_receipt_does_not_list_a_linked_attachments_folder() {
+    let (t, _) = fixture();
+    t.write_text(&finding_dir(&t).join("FORM.md"), &form_with_marker());
+    let outside = t.tmp.join("outside-attachments");
+    t.write_text(&outside.join("other.txt"), "other");
+    let attachments = finding_dir(&t).join("attachments");
+    let _ = fs::remove_dir_all(&attachments);
+    symlink(&outside, &attachments).unwrap();
+    assert_refused(
+        t.run(&["receipt", "set", FINDING, "--guideline-score", "18/18"]),
+        "attachments folder escapes",
+    );
+}
+
+#[test]
+fn an_attachment_link_to_a_file_elsewhere_still_works() {
+    let (t, _) = fixture();
+    t.write_text(&finding_dir(&t).join("FORM.md"), &form_with_marker());
+    let source = t.tmp.join("elsewhere.txt");
+    t.write_text(&source, "elsewhere");
+    t.zb_ok(&["finding", "attach", FINDING, source.to_str().unwrap()]);
+    t.zb_ok(&["receipt", "set", FINDING, "--guideline-score", "18/18"]);
+}
+
+#[test]
+fn video_check_does_not_probe_a_linked_final_video() {
+    let (t, _) = fixture();
+    link_file_out(&t, ".scratch/video/final.mp4", "video");
+    let link = finding_dir(&t).join("POC.mp4");
+    let _ = fs::remove_file(&link);
+    symlink(".scratch/video/final.mp4", &link).unwrap();
+    assert_refused(
+        t.run(&["finding", "video-check", FINDING]),
+        "final video escapes",
+    );
+}
+
+#[test]
+fn doctor_does_not_scan_a_file_that_leads_out_of_its_record_folder() {
+    let (t, _) = fixture();
+    link_file_out(&t, "extra.json", "{not json");
+    let (_, out, err) = t.run(&["doctor"]);
+    assert!(
+        !format!("{out}{err}").contains("extra.json: invalid"),
+        "{out}{err}"
+    );
 }

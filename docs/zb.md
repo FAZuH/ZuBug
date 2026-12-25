@@ -1239,7 +1239,9 @@ session:
 The finding is looked up in the database the other endpoints read, the live
 one or the snapshot, and is never written; a database that cannot be read is
 `500`. The check reads the same database (`zb check finding --read-db`). Files
-and verdicts come from the live folders.
+and verdicts come from the live folders. A finding folder that
+is a link out of the store's record folders is `500` (see
+[Record folders and links](#record-folders-and-links)).
 
 - The list holds every file of the finding folder except dot names (the
   `.scratch` folder is shown), build folders, cloned repositories, links
@@ -2657,13 +2659,28 @@ Both commands require the current claim nonce (a stale nonce is `claim lost
 (fenced)`, an expired lease is refused) and both append a `materialize` or
 `submit` event. A manifest path must be a file of one finding
 (`findings/<platform>/<handle>/<slug>/...`), hunt (`hunts/<name>/...`) or
-program (`programs/<platform>/<handle>/...`) folder, outside `.git`, and
-links must not lead it out of that folder. A record folder that is itself a
-link must lead to a record folder inside the store, here and everywhere else
-its files are read. The serve token, databases,
-config and lane state are therefore never readable or writable through a
-lane. Manifest paths are store-relative: absolute paths, `.` and
-`..` are refused. For local work the files also stay inside `--to`/`--from`.
+program (`programs/<platform>/<handle>/...`) folder, and links must not lead
+it out of that folder. The serve token, databases, config and lane state are
+therefore never readable or writable through a lane. Manifest paths are
+store-relative: absolute paths, backslashes and empty, `.` or `..` segments
+are refused. So are `.git` and `.gitignore` in any letter case, names that
+start with `.zb-tmp-`, control characters, names over 200 bytes and paths
+over 1024 bytes. For local work the files also stay inside `--to`/`--from`.
+
+### Record folders and links
+
+A record folder that is itself a link must lead to a record folder of the
+store, or every command that resolves the record refuses it. A whole
+`findings/`, `hunts/` or `programs/` folder may be a link to another place.
+A record without a folder on disk works as usual.
+
+A record file that a report, a stage view or a check reads (`FORM.md`,
+`NOTES.md`, `policy.md`, review and capture files, evidence packages) is not
+read when links lead it out of its record folder; `zb doctor` names such a
+`FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
+such a `FORM.md`. Entries in `attachments/` are the exception: `finding
+attach` without `--own-files` may link any file on the machine, and draft
+receipts and checks read through those links.
 
 ### Stats
 
