@@ -356,7 +356,6 @@ fn only_top_level_text_files_can_be_saved() {
         "evidence.zip",
         "evidence.sha256",
         "shot.png",
-        "attached.py",
         "30_POC.md",
     ];
     for path in kept {
@@ -894,14 +893,10 @@ fn an_original_that_is_already_committed_adds_only_the_save() {
 fn an_attached_file_takes_no_save_unless_the_history_keeps_documents() {
     let web = Web::start();
     web.write(SCRIPT, "id\n");
-    web.write("run.py", "id\n");
-    web.write("NOTES.md", "id\n");
     web.attach("run.sh", SCRIPT);
-    web.attach("run.py", "run.py");
-    web.attach("NOTES.md", "NOTES.md");
     let commits = web.commits();
 
-    for path in [SCRIPT, "run.py", "NOTES.md"] {
+    for path in [SCRIPT] {
         assert!(!web.writable(path), "{path}");
         let response = web.put(path, b"whoami\n", b"id\n");
         assert_eq!(response.status, 403, "{path}: {}", response.text());
@@ -1228,4 +1223,101 @@ fn a_rebuild_of_too_much_evidence_is_refused() {
         web.listing()["evidence_zip"],
         json!({"path": ".scratch/leak-evidence.zip", "stale": true})
     );
+}
+
+#[test]
+fn a_top_level_file_stays_editable_when_an_attachment_link_names_it() {
+    let web = Web::start();
+    web.write("FORM.md", "old form\n");
+    web.write("NOTES.md", "old notes\n");
+    web.write("run.py", "old\n");
+    web.attach("form", "FORM.md");
+    web.attach("notes", "NOTES.md");
+    web.attach("run", "run.py");
+
+    for path in ["FORM.md", "NOTES.md", "run.py"] {
+        assert!(web.writable(path), "{path} must stay editable");
+    }
+    let form = web.put("FORM.md", b"new form\n", b"old form\n");
+    let notes = web.put("NOTES.md", b"new notes\n", b"old notes\n");
+    let script = web.put("run.py", b"new\n", b"old\n");
+
+    assert_eq!(form.status, 200, "{}", form.text());
+    assert_eq!(notes.status, 200, "{}", notes.text());
+    assert_eq!(script.status, 200, "{}", script.text());
+    assert_eq!(web.read("FORM.md"), b"new form\n");
+    assert_eq!(web.read("NOTES.md"), b"new notes\n");
+    assert_eq!(web.read("run.py"), b"new\n");
+}
+
+#[test]
+fn a_link_through_another_symlink_is_view_only() {
+    let web = documents();
+    web.write(".scratch/evidence/run.sh", "id\n");
+    symlink(".scratch", web.finding.join("dirlink")).unwrap();
+    symlink(".scratch/evidence", web.finding.join("evlink")).unwrap();
+    web.attach("trick", "dirlink/../.scratch/evidence/run.sh");
+    web.attach("chain", "evlink/run.sh");
+    let absolute = web.finding.join(".scratch/evidence/run.sh");
+    symlink(&absolute, web.finding.join("attachments/abs")).unwrap();
+
+    assert!(!web.writable(".scratch/evidence/run.sh"));
+    let response = web.put(".scratch/evidence/run.sh", b"whoami\n", b"id\n");
+
+    assert_eq!(response.status, 403, "{}", response.text());
+    assert_eq!(web.read(".scratch/evidence/run.sh"), b"id\n");
+}
+
+#[test]
+fn a_stage_view_that_is_a_link_keeps_its_target_view_only() {
+    let web = documents();
+    web.write(".scratch/evidence/target.txt", "old\n");
+    fs::create_dir_all(web.finding.join(".scratch/stages")).unwrap();
+    symlink(
+        "../evidence/target.txt",
+        web.finding.join(".scratch/stages/30_POC.md"),
+    )
+    .unwrap();
+    web.attach("target", ".scratch/evidence/target.txt");
+
+    assert!(!web.writable(".scratch/evidence/target.txt"));
+    let response = web.put(".scratch/evidence/target.txt", b"new\n", b"old\n");
+
+    assert_eq!(response.status, 403, "{}", response.text());
+    assert_eq!(web.read(".scratch/evidence/target.txt"), b"old\n");
+}
+
+#[test]
+fn protected_folder_paths_are_view_only() {
+    for folder in [
+        ".scratch/stages",
+        ".scratch/video/review",
+        ".scratch/critic",
+        ".scratch/video/feedback",
+    ] {
+        let web = documents();
+        web.write(folder, "old\n");
+        web.attach("folder", folder);
+
+        assert!(!web.writable(folder), "{folder}");
+        let response = web.put(folder, b"new\n", b"old\n");
+        assert_eq!(response.status, 403, "{folder}: {}", response.text());
+        assert_eq!(web.read(folder), b"old\n", "{folder}");
+    }
+}
+
+#[test]
+fn a_target_with_glob_characters_keeps_its_original() {
+    let path = ".scratch/evidence/a[1].txt";
+    let web = documents();
+    web.write(path, "original\n");
+    web.attach("odd", path);
+    let commits = web.commits();
+
+    let response = web.put(path, b"changed\n", b"original\n");
+
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(web.commits(), commits + 2);
+    assert_eq!(web.git(&["show", &format!("HEAD~1:{path}")]), "original");
+    assert_eq!(web.git(&["show", "--name-only", "--format="]), path);
 }

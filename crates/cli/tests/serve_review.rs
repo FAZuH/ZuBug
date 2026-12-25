@@ -181,7 +181,7 @@ fn listing_names_what_the_page_may_show_and_what_it_may_edit() {
             entry(".scratch/evidence/out.txt", 5, "text", false),
             entry(".scratch/video/final.mp4", 5, "video", false),
             entry("FORM.md", 7, "text", true),
-            entry("attached.py", 2, "text", false),
+            entry("attached.py", 2, "text", true),
             outside("attachments/env"),
             outside("attachments/gone"),
             link_entry("attachments/out.txt", 5, "text", ".scratch/evidence/out.txt"),
@@ -572,4 +572,89 @@ fn a_finding_folder_linked_out_of_the_store_is_not_served() {
             "{target}"
         );
     }
+}
+
+fn review_with_poc_evidence(web: &Web, content: &[u8]) -> Value {
+    let dir = web.finding.clone();
+    let mut record = web.t.read_record(&dir);
+    let mut sections = serde_json::Map::new();
+    for name in [
+        "scope",
+        "rules_sources_hashes",
+        "steps",
+        "observed_output",
+        "negative_control",
+        "fresh_rerun",
+        "hashes",
+        "residual_risk",
+        "compliance_statement",
+    ] {
+        sections.insert(name.to_string(), json!("section text"));
+    }
+    let checklist: Vec<Value> = (1..=7)
+        .map(|n| json!({"n": n, "status": "pass", "evidence": "evidence text"}))
+        .collect();
+    record["poc"] = json!({
+        "tier": "A",
+        "verdict": "PASS",
+        "asset": "api.acme.com",
+        "version_digest": "acme-api 1.2.3",
+        "checklist": checklist,
+        "sections": Value::Object(sections),
+        "evidence": [{"path": ".scratch/evidence/run.txt", "sha256": sha256_hex(content)}],
+        "deviations": [],
+    });
+    web.t.write_record(&dir, &record);
+    record
+}
+
+#[test]
+fn the_review_warns_when_a_poc_evidence_file_changed_or_is_missing() {
+    let web = Web::start();
+    web.write(".scratch/evidence/run.txt", "original\n");
+    review_with_poc_evidence(&web, b"original\n");
+    assert_eq!(
+        web.get(REVIEW).json()["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["code"] == "EVIDENCE")
+            .count(),
+        0
+    );
+
+    web.write(".scratch/evidence/run.txt", "changed\n");
+    let changed = web.get(REVIEW).json();
+
+    assert_eq!(
+        changed["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["code"] == "EVIDENCE")
+            .cloned()
+            .collect::<Vec<_>>(),
+        [json!({
+            "code": "EVIDENCE",
+            "level": "warning",
+            "message": "evidence changed since the PoC receipt: .scratch/evidence/run.txt",
+        })]
+    );
+    fs::remove_file(web.finding.join(".scratch/evidence/run.txt")).unwrap();
+    let missing = web.get(REVIEW).json();
+
+    assert_eq!(
+        missing["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["code"] == "EVIDENCE")
+            .cloned()
+            .collect::<Vec<_>>(),
+        [json!({
+            "code": "EVIDENCE",
+            "level": "warning",
+            "message": "evidence missing since the PoC receipt: .scratch/evidence/run.txt",
+        })]
+    );
 }

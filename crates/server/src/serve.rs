@@ -732,12 +732,6 @@ fn password_login_response(
     let _ = httpd::write_response(stream, &response);
 }
 
-fn is_evidence_zip(path: &str) -> bool {
-    let segments = crate::web::path_segments(path);
-    let seg: Vec<&str> = segments.iter().map(String::as_str).collect();
-    matches!(seg.as_slice(), ["api", "findings", _, _, _, "evidence-zip"])
-}
-
 fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
     let method = request.method.as_str();
     let path = request.path();
@@ -781,7 +775,7 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     // Rebuilding the evidence zip is a page save, so it also needs an Origin
     // header to be present.
-    if method == "POST" && is_evidence_zip(path) && !request.has_origin() {
+    if method == "POST" && crate::web::is_evidence_zip_path(path) && !request.has_origin() {
         let response =
             crate::web::err_response(403, "a save must come from this server's own page");
         let _ = httpd::write_response(stream, &response);

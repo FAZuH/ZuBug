@@ -1,12 +1,20 @@
-use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
-use crate::confined::{open_inside, read_text_within, read_within};
-use crate::files::{FINAL_VIDEO, VIDEO_LINK};
+use serde_json::Map;
+use serde_json::Value;
+
+use crate::confined::open_inside;
+use crate::confined::read_text_within;
+use crate::confined::read_within;
 use crate::confined::require_inside;
+use crate::files::FINAL_VIDEO;
+use crate::files::VIDEO_LINK;
 use crate::git::git_line;
 use crate::record_files::require_own_git_dir;
-use crate::store::{append_event, validate_record, Store};
+use crate::store::append_event;
+use crate::store::validate_record;
+use crate::store::Store;
 use crate::util::*;
 
 /// Form-scan seam: the two form helpers live in the cli check module
@@ -46,6 +54,9 @@ pub struct StageView {
     pub block: &'static str,
     pub file: &'static str,
 }
+
+pub const STAGE_VIEWS_DIR: &str = ".scratch/stages";
+pub const VIDEO_COMMANDS_FILE: &str = "video-commands.txt";
 
 pub const STAGE_VIEWS: &[StageView] = &[
     StageView {
@@ -783,10 +794,7 @@ fn receipt_snapshot_fields(
             "gate_state",
             Value::String(get_str_or_empty(record, "state")),
         ),
-        (
-            "scan_outcome",
-            Value::String(form_scan_outcome(form_text)),
-        ),
+        ("scan_outcome", Value::String(form_scan_outcome(form_text))),
     ])
 }
 
@@ -1485,8 +1493,17 @@ pub fn ensure_stage_dirs_safe(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// Where one stage view lives, relative to the finding folder.
+pub fn stage_rel_path(file: &str) -> String {
+    if file == VIDEO_COMMANDS_FILE {
+        format!(".scratch/video/{file}")
+    } else {
+        format!("{STAGE_VIEWS_DIR}/{file}")
+    }
+}
+
 fn stage_path(dir: &Path, file: &str) -> PathBuf {
-    dir.join(".scratch/stages").join(file)
+    dir.join(stage_rel_path(file))
 }
 
 fn set_block_hash(record: &mut Value, block_name: &str, content: &str) -> Res<()> {
@@ -1512,11 +1529,7 @@ pub fn refresh_stage_views_except(
         if skip_blocks.contains(&view.block) || block_of(record, view.block).is_none() {
             continue;
         }
-        let path = if view.file == "video-commands.txt" {
-            dir.join(".scratch/video").join(view.file)
-        } else {
-            stage_path(dir, view.file)
-        };
+        let path = dir.join(stage_rel_path(view.file));
         match (view.block, view.file) {
             ("compliance", _) => {
                 let content = render_compliance(record);

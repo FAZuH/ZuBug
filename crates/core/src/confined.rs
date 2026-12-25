@@ -7,19 +7,22 @@ use std::ffi::CStr;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::Read;
+use std::io::{self};
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+use libc::__errno_location as errno_location;
+#[cfg(not(target_os = "linux"))]
+use libc::__error as errno_location;
 
 use crate::files::check_file_path;
 use crate::util::*;
-
-#[cfg(not(target_os = "linux"))]
-use libc::__error as errno_location;
-#[cfg(target_os = "linux")]
-use libc::__errno_location as errno_location;
 
 /// An open folder.
 pub struct Dir(File);
@@ -53,6 +56,44 @@ impl Dir {
 
     pub fn child(&self, name: &str) -> io::Result<Dir> {
         self.open_at(name, libc::O_DIRECTORY).map(Dir)
+    }
+
+    /// A second handle to this folder.
+    pub fn try_clone(&self) -> io::Result<Dir> {
+        self.0.try_clone().map(Dir)
+    }
+
+    /// Open a folder below this one, refusing a link on the way.
+    pub fn open_dir_rel(&self, segments: &[&str]) -> io::Result<Dir> {
+        let mut dir = self.try_clone()?;
+        for name in segments {
+            dir = dir.child(name)?;
+        }
+        Ok(dir)
+    }
+
+    /// Whether `name` in this folder is a symbolic link, without following it.
+    /// A missing entry is `false`.
+    pub fn is_symlink(&self, name: &str) -> io::Result<bool> {
+        let c_name = c_path(Path::new(name))?;
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: both the descriptor and the name are valid here.
+        let rc = unsafe {
+            libc::fstatat(
+                self.0.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc == 0 {
+            return Ok((stat.st_mode & libc::S_IFMT) == libc::S_IFLNK);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        Err(error)
     }
 
     /// [`Dir::child`], making the folder when it is not there.
@@ -186,8 +227,7 @@ pub fn require_inside(path: &Path, base: &Path, label: &str) -> Res<PathBuf> {
 pub fn read_within(dir: &Path, rel: &str) -> io::Result<Vec<u8>> {
     let base = std::fs::canonicalize(dir)?;
     let path = std::fs::canonicalize(base.join(rel))?;
-    let leads_out =
-        || io::Error::new(io::ErrorKind::PermissionDenied, "leads out of its folder");
+    let leads_out = || io::Error::new(io::ErrorKind::PermissionDenied, "leads out of its folder");
     let inner = path.strip_prefix(&base).ok().and_then(Path::to_str);
     let segments = inner
         .and_then(|inner| check_file_path(inner).ok())
@@ -230,9 +270,10 @@ pub fn open_inside(dir: &Path, given: &str) -> Res<(PathBuf, File)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Write;
     use std::os::unix::fs::symlink;
+
+    use super::*;
 
     /// `<base>/record` with a secret beside it.
     fn fixture(name: &str) -> PathBuf {

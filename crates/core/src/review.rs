@@ -2,12 +2,69 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::OnceLock;
 
+use serde_json::Value;
+
+use crate::confined::open_inside;
 use crate::confined::Dir;
+use crate::stages::stage_rel_path;
+use crate::stages::STAGE_VIEWS;
+use crate::stages::STAGE_VIEWS_DIR;
 use crate::util::*;
 
 pub const VIDEO_REVIEWS: &str = ".scratch/video/review";
 pub const CRITIC_REVIEWS: &str = ".scratch/critic";
+pub const VIDEO_FEEDBACK: &str = ".scratch/video/feedback";
+/// Generated view names from before the stage folders.
+pub const LEGACY_VIEWS: [&str; 3] = ["POC.md", "POC-RECEIPT.md", "DRAFT-RECEIPT.md"];
+
+/// Folders the page never writes: the folder itself or anything below it.
+pub fn protected_dirs() -> [&'static str; 4] {
+    [
+        STAGE_VIEWS_DIR,
+        VIDEO_REVIEWS,
+        CRITIC_REVIEWS,
+        VIDEO_FEEDBACK,
+    ]
+}
+
+/// Files the page never writes: generated views, legacy views and reports.
+pub fn protected_files() -> &'static [String] {
+    static FILES: OnceLock<Vec<String>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let mut files: Vec<String> = Vec::new();
+        for view in STAGE_VIEWS {
+            files.push(view.file.to_string());
+            files.push(stage_rel_path(view.file));
+        }
+        for legacy in LEGACY_VIEWS {
+            files.push(legacy.to_string());
+            files.push(format!(".scratch/{legacy}"));
+        }
+        files.sort();
+        files.dedup();
+        files
+    })
+}
+
+/// Whether `path` is a folder zb owns, a generated or legacy view, or a
+/// verdict or brief path. None of it is writable by the page.
+pub fn protected_path(path: &str) -> bool {
+    protected_dirs().iter().any(|folder| {
+        path == *folder
+            || path
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) || protected_files().iter().any(|file| file == path)
+}
+
+/// The round number of a video feedback brief path, `01` to `99`.
+pub fn brief_round(path: &str) -> Option<&str> {
+    let name = path.strip_prefix(VIDEO_FEEDBACK)?.strip_prefix('/')?;
+    let nn = name.strip_suffix(".md")?;
+    (nn.len() == 2 && nn != "00" && nn.bytes().all(|b| b.is_ascii_digit())).then_some(nn)
+}
 /// A verdict file is a page of text.
 const MAX_VERDICT_BYTES: u64 = 1024 * 1024;
 
@@ -203,4 +260,34 @@ pub fn verdicts(dir: &Path) -> Vec<Verdict> {
             Some(Verdict { name, result, at })
         })
         .collect()
+}
+
+/// Evidence files named by the PoC receipt that are missing or no longer match
+/// the sha256 the receipt recorded.
+pub fn evidence_warnings(dir: &Path, record: &Value) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Some(items) = record
+        .get("poc")
+        .and_then(|poc| poc.get("evidence"))
+        .and_then(Value::as_array)
+    else {
+        return warnings;
+    };
+    for item in items {
+        let Some(path) = item.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(recorded) = item.get("sha256").and_then(Value::as_str) else {
+            continue;
+        };
+        match open_inside(dir, path) {
+            Ok((_, mut file)) => match sha256_reader_hex(&mut file) {
+                Ok((_, hash)) if hash.eq_ignore_ascii_case(recorded) => {}
+                Ok(_) => warnings.push(format!("evidence changed since the PoC receipt: {path}")),
+                Err(_) => warnings.push(format!("evidence missing since the PoC receipt: {path}")),
+            },
+            Err(_) => warnings.push(format!("evidence missing since the PoC receipt: {path}")),
+        }
+    }
+    warnings
 }

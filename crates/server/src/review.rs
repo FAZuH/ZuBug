@@ -13,11 +13,11 @@ use std::net::TcpStream;
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::Path;
-use std::path::PathBuf;
 
 use serde_json::json;
 use serde_json::Value;
 use zb_core::confined::open_inside;
+use zb_core::confined::Dir;
 use zb_core::evidence::PackageError;
 use zb_core::files::*;
 use zb_core::git::Repo;
@@ -29,9 +29,6 @@ use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::FileError;
 use zb_core::record_files::RecordFiles;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
-use zb_core::review::CRITIC_REVIEWS;
-use zb_core::review::VIDEO_REVIEWS;
-use zb_core::stages::STAGE_VIEWS;
 use zb_core::util::os_error_text;
 use zb_core::util::percent_encode_path;
 use zb_core::util::sha256_hex;
@@ -56,6 +53,8 @@ struct FindingAccess<'a> {
     reference: String,
     /// The finding's folder; `None` while the server has none.
     record: Option<RecordFiles<'a>>,
+    /// The finding record from the database, for checks that read it.
+    data: Value,
 }
 
 /// The finding is looked up in the database the other web routes read, so that
@@ -70,7 +69,9 @@ fn finding_access<'a>(
     let [platform, handle, slug] = parts[..] else {
         return Err(unknown());
     };
-    finding_data(st, platform, handle, slug).map_err(|e| err_response(e.status, e.msg))?;
+    let raw =
+        finding_data(st, platform, handle, slug).map_err(|e| err_response(e.status, e.msg))?;
+    let data = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let path = store
         .finding_dir(platform, handle, slug)
         .map_err(|_| unknown())?;
@@ -90,35 +91,34 @@ fn finding_access<'a>(
     Ok(FindingAccess {
         reference: reference.to_string(),
         record,
+        data,
+    })
+}
+
+/// Whether a folder below `dir` holds a repository of its own.
+fn nested_repo(dir: &Path, segments: &[&str]) -> bool {
+    let Some((_, folders)) = segments.split_last() else {
+        return false;
+    };
+    (1..=folders.len()).any(|end| {
+        dir.join(folders[..end].join("/"))
+            .join(".git")
+            .symlink_metadata()
+            .is_ok()
     })
 }
 
 /// Everything but dot names, build folders and repositories cloned into the
 /// finding. `.scratch` is the one dot folder shown.
 fn may_read(dir: &Path, segments: &[&str]) -> bool {
-    let Some((_, folders)) = segments.split_last() else {
-        return false;
-    };
-    let hidden = segments.iter().enumerate().any(|(at, name)| {
-        name.starts_with('.') && !(at == 0 && *name == ".scratch" && !folders.is_empty())
-    });
-    !hidden
-        && !folders.iter().any(|f| BUILD_DIR_NAMES.contains(f))
-        && !(1..=folders.len()).any(|end| {
-            dir.join(folders[..end].join("/"))
-                .join(".git")
-                .symlink_metadata()
-                .is_ok()
-        })
+    may_show_path(segments) && !nested_repo(dir, segments)
 }
 
 /// Whether a save may make this file: the next brief of the user's comments on
-/// the video, `.scratch/video/feedback/<NN>.md` with `NN` from `01` to `99`.
-/// Nothing else is new from the page, and a brief that is there stays read only.
+/// the video. Nothing else is new from the page, and a brief that is there
+/// stays read only.
 fn may_create(path: &str) -> bool {
-    path.strip_prefix(".scratch/video/feedback/")
-        .and_then(|name| name.strip_suffix(".md"))
-        .is_some_and(|nn| nn.len() == 2 && nn != "00" && nn.bytes().all(|b| b.is_ascii_digit()))
+    zb_core::review::brief_round(path).is_some()
 }
 
 /// Logs, zips and checksums of the finding, whatever their extension's case.
@@ -129,85 +129,31 @@ fn view_only(path: &str) -> bool {
         .any(|end| lower.ends_with(end))
 }
 
-/// Names of the generated reports that came before the stage views.
-const LEGACY_VIEWS: [&str; 3] = ["POC.md", "POC-RECEIPT.md", "DRAFT-RECEIPT.md"];
-
-/// Views and reports zb generates, at their stage paths and at the legacy
-/// names they replaced.
-fn is_generated_view(path: &str) -> bool {
-    let legacy_name = match path.strip_prefix(".scratch/") {
-        Some(name) if !name.contains('/') => name,
-        _ => path,
-    };
-    STAGE_VIEWS.iter().any(|view| view.file == path)
-        || path.starts_with(".scratch/stages/")
-        || path == ".scratch/video/video-commands.txt"
-        || LEGACY_VIEWS.contains(&legacy_name)
-}
-
-/// Where the verdicts `zb` reads for the page live. None of it is editable.
-fn is_review_verdict(path: &str) -> bool {
-    [VIDEO_REVIEWS, CRITIC_REVIEWS].iter().any(|folder| {
-        path.strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
-/// Video feedback briefs are create only; the ones that exist stay read only.
-fn is_video_brief(path: &str) -> bool {
-    path.starts_with(".scratch/video/feedback/")
+fn is_top_level_text_path(path: &str) -> bool {
+    !path.contains('/') && !path.starts_with('.')
 }
 
 /// Top-level text files, and none that zb generates or that is only logged or
-/// packaged.
+/// packaged. The rule does not depend on attachment links or history.track.
 fn may_write_top(path: &str, kind: &str) -> bool {
     kind == "text"
-        && !path.contains('/')
-        && !path.starts_with('.')
+        && is_top_level_text_path(path)
         && !view_only(path)
-        && !is_generated_view(path)
-}
-
-/// A path the page may show: not a dot name (except the `.scratch` folder),
-/// not in a build folder, and within the path limits. The caller still checks
-/// the folders for a nested repository.
-fn visible_path(path: &str) -> bool {
-    let Ok(segments) = check_file_path(path) else {
-        return false;
-    };
-    let Some((_, folders)) = segments.split_last() else {
-        return false;
-    };
-    let hidden = segments.iter().enumerate().any(|(at, name)| {
-        name.starts_with('.') && !(at == 0 && *name == ".scratch" && !folders.is_empty())
-    });
-    !hidden
-        && !folders
-            .iter()
-            .any(|folder| BUILD_DIR_NAMES.contains(folder))
+        && !zb_core::review::protected_path(path)
 }
 
 /// Whether a direct `attachments/` link leads to `path`, which is text the page
-/// may replace: not a log, zip, checksum, generated view, verdict or brief.
-fn may_write_attached(path: &str, kind: &str, direct: &BTreeSet<String>) -> bool {
+/// may replace: not a log, zip, checksum, view, verdict, brief or hidden path.
+fn attachment_target_allowed(path: &str, kind: &str, direct: &BTreeSet<String>) -> bool {
     kind == "text"
         && direct.contains(path)
         && !is_attachment(path)
-        && visible_path(path)
+        && check_file_path(path)
+            .ok()
+            .is_some_and(|segments| may_show_path(&segments))
         && !view_only(path)
-        && !is_generated_view(path)
-        && !is_review_verdict(path)
-        && !is_video_brief(path)
+        && !zb_core::review::protected_path(path)
 }
-
-/// Folder kinds that are never written through a link inside the finding that
-/// gives them another path name.
-const PROTECTED_DIRS: [&str; 4] = [
-    ".scratch/stages",
-    ".scratch/video/review",
-    ".scratch/critic",
-    ".scratch/video/feedback",
-];
 
 /// Whether a protected view, verdict or brief folder or file has another name
 /// inside the finding, such as a linked `.scratch/stages` folder.
@@ -215,7 +161,7 @@ fn protected_by_alias(dir: &Path, path: &str) -> bool {
     let Ok(base) = std::fs::canonicalize(dir) else {
         return false;
     };
-    for folder in PROTECTED_DIRS {
+    for folder in zb_core::review::protected_dirs() {
         let Ok(real) = std::fs::canonicalize(dir.join(folder)) else {
             continue;
         };
@@ -234,26 +180,27 @@ fn protected_by_alias(dir: &Path, path: &str) -> bool {
     let Ok(target) = std::fs::canonicalize(dir.join(path)) else {
         return false;
     };
-    let stage_files = STAGE_VIEWS.iter().map(|view| view.file.to_string());
-    let legacy_short = LEGACY_VIEWS.iter().map(|name| format!(".scratch/{name}"));
-    let legacy_long = LEGACY_VIEWS.iter().map(|name| name.to_string());
-    let commands = std::iter::once(".scratch/video/video-commands.txt".to_string());
-    stage_files
-        .chain(legacy_short)
-        .chain(legacy_long)
-        .chain(commands)
+    zb_core::review::protected_files()
+        .iter()
         .any(|file| std::fs::canonicalize(dir.join(file)).is_ok_and(|real| real == target))
 }
 
-/// Whether the page may replace `path`: a top-level text file of its own, or an
-/// attachment target while the finding's history keeps documents and leaves the
-/// file in.
+/// Non-top-level attachment targets also need a direct link, folders without a
+/// nested repository, documents tracking and not to be ignored.
+fn may_write_attached(dir: &Path, path: &str, kind: &str, direct: &BTreeSet<String>) -> bool {
+    attachment_target_allowed(path, kind, direct)
+        && check_file_path(path)
+            .ok()
+            .is_some_and(|segments| !nested_repo(dir, &segments))
+}
+
+/// Whether the page may replace `path`: a top-level text file, or a
+/// non-top-level attachment target while the history keeps documents.
 fn may_write(dir: &Path, path: &str, kind: &str, targets: &Targets, documents: bool) -> bool {
-    let attached = targets.all.contains(path);
-    if !path.contains('/') && !path.starts_with('.') && !attached {
+    if is_top_level_text_path(path) {
         return may_write_top(path, kind);
     }
-    may_write_attached(path, kind, &targets.direct)
+    may_write_attached(dir, path, kind, &targets.direct)
         && !protected_by_alias(dir, path)
         && documents
         && !git_ignored(dir, path)
@@ -296,37 +243,92 @@ impl Targets {
     }
 }
 
-/// Whether the symlink at `link_path` names `target` itself, without another
-/// link between: the link target as written, resolved only for `.` and `..`.
+/// Whether the symlink at `link_path` names `target` itself, with no other
+/// link on the way: each component is opened from a folder handle without
+/// following links, and the path must name the file that `open_inside`
+/// resolved to.
 fn link_is_direct(dir: &Path, link_path: &str, target: &str) -> bool {
     let Ok(raw) = std::fs::read_link(dir.join(link_path)) else {
         return false;
     };
-    let joined = if raw.is_absolute() {
-        match raw.strip_prefix(dir) {
-            Ok(rel) => rel.to_path_buf(),
-            Err(_) => return false,
-        }
-    } else {
-        Path::new(link_path)
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .join(&raw)
+    // The links `finding attach` makes are relative; an absolute target is
+    // never a direct attachment target.
+    if raw.is_absolute() {
+        return false;
+    }
+    let Some(raw_text) = raw.to_str() else {
+        return false;
     };
-    let mut out = PathBuf::new();
-    for part in joined.components() {
+    if raw_text.ends_with('/') {
+        return false;
+    }
+    let Ok(root) = Dir::open(dir) else {
+        return false;
+    };
+    let mut stack: Vec<Dir> = vec![root];
+    let mut names: Vec<String> = Vec::new();
+    let parent = Path::new(link_path)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    for part in parent.components() {
         match part {
-            Component::Normal(name) => out.push(name),
+            Component::Normal(name) => {
+                let Some(name) = name.to_str() else {
+                    return false;
+                };
+                let Some(top) = stack.last() else {
+                    return false;
+                };
+                let Ok(child) = top.child(name) else {
+                    return false;
+                };
+                stack.push(child);
+                names.push(name.to_string());
+            }
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    let parts: Vec<Component> = Path::new(raw_text).components().collect();
+    match parts.last() {
+        Some(Component::Normal(_)) => {}
+        _ => return false,
+    }
+    for (index, part) in parts.iter().enumerate() {
+        let is_last = index + 1 == parts.len();
+        match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                if stack.len() < 2 {
                     return false;
+                }
+                stack.pop();
+                names.pop();
+            }
+            Component::Normal(name) => {
+                let Some(name) = name.to_str() else {
+                    return false;
+                };
+                let Some(top) = stack.last() else {
+                    return false;
+                };
+                if is_last {
+                    if top.file(name).is_err() {
+                        return false;
+                    }
+                    names.push(name.to_string());
+                } else {
+                    let Ok(child) = top.child(name) else {
+                        return false;
+                    };
+                    stack.push(child);
+                    names.push(name.to_string());
                 }
             }
             _ => return false,
         }
     }
-    out.to_str() == Some(target)
+    names.join("/") == target
 }
 
 fn media_type(path: &str) -> Option<&'static str> {
@@ -463,10 +465,9 @@ fn respond(
             let (entries, evidence_zip) = match record {
                 Some(record) => {
                     let entries = listing(&store, &record, record.dir()).map_err(file_error)?;
-                    let evidence_zip =
-                        zb_core::evidence::evidence_zip_status(record.dir(), MAX_FILE_BYTES)
-                            .map(|zip| json!({"path": zip.path, "stale": zip.stale}))
-                            .unwrap_or(Value::Null);
+                    let evidence_zip = zb_core::evidence::evidence_zip_status(record.dir())
+                        .map(|zip| json!({"path": zip.path, "stale": zip.stale}))
+                        .unwrap_or(Value::Null);
                     (entries, evidence_zip)
                 }
                 None => (vec![], Value::Null),
@@ -620,7 +621,7 @@ fn save(
         Precondition::Absent => may_create(path),
         Precondition::Sha256(_) => may_write(dir, path, kind, &targets, documents),
     };
-    let attached_save = allowed && targets.all.contains(path);
+    let attached_save = allowed && !is_top_level_text_path(path) && targets.all.contains(path);
     let mut upload = record
         .begin_write(path, |_| allowed, expected)
         .map_err(file_error)?;
@@ -729,7 +730,10 @@ fn keep_original(
 ) -> Result<(), httpd::Response> {
     let repo = repo.as_ref().map_err(|why| {
         eprintln!("zb serve: not saved: {why}");
-        err_response(503, "the finding's repository is busy; nothing was written")
+        err_response(
+            503,
+            "the finding's repository is busy or cannot be locked; nothing was written",
+        )
     })?;
     let not_kept = |why: String| {
         eprintln!("zb serve: not saved: {why}");
@@ -855,6 +859,8 @@ pub(crate) fn review(st: &WebState, platform: &str, handle: &str, slug: &str) ->
     if let Some(record) = &access.record {
         let changed = zb_core::review::critic_warnings(record.dir());
         checks.extend(changed.iter().map(|m| check("CRITIC", "warning", m)));
+        let evidence = zb_core::review::evidence_warnings(record.dir(), &access.data);
+        checks.extend(evidence.iter().map(|m| check("EVIDENCE", "warning", m)));
     }
     httpd::Response::json(200, &json!({"verdicts": verdicts, "checks": checks}))
 }
@@ -995,7 +1001,7 @@ mod tests {
             gens::tuple((path_gen, gens::constant_from(["text", "other"]))),
             |_cx, (path, kind): (String, &str)| {
                 let direct: BTreeSet<String> = [path.clone()].into();
-                if !may_write_attached(&path, kind, &direct) {
+                if !attachment_target_allowed(&path, kind, &direct) {
                     return;
                 }
                 prop_assert_eq!(kind, "text");
@@ -1009,15 +1015,12 @@ mod tests {
                 for end in [".log", ".zip", ".sha256"] {
                     prop_assert!(!lower.ends_with(end));
                 }
-                for protected in [
-                    ".scratch/stages",
-                    ".scratch/video/review",
-                    ".scratch/critic",
-                    ".scratch/video/feedback",
-                ] {
+                for protected in zb_core::review::protected_dirs() {
                     prop_assert!(path != protected && !path.starts_with(&format!("{protected}/")));
                 }
-                prop_assert!(path != ".scratch/video/video-commands.txt");
+                for file in zb_core::review::protected_files() {
+                    prop_assert!(path != *file);
+                }
                 prop_assert!(!path.split('/').any(
                     |s| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".gitignore")
                 ));
@@ -1025,14 +1028,6 @@ mod tests {
                 prop_assert!(!folders[..folders.len() - 1]
                     .iter()
                     .any(|name| BUILD_DIR_NAMES.contains(name)));
-                for view in STAGE_VIEWS {
-                    prop_assert!(
-                        path != view.file && path != format!(".scratch/stages/{}", view.file)
-                    );
-                }
-                for legacy in ["POC.md", "POC-RECEIPT.md", "DRAFT-RECEIPT.md"] {
-                    prop_assert!(path != legacy && path != format!(".scratch/{legacy}"));
-                }
                 // Only the `.scratch` dot folder may appear in a target path.
                 for (at, name) in path.split('/').enumerate() {
                     prop_assert!(!name.starts_with('.') || (at == 0 && name == ".scratch"));
@@ -1041,7 +1036,14 @@ mod tests {
         )
         .example((".scratch/evidence/run.sh".to_string(), "text"))
         .example((".scratch/stages/30_POC.md".to_string(), "text"))
+        .example((".scratch/video/video-commands.txt".to_string(), "text"))
+        .example(("30_POC.md".to_string(), "text"))
+        .example((".scratch/POC.md".to_string(), "text"))
         .example(("attachments/run.sh".to_string(), "text"))
+        .example((".scratch/stages".to_string(), "text"))
+        .example((".scratch/video/review".to_string(), "text"))
+        .example((".scratch/critic".to_string(), "text"))
+        .example((".scratch/video/feedback".to_string(), "text"))
         .check();
     }
 }

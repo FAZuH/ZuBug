@@ -1372,20 +1372,25 @@ is a link out of the store's record folders is `500` (see
   outside `attachments/`, everything in `attachments/` that is not a link, and
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
-- `write` marks what `PUT` can replace: top-level text files other than dot
-  files and generated views, and text files that an `attachments/` link leads
-  to directly. Attachment targets are marked only with
-  `history.track=documents`, a `.git` directory of the finding, and a
-  `.gitignore` that leaves them in. Logs, zips, checksums, generated views,
-  review verdicts, video briefs, links, dot names, build folders and files
-  reached through another link are never marked.
+- `write` marks what `PUT` can replace. A top-level text file other than a dot
+  file, a log, zip, checksum or generated view is marked whatever
+  `history.track` is, even when an `attachments/` link also names it. A text
+  file below the top level is marked only when a direct `attachments/` link
+  names it, no other link is on the way, `history.track=documents`, the finding
+  has its own `.git` directory and `.gitignore` leaves the file in. Logs, zips,
+  checksums, generated and legacy views, `.scratch/stages`, `.scratch/video/review`,
+  `.scratch/critic`, `.scratch/video/feedback`, review verdicts, video briefs,
+  links, dot names, build folders, nested repositories and files reached
+  through another link are never marked.
 - `target` is where an `attachments/` link leads, relative to the finding.
   `outside` marks one that leaves the finding, is missing, or leads to a file
   the list hides: only its name is given.
 - `evidence_zip` is `null` without `.scratch/evidence/`. Otherwise `path` is
   `.scratch/<slug>-evidence.zip` and `stale` is true when the zip or its
   `.sha256` is missing, is a link, or differs from what `zb evidence package`
-  would write now.
+  would write now. The comparison streams the evidence and the zip with bounded
+  memory, and does not apply the 256 MiB rebuild cap: a valid zip that
+  `zb evidence package` wrote over that size is not stale.
 - File bytes carry an `ETag`, `nosniff` and `Content-Security-Policy: sandbox`,
   and answer one `Range` with `206`. Text is sent as
   `text/plain; charset=utf-8`, images and videos as their type, anything else
@@ -1405,7 +1410,10 @@ is a link out of the store's record folders is `500` (see
   with `level` `unjustified` or `justified`; when it cannot run, one entry with
   `code` `CHECK` and `level` `error`. `code` `CRITIC`, `level` `warning`, says
   that `FORM.md` or `NOTES.md` changed after the latest critic round read it
-  (its `Reviewed:` lines), or that the round did not record it.
+  (its `Reviewed:` lines), or that the round did not record it. `code`
+  `EVIDENCE`, `level` `warning`, says that a file named by the PoC receipt's
+  `poc.evidence` changed (`evidence changed since the PoC receipt: <path>`) or
+  is missing or unreadable (`evidence missing since the PoC receipt: <path>`).
 
 A save:
 
@@ -1413,13 +1421,16 @@ A save:
   of `If-Match: "<sha256>"` of the version that was read, or `If-None-Match: *`
   for a new file (`428` with neither, `400` with both).
 - With `If-Match` it replaces a file that `write` marks. It never creates one.
-- An attached target keeps every limit of a top-level save and also needs a
-  link under `attachments/` that names it directly, inside the finding. If the
-  target is untracked or changed since the last commit, the server first
-  commits the original (`history: keep <path> before a web save`, body
-  `kind: history`, `files: <path>`, `via: web`). A failed keep answers `409`
-  and writes nothing; a busy repository answers `503`. Then the saved file is
-  committed alone with `files: <path>` and `via: web`.
+- A top-level text file is saved as before, even when it is also an attachment
+  target and whatever `history.track` is.
+- A file below the top level is an attached target. It keeps every limit of a
+  top-level save and also needs a link under `attachments/` that names it
+  directly, with no other link on the way and inside the finding. If the target
+  is untracked or changed since the last commit, the server first commits the
+  original (`history: keep <path> before a web save`, body `kind: history`,
+  `files: <path>`, `via: web`). A failed keep answers `409` and writes nothing;
+  a repository that is busy or cannot be locked answers `503`. Then the saved
+  file is committed alone with `files: <path>` and `via: web`.
 - With `If-None-Match: *` it creates one kind of file, a video brief:
   `.scratch/video/feedback/<NN>.md`, the user's comments on the video. `NN` is
   two digits, `01` to `99`. Any other path is `403`. A number that is taken is
@@ -1448,14 +1459,17 @@ Rebuilding the evidence zip:
 - It answers `200` with `{"path","size","sha256"}`; `404` when the finding
   folder or `.scratch/evidence/` is missing; `409` when a link leads the
   evidence folder out of the finding or when the zip or `.sha256` path is a
-  link; `413` when the evidence or the zip would be over 256 MiB; `503` when
-  another writer holds the finding. It writes nothing else and commits nothing.
+  link; `413` when the zip would be over 256 MiB; `503` when another writer
+  holds the finding. It opens the folders through handles without following
+  links, so a folder swapped for a link while it runs is not read or written
+  through, and it writes nothing else and commits nothing.
 
 Limits:
 
 - `zb check finding`, and so the page, does not read an attachment that leads
   outside the finding; a B8 warning names it.
-- `/review` has no evidence zip check and no PoC verdict.
+- `/review` has no evidence zip check and no PoC verdict. It warns (`EVIDENCE`)
+  when a PoC receipt evidence file changed, is missing or is unreadable.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It

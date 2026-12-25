@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use serde_json::json;
+use serde_json::Value;
 
 use crate::record_files::require_record_dir;
 use crate::store::Store;
@@ -230,6 +231,22 @@ pub fn split_rel_path(path: &str) -> Result<Vec<&str>, &'static str> {
     Ok(segments)
 }
 
+/// Whether a path that passed [`check_file_path`] is one the review page may
+/// show: only the `.scratch` folder may be a dot name, and no build folder may
+/// be a parent. Callers still check the folders for a nested repository.
+pub fn may_show_path(segments: &[&str]) -> bool {
+    let Some((_, folders)) = segments.split_last() else {
+        return false;
+    };
+    let hidden = segments.iter().enumerate().any(|(at, name)| {
+        name.starts_with('.') && !(at == 0 && *name == ".scratch" && !folders.is_empty())
+    });
+    !hidden
+        && !folders
+            .iter()
+            .any(|folder| BUILD_DIR_NAMES.contains(folder))
+}
+
 /// [`split_rel_path`] plus what a file named by another machine may not hold.
 pub fn check_file_path(path: &str) -> Result<Vec<&str>, &'static str> {
     let segments = split_rel_path(path)?;
@@ -325,8 +342,9 @@ pub fn record_dir_by(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tear_pbt::prelude::*;
+
+    use super::*;
 
     fn route(kind: RecordKind, reference: &str, path: Option<&str>) -> FileRoute {
         FileRoute {

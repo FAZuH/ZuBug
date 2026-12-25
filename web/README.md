@@ -3,7 +3,7 @@
 Local web UI over the zb store. Programs, findings, hunts and stats
 are read straight from the store SQLite database; work is read from the board
 at /board/api. The only finding files it writes are the ones saved on the
-review page.
+review page; the review page can also rebuild the evidence zip.
 
 The standalone axum API binary from an earlier layout is retired. One
 zb serve process now serves everything on one address: MCP (/mcp), git
@@ -107,9 +107,10 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/findings?state=&severity=&program=&limit=&offset= | session | Projected list; severity matches the normalized bucket (400 {error} for an unrecognized severity filter) |
 | GET /api/findings/{platform}/{handle}/{slug} | session | Full detail + normalized severity |
 | GET /api/findings/by-id/{id} | session | Detail by stored id |
-| GET /api/findings/{platform}/{handle}/{slug}/review | session | Review verdicts and check results: {verdicts[{name, result, at}], checks[{code, level, message}]} |
-| GET /api/files/finding/{platform}/{handle}/{slug} | session | The finding's files: {files[{path, size, kind, write, target, outside}]}; with ?path= the bytes of one file |
+| GET /api/findings/{platform}/{handle}/{slug}/review | session | Review verdicts and check results: {verdicts[{name, result, at}], checks[{code, level, message}]}; `checks` includes `CRITIC` and `EVIDENCE` warnings |
+| GET /api/files/finding/{platform}/{handle}/{slug} | session | The finding's files and evidence zip state: {files[{path, size, kind, write, target, outside}], evidence_zip{path, stale} or null}; with ?path= the bytes of one file |
 | PUT /api/files/finding/{platform}/{handle}/{slug}?path= | session, same Origin | Save one file the list marks `write` with If-Match, or create the next video brief `.scratch/video/feedback/<NN>.md` with If-None-Match: *; {sha256, committed, commit_error?}; 412 if it changed or the round is taken, 503 if another writer holds the finding |
+| POST /api/findings/{platform}/{handle}/{slug}/evidence-zip | session, same Origin | Rebuild `.scratch/<slug>-evidence.zip` and its `.sha256`; {path, size, sha256}; 404 without an evidence folder, 409 for a link, 413 over 256 MiB, 503 when the finding is busy |
 | GET /api/hunts?state=&program=&q=&limit=&offset= | session | Projected list + by_state counts; state=(none) matches hunts with no stored state |
 | GET /api/agents | session | Agent presence registry: {count, agents[{agent, machine, session, project, state, first_seen, last_seen}]}; state is projected offline when last_seen is older than the 120 s timeout, and a corrupt row is reported as {_raw, state: offline} instead of failing the list |
 | POST /api/agents/{name}/control | session | Queue one operator command for an agent: {action: pause\|resume\|stop\|message, command_id, text?}. Writes one `control` agent event, one audit row and a presence mark, exactly once per command_id; pause/stop never release a claim |

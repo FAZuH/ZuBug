@@ -244,6 +244,24 @@ pub fn path_segments(path: &str) -> Vec<String> {
         .collect()
 }
 
+/// The finding of the evidence zip route, or `None` for another path.
+fn evidence_zip_route<'a>(seg: &[&'a str]) -> Option<(&'a str, &'a str, &'a str)> {
+    match seg {
+        ["api", "findings", platform, handle, slug, "evidence-zip"] => {
+            Some((platform, handle, slug))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `path` names the evidence zip route; the server checks its `Origin`
+/// before dispatch.
+pub fn is_evidence_zip_path(path: &str) -> bool {
+    let segments = path_segments(path);
+    let seg: Vec<&str> = segments.iter().map(String::as_str).collect();
+    evidence_zip_route(&seg).is_some()
+}
+
 fn ro_works(path: &str) -> bool {
     let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return false;
@@ -2802,9 +2820,7 @@ fn agent_control(st: &WebState, agent: &str, body: &[u8]) -> ApiResult<httpd::Re
     match store.agent_control_apply(agent, action, command_id, &Value::Object(args), "web") {
         Ok(crate::store::AgentControlOutcome::Applied(value))
         | Ok(crate::store::AgentControlOutcome::Duplicate(value)) => Ok(ok_json(200, value)),
-        Ok(crate::store::AgentControlOutcome::UnknownAgent) => {
-            Err(api_err(404, "agent not found"))
-        }
+        Ok(crate::store::AgentControlOutcome::UnknownAgent) => Err(api_err(404, "agent not found")),
         Ok(crate::store::AgentControlOutcome::CorruptPresence) => Err(api_err(
             409,
             "agent presence record is corrupt; the agent must re-report presence",
@@ -2843,8 +2859,13 @@ pub fn dispatch_api(
             | ["api", "findings", "by-id", _]
             | ["api", "findings", _, _, _]
             | ["api", "findings", _, _, _, "review"]
-            | ["api", "findings", _, _, _, "evidence-zip"]
     );
+    if let Some((platform, handle, slug)) = evidence_zip_route(&seg) {
+        if method == "POST" {
+            return crate::review::evidence_zip(st, platform, handle, slug);
+        }
+        return err_response(405, "method not allowed").with_header("Allow", "POST");
+    }
     let result: ApiResult<httpd::Response> = match seg.as_slice() {
         ["api", "stats"] if method == "GET" => stats(st),
         ["api", "programs"] if method == "GET" => list_programs(st, query),
@@ -2859,23 +2880,15 @@ pub fn dispatch_api(
         ["api", "findings", platform, handle, slug, "review"] if method == "GET" => {
             return crate::review::review(st, platform, handle, slug)
         }
-        ["api", "findings", platform, handle, slug, "evidence-zip"] if method == "POST" => {
-            return crate::review::evidence_zip(st, platform, handle, slug)
-        }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "agents"] if method == "GET" => list_agents(st),
-        ["api", "agents", agent, "control"] if method == "POST" => {
-            agent_control(st, agent, body)
-        }
+        ["api", "agents", agent, "control"] if method == "POST" => agent_control(st, agent, body),
         ["api", "overview"] if method == "GET" => overview(st),
         ["api", "events"] if method == "GET" => list_events(st, query),
         ["api", "values"] if method == "GET" => values(st, query),
         ["api", "health"] if method == "GET" => return health(st),
         _ => {
-            let allow = if matches!(
-                seg.as_slice(),
-                ["api", "agents", _, "control"] | ["api", "findings", _, _, _, "evidence-zip"]
-            ) {
+            let allow = if matches!(seg.as_slice(), ["api", "agents", _, "control"]) {
                 "POST"
             } else {
                 "GET"
