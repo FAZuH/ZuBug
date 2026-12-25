@@ -17,6 +17,7 @@ import {
   queuePosition,
   reviewPath,
   sizeText,
+  splitChecks,
   verdictTone,
   videoFiles,
   viewerKind,
@@ -24,7 +25,7 @@ import {
   type FormDoc,
   type ReviewFile,
 } from "@/lib/review";
-import { getFiles, getQueue, getReview, recordUrl, type Review } from "@/lib/review-api";
+import { getFiles, getQueue, getReview, recordUrl, type Check, type Review } from "@/lib/review-api";
 import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
@@ -171,24 +172,46 @@ function Warnings({ review, retry, open }: { review: Load<Review | null>; retry:
       </div>
     );
   if (!review.data) return <Note>Review verdicts and checks are not available on this server.</Note>;
-  const { checks } = review.data;
-  if (checks.length === 0) return <Note>The checks found nothing to warn about.</Note>;
+  const { failed, warnings, explained } = splitChecks(review.data.checks);
   return (
-    <details open={open} className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 text-sm">
-      <summary className="flex min-h-11 cursor-pointer items-center lg:min-h-9">
-        {checks.length} {checks.length === 1 ? "warning" : "warnings"} from the checks
-      </summary>
-      <ul className="flex flex-col gap-1.5 pb-2">
-        {checks.map((c, i) => (
-          <li key={i} className="[overflow-wrap:anywhere]">
-            <span className="font-mono text-xs text-amber-300">
-              {c.level} {c.code}
-            </span>{" "}
-            {c.message}
-          </li>
-        ))}
-      </ul>
-    </details>
+    <>
+      {failed.map((c, i) => (
+        <p key={i} role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm [overflow-wrap:anywhere]">
+          The checks could not run: {c.message}
+        </p>
+      ))}
+      {warnings.length > 0 && (
+        <details open={open} className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 text-sm">
+          <summary className={SUMMARY}>
+            {warnings.length} {warnings.length === 1 ? "warning" : "warnings"} from the checks
+          </summary>
+          <CheckList checks={warnings} codeClass="text-amber-300" />
+        </details>
+      )}
+      {failed.length === 0 && warnings.length === 0 && <Note>The checks found nothing to warn about.</Note>}
+      {explained.length > 0 && (
+        <details className="rounded-md border px-3 text-sm text-muted-foreground">
+          <summary className={SUMMARY}>
+            {explained.length} check {explained.length === 1 ? "result" : "results"} already explained
+          </summary>
+          <CheckList checks={explained} />
+        </details>
+      )}
+    </>
+  );
+}
+
+const SUMMARY = "flex min-h-11 cursor-pointer items-center lg:min-h-9";
+
+function CheckList({ checks, codeClass }: { checks: Check[]; codeClass?: string }) {
+  return (
+    <ul className="flex flex-col gap-1.5 pb-2">
+      {checks.map((c, i) => (
+        <li key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <span className={cn("font-mono text-xs", codeClass)}>{c.code}</span> {c.message}
+        </li>
+      ))}
+    </ul>
   );
 }
 
