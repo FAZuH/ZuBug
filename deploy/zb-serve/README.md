@@ -295,6 +295,22 @@ from elsewhere do not show.
 There is no second password or token. The `zboard_*` tools of the ZuBug
 OpenCode plugin reach the board with the server token.
 
+### Board times
+
+The board times are `claimMinutes` (60 by default, 10 to 60), `claimWarnMinutes`
+(20, 5 to 30), `blockDays` (3, 1 to 30) and `blockWarnHours` (24, 1 to 72).
+
+| Call | Who | Answer |
+|---|---|---|
+| `GET /board/api/zubug/settings` | the cookie or the token | `200` with all four numbers |
+| `PUT /board/api/zubug/settings`, all four numbers | the cookie only | `200` with what was saved; `403 operator_only` for the token; `400 invalid_request` for a number missing or out of range |
+
+The board keeps them in `/data/zubug-settings.json`. Without that file, and when
+it cannot be read or holds an out of range number, the default is used. A claim
+or renewal, or a new task made with its claim, is cut down to `claimMinutes`;
+without a file the limit stays at the library's 1 hour. Claims already running
+keep their end until renewed.
+
 - If `board` is down, `/board/` answers `502`. The rest of ZuBug works.
 - If `zb-serve` is down, `/board/` answers `502` too.
 - An event stream ends after 30 s. A client opens a new one with
@@ -302,17 +318,20 @@ OpenCode plugin reach the board with the server token.
 
 ## Back up and restore the board
 
-The board's data is in the volume `board-data`: one SQLite file, and the files
-attached to messages. The board writes a snapshot of the SQLite file to
-`/data/snapshot/local.db` every hour, and at start if there is none. The hour
-counts from the last start.
+The board's data is in the volume `board-data`: one SQLite file, the files
+attached to messages, and the board times in `/data/zubug-settings.json`. The
+board writes a snapshot of the SQLite file to `/data/snapshot/local.db` every
+hour, and at start if there is none. The hour counts from the last start.
 
-Back up the latest snapshot and the attached files (from this directory, with
-the board running). Keep `snapshot/local.db` last in the command: the restore
-then refuses a file that was cut off anywhere before it.
+Back up the latest snapshot, the attached files and the board times (from this
+directory, with the board running). Keep `snapshot/local.db` last in the
+command: the restore then refuses a file that was cut off anywhere before it.
+`zubug-settings.json` is left out when the board has none.
 
     (umask 077; docker compose exec -T board sh -c \
-      'cd /data && mkdir -p local && tar -cf - local snapshot/local.db' > board-backup.tar)
+      'cd /data && mkdir -p local &&
+       if [ -f zubug-settings.json ]; then tar -cf - local zubug-settings.json snapshot/local.db;
+       else tar -cf - local snapshot/local.db; fi' > board-backup.tar)
 
 For a fresh snapshot first:
 
@@ -338,9 +357,10 @@ board is not started. Do not start it; fix the cause and run the restore again. 
          const db = new (require(\"node:sqlite\").DatabaseSync)(\"restore/snapshot/local.db\")
          const sound = db.prepare(\"pragma quick_check\").get().quick_check === \"ok\"
          process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
-       rm -rf local local.db local.db-wal local.db-shm
+       rm -rf local local.db local.db-wal local.db-shm zubug-settings.json
        cp restore/snapshot/local.db local.db
-       if [ -d restore/local ]; then mv restore/local local; fi' < board-backup.tar &&
+       if [ -d restore/local ]; then mv restore/local local; fi
+       if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi' < board-backup.tar &&
     docker compose start board
 
 `docker compose down` keeps the volume. `docker compose down -v` deletes it,
