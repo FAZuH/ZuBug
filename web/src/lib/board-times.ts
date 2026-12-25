@@ -37,8 +37,14 @@ const URL = "/board/api/zubug/settings";
 async function timesIn(r: Response): Promise<BoardTimes | null> {
   if (!(r.headers.get("content-type") ?? "").startsWith("application/json")) return null;
   const body = (await r.json()) as AnyObj | null;
-  if (!body || !TIME_FIELDS.every((f) => Number.isFinite(body[f.key]))) return null;
-  return Object.fromEntries(TIME_FIELDS.map((f) => [f.key, body[f.key]])) as unknown as BoardTimes;
+  if (!body) return null;
+  const times = {} as BoardTimes;
+  for (const { key, min, max } of TIME_FIELDS) {
+    const value = body[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) return null;
+    times[key] = value;
+  }
+  return times;
 }
 
 /** null: this server has no board times. Without a board it answers with the web app's own page. */
@@ -88,5 +94,25 @@ export function parseDraft(draft: TimeDraft): { times: BoardTimes | null; errors
     if (draft[key].trim() && Number.isInteger(value) && value >= min && value <= max) times[key] = value;
     else errors[key] = "Use a whole number from " + min + " to " + max + ".";
   }
+  if (times.claimMinutes !== undefined && times.claimWarnMinutes !== undefined && times.claimWarnMinutes >= times.claimMinutes) {
+    errors.claimWarnMinutes = "Must be less than the claim length.";
+  }
+  if (times.blockDays !== undefined && times.blockWarnHours !== undefined && times.blockWarnHours >= times.blockDays * 24) {
+    errors.blockWarnHours = "Must be less than the block length.";
+  }
   return { times: Object.keys(errors).length ? null : times, errors };
+}
+
+/** Runs `run` at most once at a time: calls while one is running do nothing. */
+export function singleFlight<A extends unknown[]>(run: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  let running = false;
+  return async (...args) => {
+    if (running) return;
+    running = true;
+    try {
+      await run(...args);
+    } finally {
+      running = false;
+    }
+  };
 }

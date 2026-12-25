@@ -1,5 +1,5 @@
 // The "Board times" box of the Settings page. A server without the route has no box.
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,7 +8,9 @@ import {
   loadTimes,
   parseDraft,
   saveTimes,
+  singleFlight,
   TIME_FIELDS,
+  type BoardTimes,
   type TimeDraft,
   type TimeField,
   type TimeKey,
@@ -58,6 +60,7 @@ export function BoardTimesSection() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const sendRef = useRef<((times: BoardTimes) => Promise<void>) | null>(null);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -89,15 +92,18 @@ export function BoardTimesSection() {
     setSaveError("");
     if (!parsed.times) return;
     setSaving(true);
-    try {
-      setDraft(draftOf(await saveTimes(parsed.times)));
-      setSaved(true);
-    } catch (error) {
-      // fetch throws a TypeError when the server was not reached.
-      setSaveError(error instanceof TypeError || !(error instanceof Error) ? "Could not reach the server." : error.message);
-    } finally {
-      setSaving(false);
-    }
+    const send = sendRef.current ?? (sendRef.current = singleFlight(async (times: BoardTimes) => {
+      try {
+        setDraft(draftOf(await saveTimes(times)));
+        setSaved(true);
+      } catch (error) {
+        // fetch throws a TypeError when the server was not reached.
+        setSaveError(error instanceof TypeError || !(error instanceof Error) ? "Could not reach the server." : error.message);
+      } finally {
+        setSaving(false);
+      }
+    }));
+    await send(parsed.times);
   }
 
   if (!draft && !loadFailed) return null;

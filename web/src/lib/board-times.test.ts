@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
-import { draftOf, loadTimes, parseDraft, saveTimes, TIME_FIELDS, type TimeDraft } from "./board-times";
+import { draftOf, loadTimes, parseDraft, saveTimes, singleFlight, TIME_FIELDS, type TimeDraft } from "./board-times";
 
 const realFetch = globalThis.fetch;
 const realWindow = globalThis.window;
@@ -38,10 +38,26 @@ describe("loadTimes", () => {
     ["has no board and answers with the app's page", "<!doctype html>", 200, "text/html; charset=utf-8"],
     ["answers without one of the times", { claimMinutes: 60, claimWarnMinutes: 20, blockDays: 3 }, 200, "application/json"],
     ["answers with a time that is not a number", { ...TIMES, blockDays: "3" }, 200, "application/json"],
+    ["answers with a fraction", { ...TIMES, claimMinutes: 60.5 }, 200, "application/json"],
+    ["answers below the range", { ...TIMES, claimWarnMinutes: 4 }, 200, "application/json"],
+    ["answers above the range", { ...TIMES, blockDays: 31 }, 200, "application/json"],
+    ["answers with a negative time", { ...TIMES, blockWarnHours: -1 }, 200, "application/json"],
     ["answers with null", "null", 200, "application/json"],
   ])("a server that %s has no times", async (_name, body, status, type) => {
     answer(body, status, type);
     expect(await loadTimes()).toBeNull();
+  });
+
+  test("reads times at the ends of their ranges", async () => {
+    const ends = { claimMinutes: 10, claimWarnMinutes: 5, blockDays: 1, blockWarnHours: 1 };
+    answer(ends);
+    expect(await loadTimes()).toEqual(ends);
+  });
+
+  test("reads a warning not shorter than its length; Save refuses it", async () => {
+    const odd = { claimMinutes: 10, claimWarnMinutes: 30, blockDays: 1, blockWarnHours: 72 };
+    answer(odd);
+    expect(await loadTimes()).toEqual(odd);
   });
 
   test.each([500, 502, 401])("status %p is a failure, not a server without the route", async (status) => {
@@ -79,12 +95,30 @@ describe("parseDraft", () => {
   });
 
   test.each([
-    ["claimMinutes", "10", "60"],
-    ["claimWarnMinutes", "5", "30"],
-    ["blockDays", "1", "30"],
-    ["blockWarnHours", "1", "72"],
-  ] as const)("%s takes %s and %s", (key, low, high) => {
-    expect([parseDraft(draft({ [key]: low })).times?.[key], parseDraft(draft({ [key]: high })).times?.[key]]).toEqual([Number(low), Number(high)]);
+    ["claimMinutes", "10", { claimWarnMinutes: "9" }],
+    ["claimMinutes", "60", {}],
+    ["claimWarnMinutes", "5", {}],
+    ["claimWarnMinutes", "30", {}],
+    ["blockDays", "1", { blockWarnHours: "23" }],
+    ["blockDays", "30", {}],
+    ["blockWarnHours", "1", {}],
+    ["blockWarnHours", "72", { blockDays: "30" }],
+  ] as const)("%s takes %p", (key, typed, over) => {
+    expect(parseDraft(draft({ [key]: typed, ...over })).times?.[key]).toBe(Number(typed));
+  });
+
+  test.each([
+    ["the claim warning is as long as the claim", { claimMinutes: "10", claimWarnMinutes: "10" }, "claimWarnMinutes", "Must be less than the claim length."],
+    ["the claim warning is longer than the claim", { claimMinutes: "10", claimWarnMinutes: "30" }, "claimWarnMinutes", "Must be less than the claim length."],
+    ["the block warning is as long as the block", { blockDays: "1", blockWarnHours: "24" }, "blockWarnHours", "Must be less than the block length."],
+    ["the block warning is longer than the block", { blockDays: "1", blockWarnHours: "72" }, "blockWarnHours", "Must be less than the block length."],
+  ] as const)("parseDraft refuses when %s", (_name, over, key, message) => {
+    expect(parseDraft(draft(over))).toEqual({ times: null, errors: { [key]: message } });
+  });
+
+  test("a warning just under its length is accepted", () => {
+    expect(parseDraft(draft({ claimMinutes: "10", claimWarnMinutes: "9" })).times).toEqual({ ...TIMES, claimMinutes: 10, claimWarnMinutes: 9 });
+    expect(parseDraft(draft({ blockDays: "1", blockWarnHours: "23" })).times).toEqual({ ...TIMES, blockDays: 1, blockWarnHours: 23 });
   });
 
   test.each([
@@ -110,5 +144,26 @@ describe("parseDraft", () => {
       ["Blocks", "Block length", "days"],
       ["Blocks", "Warn before the end", "hours"],
     ]);
+  });
+});
+
+describe("singleFlight", () => {
+  test("a call while one is running does nothing, and a later call runs", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sent: number[] = [];
+    const send = singleFlight(async (n: number) => {
+      sent.push(n);
+      await gate;
+    });
+    const first = send(1);
+    const second = send(2);
+    release();
+    await Promise.all([first, second]);
+    expect(sent).toEqual([1]);
+    await send(3);
+    expect(sent).toEqual([1, 3]);
   });
 });
