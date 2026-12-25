@@ -691,6 +691,90 @@ fn stale_draft_receipt_pin_warns_b18_and_receipt_set_clears() {
     check_clean(&t, "x");
 }
 
+fn commit_all(dir: &Path) {
+    run_git(dir, &["add", "-A"]);
+    run_git(
+        dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    );
+}
+
+fn append_line(t: &T, path: &Path, line: &str) {
+    t.write_text(
+        path,
+        &format!("{}\n{}\n", fs::read_to_string(path).unwrap(), line),
+    );
+}
+
+fn pin_warnings(t: &T) -> Vec<String> {
+    let (_code, out, _err) = check(t, "x");
+    lines_with(&out, "B18")
+        .into_iter()
+        .filter(|l| l.contains("pin"))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[test]
+fn committing_the_unchanged_form_keeps_the_draft_receipt_pin_current() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
+
+    commit_all(&dir);
+
+    check_clean(&t, "x");
+}
+
+#[test]
+fn draft_receipt_pin_on_a_commit_warns_after_an_uncommitted_edit() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    commit_all(&dir);
+    t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
+
+    append_line(&t, &dir.join("FORM.md"), "More detail.");
+
+    assert_eq!(pin_warnings(&t).len(), 1);
+}
+
+#[test]
+fn draft_receipt_pin_on_a_commit_warns_after_a_committed_edit() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    commit_all(&dir);
+    t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
+
+    append_line(&t, &dir.join("FORM.md"), "More detail.");
+    commit_all(&dir);
+
+    assert_eq!(pin_warnings(&t).len(), 1);
+}
+
+#[test]
+fn draft_receipt_pin_is_current_again_when_a_later_commit_restores_the_form() {
+    let t = T::new();
+    let dir = plant(&t, "x");
+    commit_all(&dir);
+    t.zb_ok(&["receipt", "set", "x", "--guideline-score", "18/18"]);
+    let original = fs::read_to_string(dir.join("FORM.md")).unwrap();
+    append_line(&t, &dir.join("FORM.md"), "More detail.");
+    commit_all(&dir);
+
+    t.write_text(&dir.join("FORM.md"), &original);
+    commit_all(&dir);
+
+    check_clean(&t, "x");
+}
+
 #[test]
 fn legacy_record_without_stage_blocks_passes_check_and_doctor() {
     let t = T::new();

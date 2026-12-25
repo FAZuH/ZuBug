@@ -2106,20 +2106,14 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             }
             if amap.keys().any(|k| k == "video" || k.starts_with("video.")) {
                 if let Some(Value::Object(video_block)) = record.get("video") {
-                    let current_pin = crate::stages::form_pin(&stage_dir)?;
                     let given_pin = video_block.get("form_pin").cloned().unwrap_or(Value::Null);
-                    if given_pin != current_pin {
-                        let pin_text = |p: &Value| -> String {
-                            format!(
-                                "{} {}",
-                                p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
-                                p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
-                            )
-                        };
+                    if let Some(current_pin) =
+                        crate::stages::stale_form_pin(&stage_dir, &given_pin)?
+                    {
                         return zb_err(format!(
                             "finding: video.form_pin {} does not match the current FORM pin {}; the pin is captured at video write time (run zb video set)",
-                            pin_text(&given_pin),
-                            pin_text(&current_pin)
+                            crate::stages::pin_text(&given_pin),
+                            crate::stages::pin_text(&current_pin)
                         ));
                     }
                 }

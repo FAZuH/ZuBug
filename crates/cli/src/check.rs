@@ -1416,23 +1416,16 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             &reference,
         );
         let stored_pin = block.get("pin").cloned().unwrap_or(Value::Null);
-        match crate::stages::form_pin(&dir) {
-            Ok(current) => {
-                if current != stored_pin {
-                    let pin_text = |p: &Value| -> String {
-                        format!(
-                            "{} {}",
-                            p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
-                            p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
-                        )
-                    };
+        match crate::stages::stale_form_pin(&dir, &stored_pin) {
+            Ok(stale) => {
+                if let Some(current) = stale {
                     warn(
                         &mut warnings,
                         "B18",
                         format!(
                             "stale draft receipt pin: stored {} != current {}; remedy: re-run zb receipt set {} to re-confirm the judgment fields",
-                            pin_text(&stored_pin),
-                            pin_text(&current),
+                            crate::stages::pin_text(&stored_pin),
+                            crate::stages::pin_text(&current),
                             reference
                         ),
                     );
@@ -1499,23 +1492,16 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             _ => {}
         }
         let stored_pin = block.get("form_pin").cloned().unwrap_or(Value::Null);
-        match crate::stages::form_pin(&dir) {
-            Ok(current) => {
-                if current != stored_pin {
-                    let pin_text = |p: &Value| -> String {
-                        format!(
-                            "{} {}",
-                            p.get("kind").and_then(|v| v.as_str()).unwrap_or("?"),
-                            p.get("value").and_then(|v| v.as_str()).unwrap_or("?")
-                        )
-                    };
+        match crate::stages::stale_form_pin(&dir, &stored_pin) {
+            Ok(stale) => {
+                if let Some(current) = stale {
                     warn(
                         &mut warnings,
                         "B21",
                         format!(
                             "stale video FORM pin: stored {} != current {}; remedy: re-run zb video set {} to recapture the pin (zb stages generate does not recapture it)",
-                            pin_text(&stored_pin),
-                            pin_text(&current),
+                            crate::stages::pin_text(&stored_pin),
+                            crate::stages::pin_text(&current),
                             reference
                         ),
                     );
