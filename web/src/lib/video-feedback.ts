@@ -36,13 +36,18 @@ export function briefPath(round: number): string {
   return `${BRIEF_DIR}${String(round).padStart(2, "0")}.md`;
 }
 
+/** Video-time order; comments at the same second keep their insertion order. */
+export function byTime(comments: VideoComment[]): VideoComment[] {
+  return [...comments].sort((a, b) => a.at - b.at);
+}
+
 export function briefText(comments: VideoComment[]): string {
-  const lines = comments.map((comment) => `- ${formatStamp(comment.at)} — ${oneLine(comment.text)}`);
+  const lines = byTime(comments).map((comment) => `- ${formatStamp(comment.at)} — ${oneLine(comment.text)}`);
   return `${BRIEF_HEADING}\n\n${lines.join("\n")}\n`;
 }
 
 export function encodeComments(comments: VideoComment[]): string {
-  return JSON.stringify(comments);
+  return JSON.stringify(byTime(comments));
 }
 
 export function parseComments(raw: string | null | undefined): VideoComment[] {
@@ -63,5 +68,5 @@ export function parseComments(raw: string | null | undefined): VideoComment[] {
     const clean = oneLine(text);
     if (clean) comments.push({ at: Math.floor(at), text: clean });
   }
-  return comments;
+  return byTime(comments);
 }

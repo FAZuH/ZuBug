@@ -6,7 +6,7 @@ import { drafts, VIDEO_COMMENTS_DRAFT } from "@/lib/drafts";
 import type { FindingRef } from "@/lib/review";
 import { saveBrief } from "@/lib/review-api";
 import { cn } from "@/lib/utils";
-import { encodeComments, formatStamp, newComment, oneLine, parseComments, type VideoComment } from "@/lib/video-feedback";
+import { encodeComments, formatStamp, newComment, oneLine, parseComments, byTime, type VideoComment } from "@/lib/video-feedback";
 import { Note, TOUCH } from "./documents";
 
 interface Notice {
@@ -32,17 +32,19 @@ export function VideoComments({
   const epoch = useRef(drafts.epoch());
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const write = (next: VideoComment[]) => {
-    setComments(next);
+    const ordered = byTime(next);
+    setComments(ordered);
     setNotice(null);
-    if (next.length === 0) {
+    if (ordered.length === 0) {
       drafts.remove(finding, VIDEO_COMMENTS_DRAFT);
       setKept(true);
       return;
     }
-    setKept(drafts.put(finding, VIDEO_COMMENTS_DRAFT, { base: "", text: encodeComments(next) }, epoch.current));
+    setKept(drafts.put(finding, VIDEO_COMMENTS_DRAFT, { base: "", text: encodeComments(ordered) }, epoch.current));
   };
 
   const add = () => {
@@ -63,25 +65,30 @@ export function VideoComments({
   };
 
   const save = async () => {
-    if (saving || comments.length === 0) return;
+    if (savingRef.current || comments.length === 0) return;
+    savingRef.current = true;
     setSaving(true);
     setNotice(null);
-    const result = await saveBrief(finding, comments);
-    setSaving(false);
-    if (result.kind === "failed") {
-      setNotice({ tone: "bad", text: `Not saved. ${result.message} Your comments are still here.` });
-      return;
+    try {
+      const result = await saveBrief(finding, comments);
+      if (result.kind === "failed") {
+        setNotice({ tone: "bad", text: `Not saved. ${result.message} Your comments are still here.` });
+        return;
+      }
+      drafts.remove(finding, VIDEO_COMMENTS_DRAFT);
+      setComments([]);
+      setKept(true);
+      setNotice({
+        tone: "good",
+        text: result.committed
+          ? `Saved ${result.path}.`
+          : `${result.path} saved, not committed: ${result.commitError || "the server gave no reason"}`,
+      });
+      onSaved();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-    drafts.remove(finding, VIDEO_COMMENTS_DRAFT);
-    setComments([]);
-    setKept(true);
-    setNotice({
-      tone: "good",
-      text: result.committed
-        ? `Saved ${result.path}.`
-        : `${result.path} saved, not committed: ${result.commitError || "the server gave no reason"}`,
-    });
-    onSaved();
   };
 
   const canAdd = oneLine(text) !== "" && !saving;

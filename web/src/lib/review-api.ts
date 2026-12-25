@@ -129,6 +129,7 @@ const BRIEF_REFUSALS: Record<number, string> = {
   ...REFUSALS,
   403: "The server does not allow saving a feedback brief here.",
   409: "This finding's folder cannot take a new brief.",
+  428: "This server cannot save a feedback brief. It may be older than this page; update it, then save again.",
 };
 
 /** Save all comments as the next new feedback brief: 01, then 02 after a 412, and so on. */

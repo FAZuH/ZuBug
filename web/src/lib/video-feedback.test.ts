@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   briefPath,
   briefText,
+  byTime,
   encodeComments,
   formatStamp,
   newComment,
@@ -44,6 +45,32 @@ test("a brief has a one-line heading and one line per comment", () => {
     { at: 84, text: "say which account is the attacker" },
   ]);
   expect(text).toBe("# Video feedback\n\n- 0:12 — token off screen\n- 1:24 — say which account is the attacker\n");
+});
+
+test("comments sort by video time and keep their order at the same second", () => {
+  expect(
+    byTime([
+      { at: 25, text: "later" },
+      { at: 12, text: "first at twelve" },
+      { at: 12, text: "second at twelve" },
+    ]).map((comment) => comment.text),
+  ).toEqual(["first at twelve", "second at twelve", "later"]);
+});
+
+test("a brief puts an earlier comment before a later-added one", () => {
+  const text = briefText([
+    { at: 25, text: "later" },
+    { at: 12, text: "earlier" },
+  ]);
+  expect(text).toBe("# Video feedback\n\n- 0:12 — earlier\n- 0:25 — later\n");
+});
+
+test("stored comments come back in video-time order", () => {
+  const raw = JSON.stringify([
+    { at: 25, text: "later" },
+    { at: 12, text: "earlier" },
+  ]);
+  expect(parseComments(raw).map((comment) => comment.text)).toEqual(["earlier", "later"]);
 });
 
 test("a brief text keeps each comment even when its text has line breaks", () => {

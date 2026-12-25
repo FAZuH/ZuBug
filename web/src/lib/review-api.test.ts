@@ -238,12 +238,20 @@ test.each([
   [409, "folder"],
   [413, "too large"],
   [422, "UTF-8"],
-  [428, "version"],
   [500, "500"],
 ])("a brief save status %d is a plain failure", async (status, words) => {
   answers({ body: "", status });
   const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
   expect(result.kind === "failed" && result.message).toContain(words);
+});
+
+test("a new brief on a server before the create route says the server is older, not to reload", async () => {
+  answers({ body: "", status: 428 });
+  const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
+  expect(result).toEqual({
+    kind: "failed",
+    message: "This server cannot save a feedback brief. It may be older than this page; update it, then save again.",
+  });
 });
 
 test("a brief save without the new version is a failure, not a save", async () => {

@@ -444,11 +444,11 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const [files, retryFiles] = useLoad(key, (signal) => getFiles(finding, signal));
   const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
 
-  const list = files.status === "ok" ? files.data : null;
   // A refresh of the list keeps what is on screen mounted and its notices in place.
   const lastFiles = useRef<{ key: string; data: ReviewFile[] } | null>(null);
   if (files.status === "ok" && files.data) lastFiles.current = { key, data: files.data };
   const cachedFiles = files.status === "loading" && lastFiles.current?.key === key ? lastFiles.current.data : null;
+  const list = files.status === "ok" ? files.data : cachedFiles;
   const formDoc = shownDocument(list ?? [], "FORM.md");
   const notesDoc = shownDocument(list ?? [], "NOTES.md");
   const [formLoad, retryForm] = useFileText(finding, formDoc.kind === "text" ? "FORM.md" : null);
