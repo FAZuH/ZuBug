@@ -56,6 +56,24 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_CACHE}}/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/**"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/**"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/POC.mp4"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/POC.mp4"
+    effect: allow
   - action: shell
     resource: "ffmpeg *"
     effect: allow
@@ -121,6 +139,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "python3 *"
+    effect: allow
+  - action: shell
+    resource: "zb file *"
     effect: allow
   - action: shell
     resource: "zb init *"
@@ -259,7 +280,10 @@ Once your take passes the checklist, attach it, unless the program's rules
 forbid attachments (`get_record(kind: "policy", ref: <program>)` and the
 program's `notes.md`):
 
-`attach_file(ref: <ref>, files: ["<finding dir>/POC.mp4"])`
+`attach_file(ref: <ref>, files: ["POC.mp4"])`
+
+That is the server workspace form. In a local store give the absolute path,
+`<finding dir>/POC.mp4`.
 
 This is required where attachments are allowed. It makes
 `attachments/POC.mp4`, which follows later takes, so once is enough. It

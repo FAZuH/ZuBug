@@ -12,6 +12,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 100;
+/// How long a file transfer may stall.
+const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONNECT_BASE: Duration = Duration::from_millis(500);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
@@ -321,6 +323,13 @@ impl DeadlineStream {
             stream,
             deadline: Some(deadline),
         }
+    }
+
+    fn set_streaming_timeouts(&mut self, timeout: Duration) -> Res<()> {
+        self.set_streaming_read_timeout(timeout)?;
+        self.stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|e| os_error_text(&e))
     }
 
     fn set_streaming_read_timeout(&mut self, timeout: Duration) -> Res<()> {
@@ -698,6 +707,80 @@ impl HttpClient {
     }
 }
 
+/// One request whose body, either way, is streamed: no deadline on the whole
+/// of it, only on the time it may stall.
+pub struct Transfer {
+    reader: BufReader<DeadlineStream>,
+}
+
+impl HttpClient {
+    /// Send a request head. `headers` must be free of control characters.
+    pub fn start_transfer(
+        &self,
+        method: &str,
+        target: &str,
+        headers: &[(&str, String)],
+    ) -> Res<Transfer> {
+        let token = header_safe_token(&self.token)?;
+        let mut stream = self.connect(Deadline::new(CONNECT_TIMEOUT))?;
+        stream.set_streaming_timeouts(TRANSFER_IDLE_TIMEOUT)?;
+        let mut head = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+            method,
+            target,
+            self.url.authority(),
+            token
+        );
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream
+            .write_all(head.as_bytes())
+            .map_err(|e| os_error_text(&e))?;
+        Ok(Transfer {
+            reader: BufReader::new(stream),
+        })
+    }
+}
+
+impl Transfer {
+    /// The next response head, which the server may take up to `wait` to
+    /// start: it can be hashing files.
+    pub fn head(&mut self, wait: Duration) -> Res<(u16, Vec<(String, String)>)> {
+        self.reader.get_mut().set_streaming_timeouts(wait)?;
+        let head = HttpClient::read_head(&mut self.reader).and_then(|head| {
+            self.reader
+                .get_mut()
+                .set_streaming_timeouts(TRANSFER_IDLE_TIMEOUT)?;
+            Ok(head)
+        });
+        head.map_err(|e| format!("no answer from the server: {e}"))
+    }
+
+    /// Send body bytes.
+    pub fn send(&mut self, body: &mut impl Read) -> io::Result<u64> {
+        io::copy(body, self.reader.get_mut())
+    }
+
+    /// The response body.
+    pub fn body(&mut self) -> &mut impl Read {
+        &mut self.reader
+    }
+}
+
+/// A client for `url` with the credential `zb auth login` saved for it.
+pub fn saved_client(url: HttpUrl) -> Res<HttpClient> {
+    let key = url.key();
+    let token = crate::auth::saved_token(&key)?.ok_or_else(|| {
+        format!(
+            "no saved credential for {}; run: zb auth login --url {}",
+            key, key
+        )
+    })?;
+    Ok(HttpClient::new(url, token))
+}
+
 fn valid_event_id(id: &str) -> Option<&str> {
     let id = id.trim();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_graphic()) {
@@ -891,15 +974,7 @@ fn proxy_error_line(request: &str, message: &str) -> Option<String> {
 
 pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
     let url_text = url.ok_or("mcp proxy requires --url <http://host:port>")?;
-    let parsed = parse_url(url_text)?;
-    let key = parsed.key();
-    let token = crate::auth::saved_token(&key)?.ok_or_else(|| {
-        format!(
-            "no saved credential for {}; run: zb auth login --url {}",
-            key, key
-        )
-    })?;
-    let client = HttpClient::new(parsed, token);
+    let client = saved_client(parse_url(url_text)?)?;
     let stop = Arc::new(AtomicBool::new(false));
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let stream = {

@@ -20,7 +20,8 @@ Before spending real time on a candidate, search prior work:
 
 - `search_records(query: <text>)` for the target, component and defect nouns,
   every `next_offset` page;
-- `rg` over `{{ZUBUG_DATA}}/findings/` and `{{ZUBUG_DATA}}/hunts/`;
+- in a local store, `rg` over `{{ZUBUG_DATA}}/findings/` and
+  `{{ZUBUG_DATA}}/hunts/` (a server workspace has `search_records` only);
 - public issues, pull requests, advisories, CVEs, disclosed bounty reports and
   changelogs.
 
@@ -58,7 +59,8 @@ target down and pivot: do not re-search the same repo, product or class.
 - Scope eligibility is @zubug-scope. Hunter duty: quote the covering row for
   the tested asset (and the exact vulnerability class) in the package.
 - Read the rules before testing: `get_record(kind: "program", ref: <ref>)` and
-  `get_path(program: <ref>)` (`policy.md`, `notes.md`), then the bound gate check:
+  `get_path(program: <ref>)` (`policy.md`, `notes.md`; server workspace:
+  `zb file pull --program <ref>`), then the bound gate check:
   `run_gate(program: <program>, assetFrom: "finding:<finding>")` (zb blocks
   first on an empty asset; never pass `null` yourself). `RULED_OUT` (exit 3) means
   the team was already ruled out: stop, do not re-check.

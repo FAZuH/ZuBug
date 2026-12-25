@@ -32,6 +32,12 @@ $ZUBUG_DATA/              store: hunt data
 ├── configs/              installed releases, current -> release
 └── .locks/               record write locks, empty when nothing writes
 
+$ZUBUG_CACHE/work/        server workspace: working copies of record files (`zb file`)
+├── findings/ hunts/ programs/      laid out like the store
+│   └── .../.zb-manifest.json       in each record copy: server URL and hashes
+├── .conflicts/                     server copies set aside by a conflict
+└── .locks/                         one command at a time per record
+
 <workspace>                 workspace: where agents run
 ├── .zubug                pointer to the store
 ├── AGENTS.md             -> <store>/configs/current/AGENTS.md

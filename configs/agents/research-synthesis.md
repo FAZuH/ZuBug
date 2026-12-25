@@ -8,6 +8,9 @@ permissions:
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
+  - action: external_directory
+    resource: "{{ZUBUG_CACHE}}/*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -75,6 +78,15 @@ permissions:
     resource: "*"
     effect: allow
   - action: shell
+    resource: "zb file pull *"
+    effect: allow
+  - action: shell
+    resource: "zb file status"
+    effect: allow
+  - action: shell
+    resource: "zb file status *"
+    effect: allow
+  - action: shell
     resource: "zb init *"
     effect: deny
   - action: shell
@@ -103,6 +115,9 @@ permissions:
     effect: deny
   - action: shell
     resource: "zb import *"
+    effect: deny
+  - action: shell
+    resource: "zb file push *"
     effect: deny
 ---
 

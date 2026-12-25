@@ -240,6 +240,24 @@ zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,adm
 Run `zb mcp connect --http http://HOST:PORT` afterwards to drop the admin tools.
 See "Server workspaces" in [docs/zb.md](../../docs/zb.md).
 
+## Record files
+
+A hunting machine that uses this server moves record files with
+`zb file pull` and `zb file push`. Upgrade the server before the hunting
+machines.
+
+To move the files of an old local store, for each record:
+
+```bash
+zb file push --finding <ref> --from <store>/findings/<platform>/<handle>/<slug>
+```
+
+`--hunt` and `--program` take their folders the same way. New files go up, a file
+that differs on the server is listed for you to settle, and nothing is deleted.
+To settle one, `zb file pull --finding <ref> <path>`, merge the old store's file
+into the working copy, and `zb file push --finding <ref> <path>`.
+See "Record files" in [docs/zb.md](../../docs/zb.md).
+
 ## The board
 
 The board is at `/board/`. `proxy` asks `zb serve`

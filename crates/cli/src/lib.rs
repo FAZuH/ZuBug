@@ -5,6 +5,8 @@ mod client;
 mod commands;
 mod commands2;
 mod doctor;
+mod file_remote;
+mod file_sync;
 mod gate_live;
 mod gc;
 mod hooks;
@@ -29,19 +31,20 @@ use import_records::*;
 use install_init::*;
 use misc::*;
 use zb_core::evidence::*;
+use zb_core::files::RecordKind;
 use zb_core::stages::*;
 use zb_core::store::*;
 
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
+use zb_core::cvss::*;
+use zb_core::secrets::redact;
+use zb_core::util::*;
 pub use zb_core::{
     confined, cvss, dirs, evidence, files, git, github, price, record_files, scope, secrets,
     severity, stages, store, util, video,
 };
 pub use zb_mcp::CLI_LEAVES;
-use zb_core::cvss::*;
-use zb_core::secrets::redact;
-use zb_core::util::*;
 
 #[derive(Debug)]
 enum ParseErr {
@@ -332,7 +335,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -365,7 +368,6 @@ fn leaf_help(cmd_path: &str, usage_args: &str, extra: &str) -> String {
         extra,
     )
 }
-
 
 /// Leaves that work but are omitted from `-h`: operator maintenance that
 /// should not be advertised to agents. They stay in CLI_LEAVES so the MCP
@@ -437,7 +439,10 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         )));
     };
     let store = Store::new(resolve_root(root_arg.as_deref()));
-    if root_arg.as_deref().map_or(true, |root| root.trim().is_empty()) {
+    if root_arg
+        .as_deref()
+        .map_or(true, |root| root.trim().is_empty())
+    {
         zb(server_guard::check(&store, verb, &cleaned))?;
     }
     match command.as_str() {
@@ -538,15 +543,16 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             let port = parse_i64_opt(&parsed, "port")?;
-            zb(resolve_serve_config(
-                &store,
-                parsed.get("bind"),
-                port,
-                parsed.get("token-file"),
+            zb(
+                resolve_serve_config(&store, parsed.get("bind"), port, parsed.get("token-file"))
+                    .and_then(|config| {
+                        zb_server::serve::cmd_serve(
+                            &store,
+                            config,
+                            std::sync::Arc::new(CurrentExeExecutor),
+                        )
+                    }),
             )
-            .and_then(|config| {
-                zb_server::serve::cmd_serve(&store, config, std::sync::Arc::new(CurrentExeExecutor))
-            }))
         }
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
@@ -678,6 +684,67 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
     }
     let cmd_path = format!("{} {}", group, sub);
     match (group, sub.as_str()) {
+        ("file", "pull" | "push") => {
+            let push = sub == "push";
+            let spec = Spec {
+                values: if push {
+                    &["finding", "hunt", "program", "from"]
+                } else {
+                    &["finding", "hunt", "program"]
+                },
+                bools: if push { &["overwrite"] } else { &[] },
+                multis: &[],
+            };
+            let usage = if push {
+                "--finding|--hunt|--program REF [--from DIR] [--overwrite] [path...]"
+            } else {
+                "--finding|--hunt|--program REF [path...]"
+            };
+            let about = if push {
+                "  Send changed files of the working copy to the server. A file whose server copy changed too is not sent: the server copy is set aside to merge, and --overwrite then replaces it.\n\n  --from DIR            send the files of this folder that the server does not have\n  --overwrite           replace the server copy of the named paths that a push or pull set aside\n"
+            } else {
+                "  Copy a record's files from the server to its working copy under $ZUBUG_CACHE/work/. A file with a change to push is never overwritten.\n"
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, usage, about))?;
+            let mut records = RecordKind::ALL
+                .into_iter()
+                .filter_map(|kind| Some((kind, parsed.get(kind.name())?)));
+            let (Some((kind, reference)), None) = (records.next(), records.next()) else {
+                return Err(ParseErr::Error(
+                    "exactly one of the arguments --finding --hunt --program is required"
+                        .to_string(),
+                ));
+            };
+            let paths = &parsed.pos;
+            if !push {
+                return zb(crate::file_sync::cmd_pull(store, kind, &reference, paths));
+            }
+            let overwrite = parsed.flag("overwrite");
+            if overwrite && (paths.is_empty() || parsed.get("from").is_some()) {
+                return Err(ParseErr::Error(
+                    "--overwrite needs the paths to overwrite, and no --from".to_string(),
+                ));
+            }
+            zb(match parsed.get("from") {
+                Some(from) => {
+                    crate::file_sync::cmd_push_from(store, kind, &reference, paths, &from)
+                }
+                None => crate::file_sync::cmd_push(store, kind, &reference, paths, overwrite),
+            })
+        }
+        ("file", "status") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "",
+                    "  Print \"server: URL\" or \"local store\", then each working copy with changes to push. Does not contact the server.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::file_sync::cmd_status(store))
+        }
         ("platform", "add") => {
             let spec = Spec {
                 values: &["name", "url"],

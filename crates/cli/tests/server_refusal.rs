@@ -140,6 +140,25 @@ fn a_command_without_a_tool_says_to_run_it_on_the_server() {
 }
 
 #[test]
+fn a_finding_sync_command_names_what_replaces_it() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+
+    for (command, advice) in [
+        ("finding git-init", "Use the MCP tool commit_finding."),
+        ("finding commit", "Use the MCP tool commit_finding."),
+        ("finding sync-setup", "Use zb file pull and zb file push."),
+        ("finding remote", "Use zb file pull and zb file push."),
+    ] {
+        let args: Vec<&str> = command.split(' ').collect();
+        let (code, _out, err) = zb_in(&t, &args, &ws);
+
+        assert_eq!((code, err), (1, refusal(command, advice)));
+    }
+}
+
+#[test]
 fn every_refused_command_leaves_the_store_untouched() {
     let t = T::new();
     t.init();
@@ -734,17 +753,21 @@ const REFUSED: &[&str] = &[
     "finding artifact list",
     "finding artifact show",
     "finding attach",
+    "finding commit",
+    "finding git-init",
     "finding list",
     "finding migrate",
     "finding new",
     "finding notify-check",
     "finding notify-record",
     "finding price",
+    "finding remote",
     "finding review",
     "finding search",
     "finding set",
     "finding show",
     "finding stats",
+    "finding sync-setup",
     "finding video-check",
     "gate check",
     "hunt add",
@@ -807,10 +830,9 @@ const RUNS: &[&str] = &[
     "config set",
     "config show",
     "cvss score",
-    "finding commit",
-    "finding git-init",
-    "finding remote",
-    "finding sync-setup",
+    "file pull",
+    "file push",
+    "file status",
     "gc dedup",
     "gc plan",
     "gc register",
