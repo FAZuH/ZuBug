@@ -146,6 +146,10 @@ board fails, the views keep the last work and say why. On a server without a
 board they say so and show no work counts. A task keeps only its
 newest claim, so the timeline shows no earlier ones.
 
+Settings has a Board times box for the claim and block lengths and warnings.
+It reads and saves /board/api/zubug/settings; a server without that route has
+no box.
+
 ## Fonts
 
 The rule: the pixel font, [Departure Mono](https://departuremono.com/)
