@@ -8,6 +8,9 @@ permissions:
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
+  - action: external_directory
+    resource: "{{ZUBUG_CACHE}}/*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -47,6 +50,12 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_DATA}}/findings/**/.scratch/critic/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/**"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/**"
+    effect: allow
   - action: shell
     resource: "sha256sum *"
     effect: allow
@@ -61,6 +70,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "jq *"
+    effect: allow
+  - action: shell
+    resource: "zb file *"
     effect: allow
   - action: shell
     resource: "zb init *"

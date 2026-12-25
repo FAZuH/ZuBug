@@ -59,6 +59,18 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_CACHE}}/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md"
+    effect: allow
   - action: shell
     resource: "sha256sum *"
     effect: allow
@@ -115,6 +127,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "git clone *"
+    effect: allow
+  - action: shell
+    resource: "zb file *"
     effect: allow
   - action: shell
     resource: "zb init *"

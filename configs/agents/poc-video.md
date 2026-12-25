@@ -56,6 +56,24 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_CACHE}}/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/**"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/video/**"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/POC.mp4"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/POC.mp4"
+    effect: allow
   - action: shell
     resource: "ffmpeg *"
     effect: allow
@@ -121,6 +139,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "python3 *"
+    effect: allow
+  - action: shell
+    resource: "zb file *"
     effect: allow
   - action: shell
     resource: "zb init *"

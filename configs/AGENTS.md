@@ -39,8 +39,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   Never save an unfiltered `ss` listing: it records every listening service on
   the host. A port from a shell variable is `"sport = :${PORT:?}"`: an empty
   one would list every listener.
-- **Scratch.** Never write to `/tmp`. Use the finding's `.scratch/` or
-  `{{ZUBUG_CACHE}}`.
+- **Scratch.** Never write to `/tmp`. Use the finding directory's `.scratch/`
+  or `{{ZUBUG_CACHE}}`.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
   store `{{ZUBUG_DATA}}` (records in `store.db`). Write store records only
   through the `zb` MCP tools (or the `zb` CLI for what has no MCP tool);
@@ -49,10 +49,14 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   the finding history rule in @zubug-workflow. Read records with
   `get_record`, `list_records`, `list_findings` and `search_records`, finding
   markdown artifacts with `read_artifact` (other artifacts with `get_path` plus
-  `jq`/`rg`). Never hardcode store paths in a package.
+  `jq`/`rg`). Never hardcode store paths in a package. In a server workspace
+  the store is on the server: read and edit files in the working copy that
+  `zb file pull` makes and send them back with `zb file push` (@zubug-data
+  "Server workspace").
 - **MCP first.** An agent reaches zb through its MCP tools, not the shell:
   call the tool by its name (`list_findings`, `get_record`, `run_gate`, ...).
-  The CLI stays for what has no MCP tool (`gc dedup`/`sweep`, `finding
+  The CLI stays for what has no MCP tool (`file pull`/`push`/`status`,
+  `gc dedup`/`sweep`/`register`, `finding
   migrate`/`remote`/`git-init`/`sync-setup`, `init`, `import`, `workspace
   move`, `serve`, `mcp connect`/`proxy`, `watch events`, `auth
   login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
@@ -105,4 +109,4 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
-| finding sync (native git) | `zb finding sync-setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |
+| finding sync | Server workspace: `zb file pull`/`push` (zubug-data). Local store: `zb finding sync-setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |

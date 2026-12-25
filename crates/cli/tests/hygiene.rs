@@ -470,13 +470,13 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-24 (455 entries, 10 agents including
-// review-desk.md with no permissions block). This snapshot encodes
+// captured from the tree on 2026-12-25 (510 entries, 10 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -490,11 +490,14 @@ skill | zubug-data | allow
 skill | zubug-scope | allow
 write | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
 shell | sha256sum * | allow
 shell | unzip -l * | allow
 shell | wc * | allow
 shell | rg * | allow
 shell | jq * | allow
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -515,6 +518,7 @@ zb*_run_gate | * | allow
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -527,12 +531,15 @@ skill | zubug-data | allow
 skill | zubug-scope | allow
 write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
 shell | sha256sum * | allow
 shell | wc * | allow
 shell | rg * | allow
 shell | curl * | allow
 shell | jq * | allow
 shell | find * | allow
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -568,6 +575,8 @@ skill | zubug-environment | allow
 skill | zubug-data | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
+write | {{ZUBUG_CACHE}}/work/** | ask
+edit | {{ZUBUG_CACHE}}/work/** | ask
 shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
@@ -579,6 +588,9 @@ shell | git -C {{ZUBUG_CACHE}}/* log | allow
 shell | git -C {{ZUBUG_CACHE}}/* log * | allow
 shell | git -C {{ZUBUG_CACHE}}/* status | allow
 shell | git -C {{ZUBUG_CACHE}}/* status * | allow
+shell | zb file pull * | allow
+shell | zb file status | allow
+shell | zb gc register * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -634,6 +646,24 @@ write | {{ZUBUG_DATA}}/hunts/*/notes.md | allow
 edit | {{ZUBUG_DATA}}/hunts/*/notes.md | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
+write | {{ZUBUG_CACHE}}/work/** | ask
+edit | {{ZUBUG_CACHE}}/work/** | ask
+write | {{ZUBUG_CACHE}}/work/findings/**/FORM.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/FORM.md | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/NOTES.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/NOTES.md | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/** | allow
+write | {{ZUBUG_CACHE}}/work/hunts/*/notes.md | allow
+edit | {{ZUBUG_CACHE}}/work/hunts/*/notes.md | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md | deny
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md | deny
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md | deny
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md | deny
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 shell | sha256sum * | allow
 shell | wc * | allow
 shell | unzip * | allow
@@ -650,6 +680,7 @@ shell | strings * | allow
 shell | bash * | allow
 shell | go version* | allow
 shell | git clone * | allow
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
@@ -710,6 +741,12 @@ write | {{ZUBUG_DATA}}/findings/**/POC.mp4 | allow
 edit | {{ZUBUG_DATA}}/findings/**/POC.mp4 | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
+write | {{ZUBUG_CACHE}}/work/** | ask
+edit | {{ZUBUG_CACHE}}/work/** | ask
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/video/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/video/** | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/POC.mp4 | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/POC.mp4 | allow
 shell | ffmpeg * | allow
 shell | ffprobe * | allow
 shell | xdotool * | allow
@@ -732,6 +769,7 @@ shell | wc * | allow
 shell | rg * | allow
 shell | find * | allow
 shell | python3 * | allow
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -772,6 +810,10 @@ write | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
+write | {{ZUBUG_CACHE}}/work/** | ask
+edit | {{ZUBUG_CACHE}}/work/** | ask
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
 shell | sha256sum * | allow
 shell | wc * | allow
 shell | curl * | allow
@@ -791,6 +833,7 @@ shell | diff * | allow
 shell | bash * | allow
 shell | go version* | allow
 shell | git clone * | allow
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny
@@ -816,6 +859,7 @@ zb*_render_stages | * | allow
 # research-synthesis.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -838,6 +882,8 @@ zb*_list_findings | * | allow
 zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
+shell | zb file pull * | allow
+shell | zb file status | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb policy fetch * | deny
@@ -854,9 +900,11 @@ zboard_tasks | * | deny
 zboard_post | * | deny
 zboard_read | * | deny
 zboard_inbox | * | deny
+shell | zb file * | allow
 # scout.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -882,6 +930,8 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
+shell | zb file pull * | allow
+shell | zb file status | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb gate check * | deny
@@ -901,6 +951,7 @@ shell | zb import * | deny
 # video-review.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -911,6 +962,8 @@ skill | zubug-data | allow
 skill | poc-video-production | allow
 write | {{ZUBUG_DATA}}/findings/**/.scratch/video/review/** | allow
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/video/review/** | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/video/review/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/video/review/** | allow
 shell | ffprobe * | allow
 shell | ffmpeg * | allow
 shell | sha256sum * | allow
@@ -926,6 +979,7 @@ shell | git -C * diff * | allow
 shell | git -C * log * | allow
 shell | git -C * status * | allow
 shell | git -C * --output* | deny
+shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb finding set * | deny

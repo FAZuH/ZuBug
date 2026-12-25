@@ -31,11 +31,12 @@ in Code Mode call `tools["zb-<id>"].<tool>`. A permission rule's action is
 
 Keep the CLI only for:
 
-- what has no MCP tool: `gc dedup`, `gc sweep`, `finding migrate`,
-  `finding remote`, `finding git-init`, `finding sync-setup`, `init`, `import`,
-  `workspace move`, `serve`, `mcp connect`, `mcp proxy`, `watch events`,
-  `auth login`, `auth logout`, `auth git-credential`, `video record`,
-  `video frames`, `video scan`, `video fillcheck`;
+- what has no MCP tool: `file pull`/`push`/`status`, `gc dedup`, `gc sweep`,
+  `gc register`, `finding migrate`, `finding remote`, `finding git-init`,
+  `finding sync-setup`, `init`, `import`, `workspace move`, `serve`,
+  `mcp connect`, `mcp proxy`, `watch events`, `auth login`, `auth logout`,
+  `auth git-credential`, `video record`, `video frames`, `video scan`,
+  `video fillcheck`;
 - admin operations, which `connect` does not register: adding or setting a
   program, vendor or platform, `config`, `doctor`, `workspace show`/`check`,
   `auth status`, `wiki init`/`pull`/`note remove`;
@@ -48,8 +49,36 @@ lists page with `limit` and `offset`.
 
 ## Server workspace
 
-A workspace whose zb MCP entry runs `zb mcp proxy` or `ssh` keeps its
-records on the server. There the CLI refuses every record command, reads
+A workspace whose zb MCP entry runs `zb mcp proxy` or `ssh` keeps its records
+on the server, and the server's copy of every record file is the only canonical
+one. Read and edit files in the working copy that `zb file` makes under
+`{{ZUBUG_CACHE}}/work/`:
+
+1. `zb file status` tells the mode: `server: <url>` or `local store`. In a
+   local store skip this section.
+2. `zb file pull --finding <ref>` (or `--hunt`, `--program`) before reading or
+   editing. The first output line names the working copy: "finding directory"
+   and "hunt directory" in every skill and agent file mean that folder.
+3. `zb file push --finding <ref>` before any tool that reads files
+   (`check_finding`, `package_evidence`, `attach_file`, `set_poc`,
+   `set_receipt`, `set_video`, `commit_finding`), and before ending a task. A
+   tool's file argument is a path relative to the finding directory
+   (`.scratch/video.json`), never a path on this machine.
+4. `zb file pull` after a tool that writes files (`set_*`, `render_stages`,
+   `attach_file`, `package_evidence`).
+5. Never use `get_path` output as a local path. Search with `search_records`,
+   not `rg` over the store.
+6. Register target clones with `zb gc register` (CLI: the cache is on this
+   machine), not `register_gc`.
+
+A push never overwrites a server file that changed since the pull: it reports
+`conflict`, keeps your file and saves the server's copy under
+`{{ZUBUG_CACHE}}/work/.conflicts/`. Merge it into your file and push with
+`--overwrite <path>`, or copy it over your file to drop your change. A pull
+never overwrites a change that is not pushed. `zb file` needs the server's HTTP
+URL: an `ssh` workspace connects again with `zb mcp connect --http`.
+
+There the CLI refuses every record command, reads
 included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
 `ledger`, `policy`, `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`,
 `check`, `video set`, `wiki note`, `import`, `evidence`, `agent`, `lane`,
@@ -57,11 +86,10 @@ included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
 `--root DIR` targets a local store on purpose: never add it to get past the
 refusal.
 
-These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `gc`, `schema`,
-`cvss score`, `config`, `video record`/`frames`/`scan`/`fillcheck`, `wiki`
-except notes, and `finding git-init`/`commit`/`sync-setup`/`remote`. `config
-show`/`set` reads and writes the local store's `config.json`, not the server's,
-which is `get_config`/`set_config`.
+These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc`,
+`schema`, `cvss score`, `config`, `video record`/`frames`/`scan`/`fillcheck`
+and `wiki` except notes. `config show`/`set` reads and writes the local store's
+`config.json`, not the server's, which is `get_config`/`set_config`.
 
 Adding or setting a platform, vendor or program on the server takes the admin
 toolset, which the operator registers:
@@ -128,8 +156,10 @@ not re-check the team.
 Only through the zb tools (or the CLI where no tool exists). Never
 create, edit or delete store files with an editor, a shell redirect or
 `git`. Two exceptions: agents write finding artifacts
-(`FORM.md`, `NOTES.md`, `.scratch/*`) directly, and the finding history
-commit in @zubug-workflow uses `git` inside the finding directory.
+(`FORM.md`, `NOTES.md`, `.scratch/*`) directly (in a server workspace, in the working
+copy, then push), and the finding history commit in @zubug-workflow uses `git`
+inside the finding directory (local store only; a server workspace uses
+`commit_finding`).
 
 The one deletion exception: store paths are deleted only through
 `zb gc sweep` (plan first with `plan_gc(finding: <finding>)` or

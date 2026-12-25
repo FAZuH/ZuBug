@@ -51,3 +51,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Lane watch and events](./07-lane-watch.md) covers `zb watch lane` (wake, claim race, timeout exit 8, forced polling) and the `zb watch events` byte cursor, follow stream and refusal of a mid-line offset.
 - [Install and workspace](./05-install-workspace.md) covers the heavy path: `./install.sh` rendering a release and `zb init <workspace>` wiring workspace links. (Verified by literal replay.)
 - [Agent workspaces](./09-agent-workspaces.md) covers one-command isolated workspaces for parallel agents: `ws-create`/`ws-env`/`ws-list`/`ws-remove`, cross-workspace isolation proof, and evidence kept on remove.
+- [Record files](./10-record-files.md) covers `zb file pull`/`push`/`status` from a client workspace against `zb serve`: a round trip, a conflict settled with `--overwrite`, and the local-store refusal.

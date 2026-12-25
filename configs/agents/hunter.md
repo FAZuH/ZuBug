@@ -80,6 +80,60 @@ permissions:
   - action: edit
     resource: "{{ZUBUG_CACHE}}/**"
     effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/**"
+    effect: ask
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/FORM.md"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/FORM.md"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/NOTES.md"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/NOTES.md"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/**"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/**"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/hunts/*/notes.md"
+    effect: allow
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/hunts/*/notes.md"
+    effect: allow
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/**"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/**"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md"
+    effect: deny
+  - action: write
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md"
+    effect: deny
+  - action: edit
+    resource: "{{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md"
+    effect: deny
   - action: shell
     resource: "sha256sum *"
     effect: allow
@@ -127,6 +181,9 @@ permissions:
     effect: allow
   - action: shell
     resource: "git clone *"
+    effect: allow
+  - action: shell
+    resource: "zb file *"
     effect: allow
   - action: shell
     resource: "zb init *"
@@ -263,10 +320,13 @@ Skills: @zubug-hunting, @zubug-data, @zubug-workflow, @zubug-scope,
 
 1. Read `AGENTS.md`, @zubug-workflow, and the live program brief from
    `get_record(kind: "program", ref: <ref>)` plus `get_path(program: <ref>)` (`policy.md`, `notes.md`). The
-   brief overrides any seed in your task.
+   brief overrides any seed in your task. In a server workspace follow
+   @zubug-data "Server workspace" for every file, `policy.md` and `notes.md`
+   included (`zb file pull --program <ref>`).
 2. Run the prior-findings gate: `search_records(query: '<vendor/component>')`
-   (ledger, findings and hunts in one call; read every `next_offset` page), and `rg` over the store's `findings/` and
-   `hunts/` artifacts for the vendor and component. State the closest
+   (ledger, findings and hunts in one call; read every `next_offset` page), and, in a local store, `rg` over its `findings/` and
+   `hunts/` artifacts for the vendor and component (a server workspace has
+   `search_records` only). State the closest
    fingerprint and why yours differs.
 3. Work one surface deeply, not five shallowly.
 

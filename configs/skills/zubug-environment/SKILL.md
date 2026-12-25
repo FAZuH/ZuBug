@@ -21,7 +21,8 @@ executes it. One environment session per bounty, reused for every request.
 ## Before any action
 
 1. Read the program brief: `get_record(kind: "program", ref: <ref>)` (scope and state) and
-   `get_path(program: <ref>)` (`policy.md`, `notes.md`).
+   `get_path(program: <ref>)` (`policy.md`, `notes.md`; server workspace:
+   `zb file pull --program <ref>`).
 2. Reuse what is ready: an existing container, tool or tenant is not
    recreated. Clones are the exception: never reuse a clone from memory.
    Look it up in the cache registry (`list_records(kind: "gc")`, every
@@ -33,8 +34,10 @@ executes it. One environment session per bounty, reused for every request.
 ## Approvals
 
 The orchestrator writes each filled approval packet to
-`{{ZUBUG_DATA}}/hunts/<hunt>/approvals/<NN>-<action>.md`. Read the packet for
-the requested action; refuse when it is missing or names a different action.
+`approvals/<NN>-<action>.md` in the hunt directory
+(`{{ZUBUG_DATA}}/hunts/<hunt>/`; server workspace: pushed by the orchestrator,
+read after your own `zb file pull --hunt <hunt>`). Read the packet for the
+requested action; refuse when it is missing or names a different action.
 The `caller` field is a label: only the orchestrator can address the
 environment session.
 
@@ -69,8 +72,9 @@ environment session.
   remote at `clones/worktrees/<owner-key>/<remote-hash>/`, both recorded
   in `{{ZUBUG_CACHE}}/registry.json`. The remote hash is the first 16 hex
   chars of the SHA-256 of the normalized remote URL (scheme/host case and
-  trailing slash/`.git` ignored). Register through `register_gc` on
-  clone, fetch and worktree create; never edit `registry.json` directly.
+  trailing slash/`.git` ignored). Register through `register_gc` (server
+  workspace: `zb gc register`) on clone, fetch and worktree create; never edit
+  `registry.json` directly.
   Hunter and poc agents never clone fresh copies; they use the registered
   worktree path from the environment receipt.
 - Never write to `/tmp`.

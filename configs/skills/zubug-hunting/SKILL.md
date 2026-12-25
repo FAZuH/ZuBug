@@ -20,7 +20,8 @@ Before spending real time on a candidate, search prior work:
 
 - `search_records(query: <text>)` for the target, component and defect nouns,
   every `next_offset` page;
-- `rg` over `{{ZUBUG_DATA}}/findings/` and `{{ZUBUG_DATA}}/hunts/`;
+- in a local store, `rg` over `{{ZUBUG_DATA}}/findings/` and
+  `{{ZUBUG_DATA}}/hunts/` (a server workspace has `search_records` only);
 - public issues, pull requests, advisories, CVEs, disclosed bounty reports and
   changelogs.
 

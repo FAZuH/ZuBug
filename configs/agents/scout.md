@@ -8,6 +8,9 @@ permissions:
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
+  - action: external_directory
+    resource: "{{ZUBUG_CACHE}}/*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -82,6 +85,12 @@ permissions:
     effect: allow
   - action: zb*_fetch_policy
     resource: "*"
+    effect: allow
+  - action: shell
+    resource: "zb file pull *"
+    effect: allow
+  - action: shell
+    resource: "zb file status"
     effect: allow
   - action: shell
     resource: "zb init *"
@@ -171,6 +180,10 @@ and `notes.md` there with `rg`:
 rg -i 'out of scope|prohibited|rate limit|disclosure' <dir>/policy.md <dir>/notes.md
 ```
 
+In a server workspace that directory is the server's: run
+`zb file pull --program <ref>` and search the working copy it names (pull again
+after `fetch_policy`).
+
 `policy.md` may be absent (and `notes.md` often is), and the stored snapshot
 can also be stale or incomplete: no payout band, no scope rows, or a
 `policy.fetched_at` older than 30 days. In any of those cases run
@@ -200,8 +213,9 @@ Build the fingerprint from @zubug-hunting:
 TARGET | COMPONENT | ENTRY POINT | SINK | ROOT CAUSE | CWE | IMPACT | PREREQUISITES
 ```
 
-Compare it with prior work: `search_records(query: '<target/component>')` and `rg`
-over `{{ZUBUG_DATA}}/findings/` and `{{ZUBUG_DATA}}/hunts/`. The verdict is
+Compare it with prior work: `search_records(query: '<target/component>')` and,
+in a local store, `rg` over `{{ZUBUG_DATA}}/findings/` and
+`{{ZUBUG_DATA}}/hunts/` (a server workspace has `search_records` only). The verdict is
 `new`, `variant` (name the separate boundary, sink or impact), `duplicate`, or
 `unknown` (say what could not be searched).
 
