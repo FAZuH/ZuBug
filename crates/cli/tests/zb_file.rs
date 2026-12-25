@@ -615,6 +615,10 @@ fn one_file_the_server_cannot_give_does_not_end_a_pull() {
         out.contains("failed: .scratch/broken: server: file not found (HTTP 404)\n"),
         "{out}"
     );
+    assert!(
+        out.ends_with("1 pulled, 0 already current, 2 not pulled\n"),
+        "{out}"
+    );
     assert_eq!(read(&client.leak().join("NOTES.md")), "good");
     assert!(!client.leak().join(".scratch/big").exists());
 }
@@ -647,6 +651,139 @@ fn a_lock_left_by_a_killed_command_does_not_block_the_next() {
     write(&one.work.join(format!(".locks/{name}.sync.lock")), "1\n");
 
     one.pull(&lab.t);
+}
+
+const OUTSIDE: &str = "outside the store's record folders";
+
+#[test]
+fn a_linked_record_folder_on_the_server_gives_and_takes_nothing() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    one.pull(&lab.t);
+    write(&one.leak().join("NOTES.md"), "mine\n");
+    let old = lab.t.tmp.join("old");
+    write(&old.join(".scratch/new"), "new");
+    let outside = lab.t.tmp.join("outside");
+    fs::rename(&lab.finding, &outside).unwrap();
+    symlink(&outside, &lab.finding).unwrap();
+
+    let from = old.display().to_string();
+    for args in [
+        vec!["file", "pull", LEAK[0], LEAK[1]],
+        vec!["file", "push", LEAK[0], LEAK[1]],
+        vec!["file", "push", LEAK[0], LEAK[1], "--from", &from],
+    ] {
+        let out = one.fails(&lab.t, &args);
+        assert!(out.contains(OUTSIDE), "{args:?}: {out}");
+    }
+    assert_eq!(read(&outside.join("NOTES.md")), "notes v1\n");
+    assert!(!outside.join(".scratch/new").exists());
+}
+
+#[test]
+fn a_record_tree_that_is_a_link_is_synced() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    let server_disk = lab.t.tmp.join("server-disk");
+    fs::rename(lab.t.root.join("findings"), &server_disk).unwrap();
+    symlink(&server_disk, lab.t.root.join("findings")).unwrap();
+    let client_disk = lab.t.tmp.join("client-disk");
+    fs::create_dir_all(&client_disk).unwrap();
+    fs::create_dir_all(&one.work).unwrap();
+    symlink(&client_disk, one.work.join("findings")).unwrap();
+
+    one.pull(&lab.t);
+    write(&one.leak().join("NOTES.md"), "mine\n");
+    let out = one.ok(&lab.t, &["file", "status"]);
+    assert!(out.contains("  NOTES.md\n"), "{out}");
+    one.push(&lab.t);
+
+    assert_eq!(read(&lab.finding.join("NOTES.md")), "mine\n");
+}
+
+#[test]
+fn a_linked_working_copy_takes_nothing() {
+    for linked in [
+        "findings/hackerone/acme/leak",
+        ".conflicts/findings/hackerone/acme/leak",
+    ] {
+        let lab = Lab::start();
+        let one = lab.machine("one");
+        let outside = lab.t.tmp.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let link = one.work.join(linked);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&outside, &link).unwrap();
+
+        let out = one.fails(&lab.t, &["file", "pull", LEAK[0], LEAK[1]]);
+
+        assert!(out.contains(OUTSIDE), "{linked}: {out}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{linked}");
+    }
+}
+
+#[test]
+fn nothing_is_written_into_git_through_a_link_in_a_record() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    write(&lab.finding.join(".scratch/d/config"), "server");
+    one.pull(&lab.t);
+    // In the working copy the folder to pull into now leads to .git, and on
+    // the server the folder to push into does.
+    let leak = one.leak();
+    write(&leak.join(".git/config"), "kept");
+    fs::remove_dir_all(leak.join(".scratch/d")).unwrap();
+    symlink("../.git", leak.join(".scratch/d")).unwrap();
+    write(&lab.finding.join(".git/config"), "kept");
+    symlink("../.git", lab.finding.join(".scratch/e")).unwrap();
+    write(&leak.join(".scratch/e/config"), "mine");
+
+    let pulled = one.fails(&lab.t, &["file", "pull", LEAK[0], LEAK[1]]);
+    let pushed = one.fails(&lab.t, &["file", "push", LEAK[0], LEAK[1]]);
+
+    assert!(pulled.contains("failed: .scratch/d/config: "), "{pulled}");
+    assert!(pushed.contains("failed: .scratch/e/config: "), "{pushed}");
+    assert_eq!(read(&leak.join(".git/config")), "kept");
+    assert_eq!(read(&lab.finding.join(".git/config")), "kept");
+}
+
+#[test]
+fn no_video_link_is_made_to_a_video_outside_the_working_copy() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    let outside = lab.t.tmp.join("outside");
+    write(&outside.join("video/final.mp4"), "other");
+    fs::create_dir_all(one.leak()).unwrap();
+    symlink(&outside, one.leak().join(".scratch")).unwrap();
+
+    one.run(&lab.t, &["file", "pull", LEAK[0], LEAK[1]]);
+
+    assert!(fs::symlink_metadata(one.leak().join("POC.mp4")).is_err());
+}
+
+#[test]
+fn a_file_name_cannot_disguise_the_output() {
+    let lab = Lab::start();
+    let one = lab.machine("one");
+    let name = ".scratch/a\u{202e}b";
+    write(&lab.finding.join(name), "v1");
+
+    let mut all = one.pull(&lab.t);
+    assert!(all.contains("pulled: .scratch/a?b\n"), "{all}");
+    write(&one.leak().join(name), "mine");
+    let status = one.ok(&lab.t, &["file", "status"]);
+    assert!(status.contains("  .scratch/a?b\n"), "{status}");
+    write(&lab.finding.join(name), "theirs");
+    let conflict = one.fails(&lab.t, &["file", "push", LEAK[0], LEAK[1]]);
+    assert!(conflict.contains("conflict: .scratch/a?b:"), "{conflict}");
+    let sent = one.ok(
+        &lab.t,
+        &["file", "push", LEAK[0], LEAK[1], "--overwrite", ".scratch"],
+    );
+    assert!(sent.contains("sent: .scratch/a?b\n"), "{sent}");
+
+    all = all + &status + &conflict + &sent;
+    assert!(!all.contains('\u{202e}'), "{all}");
 }
 
 #[test]

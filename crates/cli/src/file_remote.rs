@@ -227,7 +227,7 @@ impl Remote {
 
 /// Text a server sent, safe to print. What could move the cursor, or reorder or
 /// hide what is on the line, becomes `?`; a long text is not shown.
-fn server_text(text: &str) -> String {
+pub fn server_text(text: &str) -> String {
     let unseen = |c: char| {
         c.is_control()
             || matches!(

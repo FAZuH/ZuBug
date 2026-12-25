@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use zb_core::files::*;
-use zb_core::record_files::{FileError, Listing, RecordFiles};
+use zb_core::record_files::{make_record_dir, require_record_dir, FileError, Listing, RecordFiles};
 use zb_core::store::Store;
 
 use crate::commands2::shell_quote;
-use crate::file_remote::{Put, RecordListing, Remote};
+use crate::file_remote::{server_text, Put, RecordListing, Remote};
 use crate::mcp_connect::WorkspaceServer;
 use crate::util::*;
 
@@ -26,6 +26,18 @@ const LOCK_RETRIES: u32 = 30_000 / FILE_LOCK_SLEEP_MS as u32;
 
 fn work_root() -> PathBuf {
     crate::dirs::cache_root().join("work")
+}
+
+/// The conflict copies are laid out like a store, so the rules for record
+/// folders hold there too.
+fn conflict_store() -> Store {
+    Store::new(work_root().join(CONFLICTS))
+}
+
+/// A path for printing. A server chose the names in it.
+fn shown_path(path: &str) -> String {
+    let names: Vec<String> = path.split('/').map(server_text).collect();
+    names.join("/")
 }
 
 fn remote_for(store: &Store) -> Res<Remote> {
@@ -126,6 +138,10 @@ impl<'a> WorkingCopy<'a> {
         create: bool,
     ) -> Res<WorkingCopy<'a>> {
         let dir = work.root.join(&record.dir);
+        let conflicts = conflict_store().root.join(&record.dir);
+        // Before anything is read or written through them.
+        require_record_dir(work, &dir)?;
+        require_record_dir(&conflict_store(), &conflicts)?;
         let name = format!("{}.sync.lock", sha256_hex(record.dir.as_bytes()));
         let lock = acquire_file_lock_retrying(
             &work.root.join(LOCKS).join(name),
@@ -162,8 +178,7 @@ impl<'a> WorkingCopy<'a> {
                 ))
             }
         };
-        let conflicts = work.root.join(CONFLICTS).join(&record.dir);
-        std::fs::create_dir_all(&dir).map_err(|e| os_error_text(&e))?;
+        make_record_dir(work, &dir)?;
         Ok(WorkingCopy {
             files: RecordFiles::at(work, kind, dir),
             conflicts: RecordFiles::at(work, kind, conflicts),
@@ -189,7 +204,10 @@ impl<'a> WorkingCopy<'a> {
         self.manifest
             .base
             .insert(path.to_string(), server.to_string());
-        if self.manifest.seen.remove(path).is_some() {
+        // Not through a link that has appeared since it was set aside.
+        if self.manifest.seen.remove(path).is_some()
+            && local_hash(&self.conflicts, path).is_ok_and(|hash| hash.is_some())
+        {
             let _ = std::fs::remove_file(self.conflicts.dir().join(path));
         }
     }
@@ -197,27 +215,34 @@ impl<'a> WorkingCopy<'a> {
     /// [`WorkingCopy::conflict`], for a caller that goes on to the next file.
     fn report_conflict(&mut self, remote: &Remote, path: &str, server: Option<&str>) {
         if let Err(e) = self.conflict(remote, path, server) {
-            println!("failed: {path}: {e}");
+            println!("failed: {}: {e}", shown_path(path));
         }
     }
 
     /// Put the server copy of a conflicting file beside the working copy, and
     /// say what can be done about it.
     fn conflict(&mut self, remote: &Remote, path: &str, server: Option<&str>) -> Res<()> {
-        let command = format!(
-            "zb file push --{} {} --overwrite {}",
-            self.manifest.kind.name(),
-            self.manifest.reference,
-            shell_quote(path)
-        );
-        println!("conflict: {path}: your copy and the server's both changed");
-        println!("  yours:  {}", self.files.dir().join(path).display());
+        let shown = shown_path(path);
+        let command = if shown == path {
+            format!(
+                "zb file push --{} {} --overwrite {}",
+                self.manifest.kind.name(),
+                shown_path(&self.manifest.reference),
+                shell_quote(path)
+            )
+        } else {
+            // The command could not be pasted back.
+            "push --overwrite on its folder, which replaces every conflict in it".to_string()
+        };
+        let beside = |files: &RecordFiles| shown_path(&files.dir().join(path).to_string_lossy());
+        println!("conflict: {shown}: your copy and the server's both changed");
+        println!("  yours:  {}", beside(&self.files));
         match server {
             Some(_) => {
-                std::fs::create_dir_all(self.conflicts.dir()).map_err(|e| os_error_text(&e))?;
+                make_record_dir(&conflict_store(), self.conflicts.dir())?;
                 let had = local_hash(&self.conflicts, path)?;
                 let hash = fetch(remote, &self.route(path), &self.conflicts, path, had)?;
-                println!("  server: {}", self.conflicts.dir().join(path).display());
+                println!("  server: {}", beside(&self.conflicts));
                 println!("  Merge what you need into yours, then: {command}");
                 println!("  To take the server's instead, copy it over yours.");
                 self.manifest.seen.insert(path.to_string(), Some(hash));
@@ -357,17 +382,21 @@ pub fn cmd_pull(store: &Store, kind: RecordKind, reference: &str, paths: &[Strin
     let work = Store::new(work_root());
     let mut copy = WorkingCopy::open(&work, &remote, kind, &record, true)?;
     let mut selection = Selection::new(paths, copy.files.dir())?;
-    println!("working copy: {}", copy.files.dir().display());
+    println!(
+        "working copy: {}",
+        shown_path(&copy.files.dir().to_string_lossy())
+    );
     let (mut pulled, mut current, mut problems) = (0, 0, 0);
     for entry in &record.files {
         let path = entry.path.as_str();
         if !selection.has(path) {
             continue;
         }
+        let shown = shown_path(path);
         let local = match local_hash(&copy.files, path) {
             Ok(local) => local,
             Err(e) => {
-                println!("failed: {path}: {e}");
+                println!("failed: {shown}: {e}");
                 problems += 1;
                 continue;
             }
@@ -382,15 +411,15 @@ pub fn cmd_pull(store: &Store, kind: RecordKind, reference: &str, paths: &[Strin
             PullStep::Take => match fetch(&remote, &copy.route(path), &copy.files, path, local) {
                 Ok(hash) => {
                     copy.settle(path, &hash);
-                    println!("pulled: {path}");
+                    println!("pulled: {shown}");
                     pulled += 1;
                 }
                 Err(e) => {
-                    println!("failed: {path}: {e}");
+                    println!("failed: {shown}: {e}");
                     problems += 1;
                 }
             },
-            PullStep::Keep => println!("kept: {path} has changes to push"),
+            PullStep::Keep => println!("kept: {shown} has changes to push"),
             PullStep::Conflict => {
                 copy.report_conflict(&remote, path, Some(&entry.sha256));
                 problems += 1;
@@ -403,7 +432,7 @@ pub fn cmd_pull(store: &Store, kind: RecordKind, reference: &str, paths: &[Strin
     if let Some(path) = selection.unmatched() {
         return zb_err(format!("{path}: not a file of this record on the server"));
     }
-    println!("{pulled} pulled, {current} already current");
+    println!("{pulled} pulled, {current} already current, {problems} not pulled");
     Ok(i32::from(problems > 0))
 }
 
@@ -428,13 +457,13 @@ fn send(
     if entry.size > MAX_FILE_BYTES {
         return zb_err(format!(
             "{}: larger than {MAX_FILE_BYTES} bytes",
-            entry.path
+            shown_path(&entry.path)
         ));
     }
     let (file, _) = files.open(&entry.path).map_err(file_error)?;
     remote
         .upload(route, file, entry.size, &entry.sha256, expected)
-        .map_err(|e| format!("{}: {e}", entry.path))
+        .map_err(|e| format!("{}: {e}", shown_path(&entry.path)))
 }
 
 fn server_hashes(record: &RecordListing) -> BTreeMap<&str, &str> {
@@ -448,7 +477,7 @@ fn server_hashes(record: &RecordListing) -> BTreeMap<&str, &str> {
 fn report_skipped(skipped: &[String], selection: &mut Selection) {
     for path in skipped {
         if selection.has(path) {
-            println!("not sent (cache or link): {path}");
+            println!("not sent (cache or link): {}", shown_path(path));
         }
     }
 }
@@ -482,7 +511,10 @@ pub fn cmd_push(
                 // A folder also names files with nothing to send.
                 None if step == PushStep::Unchanged => continue,
                 None => {
-                    println!("failed: {path}: no conflict was recorded, so there is nothing to overwrite");
+                    println!(
+                        "failed: {}: no conflict was recorded, so there is nothing to overwrite",
+                        shown_path(path)
+                    );
                     problems += 1;
                     continue;
                 }
@@ -501,7 +533,7 @@ pub fn cmd_push(
         match send(&remote, &copy.files, &copy.route(path), entry, &expected) {
             Ok(Put::Stored) => {
                 copy.settle(path, &entry.sha256);
-                println!("sent: {path}");
+                println!("sent: {}", shown_path(path));
                 sent += 1;
             }
             Ok(Put::Changed(Some(hash))) if hash == entry.sha256 => copy.settle(path, &hash),
@@ -562,12 +594,12 @@ pub fn cmd_push_from(
         };
         match put {
             Ok(Put::Stored) => {
-                println!("sent: {path}");
+                println!("sent: {}", shown_path(path));
                 sent += 1;
             }
             Ok(Put::Changed(Some(hash))) if hash == entry.sha256 => {}
             Ok(Put::Changed(_)) => {
-                println!("differs on the server, not sent: {path}");
+                println!("differs on the server, not sent: {}", shown_path(path));
                 problems += 1;
             }
             Err(e) => {
@@ -616,8 +648,8 @@ fn unpushed(work: &Store, dir: &Path) -> Res<Vec<String>> {
         .into_iter()
         .filter(|entry| manifest.base.get(&entry.path) != Some(&entry.sha256))
         .map(|entry| match manifest.seen.contains_key(&entry.path) {
-            true => format!("{} (conflict)", entry.path),
-            false => entry.path,
+            true => format!("{} (conflict)", shown_path(&entry.path)),
+            false => shown_path(&entry.path),
         })
         .collect();
     let deleted = manifest.base.keys().filter(|path| {
@@ -627,7 +659,9 @@ fn unpushed(work: &Store, dir: &Path) -> Res<Vec<String>> {
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         editable && gone
     });
-    changed.extend(deleted.map(|path| format!("{path} (deleted here; the server keeps it)")));
+    changed.extend(
+        deleted.map(|path| format!("{} (deleted here; the server keeps it)", shown_path(path))),
+    );
     Ok(changed)
 }
 
@@ -638,21 +672,28 @@ pub fn cmd_status(store: &Store) -> Res<i32> {
     }
     let work = Store::new(work_root());
     let mut copies = vec![];
-    // findings/<platform>/<handle>/<slug> is the deepest.
-    working_copies(&work.root, 4, &mut copies);
+    // By tree, because a tree may be a link.
+    for kind in RecordKind::ALL {
+        let (tree, depth) = kind.store_dir();
+        working_copies(&work.root.join(tree), depth, &mut copies);
+    }
     copies.sort();
     let mut code = 0;
     for dir in copies {
         match unpushed(&work, &dir) {
             Ok(changed) if changed.is_empty() => {}
             Ok(changed) => {
-                println!("unpushed: {}", dir.display());
+                println!("unpushed: {}", shown_path(&dir.to_string_lossy()));
                 for path in changed {
                     println!("  {path}");
                 }
             }
             Err(e) => {
-                println!("unreadable: {}: {e}", dir.display());
+                println!(
+                    "unreadable: {}: {}",
+                    shown_path(&dir.to_string_lossy()),
+                    shown_path(&e)
+                );
                 code = 1;
             }
         }
