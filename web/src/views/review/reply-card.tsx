@@ -10,14 +10,13 @@ import { splitBom, toLf } from "@/lib/line-endings";
 import type { FindingRef, ReviewFile } from "@/lib/review";
 import { getDocument } from "@/lib/review-api";
 import {
-  ALREADY_APPLIED_TEXT,
   FILE_CHANGED_TEXT,
+  MAYBE_APPLIED_TEXT,
   NO_LONGER_FITS_TEXT,
   UNSAFE_TEXT,
   acceptSuggestion,
   editStatus,
   fileChanged,
-  suggestionApplied,
   type AcceptedSuggestion,
   type SuggestedEdit,
 } from "@/lib/suggest";
@@ -119,8 +118,8 @@ function EditCard({
       ? null
       : status.unsafe
         ? { tone: "alert", text: UNSAFE_TEXT }
-        : status.applied
-          ? { tone: "status", text: ALREADY_APPLIED_TEXT }
+        : status.maybeApplied
+          ? { tone: "status", text: MAYBE_APPLIED_TEXT }
           : status.fit !== "fits"
             ? { tone: "status", text: NO_LONGER_FITS_TEXT }
             : changed
@@ -135,32 +134,30 @@ function EditCard({
           </div>
           {status.whyText && <p className="text-sm [overflow-wrap:anywhere]">Why: {status.whyText}</p>}
         </div>
-        {!(ready && status.applied) && (
-          <div className="flex shrink-0 gap-1">
-            <Button
-              type="button"
-              size="sm"
-              variant={decision === "accept" ? "secondary" : "outline"}
-              className={TOUCH}
-              aria-pressed={decision === "accept"}
-              disabled={locked || !canAccept}
-              onClick={() => onDecision("accept")}
-            >
-              Accept
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={decision === "reject" ? "secondary" : "outline"}
-              className={TOUCH}
-              aria-pressed={decision === "reject"}
-              disabled={locked}
-              onClick={() => onDecision("reject")}
-            >
-              Reject
-            </Button>
-          </div>
-        )}
+        <div className="flex shrink-0 gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant={decision === "accept" ? "secondary" : "outline"}
+            className={TOUCH}
+            aria-pressed={decision === "accept"}
+            disabled={locked || !canAccept}
+            onClick={() => onDecision("accept")}
+          >
+            Accept
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={decision === "reject" ? "secondary" : "outline"}
+            className={TOUCH}
+            aria-pressed={decision === "reject"}
+            disabled={locked}
+            onClick={() => onDecision("reject")}
+          >
+            Reject
+          </Button>
+        </div>
       </div>
       <div className="flex flex-col gap-1">
         <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">Removed</span>
@@ -183,7 +180,7 @@ function EditCard({
               ? "text-destructive"
               : line.text === FILE_CHANGED_TEXT
                 ? "text-amber-300"
-                : line.text === ALREADY_APPLIED_TEXT
+                : line.text === MAYBE_APPLIED_TEXT
                   ? "text-muted-foreground"
                   : "text-destructive",
           )}
@@ -222,8 +219,8 @@ function SuggestionCards({
   const statuses = suggestion.edits.map((edit) => editStatus(text ?? "", edit));
   const changed = current.status === "ok" && fileChanged(askSha, current.sha);
   const accepted = suggestion.edits.filter((_, i) => decisions[i] === "accept" && ready && statuses[i].canAccept);
-  const alreadyApplied = ready && suggestionApplied(text ?? "", suggestion.edits);
-  const anyNoFit = ready && statuses.some((status) => status.fit !== "fits" && !status.applied);
+  const canAcceptAny = ready && statuses.some((status) => status.canAccept);
+  const anyNoFit = ready && statuses.some((status) => status.fit !== "fits");
   const askAgainOffer = anyNoFit || applyError === NO_LONGER_FITS_TEXT || current.status === "error";
   const saving = blocksApply(editor.editing, suggestion.path);
   const saved = applied && applySaveCount !== null && (editor.saved[suggestion.path] ?? 0) > applySaveCount;
@@ -280,23 +277,21 @@ function SuggestionCards({
         <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {saved ? "Saved to " + suggestion.path + "." : "Applied to the draft. Read it in the editor, then Save."}
         </p>
-      ) : alreadyApplied ? (
-        <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-          {ALREADY_APPLIED_TEXT}
-        </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            className={TOUCH}
-            disabled={busy || applying || saving || count === 0}
-            onClick={() => void apply()}
-          >
-            {applying
-              ? "Opening…"
-              : "Open in editor with " + count + " " + (count === 1 ? "change" : "changes")}
-          </Button>
+          {canAcceptAny && (
+            <Button
+              type="button"
+              size="sm"
+              className={TOUCH}
+              disabled={busy || applying || saving || count === 0}
+              onClick={() => void apply()}
+            >
+              {applying
+                ? "Opening…"
+                : "Open in editor with " + count + " " + (count === 1 ? "change" : "changes")}
+            </Button>
+          )}
           {askAgainOffer && (
             <Button type="button" variant="outline" size="sm" className={TOUCH} disabled={busy} onClick={onAskAgain}>
               Ask again
