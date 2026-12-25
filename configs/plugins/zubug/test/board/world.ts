@@ -86,6 +86,8 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
     times: undefined as Times | undefined,
     /** Answer POST /tasks/:id/block-until as the step-5 server does, writing the labels. */
     blocks: false,
+    /** Answer 404 for the ZuBug routes a server before step 5 did not have. */
+    old: false,
     blockCalls: [] as Array<{ id: string; body: Record<string, unknown> }>,
   }
   const server = Bun.serve({
@@ -104,6 +106,9 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
       if (mode.board === "down") return new Response("<html>bad gateway</html>", { status: 502 })
       if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ error: { code: "unauthorized" } }, { status: 401 })
       await mode.before?.(request.method, url.pathname.replace("/board/api", ""), request.headers.get("x-board-profile") ?? "")
+      if (mode.old && (url.pathname === "/board/api/zubug/settings" || /^\/board\/api\/tasks\/\d+\/block-until$/.test(url.pathname))) {
+        return Response.json({ error: { code: "not_found", message: "no route" } }, { status: 404 })
+      }
       if (url.pathname === "/board/api/zubug/settings" && mode.times !== undefined) return Response.json(mode.times)
       const block = mode.blocks ? /^\/board\/api\/tasks\/(\d+)\/block-until$/.exec(url.pathname) : null
       if (block) {
@@ -135,12 +140,25 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
       const headers = new Headers(request.headers)
       headers.delete("authorization")
       headers.set("x-zubug-role", "agent")
-      return fetch(request.url, {
+      const forwarded = await fetch(request.url, {
         method: request.method,
         headers,
         body: request.method === "GET" ? undefined : await request.arrayBuffer(),
         unix: board.unix,
       } as RequestInit)
+      const blocked = mode.old && request.method === "POST" ? /^\/board\/api\/tasks\/(\d+)\/block$/.exec(url.pathname) : null
+      if (blocked && forwarded.ok) {
+        // An old server had no block end: it wrote neither block label when it blocked a task.
+        const cleared = await fetch(`http://board/board/api/messages/${blocked[1]}/labels`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-zubug-role": "agent", "x-board-profile": "zubug-server" },
+          body: JSON.stringify({ unset: ["block-until", "blocked-at"] }),
+          unix: board.unix,
+        } as RequestInit)
+        await cleared.text()
+        if (!cleared.ok) return cleared
+      }
+      return forwarded
     },
   })
   registerCleanup(() => server.stop(true))
