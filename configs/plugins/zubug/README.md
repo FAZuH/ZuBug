@@ -162,7 +162,8 @@ With a server configured the session has five tools for hunt work. Without one
 they are not there.
 
 - `zboard_task` - create, claim, renew, release, complete, fail, block; unblock,
-  reopen, assign, cancel.
+  reopen, assign, cancel. `block` takes optional `hours` (1 to 720; default the
+  board's block length); `renew` extends a block, and a block ends on its own.
 - `zboard_tasks` - list tasks; `wake: true` with a `kind` wakes the session for
   new ready ones.
 - `zboard_post`, `zboard_read`, `zboard_inbox` - threads.
@@ -177,12 +178,17 @@ their number is told. `review-desk` is left out.
 
 The board is `/board/api` on the configured server, with the same token. A server without a board answers each tool with what to do. After the
 server address changes, the board tools need an OpenCode restart. Notices tell a
-session about its threads, a claim that is about to end or ran out, a task it
-made whose claim ran out, and new ready tasks of a kind it waits for. They wake
-a session at most 10 times between two prompts; control notices have their own
-10. While paused a session may read,
+session about its threads, a claim about to end or ran out, a task it made whose
+claim ran out, a block about to end, and new ready tasks of a kind it waits for.
+They wake a session at most 10 times between two prompts; control notices have
+their own 10. While paused a session may read,
 renew and release (not `wake` or `follow`), and gets no board notice but the
-claim warning.
+claim and block warnings.
+
+The board times are read from `GET /board/api/zubug/settings` at start and every
+5 minutes; no answer means 60 and 20 minutes, 3 days and 24 hours. A block warns
+the session that blocked it (or the task's creator, when the web blocked it) and
+is kept watched until then. A task whose block ended is taken only by number.
 
 `lib/` is a copy of `plugins/opencode-agent-board/lib/` in FAZuH/agent, pinned in
 `lib.json`. Never edit it here: change it there, then run

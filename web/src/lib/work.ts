@@ -143,7 +143,7 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
 
   const titleOf = (id: string, card: Card) => boardText(boardText(card.message.text, 2000).split("\n")[0].trim(), 300) || "#" + id;
 
-  return [...cards].map(([id, card]) => {
+  const items = [...cards].map(([id, card]) => {
     const { message, task } = card;
     const labels = obj(message.labels) ?? {};
     const label = (key: string) => boardText(labels[key]);
@@ -234,6 +234,7 @@ export function workFromBoard(read: BoardRead, now: number, skew = 0): WorkItem[
     }
     return item;
   });
+  return items.filter((item) => item.kind !== "review-ask");
 }
 
 /** True while the claim on this item still holds at `now`. */
