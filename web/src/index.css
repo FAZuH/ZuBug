@@ -3,13 +3,30 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Departure Mono (OFL 1.1). Sharp only at 11, 22, 33 and 44 px. */
+/* Two fonts; web/README.md ("Fonts") says which text uses which.
+   Departure Mono (OFL 1.1), `font-pixel`. Sharp only at 11, 22, 33 and 44 px. */
 @font-face {
   font-family: "Departure Mono";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
   src: url("../node_modules/@fontsource/departure-mono/files/departure-mono-latin-400-normal.woff2") format("woff2");
+}
+
+/* IBM Plex Mono (OFL 1.1, public/ibm-plex-mono-LICENSE.txt), all other text. */
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2") format("woff2");
 }
 
 :root,
@@ -52,7 +69,9 @@
   --sev-low: #38bdf8;
   --sev-info: #a1a1aa;
   --sev-unknown: #71717a;
-  --font-pixel: "Departure Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* Both fonts hold Latin only; the rest of the stack draws other scripts. */
+  --font-text: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-pixel: "Departure Mono", var(--font-text);
 }
 
 @theme inline {
@@ -83,8 +102,12 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-sans: var(--font-text);
+  --font-mono: var(--font-text);
+  /* Plex is wide and heavy: small text is 13px, and "medium" is regular. */
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --font-weight-medium: 400;
   --font-pixel: var(--font-pixel);
   --color-state-idle: var(--state-idle);
   --color-state-busy: var(--state-busy);
@@ -322,7 +345,7 @@
 /* Rendered documents on the review page. */
 @layer components {
   .review-markdown {
-    font-size: 14px;
+    font-size: 13px;
     line-height: 1.65;
     overflow-wrap: anywhere;
     min-width: 0;

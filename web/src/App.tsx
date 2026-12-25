@@ -6,13 +6,6 @@ import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -43,7 +36,6 @@ import {
   sortOf,
   writeMulti,
 } from "@/lib/filters";
-import type { AgentControlAction } from "@/lib/agents";
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
@@ -68,6 +60,7 @@ import {
   ErrorAlert,
   Eyebrow,
   LoadingRows,
+  PAGE_TITLE_CLASS,
   RefreshButton,
   SeverityBadge,
   ViewTitle,
@@ -80,13 +73,13 @@ import {
 } from "@/components/shared";
 import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
 import { UNAUTH_EVENT, enc, getJSON, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
-import { NO_BOARD, applyPresence, refreshLive, useLive } from "@/lib/live";
-import { useAgentControl } from "@/lib/use-agent-control";
+import { NO_BOARD, useLive } from "@/lib/live";
 import { ActiveView } from "@/views/active/active-view";
+import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
+import { QUEUE_STATE, reviewPath } from "@/lib/review";
 import { BoardTimesSection } from "@/views/settings/board-times";
-import { reviewPath } from "@/lib/review";
 import { drafts } from "@/lib/drafts";
 
 function pageOf(search: string): number {
@@ -420,7 +413,7 @@ function ProgramsView({ search }: { search: string }) {
               <TableBody>
                 {items.map((p, i) => (
                   <TableRow key={i}>
-                    <TableCell className="font-medium whitespace-normal">
+                    <TableCell className="min-w-[16ch] font-medium whitespace-normal">
                       <Link
                         to={`/programs/${enc(s(p.platform))}/${enc(s(p.handle))}`}
                         title={s(p.name) || undefined}
@@ -528,7 +521,7 @@ function ProgramDetailView({ platform, handle }: { platform: string; handle: str
       <div className="flex flex-col gap-3">
         <BackLink to="/programs">Programs</BackLink>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none [overflow-wrap:anywhere]">
+          <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
             {s(detail.name ?? detail.handle)}
           </h1>
           <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", programStateClass(s(detail.state)))}>
@@ -695,6 +688,34 @@ function normalizedOf(f: AnyObj): AnyObj {
   return n && typeof n === "object" ? (n as AnyObj) : {};
 }
 
+/** The way into the review page: it opens the most severe finding waiting for one. */
+function ReviewQueueButton({ reloadTick }: { reloadTick: number }) {
+  const [queue, setQueue] = useState<{ total: number; to: string } | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    getJSON(`/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc&limit=1`, ctrl.signal)
+      .then((d) => {
+        const first = (d.findings as AnyObj[] | undefined)?.[0];
+        setQueue(
+          first && s(first.slug)
+            ? { total: Number(d.total ?? 1), to: reviewPath(s(first.platform), s(first.handle), s(first.slug)) }
+            : null,
+        );
+      })
+      // Without an answer there is no button; the list below says what failed.
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [reloadTick]);
+
+  if (!queue) return null;
+  return (
+    <Link to={queue.to} data-nav-link className={cn(buttonVariants({ size: "sm" }), "pointer-coarse:min-h-11")}>
+      Review queue ({queue.total})
+    </Link>
+  );
+}
+
 function FindingsView({ search }: { search: string }) {
   const params = new URLSearchParams(search);
   const stateP = multiValues(params, "state");
@@ -737,7 +758,7 @@ function FindingsView({ search }: { search: string }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Eyebrow>Triage</Eyebrow>
           <ViewTitle>Findings</ViewTitle>
@@ -745,7 +766,10 @@ function FindingsView({ search }: { search: string }) {
             {items === null || total === null ? "Loading…" : pageRangeText(items.length, page, total, "matching")}
           </p>
         </div>
-        <RefreshButton onClick={retry} />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <ReviewQueueButton reloadTick={reloadTick} />
+          <RefreshButton onClick={retry} />
+        </div>
       </div>
       <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex flex-col gap-1.5">
@@ -799,13 +823,13 @@ function FindingsView({ search }: { search: string }) {
                           {s(f.state)}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full">
+                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[24ch]">
                         <Link to={href.to} state={href.state} className={TITLE_LINK}>
                           {s(f.title ?? f.id)}
                         </Link>
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
-                      <TableCell className="hidden font-mono text-xs whitespace-normal break-all text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
+                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
+                      <TableCell className="hidden text-xs whitespace-nowrap text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
                       <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
                         {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
                       </TableCell>
@@ -1011,7 +1035,7 @@ function FindingDetailView({
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-3">
         <BackLink to="/findings">Findings</BackLink>
-        <h1 tabIndex={-1} data-view-title className="max-w-3xl text-2xl font-semibold tracking-tight outline-none [overflow-wrap:anywhere]">
+        <h1 tabIndex={-1} data-view-title className={cn("max-w-3xl", PAGE_TITLE_CLASS)}>
           {s(detail.title ?? detail.id)}
         </h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -1331,7 +1355,7 @@ function HuntsView({ search }: { search: string }) {
                           </span>
                         )}
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-normal break-all text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
+                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
                       <TableCell className="hidden max-w-[260px] font-mono text-xs whitespace-normal break-words text-muted-foreground sm:table-cell">
                         {s(h.asset) || "—"}
                       </TableCell>
@@ -1358,279 +1382,6 @@ function HuntsView({ search }: { search: string }) {
           <Pager page={page} totalPages={totalPages} onPage={setPage} />
         </>
       )}
-    </div>
-  );
-}
-
-// ------- Agents -------
-
-function agentStateClass(state: string): string {
-  switch (state) {
-    case "busy":
-      return "border-sky-500/40 bg-sky-500/15 text-sky-300";
-    case "paused":
-      return "border-amber-500/40 bg-amber-500/15 text-amber-300";
-    case "idle":
-      return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-    default:
-      return "border-zinc-600/60 bg-zinc-500/10 text-muted-foreground";
-  }
-}
-
-function agentTime(ts: string): string {
-  return ts ? ts.slice(0, 16).replace("T", " ") : "-";
-}
-
-const CONTROL_BUTTONS: { action: AgentControlAction; label: string }[] = [
-  { action: "pause", label: "Pause" },
-  { action: "resume", label: "Resume" },
-  { action: "stop", label: "Stop" },
-];
-
-function AgentsView({ search }: { search: string }) {
-  const [agents, setAgents] = useState<AnyObj[] | null>(null);
-  const [err, setErr] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-  const [dialog, setDialog] = useState<{ agent: string } | null>(null);
-  const [dialogText, setDialogText] = useState("");
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setErr("");
-    getJSON("/api/agents", ctrl.signal)
-      .then((d) => setAgents((d.agents as AnyObj[]) ?? []))
-      .catch((e) => {
-        if (!isAbortError(e)) setErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [reloadTick]);
-
-  // Presence reports arrive every ~30s; poll on the same cadence while visible.
-  useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    }, 30000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") setReloadTick((t) => t + 1);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      clearInterval(iv);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-
-  const retry = () => setReloadTick((t) => t + 1);
-
-  // Presence is one small list loaded in full (no pagination), so search and
-  // sort run client-side; the URL still carries them for deep links.
-  const params = new URLSearchParams(search);
-  const qP = params.get("q") ?? "";
-  const sort = sortOf(params, "name", "asc");
-  const [qInput, setQInput] = useParamText("q", search);
-  const needle = qP.trim().toLowerCase();
-  const visibleAgents = (agents ?? [])
-    .filter((a) => {
-      if (!needle) return true;
-      return [a.agent, a.id, a.machine].some((v) => s(v).toLowerCase().includes(needle));
-    })
-    .sort((a, b) => {
-      const key = (row: AnyObj): string => {
-        if (sort.column === "state") return s(row.state);
-        if (sort.column === "last_seen") return s(row.last_seen);
-        return s(row.agent);
-      };
-      const cmp = key(a).localeCompare(key(b)) || s(a.agent).localeCompare(s(b.agent));
-      return sort.dir === "asc" ? cmp : -cmp;
-    });
-
-  const {
-    pending,
-    notice,
-    error: commandErr,
-    run,
-  } = useAgentControl((agent, result) => {
-    // The 200 carries the updated presence: apply it so the panel shows the
-    // effect even in snapshot mode, where a reload would not see it.
-    const presence = result.presence;
-    if (presence) {
-      setAgents((rows) =>
-        (rows ?? []).map((row) => (s(row.agent) === agent ? { ...row, ...presence } : row)),
-      );
-      // The sidebar reads the live store: it must not contradict this table.
-      applyPresence(agent, presence);
-    }
-    void refreshLive();
-    setDialog(null);
-    retry();
-  });
-
-  const openDialog = (agent: string) => {
-    setDialogText("");
-    setDialog({ agent });
-  };
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <Eyebrow>Agent presence</Eyebrow>
-          <ViewTitle>Agents</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
-            {agents === null
-              ? "Loading…"
-              : visibleAgents.length === agents.length
-                ? agents.length === 1
-                  ? "1 agent"
-                  : agents.length + " agents"
-                : visibleAgents.length + " of " + agents.length + " agents"}
-          </p>
-        </div>
-        <div className="flex min-w-0 items-end gap-3">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <label htmlFor="agents-q" className={EYEBROW_CLASS}>Search</label>
-            <Input
-              id="agents-q"
-              value={qInput}
-              onChange={(e) => setQInput(e.target.value)}
-              placeholder="agent, machine…"
-              className="w-52"
-            />
-          </div>
-          <RefreshButton onClick={retry} />
-        </div>
-      </div>
-      {(notice || commandErr) && (
-        <p
-          role={commandErr ? "alert" : "status"}
-          className={cn("text-sm", commandErr ? "text-destructive" : "text-muted-foreground")}
-        >
-          {commandErr || notice}
-        </p>
-      )}
-      {err ? (
-        <ErrorAlert title="Couldn't load agents." onRetry={retry}>
-          <p>Try again in a moment.</p>
-        </ErrorAlert>
-      ) : agents === null ? (
-        <LoadingRows />
-      ) : (
-        <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Agents table">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <SortableHead column="name" sort={sort}>Agent</SortableHead>
-                <SortableHead column="state" sort={sort}>State</SortableHead>
-                <SortableHead column="last_seen" defaultDir="desc" sort={sort} className="hidden sm:table-cell">Last seen</SortableHead>
-                <TableHead>Controls</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {visibleAgents.map((a, i) => {
-                const name = s(a.agent);
-                // A corrupt presence row can have no agent name; a command
-                // would POST to /api/agents//control and 404, so block it.
-                const blocked = pending || name.trim() === "";
-                return (
-                  <TableRow key={name || i}>
-                    <TableCell className="font-mono text-xs whitespace-normal break-all" title={name}>
-                      {name}
-                      {s(a.machine) && (
-                        <span className="block text-[11px] text-muted-foreground">{s(a.machine)}</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "font-mono text-[11px] whitespace-normal",
-                          agentStateClass(s(a.state)),
-                        )}
-                      >
-                        {s(a.state) || "unknown"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell
-                      className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground sm:table-cell"
-                      title={s(a.last_seen)}
-                    >
-                      {agentTime(s(a.last_seen))}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1.5">
-                        {CONTROL_BUTTONS.map(({ action, label }) => (
-                          <Button
-                            key={action}
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={blocked}
-                            onClick={() => void run(name, action)}
-                          >
-                            {label}
-                          </Button>
-                        ))}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={blocked}
-                          onClick={() => openDialog(name)}
-                        >
-                          Message
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              {visibleAgents.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
-                    {agents.length === 0
-                      ? "No agents have reported presence yet."
-                      : "No agents match that search."}
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </Card>
-      )}
-      <Dialog
-        open={dialog !== null}
-        onOpenChange={(open) => {
-          if (!open) setDialog(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Message the agent</DialogTitle>
-            <DialogDescription>
-              {dialog?.agent} - queued as a control event the plugin injects into its session.
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            className="flex flex-col gap-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!dialog || !dialogText.trim()) return;
-              void run(dialog.agent, "message", { text: dialogText });
-            }}
-          >
-            <Input
-              autoFocus
-              value={dialogText}
-              onChange={(e) => setDialogText(e.target.value)}
-              placeholder="what should the agent do next?"
-              aria-label="Message text"
-            />
-            <Button type="submit" disabled={pending || !dialogText.trim()} className="w-fit">
-              Queue message
-            </Button>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
@@ -1885,7 +1636,7 @@ function FindingByIdResolverView({ id }: { id: string }) {
     return (
       <div className="flex flex-col gap-4">
         <BackLink to="/findings">Findings</BackLink>
-        <h1 tabIndex={-1} data-view-title className="text-2xl font-semibold tracking-tight outline-none">
+        <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
           Finding not found
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -1952,7 +1703,7 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
       <div className="w-full max-w-sm space-y-4 rounded-lg border bg-card p-6 shadow-sm">
         <Brand />
         <div>
-          <h1 className="text-lg font-semibold">
+          <h1 className={PAGE_TITLE_CLASS}>
             {needsSetup ? "Set the web password" : "Log in to zb web"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">

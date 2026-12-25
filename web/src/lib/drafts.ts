@@ -8,6 +8,8 @@ export type DraftStorage = Pick<Storage, "length" | "key" | "getItem" | "setItem
 const PREFIX = "zb-draft:";
 /** Changes at every logout, so that every tab can tell. */
 const LOGOUT = "zb-logout";
+/** Not a file path: the review page's unsaved video comments, with the same lifetime as drafts. */
+export const VIDEO_COMMENTS_DRAFT = "/video-comments";
 
 const findingPrefix = (f: FindingRef) => PREFIX + JSON.stringify([f.platform, f.handle, f.slug]) + "\n";
 
@@ -83,6 +85,7 @@ export function draftStore(open: () => DraftStorage) {
       const prefix = findingPrefix(f);
       return keys(prefix)
         .map((k) => k.slice(prefix.length))
+        .filter((path) => path !== VIDEO_COMMENTS_DRAFT)
         .sort();
     },
     clear() {

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
-import { ErrorAlert, Eyebrow, LoadingRows, SeverityBadge, findingStateClass } from "@/components/shared";
+import { ErrorAlert, Eyebrow, LoadingRows, PAGE_TITLE_CLASS, SeverityBadge, findingStateClass } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -29,6 +29,7 @@ import {
   type ReviewFile,
 } from "@/lib/review";
 import { drafts } from "@/lib/drafts";
+import { isDirty } from "@/lib/edit-session";
 import { getFiles, getQueue, getReview, recordUrl, type Check, type Review } from "@/lib/review-api";
 import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
@@ -46,18 +47,21 @@ import {
   useFileText,
   type Mode,
 } from "./documents";
+import { AskPanel } from "./ask-panel";
 import { FullScreenEditor, InlineEditor } from "./editor-panel";
 import { useEditor, type Editor } from "./use-editor";
 import { useLoad, type Load } from "./use-load";
+import { VideoComments } from "./video-comments";
 
 type Doc = "form" | "notes" | "file";
-type Part = "form" | "notes" | "files" | "video";
+type Part = "form" | "notes" | "files" | "video" | "ask";
 
 const PARTS: { id: Part; label: string }[] = [
   { id: "form", label: "Form" },
   { id: "notes", label: "Notes" },
   { id: "files", label: "Files" },
   { id: "video", label: "Video" },
+  { id: "ask", label: "Ask" },
 ];
 
 const LINK_BUTTON =
@@ -315,23 +319,38 @@ function FileList({ files, onOpen, openPath }: { files: ReviewFile[]; onOpen: (f
   );
 }
 
-function Videos({ finding, files }: { finding: FindingRef; files: ReviewFile[] }) {
+function Videos({ finding, files, onSaved }: { finding: FindingRef; files: ReviewFile[]; onSaved: () => void }) {
   const videos = videoFiles(files);
   const [chosen, setChosen] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [currentTime, setCurrentTime] = useState(0);
   if (videos.length === 0) return <Note>This finding has no video.</Note>;
   const file = videos[chosen] ?? videos[0];
+  const key = finding.platform + "/" + finding.handle + "/" + finding.slug;
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
       {videos.length > 1 && (
         <div className="flex flex-wrap gap-1" role="group" aria-label="Which video">
           {videos.map((v, i) => (
-            <Button key={v.path} type="button" size="sm" variant={v === file ? "secondary" : "ghost"} className={TOUCH} aria-pressed={v === file} onClick={() => setChosen(i)}>
+            <Button
+              key={v.path}
+              type="button"
+              size="sm"
+              variant={v === file ? "secondary" : "ghost"}
+              className={TOUCH}
+              aria-pressed={v === file}
+              onClick={() => {
+                setChosen(i);
+                setCurrentTime(0);
+              }}
+            >
               {v.path}
             </Button>
           ))}
         </div>
       )}
-      <Video key={file.path} finding={finding} file={file} />
+      <Video key={file.path} finding={finding} file={file} videoRef={videoRef} onTime={setCurrentTime} />
+      <VideoComments key={key} finding={finding} videoRef={videoRef} currentTime={currentTime} onSaved={onSaved} />
     </div>
   );
 }
@@ -351,6 +370,14 @@ function editable(files: ReviewFile[] | null, path: string): boolean {
   const entry = files?.find((f) => f.path === path);
   const file = entry && openTarget(entry, files!);
   return !!file && file.write && !file.outside && file.kind === "text" && file.size <= MAX_TEXT_BYTES;
+}
+
+/** The text file the Ask panel may name: the open file when it is a readable text file. */
+function askablePath(files: ReviewFile[] | null, path: string): string {
+  if (!files || !path) return "";
+  const entry = files.find((f) => f.path === path);
+  const file = entry && openTarget(entry, files);
+  return file && !file.outside && file.kind === "text" && file.size <= MAX_TEXT_BYTES ? file.path : "";
 }
 
 function EditButton({ editor, path, label = "Edit", className }: { editor: Editor; path: string; label?: string; className?: string }) {
@@ -418,6 +445,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const wide = useMedia("(min-width: 1024px)");
   const [doc, setDoc] = useState<Doc>("form");
   const [part, setPart] = useState<Part>("form");
+  const [lastDocPart, setLastDocPart] = useState<Exclude<Part, "ask">>("form");
   const [opened, setOpened] = useState<ReviewFile | null>(null);
   const [mode, setMode] = useState<Mode>("rendered");
   const { copied, copy, manual, closeManual } = useCopy();
@@ -428,7 +456,11 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const [files, retryFiles] = useLoad(key, (signal) => getFiles(finding, signal));
   const [review, retryReview] = useLoad(key, (signal) => getReview(finding, signal));
 
-  const list = files.status === "ok" ? files.data : null;
+  // A refresh of the list keeps what is on screen mounted and its notices in place.
+  const lastFiles = useRef<{ key: string; data: ReviewFile[] } | null>(null);
+  if (files.status === "ok" && files.data) lastFiles.current = { key, data: files.data };
+  const cachedFiles = files.status === "loading" && lastFiles.current?.key === key ? lastFiles.current.data : null;
+  const list = files.status === "ok" ? files.data : cachedFiles;
   const formDoc = shownDocument(list ?? [], "FORM.md");
   const notesDoc = shownDocument(list ?? [], "NOTES.md");
   const [formLoad, retryForm] = useFileText(finding, formDoc.kind === "text" ? "FORM.md" : null);
@@ -445,7 +477,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
   const norm = (detail.severity_normalized ?? {}) as AnyObj;
 
   const filesGate = (children: (files: ReviewFile[]) => ReactNode) => {
-    if (files.status === "loading") return <LoadingRows count={3} />;
+    if (files.status === "loading") return cachedFiles ? children(cachedFiles) : <LoadingRows count={3} />;
     if (files.status === "error")
       return (
         <ErrorAlert title="Couldn't load the files of this finding." onRetry={retryFiles}>
@@ -524,6 +556,10 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
 
   const docPath = (d: Doc | Part) => (d === "form" ? "FORM.md" : d === "notes" ? "NOTES.md" : (opened?.path ?? ""));
 
+  const rawOpenPath = editing ? editing.path : wide ? docPath(doc) : part === "ask" ? docPath(lastDocPart) : docPath(part);
+  const askOpenPath = askablePath(list, rawOpenPath);
+  const unsavedAsk = drafts.paths(finding).length > 0 || (editing ? isDirty(editing.session) : false);
+
   const editNotes = editing && list ? [attachmentNote(list, editing.path), zipNote(list, editing.path, slug)] : [];
 
   const open = (file: ReviewFile) => {
@@ -548,7 +584,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
         </Link>
         {record.status !== "error" && <Queue finding={finding} />}
       </div>
-      <h1 tabIndex={-1} data-view-title className="text-lg font-semibold tracking-tight outline-none [overflow-wrap:anywhere] lg:text-2xl">
+      <h1 tabIndex={-1} data-view-title className={PAGE_TITLE_CLASS}>
         {title}
       </h1>
       {record.status === "ok" && (
@@ -613,11 +649,14 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             <Panel label="Video">
               <Eyebrow>PoC video</Eyebrow>
               {filesGate((all) => (
-                <Videos finding={finding} files={all} />
+                <Videos finding={finding} files={all} onSaved={retryFiles} />
               ))}
             </Panel>
           </div>
           <aside className="flex min-w-0 flex-col gap-4">
+            <Panel label="Ask">
+              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
+            </Panel>
             <Panel label="Files and attachments">
               {filesGate((all) => (
                 <FileList files={all} onOpen={open} openPath={doc === "file" ? opened?.path : undefined} />
@@ -632,7 +671,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             {part === "form" && formBody()}
             {part === "notes" && notesBody()}
             {part === "video" &&
-              filesGate((all) => <Videos finding={finding} files={all} />)}
+              filesGate((all) => <Videos finding={finding} files={all} onSaved={retryFiles} />)}
             {part === "files" &&
               (opened ? (
                 <>
@@ -647,6 +686,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               ) : (
                 filesGate((all) => <FileList files={all} onOpen={open} />)
               ))}
+            {part === "ask" && <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />}
           </Panel>
           <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
             {((part === "form" && form) || (part === "notes" && editable(list, "NOTES.md"))) && (
@@ -662,6 +702,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
                   type="button"
                   aria-current={part === p.id ? "page" : undefined}
                   onClick={() => {
+                    if (p.id !== "ask") setLastDocPart(p.id);
                     setPart(p.id);
                     window.scrollTo(0, 0);
                   }}

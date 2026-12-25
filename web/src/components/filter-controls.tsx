@@ -155,7 +155,16 @@ export function MultiSelect({
         : selected.length + " selected";
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        e.preventDefault();
+        close();
+        rootRef.current?.querySelector("button")?.focus();
+      }}
+    >
       <Button
         id={id}
         type="button"
@@ -175,7 +184,7 @@ export function MultiSelect({
           ref={popoverRef}
           role="dialog"
           aria-label={label + " filter"}
-          className="absolute left-0 z-30 mt-1 w-64 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
+          className="absolute left-0 z-30 mt-1 w-64 max-w-[calc(100vw-1rem)] rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
         >
           {field && (
             <Input
@@ -225,7 +234,9 @@ export function MultiSelect({
                     onChange={() => toggle(value)}
                     className="size-3.5 shrink-0 accent-primary"
                   />
-                  <span className="min-w-0 truncate font-mono text-xs">{value}</span>
+                  <span className="min-w-0 truncate font-mono text-xs" title={value}>
+                    {value}
+                  </span>
                 </label>
               </li>
             ))}
