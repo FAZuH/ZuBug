@@ -271,6 +271,415 @@ class TokenRelayTests(BridgeTestCase):
         self.assertEqual(parse_lines(proc.stdout)[0]["error"]["message"], "Bad credentials")
 
 
+class CreationGuardTests(BridgeTestCase):
+    def assert_policy_error(self, item, request_id, tool):
+        self.assertEqual(item["id"], request_id)
+        self.assertNotIn("error", item)
+        result = item["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(len(result["content"]), 1)
+        self.assertEqual(result["content"][0]["type"], "text")
+        text = result["content"][0]["text"]
+        self.assertIn(f"blocked tool: {tool}", text)
+        self.assertIn("ZuBot Jr must not create issues or pull requests", text)
+        self.assertIn("gh", text)
+        self.assertIn("FAZuH", text)
+        self.assertIn("comments/reviews", text)
+        self.assertIn("merges", text)
+
+    def test_denied_create_pull_request_is_not_forwarded_and_mints_no_token(self):
+        def responder(handler, requests):
+            send_text(handler, 500, "denied call reached container")
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 20,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "create_pull_request",
+                            "arguments": {
+                                "owner": "FAZuH",
+                                "repo": "agent",
+                                "title": "x",
+                                "head": "branch",
+                                "base": "main",
+                            },
+                        },
+                    }
+                )
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.counter.exists())
+        output = parse_lines(proc.stdout)
+        self.assertEqual(len(output), 1)
+        self.assert_policy_error(output[0], 20, "create_pull_request")
+
+    def test_denied_issue_write_create_is_not_forwarded_and_mints_no_token(self):
+        def responder(handler, requests):
+            send_text(handler, 500, "denied call reached container")
+
+        self.start_server(responder)
+        methods = ["create", "CREATE", " create ", "create_issue"]
+        lines = []
+        for index, method in enumerate(methods):
+            lines.append(
+                request_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 30 + index,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "issue_write",
+                            "arguments": {
+                                "method": method,
+                                "owner": "FAZuH",
+                                "repo": "agent",
+                                "title": "x",
+                            },
+                        },
+                    }
+                )
+            )
+        proc = self.run_bridge(lines)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.counter.exists())
+        output = sorted(parse_lines(proc.stdout), key=lambda item: item["id"])
+        self.assertEqual(len(output), len(methods))
+        for index, item in enumerate(output):
+            self.assert_policy_error(item, 30 + index, "issue_write")
+
+    def test_denied_create_pull_request_batch_is_rejected_without_forwarding(self):
+        def responder(handler, requests):
+            send_text(handler, 500, "denied batch reached container")
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    [
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 50,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "create_pull_request",
+                                "arguments": {
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "title": "x",
+                                    "head": "branch",
+                                    "base": "main",
+                                },
+                            },
+                        }
+                    ]
+                )
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.counter.exists())
+        output = parse_lines(proc.stdout)
+        self.assertEqual(len(output), 1)
+        self.assertIsInstance(output[0], list)
+        self.assertEqual(len(output[0]), 1)
+        self.assert_policy_error(output[0][0], 50, "create_pull_request")
+
+    def test_denied_issue_write_create_batch_is_rejected_without_forwarding(self):
+        def responder(handler, requests):
+            send_text(handler, 500, "denied batch reached container")
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    [
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 51,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "issue_write",
+                                "arguments": {
+                                    "method": "create",
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "title": "x",
+                                },
+                            },
+                        }
+                    ]
+                )
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.counter.exists())
+        output = parse_lines(proc.stdout)
+        self.assertEqual(len(output), 1)
+        self.assertIsInstance(output[0], list)
+        self.assertEqual(len(output[0]), 1)
+        self.assert_policy_error(output[0][0], 51, "issue_write")
+
+    def test_mixed_batch_with_denied_call_is_rejected_without_forwarding(self):
+        def responder(handler, requests):
+            send_text(handler, 500, "mixed batch reached container")
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    [
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 55,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "add_issue_comment",
+                                "arguments": {
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "issue_number": 1,
+                                    "body": "x",
+                                },
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 56,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "create_pull_request",
+                                "arguments": {
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "title": "x",
+                                    "head": "branch",
+                                    "base": "main",
+                                },
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/initialized",
+                        },
+                    ]
+                )
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.requests, [])
+        self.assertFalse(self.counter.exists())
+        output = parse_lines(proc.stdout)
+        self.assertEqual(len(output), 1)
+        batch = output[0]
+        self.assertIsInstance(batch, list)
+        by_id = {item["id"]: item for item in batch}
+        self.assertEqual(sorted(by_id), [55, 56])
+        self.assert_policy_error(by_id[56], 56, "create_pull_request")
+        rejected = by_id[55]
+        self.assertNotIn("result", rejected)
+        self.assertEqual(rejected["error"]["code"], -32603)
+        self.assertIn("batch rejected", rejected["error"]["message"])
+        self.assertIn("blocked tool: create_pull_request", rejected["error"]["message"])
+        self.assertIn("no calls in the batch were forwarded", rejected["error"]["message"])
+
+    def test_allowed_batch_is_forwarded(self):
+        def responder(handler, requests):
+            message = handler.record["body"]
+            payload = [
+                {"jsonrpc": "2.0", "id": item["id"], "result": {"ok": True}}
+                for item in message
+                if "id" in item
+            ]
+            send_json(handler, 200, payload)
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    [
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 60,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "add_issue_comment",
+                                "arguments": {
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "issue_number": 1,
+                                    "body": "x",
+                                },
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 61,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "issue_write",
+                                "arguments": {
+                                    "method": "update",
+                                    "owner": "FAZuH",
+                                    "repo": "agent",
+                                    "issue_number": 1,
+                                    "state": "closed",
+                                },
+                            },
+                        },
+                    ]
+                )
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.counter.read_text(), "1")
+        body = self.requests[0]["body"]
+        self.assertIsInstance(body, list)
+        self.assertEqual(
+            sorted(item["params"]["name"] for item in body),
+            ["add_issue_comment", "issue_write"],
+        )
+        output = parse_lines(proc.stdout)
+        self.assertEqual(len(output), 1)
+        self.assertEqual(
+            output[0],
+            [
+                {"jsonrpc": "2.0", "id": 60, "result": {"ok": True}},
+                {"jsonrpc": "2.0", "id": 61, "result": {"ok": True}},
+            ],
+        )
+
+    def test_allowed_issue_write_update_is_forwarded(self):
+        def responder(handler, requests):
+            message = handler.record["body"]
+            send_sse(
+                handler,
+                [sse_event({"jsonrpc": "2.0", "id": message["id"], "result": {"ok": True}})],
+            )
+
+        self.start_server(responder)
+        proc = self.run_bridge(
+            [
+                request_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 40,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "issue_write",
+                            "arguments": {
+                                "method": "update",
+                                "owner": "FAZuH",
+                                "repo": "agent",
+                                "issue_number": 1,
+                                "state": "closed",
+                            },
+                        },
+                    }
+                ),
+                request_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 41,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "issue_write",
+                            "arguments": {
+                                "method": "update",
+                                "owner": "FAZuH",
+                                "repo": "agent",
+                                "issue_number": 1,
+                                "labels": ["bug"],
+                            },
+                        },
+                    }
+                ),
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.counter.read_text(), "1")
+        for record in self.requests:
+            self.assertEqual(
+                record["headers"]["authorization"], "Bearer ghs_faketoken1"
+            )
+            self.assertEqual(record["body"]["method"], "tools/call")
+            self.assertEqual(record["body"]["params"]["name"], "issue_write")
+            self.assertEqual(record["body"]["params"]["arguments"]["method"], "update")
+        output = sorted(parse_lines(proc.stdout), key=lambda item: item["id"])
+        self.assertEqual(output, [
+            {"jsonrpc": "2.0", "id": 40, "result": {"ok": True}},
+            {"jsonrpc": "2.0", "id": 41, "result": {"ok": True}},
+        ])
+
+    def test_allowed_non_create_tools_are_forwarded(self):
+        calls = [
+            ("add_comment_to_pending_review", {"body": "x"}),
+            ("add_issue_comment", {"issue_number": 1, "body": "x"}),
+            ("add_reply_to_pull_request_comment", {"commentId": 1, "body": "x"}),
+            ("get_label", {"name": "bug"}),
+            ("issue_read", {"method": "get", "issue_number": 1}),
+            ("list_issue_fields", {}),
+            ("list_issue_types", {}),
+            ("list_issues", {}),
+            ("list_pull_requests", {}),
+            ("merge_pull_request", {"pullNumber": 1}),
+            ("pull_request_read", {"method": "get", "pullNumber": 1}),
+            ("pull_request_review_write", {"method": "create", "pullNumber": 1}),
+            ("search_issues", {"query": "x"}),
+            ("search_pull_requests", {"query": "x"}),
+            ("sub_issue_write", {"method": "add", "issue_number": 1, "sub_issue_id": 2}),
+            ("update_issue_comment", {"comment_id": 1, "body": "x"}),
+            ("update_pull_request", {"pullNumber": 1, "title": "x"}),
+            ("update_pull_request_branch", {"pullNumber": 1}),
+        ]
+        expected_names = sorted(name for name, _ in calls)
+
+        def responder(handler, requests):
+            message = handler.record["body"]
+            send_sse(
+                handler,
+                [sse_event({"jsonrpc": "2.0", "id": message["id"], "result": {"ok": True}})],
+            )
+
+        self.start_server(responder)
+        lines = []
+        for index, (name, arguments) in enumerate(calls):
+            lines.append(
+                request_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 100 + index,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": arguments},
+                    }
+                )
+            )
+        proc = self.run_bridge(lines)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.requests), len(calls))
+        self.assertEqual(self.counter.read_text(), "1")
+        forwarded_names = sorted(
+            record["body"]["params"]["name"] for record in self.requests
+        )
+        self.assertEqual(forwarded_names, expected_names)
+        output = sorted(parse_lines(proc.stdout), key=lambda item: item["id"])
+        self.assertEqual(
+            [item["id"] for item in output], [100 + index for index in range(len(calls))]
+        )
+        for item in output:
+            self.assertEqual(item["result"], {"ok": True})
+
+
 class ProtocolTests(BridgeTestCase):
     def test_initialize_negotiates_protocol_version_for_followup_requests(self):
         def responder(handler, requests):

@@ -5,6 +5,11 @@ The container runs the official GitHub MCP server in HTTP mode and holds no
 GitHub token. This bridge mints a ZuBot Jr installation token, caches it in
 memory for under 55 minutes, sends it as a Bearer header on each POST, and
 re-mints and retries once when the endpoint returns HTTP 401.
+
+The bridge enforces the authorship policy locally: tools/call create_pull_request
+and issue_write with a create method are denied before any token is minted or
+HTTP request is sent. Updates, closes, comments, reviews, edits, reads, label
+operations, and merges pass through.
 """
 
 import http.client
@@ -39,10 +44,49 @@ READY_TIMEOUT_SECONDS = 30.0
 DEFAULT_HTTP_TIMEOUT_SECONDS = 120.0
 INVALID_PAYLOAD = object()
 DEFAULT_DOCKER_TIMEOUT_SECONDS = 120.0
+POLICY_DENIAL_MESSAGE = (
+    "Denied by github-bot-mcp policy: ZuBot Jr must not create issues or pull "
+    "requests (blocked tool: {tool}{detail}). Create issues and pull requests "
+    "with `gh` as FAZuH, then use ZuBot Jr for messages (comments/reviews) and "
+    "merges."
+)
 
 
 class BridgeError(Exception):
     pass
+
+
+def denied_tool_call(message):
+    if not isinstance(message, dict) or message.get("method") != "tools/call":
+        return None
+    params = message.get("params")
+    if not isinstance(params, dict):
+        return None
+    tool = params.get("name")
+    if tool == "create_pull_request":
+        return tool, ""
+    if tool == "issue_write":
+        arguments = params.get("arguments")
+        method = arguments.get("method") if isinstance(arguments, dict) else None
+        if isinstance(method, str):
+            normalized = method.strip().lower()
+            if (
+                normalized == "create"
+                or normalized.startswith("create_")
+                or normalized.startswith("create-")
+            ):
+                return tool, f", method: {method.strip()}"
+    return None
+
+
+def denied_tool_calls(message):
+    items = message if isinstance(message, list) else [message]
+    denials = []
+    for item in items:
+        denial = denied_tool_call(item)
+        if denial is not None:
+            denials.append(denial)
+    return denials
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -351,7 +395,66 @@ class Bridge:
             except BrokenPipeError:
                 self.signal_broken_pipe()
 
+    def policy_denial_result(self, denial):
+        tool, detail = denial
+        text = POLICY_DENIAL_MESSAGE.format(tool=tool, detail=detail)
+        return {
+            "content": [{"type": "text", "text": text}],
+            "isError": True,
+        }
+
+    def batch_rejection_message(self, denials):
+        blocked = "; ".join(
+            f"blocked tool: {tool}{detail}" for tool, detail in denials
+        )
+        return (
+            "Denied by github-bot-mcp policy: batch rejected because it contains "
+            f"a blocked tool call ({blocked}); no calls in the batch were "
+            "forwarded. Create issues and pull requests with `gh` as FAZuH, then "
+            "use ZuBot Jr for messages (comments/reviews) and merges."
+        )
+
+    def emit_policy_denial(self, message, denials):
+        if isinstance(message, list):
+            rejection = self.batch_rejection_message(denials)
+            responses = []
+            for item in message:
+                if not isinstance(item, dict) or "id" not in item:
+                    continue
+                denial = denied_tool_call(item)
+                if denial is not None:
+                    responses.append(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": item["id"],
+                            "result": self.policy_denial_result(denial),
+                        }
+                    )
+                else:
+                    responses.append(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": item["id"],
+                            "error": {"code": -32603, "message": rejection},
+                        }
+                    )
+            if responses:
+                self.write_json(responses)
+            return
+        if self.has_request_id(message):
+            self.write_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": self.policy_denial_result(denials[0]),
+                }
+            )
+
     def dispatch(self, body, message, method):
+        denials = denied_tool_calls(message)
+        if denials:
+            self.emit_policy_denial(message, denials)
+            return
         token = self.token_for_request()
         for attempt in range(2):
             request = urllib.request.Request(
