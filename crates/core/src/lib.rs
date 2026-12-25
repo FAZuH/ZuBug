@@ -1,9 +1,12 @@
+pub mod confined;
 pub mod cvss;
 pub mod dirs;
 pub mod evidence;
+pub mod files;
 pub mod git;
 pub mod github;
 pub mod price;
+pub mod record_files;
 pub mod scope;
 pub mod secrets;
 pub mod severity;

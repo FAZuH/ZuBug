@@ -1,6 +1,8 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+use crate::confined::open_inside;
+use crate::files::{FINAL_VIDEO, VIDEO_LINK};
 use crate::git::git_line;
 use crate::store::{append_event, validate_record, Store};
 use crate::util::*;
@@ -1702,23 +1704,59 @@ fn opt_string(v: &Option<String>) -> Value {
     }
 }
 
-fn read_json_file(path_text: &str, label: &str) -> Res<Value> {
-    let text = std::fs::read_to_string(path_text).map_err(|e| {
+/// The bytes of a file a command names. With `in_finding` (set for a server
+/// client) it is read from the finding folder and must stay inside it.
+fn read_named_file(dir: &Path, given: &str, in_finding: bool, label: &str) -> Res<Vec<u8>> {
+    let failed = |e: std::io::Error| {
         format!(
             "cannot read {} file {}: {}",
             label,
-            path_text_str(path_text),
+            path_text_str(given),
             os_error_text(&e)
         )
-    })?;
-    serde_json::from_str::<Value>(&text).map_err(|e| {
+    };
+    if !in_finding {
+        return std::fs::read(given).map_err(failed);
+    }
+    let (_, mut file) =
+        open_inside(dir, given).map_err(|e| format!("cannot read {} file {}", label, e))?;
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut data).map_err(failed)?;
+    Ok(data)
+}
+
+fn read_named_text(dir: &Path, given: &str, in_finding: bool, label: &str) -> Res<String> {
+    String::from_utf8(read_named_file(dir, given, in_finding, label)?).map_err(|_| {
         format!(
-            "invalid JSON in {} file {}: {}",
+            "cannot read {} file {}: stream did not contain valid UTF-8",
             label,
-            path_text_str(path_text),
-            e
+            path_text_str(given)
         )
     })
+}
+
+/// A JSON block named as a file or given as text, but not both.
+fn json_block(
+    label: &str,
+    flags: [&str; 2],
+    file: Option<&String>,
+    text: Option<&String>,
+    read: impl FnOnce(&str) -> Res<String>,
+) -> Res<Option<Value>> {
+    let (text, source) = match (file, text) {
+        (Some(_), Some(_)) => {
+            return zb_err(format!(
+                "{} and {} are mutually exclusive",
+                flags[0], flags[1]
+            ))
+        }
+        (Some(path), None) => (read(path)?, format!("file {}", path_text_str(path))),
+        (None, Some(text)) => (text.clone(), format!("from {}", flags[1])),
+        (None, None) => return Ok(None),
+    };
+    serde_json::from_str::<Value>(&text)
+        .map(Some)
+        .map_err(|e| format!("invalid JSON in {} {}: {}", label, source, e))
 }
 
 #[derive(Default)]
@@ -1729,20 +1767,29 @@ pub struct PocSetParams {
     pub version_digest: Option<String>,
     pub sections_file: Option<String>,
     pub checklist_file: Option<String>,
+    pub sections_json: Option<String>,
+    pub checklist_json: Option<String>,
     pub evidence: Vec<String>,
     pub deviations: Vec<String>,
+    pub in_finding: bool,
 }
 
 pub fn cmd_poc_set(store: &Store, params: PocSetParams) -> Res<i32> {
     let (path, dir, mut record) = load_for_stage(store, &params.reference)?;
-    let sections = match &params.sections_file {
-        Some(p) => Some(read_json_file(p, "sections")?),
-        None => None,
-    };
-    let checklist = match &params.checklist_file {
-        Some(p) => Some(read_json_file(p, "checklist")?),
-        None => None,
-    };
+    let sections = json_block(
+        "sections",
+        ["--sections-file", "--sections-json"],
+        params.sections_file.as_ref(),
+        params.sections_json.as_ref(),
+        |p| read_named_text(&dir, p, params.in_finding, "sections"),
+    )?;
+    let checklist = json_block(
+        "checklist",
+        ["--checklist-file", "--checklist-json"],
+        params.checklist_file.as_ref(),
+        params.checklist_json.as_ref(),
+        |p| read_named_text(&dir, p, params.in_finding, "checklist"),
+    )?;
     let mut evidence_value: Option<Value> = None;
     if !params.evidence.is_empty() {
         let mut items: Vec<Value> = Vec::new();
@@ -1755,13 +1802,17 @@ pub fn cmd_poc_set(store: &Store, params: PocSetParams) -> Res<i32> {
                     dir.join(p)
                 }
             };
-            let bytes = std::fs::read(&candidate).map_err(|e| {
-                format!(
-                    "poc evidence file not found: {}: {}",
-                    path_text_str(given),
-                    os_error_text(&e)
-                )
-            })?;
+            let bytes = if params.in_finding {
+                read_named_file(&dir, given, true, "poc evidence")?
+            } else {
+                std::fs::read(&candidate).map_err(|e| {
+                    format!(
+                        "poc evidence file not found: {}: {}",
+                        path_text_str(given),
+                        os_error_text(&e)
+                    )
+                })?
+            };
             items.push(make_obj(vec![
                 ("path", Value::String(given.clone())),
                 ("sha256", Value::String(sha256_hex(&bytes))),
@@ -1877,6 +1928,7 @@ pub struct PocSectionParams {
     pub section: String,
     pub text: Option<String>,
     pub file: Option<String>,
+    pub in_finding: bool,
 }
 
 pub fn cmd_poc_section(store: &Store, params: PocSectionParams) -> Res<i32> {
@@ -1891,18 +1943,19 @@ pub fn cmd_poc_section(store: &Store, params: PocSectionParams) -> Res<i32> {
             names.join(", ")
         ));
     }
-    let text = match (&params.text, &params.file) {
-        (Some(t), None) => t.clone(),
-        (None, Some(p)) => std::fs::read_to_string(p).map_err(|e| {
-            format!(
-                "cannot read poc section file {}: {}",
-                path_text_str(p),
-                os_error_text(&e)
-            )
-        })?,
-        _ => return zb_err("poc section needs exactly one of --text or --file"),
-    };
+    if params.text.is_some() == params.file.is_some() {
+        return zb_err("poc section needs exactly one of --text or --file");
+    }
     let (path, dir, mut record) = load_for_stage(store, &params.reference)?;
+    let text = match (&params.text, &params.file) {
+        (Some(t), _) => t.clone(),
+        (None, file) => read_named_text(
+            &dir,
+            file.as_deref().unwrap_or_default(),
+            params.in_finding,
+            "poc section",
+        )?,
+    };
     require_poc_block(&record)?;
     {
         let block = ensure_block(&mut record, "poc")?;
@@ -2085,13 +2138,19 @@ pub fn cmd_receipt_set(store: &Store, params: ReceiptSetParams) -> Res<i32> {
 pub struct VideoSetParams {
     pub reference: String,
     pub from_file: Option<String>,
+    pub script_json: Option<String>,
     pub duration_s: Option<i64>,
     pub frame_count: Option<i64>,
+    pub in_finding: bool,
 }
 
 pub fn cmd_video_set(store: &Store, params: VideoSetParams) -> Res<i32> {
-    if params.from_file.is_none() && params.duration_s.is_none() && params.frame_count.is_none() {
-        return zb_err("video set needs --from-file or --duration-s/--frame-count");
+    if params.from_file.is_none()
+        && params.script_json.is_none()
+        && params.duration_s.is_none()
+        && params.frame_count.is_none()
+    {
+        return zb_err("video set needs --from-file, --script-json or --duration-s/--frame-count");
     }
     if let Some(n) = params.duration_s {
         if n < 0 {
@@ -2105,30 +2164,24 @@ pub fn cmd_video_set(store: &Store, params: VideoSetParams) -> Res<i32> {
     }
     let (path, dir, mut record) = load_for_stage(store, &params.reference)?;
     let mut supplied_hash: Option<String> = None;
-    if let Some(file) = &params.from_file {
-        let text = if file == "-" {
+    let script = json_block(
+        "video block",
+        ["--from-file", "--script-json"],
+        params.from_file.as_ref(),
+        params.script_json.as_ref(),
+        |file| {
+            if file != "-" {
+                return read_named_text(&dir, file, params.in_finding, "video block");
+            }
             let mut buf = String::new();
             use std::io::Read;
             std::io::stdin().read_to_string(&mut buf).map_err(|e| {
                 format!("cannot read video block from stdin: {}", os_error_text(&e))
             })?;
-            buf
-        } else {
-            std::fs::read_to_string(file).map_err(|e| {
-                format!(
-                    "cannot read video block file {}: {}",
-                    path_text_str(file),
-                    os_error_text(&e)
-                )
-            })?
-        };
-        let parsed: Value = serde_json::from_str(&text).map_err(|e| {
-            format!(
-                "invalid JSON in video block file {}: {}",
-                path_text_str(file),
-                e
-            )
-        })?;
+            Ok(buf)
+        },
+    )?;
+    if let Some(parsed) = script {
         if !parsed.is_object() {
             return zb_err("video block JSON must be an object");
         }
@@ -2304,9 +2357,9 @@ fn tool_missing(tool: &str) -> String {
 pub fn cmd_finding_video_check(store: &Store, reference: String) -> Res<i32> {
     let (_path, record) = store.load_finding(&reference)?;
     let dir = _path.clone();
-    let final_path = dir.join(".scratch/video/final.mp4");
-    match std::fs::read_link(dir.join("POC.mp4")) {
-        Ok(target) if target == Path::new(".scratch/video/final.mp4") => {
+    let final_path = dir.join(FINAL_VIDEO);
+    match std::fs::read_link(dir.join(VIDEO_LINK)) {
+        Ok(target) if target == Path::new(FINAL_VIDEO) => {
             if !final_path.is_file() {
                 return zb_err(format!(
                     "video-check failed for {}: POC.mp4 symlink target .scratch/video/final.mp4 does not exist",

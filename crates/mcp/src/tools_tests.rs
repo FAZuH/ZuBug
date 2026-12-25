@@ -58,7 +58,7 @@ fn invoke(
     arguments: Value,
 ) -> Result<Value, (i64, String)> {
     let params = json!({"name": name, "arguments": arguments});
-    handle_call(Some(&params), None, executor, scope)
+    handle_call(Some(&params), None, executor, scope, Transport::Stdio)
 }
 
 fn listed(scope: &Scope) -> Vec<String> {
@@ -334,6 +334,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         ),
         (
             "set_poc",
+            json!({"ref": "f", "part": "record", "sections": "{}", "checklist": "[]"}),
+            vec!["poc set f --sections-json {} --checklist-json []"],
+        ),
+        (
+            "set_poc",
             json!({"ref": "f", "part": "section", "section": "steps", "text": "t"}),
             vec!["poc section f --section steps --text t"],
         ),
@@ -351,6 +356,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "set_receipt",
             json!({"ref": "f", "guidelineScore": "18/18"}),
             vec!["receipt set f --guideline-score 18/18"],
+        ),
+        (
+            "set_video",
+            json!({"ref": "f", "script": "{}"}),
+            vec!["video set f --script-json {}"],
         ),
         (
             "set_video",
@@ -604,6 +614,22 @@ fn arguments_of_another_mode_never_reach_the_backend() {
             json!({"ref": "f", "part": "checklist", "item": 1}),
         ),
         ("set_video", json!({"ref": "f", "fromFile": "-"})),
+        (
+            "set_video",
+            json!({"ref": "f", "fromFile": "v.json", "script": "{}"}),
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "sections": "{}", "sectionsFile": "s.json"}),
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "checklist": "[]", "checklistFile": "c.json"}),
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "verdict", "verdict": "PASS", "sections": "{}"}),
+        ),
         ("read_wiki", json!({"page": "p", "query": "q"})),
         ("get_lane_stats", json!({"view": "load", "since": "1d"})),
         ("get_workspace", json!({"repo": "r"})),
@@ -988,7 +1014,14 @@ fn a_failure_after_a_write_says_the_write_stayed() {
     }
     let params =
         json!({"name": "update_hunt", "arguments": {"ref": "h", "set": ["a=b"], "finding": "f"}});
-    let out = handle_call(Some(&params), None, &SecondFails(Mutex::new(0)), &all()).unwrap();
+    let out = handle_call(
+        Some(&params),
+        None,
+        &SecondFails(Mutex::new(0)),
+        &all(),
+        Transport::Stdio,
+    )
+    .unwrap();
     assert_eq!(out["isError"], json!(true));
     assert_eq!(
         out["content"][0]["text"],
@@ -1019,6 +1052,84 @@ fn add_hunt_lists_the_hunt_states() {
             "closed-duplicate"
         ])
     );
+}
+
+/// Over HTTP the client cannot see the server's folders, so every file it
+/// names is read from, and confined to, the finding folder.
+#[test]
+fn file_arguments_are_confined_only_over_http() {
+    let with_files = [
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "sectionsFile": "s", "evidence": ["e"]}),
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "section", "section": "steps", "file": "s"}),
+        ),
+        ("set_video", json!({"ref": "f", "fromFile": "v"})),
+        ("update_finding", json!({"ref": "f", "attach": ["a"]})),
+        ("attach_file", json!({"ref": "f", "files": ["a"]})),
+    ];
+    for (name, arguments) in with_files {
+        for (transport, confined) in [(Transport::Http, true), (Transport::Stdio, false)] {
+            let executor = Recorder::new();
+            let params = json!({"name": name, "arguments": arguments});
+            handle_call(Some(&params), None, &executor, &all(), transport).unwrap();
+            let argv = executor.argv();
+            assert_eq!(
+                argv[0].ends_with(" --in-finding"),
+                confined,
+                "{name} {transport:?}: {argv:?}"
+            );
+        }
+    }
+    let executor = Recorder::new();
+    let params = json!({"name": "set_receipt", "arguments": {"ref": "f"}});
+    handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
+    assert_eq!(executor.argv(), ["receipt set f"]);
+}
+
+/// Linux refuses one argument of 128 KiB, so it is refused here with a way out.
+#[test]
+fn a_value_too_long_for_one_argument_is_refused_before_anything_runs() {
+    let fits = "x".repeat(MAX_INLINE_BYTES);
+    let long = "x".repeat(MAX_INLINE_BYTES + 1);
+    let executor = Recorder::new();
+    let section =
+        |text: &str| json!({"ref": "f", "part": "section", "section": "steps", "text": text});
+    let ok = invoke(&executor, &all(), "set_poc", section(&fits)).unwrap();
+    assert_eq!(ok["isError"], false);
+    for (name, arguments, advice) in [
+        ("set_poc", section(&long), "pass its path in `file`"),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "sections": long}),
+            "pass its path in `sectionsFile`",
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "record", "checklist": long}),
+            "pass its path in `checklistFile`",
+        ),
+        (
+            "set_video",
+            json!({"ref": "f", "script": long}),
+            "pass its path in `fromFile`",
+        ),
+        (
+            "update_finding",
+            json!({"ref": "f", "set": [long]}),
+            "`set` holds a value of 131072 bytes",
+        ),
+    ] {
+        let executor = Recorder::new();
+        let result = invoke(&executor, &all(), name, arguments).unwrap();
+        assert_eq!(result["isError"], true, "{name}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(advice), "{name}: {text}");
+        assert!(executor.argv().is_empty());
+    }
 }
 
 #[test]

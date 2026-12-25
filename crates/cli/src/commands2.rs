@@ -190,6 +190,8 @@ pub struct FindingParams {
     pub kv: Vec<String>,
     pub files: Vec<String>,
     pub own_files: bool,
+    /// Read `files` from the finding folder and keep them inside it.
+    pub in_finding: bool,
     pub program_filter: Option<String>,
     pub state_filter: Option<String>,
     pub as_json: bool,
@@ -1775,6 +1777,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
         kv,
         files,
         own_files,
+        in_finding,
         program_filter,
         state_filter,
         as_json,
@@ -2163,7 +2166,13 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             let mut planned: Vec<(PathBuf, PathBuf, bool)> = vec![];
             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
             for item in &files {
-                let resolved = resolve_path(&PathBuf::from(item));
+                let resolved = if in_finding {
+                    crate::confined::open_inside(&directory, item)
+                        .map_err(|e| format!("finding attach: {}", e))?
+                        .0
+                } else {
+                    resolve_path(&PathBuf::from(item))
+                };
                 if !resolved.is_file() {
                     return zb_err(format!(
                         "finding attach: source file not found: {}",

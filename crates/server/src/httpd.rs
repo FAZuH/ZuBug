@@ -149,27 +149,41 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ReadError {
     BadRequest(&'static str),
     HeadersTooLarge,
     BodyTooLarge,
+    LengthRequired,
     Timeout,
     Io,
+    /// The body could not be written where it was being copied to.
+    Write(std::io::Error),
+}
+
+// `io::Error` has no equality, so two write failures match on their kind.
+impl PartialEq for ReadError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::BadRequest(a), Self::BadRequest(b)) => a == b,
+            (Self::Write(a), Self::Write(b)) => a.kind() == b.kind(),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+fn read_error(e: std::io::Error) -> ReadError {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ReadError::Timeout,
+        _ => ReadError::Io,
+    }
 }
 
 fn read_byte<R: BufRead>(reader: &mut R) -> Result<Option<u8>, ReadError> {
     loop {
         let available = match reader.fill_buf() {
             Ok(buf) => buf,
-            Err(e) => {
-                return match e.kind() {
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                        Err(ReadError::Timeout)
-                    }
-                    _ => Err(ReadError::Io),
-                }
-            }
+            Err(e) => return Err(read_error(e)),
         };
         if available.is_empty() {
             return Ok(None);
@@ -216,16 +230,23 @@ fn read_line<R: BufRead>(reader: &mut R, cap: usize) -> Result<Vec<u8>, ReadErro
     }
 }
 
-fn read_exact_body<R: BufRead>(
+/// Copy exactly `len` body bytes, a buffer at a time.
+pub fn copy_body<R: BufRead, W: Write>(
     reader: &mut R,
-    len: usize,
-    body: &mut Vec<u8>,
+    len: u64,
+    out: &mut W,
 ) -> Result<(), ReadError> {
-    for _ in 0..len {
-        let Some(byte) = read_byte(reader)? else {
+    let mut left = len;
+    while left > 0 {
+        let available = reader.fill_buf().map_err(read_error)?;
+        if available.is_empty() {
             return Err(ReadError::BadRequest("incomplete body"));
-        };
-        body.push(byte);
+        }
+        let take = usize::try_from(left).map_or(available.len(), |l| l.min(available.len()));
+        out.write_all(&available[..take])
+            .map_err(ReadError::Write)?;
+        reader.consume(take);
+        left -= take as u64;
     }
     Ok(())
 }
@@ -390,7 +411,7 @@ fn read_chunked<R: BufRead>(
         if body.len().saturating_add(size) > max_body {
             return Err(ReadError::BodyTooLarge);
         }
-        read_exact_body(reader, size, body)?;
+        copy_body(reader, size as u64, body)?;
         let mut crlf = [0u8; 2];
         for slot in crlf.iter_mut() {
             *slot = read_byte(reader)?.ok_or(ReadError::BadRequest("incomplete chunk"))?;
@@ -407,43 +428,80 @@ pub fn read_request<R: BufRead>(
     max_header: usize,
     max_body: usize,
 ) -> Result<Option<Request>, ReadError> {
+    let Some(mut request) = read_request_head(reader, max_header)? else {
+        return Ok(None);
+    };
+    read_body(reader, &mut request, max_body)?;
+    Ok(Some(request))
+}
+
+/// [`read_request`] up to the blank line, so a caller can refuse a request
+/// before reading its body.
+pub fn read_request_head<R: BufRead>(
+    reader: &mut R,
+    max_header: usize,
+) -> Result<Option<Request>, ReadError> {
     let Some(head) = read_head(reader, max_header)? else {
         return Ok(None);
     };
     let (method, target, version, headers) = parse_head(&head)?;
-    let length = content_length(&headers)?;
-    let encoding = transfer_encoding(&headers);
-    let mut body: Vec<u8> = Vec::new();
-    match encoding {
-        Some(encoding) => {
-            if length.is_some() {
-                return Err(ReadError::BadRequest(
-                    "both transfer-encoding and content-length",
-                ));
-            }
-            // Only chunked is decoded: a stacked coding such as
-            // "gzip, chunked" would hand back gzip bytes as if they were the body.
-            if encoding != "chunked" {
-                return Err(ReadError::BadRequest("unsupported transfer-encoding"));
-            }
-            read_chunked(reader, max_body, &mut body)?;
-        }
-        None => {
-            if let Some(length) = length {
-                if length > max_body {
-                    return Err(ReadError::BodyTooLarge);
-                }
-                read_exact_body(reader, length, &mut body)?;
-            }
-        }
-    }
     Ok(Some(Request {
         method,
         target,
         version,
         headers,
-        body,
+        body: Vec::new(),
     }))
+}
+
+/// How the body is delimited: the two headers that could disagree are refused
+/// together.
+fn framing(headers: &[(String, String)]) -> Result<(Option<usize>, Option<String>), ReadError> {
+    let length = content_length(headers)?;
+    let encoding = transfer_encoding(headers);
+    if length.is_some() && encoding.is_some() {
+        return Err(ReadError::BadRequest(
+            "both transfer-encoding and content-length",
+        ));
+    }
+    Ok((length, encoding))
+}
+
+pub fn read_body<R: BufRead>(
+    reader: &mut R,
+    request: &mut Request,
+    max_body: usize,
+) -> Result<(), ReadError> {
+    match framing(&request.headers)? {
+        (_, Some(encoding)) => {
+            // Only chunked is decoded: a stacked coding such as
+            // "gzip, chunked" would hand back gzip bytes as if they were the body.
+            if encoding != "chunked" {
+                return Err(ReadError::BadRequest("unsupported transfer-encoding"));
+            }
+            read_chunked(reader, max_body, &mut request.body)
+        }
+        (Some(length), None) => {
+            if length > max_body {
+                return Err(ReadError::BodyTooLarge);
+            }
+            copy_body(reader, length as u64, &mut request.body)
+        }
+        (None, None) => Ok(()),
+    }
+}
+
+/// The length of a body that will be streamed: it must be declared up front,
+/// so an oversized one is refused before any of it is read.
+pub fn upload_length(request: &Request, max: u64) -> Result<u64, ReadError> {
+    let (Some(length), None) = framing(&request.headers)? else {
+        return Err(ReadError::LengthRequired);
+    };
+    let length = length as u64;
+    if length > max {
+        return Err(ReadError::BodyTooLarge);
+    }
+    Ok(length)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -483,6 +541,7 @@ impl Response {
 pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -492,8 +551,12 @@ pub fn reason(status: u16) -> &'static str {
         406 => "Not Acceptable",
         409 => "Conflict",
         408 => "Request Timeout",
+        411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        428 => "Precondition Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -501,32 +564,43 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
-pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> std::io::Result<()> {
-    write!(
-        writer,
-        "HTTP/1.1 {} {}\r\n",
-        response.status,
-        reason(response.status)
-    )?;
-    write!(writer, "Content-Length: {}\r\n", response.body.len())?;
-    if let Some(content_type) = response.content_type {
+/// The status line and headers of a response whose body the caller writes.
+pub fn write_head<W: Write>(
+    writer: &mut W,
+    status: u16,
+    content_length: u64,
+    content_type: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> std::io::Result<()> {
+    write!(writer, "HTTP/1.1 {} {}\r\n", status, reason(status))?;
+    write!(writer, "Content-Length: {}\r\n", content_length)?;
+    if let Some(content_type) = content_type {
         write!(writer, "Content-Type: {}\r\n", content_type)?;
     }
-    for (name, value) in &response.extra_headers {
+    for (name, value) in extra_headers {
         write!(writer, "{}: {}\r\n", name, value)?;
     }
-    if response
-        .extra_headers
+    if extra_headers
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
     {
-        write!(writer, "Connection: close\r\n\r\n")?;
+        write!(writer, "Connection: close\r\n\r\n")
     } else {
         write!(
             writer,
             "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-        )?;
+        )
     }
+}
+
+pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> std::io::Result<()> {
+    write_head(
+        writer,
+        response.status,
+        response.body.len() as u64,
+        response.content_type,
+        &response.extra_headers,
+    )?;
     writer.write_all(&response.body)?;
     writer.flush()
 }
@@ -742,6 +816,73 @@ mod tests {
         assert_eq!(
             read_request(&mut reader, MAX_HEADER_BYTES, MAX_BODY_BYTES),
             Err(ReadError::Timeout)
+        );
+    }
+
+    #[test]
+    fn upload_length_must_be_declared_and_within_the_limit() {
+        let of = |headers: &str| {
+            let raw = format!("PUT /files HTTP/1.1\r\n{headers}\r\n");
+            let mut reader = std::io::BufReader::new(raw.as_bytes());
+            let request = read_request_head(&mut reader, MAX_HEADER_BYTES)
+                .unwrap()
+                .unwrap();
+            upload_length(&request, 100)
+        };
+        assert_eq!(of(""), Err(ReadError::LengthRequired));
+        assert_eq!(
+            of("Transfer-Encoding: chunked\r\n"),
+            Err(ReadError::LengthRequired)
+        );
+        assert_eq!(of("Content-Length: 101\r\n"), Err(ReadError::BodyTooLarge));
+        assert_eq!(of("Content-Length: 100\r\n"), Ok(100));
+        assert_eq!(of("Content-Length: 0\r\n"), Ok(0));
+        assert!(matches!(
+            of("Content-Length: 1\r\nTransfer-Encoding: chunked\r\n"),
+            Err(ReadError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn head_is_read_without_touching_the_body() {
+        let mut reader =
+            std::io::BufReader::new(&b"PUT /files HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody"[..]);
+        let request = read_request_head(&mut reader, MAX_HEADER_BYTES)
+            .unwrap()
+            .unwrap();
+        assert!(request.body.is_empty());
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        assert_eq!(rest, b"body");
+    }
+
+    #[test]
+    fn body_is_copied_in_pieces_and_exactly() {
+        /// Records the largest single write.
+        #[derive(Default)]
+        struct Sink {
+            data: Vec<u8>,
+            largest: usize,
+        }
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.largest = self.largest.max(buf.len());
+                self.data.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let data: Vec<u8> = (0..3 * MAX_BODY_BYTES).map(|i| (i % 251) as u8).collect();
+        let mut reader = std::io::BufReader::with_capacity(4096, data.as_slice());
+        let mut sink = Sink::default();
+        copy_body(&mut reader, data.len() as u64 - 1, &mut sink).unwrap();
+        assert!(sink.data == data[..data.len() - 1]);
+        assert!(sink.largest <= 4096, "{}", sink.largest);
+        assert_eq!(
+            copy_body(&mut reader, 2, &mut sink),
+            Err(ReadError::BadRequest("incomplete body"))
         );
     }
 

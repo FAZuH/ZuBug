@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde_json::json;
 use serde_json::Value;
 
+use crate::files::{record_dir, split_rel_path, RecordKind};
 use crate::store::Store;
 use crate::util::*;
 
@@ -30,21 +31,7 @@ fn artifact_entry_json(entry: &ArtifactEntry) -> Value {
 }
 
 fn resolve_finding_dir(store: &Store, reference: &str) -> Res<PathBuf> {
-    let dir = store.resolve_finding(reference)?;
-    let canon = std::fs::canonicalize(&dir).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("finding directory not found: {}", dir.display())
-        } else {
-            format!("finding directory {}: {}", dir.display(), os_error_text(&e))
-        }
-    })?;
-    if !canon.is_dir() {
-        return zb_err(format!(
-            "finding directory is not a directory: {}",
-            dir.display()
-        ));
-    }
-    Ok(canon)
+    record_dir(store, RecordKind::Finding, reference)
 }
 
 fn regular_file_size(path: &Path) -> Option<u64> {
@@ -242,34 +229,17 @@ pub fn cmd_finding_artifact_list(
 
 fn validate_artifact_path(input: &str) -> Res<String> {
     let text = input.trim();
-    if text.is_empty() {
-        return zb_err("invalid finding artifact path: path must not be empty");
-    }
-    if text.contains('\\') {
-        return zb_err(format!(
-            "invalid finding artifact path: {} (backslash separators are not allowed)",
-            mask_value_str(text)
-        ));
-    }
-    if Path::new(text).is_absolute() || text.starts_with('/') {
-        return zb_err(format!(
-            "invalid finding artifact path: {} (absolute paths are not allowed)",
-            mask_value_str(text)
-        ));
-    }
-    let segments: Vec<&str> = text.split('/').collect();
-    if segments.iter().any(|s| s.is_empty()) {
-        return zb_err(format!(
-            "invalid finding artifact path: {} (empty path segments are not allowed)",
-            mask_value_str(text)
-        ));
-    }
-    if segments.iter().any(|s| *s == "." || *s == "..") {
-        return zb_err(format!(
-            "invalid finding artifact path: {} ('.' and '..' segments are not allowed)",
-            mask_value_str(text)
-        ));
-    }
+    let segments = split_rel_path(text).map_err(|reason| {
+        if text.is_empty() {
+            format!("invalid finding artifact path: {}", reason)
+        } else {
+            format!(
+                "invalid finding artifact path: {} ({})",
+                mask_value_str(text),
+                reason
+            )
+        }
+    })?;
     let allowed = text == "FORM.md"
         || text == "NOTES.md"
         || (segments[0] == ".scratch"

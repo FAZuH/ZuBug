@@ -487,6 +487,27 @@ fn every_tool_and_mode_works_end_to_end() {
         "set_video",
         json!({"ref": "leak", "fromFile": video.to_str().unwrap()}),
     );
+    // The same record and script, given as text.
+    s.ok("set_poc", json!({"ref": "leak", "part": "record", "sections": std::fs::read_to_string(&sections).unwrap(), "checklist": std::fs::read_to_string(&checklist).unwrap()}));
+    s.ok(
+        "set_video",
+        json!({"ref": "leak", "script": std::fs::read_to_string(&video).unwrap()}),
+    );
+    // The longest value one argument can carry still reaches the command.
+    let longest = "x".repeat(128 * 1024 - 1);
+    s.ok(
+        "set_poc",
+        json!({"ref": "leak", "part": "section", "section": "steps", "text": longest}),
+    );
+    s.refused(
+        "set_poc",
+        json!({"ref": "leak", "part": "section", "section": "steps", "text": format!("{longest}x")}),
+        "pass its path in `file`",
+    );
+    s.ok(
+        "set_poc",
+        json!({"ref": "leak", "part": "section", "section": "steps", "text": "rerun"}),
+    );
     s.ok(
         "set_video",
         json!({"ref": "leak", "durationS": 25, "frameCount": 375}),

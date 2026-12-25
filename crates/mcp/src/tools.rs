@@ -8,12 +8,21 @@ use zb_core::stages::POC_SECTIONS;
 use zb_core::store::HUNT_STATES;
 
 use crate::ops::{self, Op};
-use crate::{shape, ToolExecutor, ToolOutcome, UI_RESOURCE_URI};
+use crate::{shape, ToolExecutor, ToolOutcome, Transport, UI_RESOURCE_URI};
 
 type Args = Map<String, Value>;
 
 const LIST_LIMIT: i64 = 50;
 const SEARCH_LIMIT: i64 = 20;
+/// The longest value Linux accepts as one argument of a command.
+const MAX_INLINE_BYTES: usize = 128 * 1024 - 1;
+/// An inline argument and the one that names a file holding the same thing.
+const FILE_FORMS: &[(&str, &str)] = &[
+    ("text", "file"),
+    ("sections", "sectionsFile"),
+    ("checklist", "checklistFile"),
+    ("script", "fromFile"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
@@ -345,6 +354,14 @@ fn need(args: &Args, names: &[&str], mode: &str) -> Result<(), String> {
     }
 }
 
+/// Refuse the same content given inline and as a file.
+fn one_of(args: &Args, inline: &str, file: &str) -> Result<(), String> {
+    if args.contains_key(inline) && args.contains_key(file) {
+        return Err(format!("pass `{}` or `{}`, not both", inline, file));
+    }
+    Ok(())
+}
+
 fn with(mut args: Args, key: &str, value: Value) -> Args {
     args.insert(key.to_string(), value);
     args
@@ -590,6 +607,8 @@ fn set_poc(a: &Args) -> Result<Plan, String> {
                 "versionDigest",
                 "sectionsFile",
                 "checklistFile",
+                "sections",
+                "checklist",
                 "evidence",
                 "deviations",
             ],
@@ -611,6 +630,8 @@ fn set_poc(a: &Args) -> Result<Plan, String> {
         "versionDigest",
         "sectionsFile",
         "checklistFile",
+        "sections",
+        "checklist",
         "evidence",
         "deviations",
         "section",
@@ -625,6 +646,8 @@ fn set_poc(a: &Args) -> Result<Plan, String> {
     .collect();
     let mode = format!("part={}", part);
     reject(a, &foreign, &mode)?;
+    one_of(a, "sections", "sectionsFile")?;
+    one_of(a, "checklist", "checklistFile")?;
     match part {
         "section" => need(a, &["section"], &mode)?,
         "checklist" => need(a, &["item", "status"], &mode)?,
@@ -641,9 +664,10 @@ fn set_video(a: &Args) -> Result<Plan, String> {
     if text(a, "fromFile") == "-" {
         return Err("fromFile must name a file on the server; stdin is not available".to_string());
     }
+    one_of(a, "script", "fromFile")?;
     Ok(run(
         "video_set",
-        take(a, &["ref", "fromFile", "durationS", "frameCount"]),
+        take(a, &["ref", "fromFile", "script", "durationS", "frameCount"]),
     ))
 }
 
@@ -762,9 +786,9 @@ static TOOLS: &[Tool] = &[
         &[s("path").req(), s("title").req(), s("hunt"), s("state"), s("asset")],
         |a| Ok(run("finding_new", a.clone()))),
     tool("update_finding", Core, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
-        &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths")], update_finding),
+        &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths; over HTTP they must be in the finding folder, and a relative one is read from it")], update_finding),
     tool("attach_file", Core, WRITE_SAME, "Link files that are already inside the finding directory into its attachments/. Changes no finding field.",
-        &[s("ref").req(), l("files").req().about("absolute paths on the server")], attach_file),
+        &[s("ref").req(), l("files").req().about("absolute paths on the server; over HTTP a relative one is read from the finding folder")], attach_file),
     tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
         &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
     tool("open_lane", Core, WRITE, "Create a claimable lane under a hunt. parts splits it; input and output name store files that copy_lane_files moves.",
@@ -788,13 +812,13 @@ static TOOLS: &[Tool] = &[
     tool("set_compliance", Stages, WRITE, "Write one compliance row (n, status, evidence) and/or the overall verdict.",
         &[s("ref").req(), i("n"), e("status", &["PASS", "PASS_NOTE", "FLAG", "NA"]), s("evidence"), s("checkedAt"), s("verdict"), i("version")],
         |a| Ok(run("compliance_set", a.clone()))),
-    tool("set_poc", Stages, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sectionsFile, checklistFile), section (text or file), checklist (item, status) or verdict.",
-        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
+    tool("set_poc", Stages, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sections or sectionsFile, checklist or checklistFile), section (text or file), checklist (item, status) or verdict.",
+        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), s("sections").about("the JSON of sectionsFile, as text"), s("checklist").about("the JSON of checklistFile, as text"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
     tool("set_receipt", Stages, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
         &[s("ref").req(), s("guidelineScore").about("like 18/18"), l("deviations"), l("flags")],
         |a| Ok(run("receipt_set", a.clone()))),
-    tool("set_video", Stages, WRITE, "Set the video script from a JSON file on the server, or the recorded duration and frame count.",
-        &[s("ref").req(), s("fromFile"), i("durationS"), i("frameCount")], set_video),
+    tool("set_video", Stages, WRITE, "Set the video script from JSON text or a JSON file on the server, or the recorded duration and frame count.",
+        &[s("ref").req(), s("script").about("the JSON of fromFile, as text"), s("fromFile"), i("durationS"), i("frameCount")], set_video),
     tool("render_stages", Stages, WRITE_SAME, "Re-render stage views after editing FORM.md or rebuilding evidence. The set_ tools already render.",
         &[s("ref").req()], |a| Ok(run("stages_generate", a.clone()))),
     tool("package_evidence", Stages, WRITE, "Build the evidence zip and checksum from the finding's .scratch/evidence. Verify it with check_finding check=evidence.",
@@ -1049,6 +1073,27 @@ fn validate(tool: &Tool, args: &Args, scope: &Scope) -> Result<Args, String> {
     Ok(out)
 }
 
+/// The first value too long to reach the command, and what to do instead.
+fn too_long(args: &Args) -> Option<String> {
+    args.iter().find_map(|(name, value)| {
+        let longest = match value {
+            Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::len).max(),
+            other => other.as_str().map(str::len),
+        }?;
+        if longest <= MAX_INLINE_BYTES {
+            return None;
+        }
+        let mut message = format!(
+            "`{}` holds a value of {} bytes, over the limit of {}",
+            name, longest, MAX_INLINE_BYTES
+        );
+        if let Some((_, file)) = FILE_FORMS.iter().find(|(inline, _)| inline == name) {
+            message.push_str(&format!("; push the file and pass its path in `{}`", file));
+        }
+        Some(message)
+    })
+}
+
 fn text_block(text: String) -> Value {
     json!({"type": "text", "text": text})
 }
@@ -1243,6 +1288,7 @@ pub(crate) fn handle_call(
     root: Option<&str>,
     executor: &dyn ToolExecutor,
     scope: &Scope,
+    transport: Transport,
 ) -> Result<Value, (i64, String)> {
     let params = params
         .and_then(Value::as_object)
@@ -1274,7 +1320,17 @@ pub(crate) fn handle_call(
             missing.join(", ")
         )));
     }
+    if let Some(message) = too_long(&args) {
+        return Ok(error_result(message));
+    }
     let mut plan = (tool.route)(&args).map_err(invalid)?;
+    if transport == Transport::Http {
+        for call in &mut plan.calls {
+            if find_op(call.op).takes_files() {
+                call.args.insert(ops::IN_FINDING.to_string(), json!(true));
+            }
+        }
+    }
     let takes_offset = tool.params.iter().any(|p| p.name == "offset");
     if takes_offset && !matches!(plan.out, Out::List | Out::Hits) {
         plan.offset = int(&args, "offset").unwrap_or(0).max(0) as usize;
