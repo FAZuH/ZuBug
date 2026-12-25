@@ -4,12 +4,14 @@ import { when } from "../../lib/notices.js"
 import type { SessionState } from "../../lib/state.js"
 import { postMessage, type Told } from "../../lib/tasks.js"
 import { explain } from "./errors.js"
+import type { FrontSession } from "./front.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
 import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
 import { ClaimOver } from "./late.js"
+import { unmention } from "./guard.js"
 import { actorOf } from "./names.js"
-import { fence } from "./settings.js"
-import { blockEnded, blockedKind, byUrgency, claimedBy, holderOf, label, listTasks, nameLabel, ranOut, readTask, takeable } from "./tasks.js"
+import { fence, REVIEW_ASK } from "./settings.js"
+import { blockEnded, blockedKind, byUrgency, claimedBy, holderOf, isOperatorAsk, isReviewAssistant, label, listTasks, nameLabel, ranOut, readTask, takeable } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import type { ToolContext } from "./tools.js"
 
@@ -71,26 +73,36 @@ function checkMachine(context: ToolContext, task: Message): void {
     throw new Error(`#${task.id} needs files on the machine ${nameLabel(task, "for-machine", "it names")}, and this is ${context.machine}. Leave it to an agent there.`)
 }
 
-export async function claim(context: ToolContext, entry: SessionState, input: Input): Promise<{ id: string; content: string }> {
+export async function claim(
+  context: ToolContext,
+  session: FrontSession,
+  entry: SessionState,
+  input: Input,
+): Promise<{ id: string; content: string }> {
   const { watcher, machine } = context
   const me = entry.name
   const tasks = watcher.tasks(entry)
   const lease = leaseOf(input, await context.times())
   const wanted = optional(input.id)
+  const assistant = isReviewAssistant(session)
   let got: { task: Message; claim: { until: string } } | null = null
   let started = context.now()
 
   if (wanted !== undefined) {
     const id = messageID(wanted)
-    checkMachine(context, await readTask(watcher.client, me, id))
+    const task = await readTask(watcher.client, me, id)
+    checkMachine(context, task)
+    if (assistant && !isOperatorAsk(task)) throw new Error(`The review assistant can claim only review-ask tasks made by the operator, not #${id}.`)
     started = context.now()
     got = await tasks.claim(id, { channel: entry.channel, lease })
   } else {
     const kind = optional(input.kind)
     if (!kind) throw new Error("claim needs an id, or a kind to take the next ready task of")
+    if (assistant && kind !== REVIEW_ASK) throw new Error("The review assistant can claim only review-ask tasks made by the operator.")
     const hunt = optional(input.hunt) ? (await context.lookup(optional(input.hunt)!)).id : undefined
     const ready = await listTasks(watcher.client, me, "ready", { kind, hunt })
-    for (const task of ready.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
+    const candidates = assistant ? ready.filter(isOperatorAsk) : ready
+    for (const task of candidates.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
       try {
         started = context.now()
         got = await tasks.claim(task.id, { channel: entry.channel, lease })
@@ -101,7 +113,7 @@ export async function claim(context: ToolContext, entry: SessionState, input: In
       }
     }
     if (!got) {
-      const left = ready.filter(ranOut)
+      const left = candidates.filter(ranOut)
       const names = left.map((task) => `#${task.id} (${claimedBy(task)})`).join(", ")
       const ended = ready.filter(blockEnded)
       const endedNames = ended.map((task) => `#${task.id}`).join(", ")
@@ -116,9 +128,10 @@ export async function claim(context: ToolContext, entry: SessionState, input: In
   await rememberLease(context, entry, id, started)
   const warning = await relabel(context, me, id)
   const thread = await context.thread(me, id, { limit: 10 }).catch((error) => `The thread could not be read: ${errorMessage(error)}`)
+  const stuck = assistant ? "Stuck: action fail, with a note." : "Stuck: action block or fail, with a note."
   return {
     id,
-    content: `You hold task #${id} until ${when(got.claim.until)}.${warning} Renew it with zboard_task({"action":"renew","id":"${id}"}) while you work. When done: zboard_task({"action":"complete","id":"${id}","note":"what came of it"}). Stuck: action block or fail, with a note.\n\n${thread}`,
+    content: `You hold task #${id} until ${when(got.claim.until)}.${warning} Renew it with zboard_task({"action":"renew","id":"${id}"}) while you work. When done: zboard_task({"action":"complete","id":"${id}","note":"what came of it"}). ${stuck}\n\n${thread}`,
   }
 }
 
@@ -310,6 +323,7 @@ async function extendBlock(
   id: string,
   hours: number | undefined,
   note: string | undefined,
+  assistant = false,
 ): Promise<string> {
   const me = entry.name
   const until = await setBlockEnd(context, me, id, hours)
@@ -328,7 +342,8 @@ async function extendBlock(
   })
   let reply = ""
   try {
-    await postMessage(context.watcher.client, me, { re: id }, `Block extended until ${when(until)}.${note ? ` ${note}` : ""}`)
+    const text = `Block extended until ${when(until)}.${note ? ` ${assistant ? unmention(note) : note}` : ""}`
+    await postMessage(context.watcher.client, me, { re: id }, text)
   } catch (error) {
     reply = ` But the reply that shows the extension was not posted (${errorMessage(error)}): post it yourself with zboard_post({"reply_to":"${id}","text":"..."}).`
   }
@@ -338,6 +353,7 @@ async function extendBlock(
 export async function act(
   context: ToolContext,
   sessionID: string,
+  session: FrontSession,
   entry: SessionState,
   action: string,
   input: Input,
@@ -345,6 +361,7 @@ export async function act(
   const { watcher, now } = context
   const me = entry.name
   const tasks = watcher.tasks(entry)
+  const assistant = isReviewAssistant(session)
   const id = messageID(input.id)
   const done = (content: string) => ({ id, content })
 
@@ -359,7 +376,7 @@ export async function act(
           throw new Error(
             `#${id} is held by the board because its text was edited: that hold does not expire and cannot be extended.`,
           )
-        return done(await extendBlock(context, entry, id, hours, note))
+        return done(await extendBlock(context, entry, id, hours, note, assistant))
       }
     }
     const started = context.now()
@@ -370,14 +387,16 @@ export async function act(
   }
   if (action === "release") {
     const note = required(input, "note", "where you stopped, for whoever takes it next")
-    return done(await forSubagent(context, sessionID, entry, id, (child) => release(context, entry, id, note, child)))
+    const body = assistant ? unmention(note) : note
+    return done(await forSubagent(context, sessionID, entry, id, (child) => release(context, entry, id, body, child)))
   }
   if (action === "complete" || action === "fail" || action === "block") {
     const why = { complete: "what came of the task", fail: "why it cannot be done", block: "what it waits for" }[action]
     const hours = action === "block" ? hoursOf(input) : undefined
     const note = required(input, "note", why)
+    const body = assistant ? unmention(note) : note
     return done(
-      await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, note, child, hours)),
+      await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, body, child, hours)),
     )
   }
   if (action === "unblock" || action === "reopen") {

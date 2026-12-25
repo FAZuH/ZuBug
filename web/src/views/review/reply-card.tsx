@@ -11,6 +11,7 @@ import type { FindingRef, ReviewFile } from "@/lib/review";
 import { getDocument } from "@/lib/review-api";
 import {
   FILE_CHANGED_TEXT,
+  MAYBE_APPLIED_TEXT,
   NO_LONGER_FITS_TEXT,
   UNSAFE_TEXT,
   acceptSuggestion,
@@ -117,11 +118,13 @@ function EditCard({
       ? null
       : status.unsafe
         ? { tone: "alert", text: UNSAFE_TEXT }
-        : status.fit !== "fits"
-          ? { tone: "status", text: NO_LONGER_FITS_TEXT }
-          : changed
-            ? { tone: "status", text: FILE_CHANGED_TEXT }
-            : null;
+        : status.maybeApplied
+          ? { tone: "status", text: MAYBE_APPLIED_TEXT }
+          : status.fit !== "fits"
+            ? { tone: "status", text: NO_LONGER_FITS_TEXT }
+            : changed
+              ? { tone: "status", text: FILE_CHANGED_TEXT }
+              : null;
   return (
     <div aria-label={"Suggested edit " + (index + 1) + " of " + total} className="flex flex-col gap-2 rounded-md border px-3 py-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -173,7 +176,13 @@ function EditCard({
           role={line.tone}
           className={cn(
             "text-xs whitespace-pre-wrap [overflow-wrap:anywhere]",
-            line.tone === "alert" ? "text-destructive" : line.text === FILE_CHANGED_TEXT ? "text-amber-300" : "text-destructive",
+            line.tone === "alert"
+              ? "text-destructive"
+              : line.text === FILE_CHANGED_TEXT
+                ? "text-amber-300"
+                : line.text === MAYBE_APPLIED_TEXT
+                  ? "text-muted-foreground"
+                  : "text-destructive",
           )}
         >
           {line.text}
@@ -210,6 +219,7 @@ function SuggestionCards({
   const statuses = suggestion.edits.map((edit) => editStatus(text ?? "", edit));
   const changed = current.status === "ok" && fileChanged(askSha, current.sha);
   const accepted = suggestion.edits.filter((_, i) => decisions[i] === "accept" && ready && statuses[i].canAccept);
+  const canAcceptAny = ready && statuses.some((status) => status.canAccept);
   const anyNoFit = ready && statuses.some((status) => status.fit !== "fits");
   const askAgainOffer = anyNoFit || applyError === NO_LONGER_FITS_TEXT || current.status === "error";
   const saving = blocksApply(editor.editing, suggestion.path);
@@ -269,17 +279,19 @@ function SuggestionCards({
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            className={TOUCH}
-            disabled={busy || applying || saving || count === 0}
-            onClick={() => void apply()}
-          >
-            {applying
-              ? "Opening…"
-              : "Open in editor with " + count + " " + (count === 1 ? "change" : "changes")}
-          </Button>
+          {canAcceptAny && (
+            <Button
+              type="button"
+              size="sm"
+              className={TOUCH}
+              disabled={busy || applying || saving || count === 0}
+              onClick={() => void apply()}
+            >
+              {applying
+                ? "Opening…"
+                : "Open in editor with " + count + " " + (count === 1 ? "change" : "changes")}
+            </Button>
+          )}
           {askAgainOffer && (
             <Button type="button" variant="outline" size="sm" className={TOUCH} disabled={busy} onClick={onAskAgain}>
               Ask again

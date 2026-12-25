@@ -87,6 +87,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | Agent | Role | Skills it loads |
 |---|---|---|
 | review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, triage-findings, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
+| review-assistant *(primary)* | Answers the review page's `review-ask` questions about one finding from the saved store copy and returns suggested edits as one `zb-suggest` block; read-only, no shell, files, web or zb write tools; never submits. | — |
 | orchestrator | The main session, not a shipped agent file: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
 | scout | Discovery, scope and novelty before a hunt; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |

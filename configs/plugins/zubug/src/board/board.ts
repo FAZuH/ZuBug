@@ -16,6 +16,7 @@ import { createClaimHooks } from "./late.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
+import { isReviewAssistant } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
 import { addTools } from "./tools.js"
 
@@ -199,7 +200,8 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       return
     }
     // Not busy means `route` went up to a main session.
-    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (session?.wakes ?? 0) < MAX_WAKES
+    const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
+    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (ask || (session?.wakes ?? 0) < MAX_WAKES)
     await ctx.session.synthetic({
       sessionID: target,
       description: notification.description,
@@ -210,7 +212,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       metadata: notification.metadata,
       resume,
     })
-    if (resume) {
+    if (resume && !ask) {
       // A parent that never used the board still has a budget.
       ;(await create(target)).wakes += 1
       await save()

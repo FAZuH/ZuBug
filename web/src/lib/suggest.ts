@@ -24,6 +24,7 @@ export type Fit = "fits" | "missing" | "doubled";
 
 export interface EditStatus {
   fit: Fit;
+  maybeApplied: boolean;
   unsafe: boolean;
   canAccept: boolean;
   oldText: string;
@@ -35,6 +36,8 @@ export type ApplyResult = { ok: true; text: string } | { ok: false; error: strin
 
 export const FILE_CHANGED_TEXT = "The file changed since you asked.";
 export const NO_LONGER_FITS_TEXT = "No longer fits.";
+export const MAYBE_APPLIED_TEXT =
+  "The text to replace is no longer in the file. This may already be applied.";
 export const UNSAFE_TEXT = "Text with control, bidi or zero-width characters cannot be accepted.";
 
 // Control characters other than tab and LF, bidi controls and zero-width marks.
@@ -183,6 +186,16 @@ export function fitOf(text: string, old: string): Fit {
   return "fits";
 }
 
+// A hint, not proof: another field may already hold the new text or the old
+// text may have been changed by hand. Deletions have no new text to recognise.
+function editMaybeApplied(text: string, edit: Pick<SuggestedEdit, "old" | "new">): boolean {
+  const old = toLf(edit.old);
+  const next = toLf(edit.new);
+  if (!old || !next || hasUnsafeText(old) || hasUnsafeText(next)) return false;
+  const body = toLf(text);
+  return !body.includes(old) && body.includes(next);
+}
+
 export function editStatus(text: string, edit: SuggestedEdit): EditStatus {
   const old = toLf(edit.old);
   const next = toLf(edit.new);
@@ -191,6 +204,7 @@ export function editStatus(text: string, edit: SuggestedEdit): EditStatus {
   const fit = fitOf(text, old);
   return {
     fit,
+    maybeApplied: editMaybeApplied(text, edit),
     unsafe,
     canAccept: !unsafe && fit === "fits",
     oldText: showText(old),

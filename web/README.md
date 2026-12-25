@@ -148,7 +148,9 @@ and can cancel or ask again. When the question asked for an edit (`edit:true`),
 one `zb-suggest` block in an assistant reply becomes edit cards (Accept /
 Reject); unsafe control, bidi or zero-width text cannot be accepted, and
 `Open in editor with N changes` applies accepted edits to the draft for the
-normal Save with `If-Match`.
+normal Save with `If-Match`. When the text to replace is gone, the card says
+it may already be applied if the new text is in the file, else that it no
+longer fits; it never claims the change was applied.
 Documents come from the target: src/components/safe-markdown.tsx renders them
 with raw HTML as text, no images, and only http, https and mailto links.
 
