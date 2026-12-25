@@ -562,7 +562,6 @@ fn a_video_comment_is_saved_as_a_new_brief_and_touches_nothing_of_the_video() {
     let web = Web::start();
     web.write(".scratch/video/final.mp4", "take one");
     web.write(".scratch/video/takes.log", "1\n");
-    web.commit_all();
     let commits = web.commits();
     let brief = b"- 0:12 the token is off screen\n";
 

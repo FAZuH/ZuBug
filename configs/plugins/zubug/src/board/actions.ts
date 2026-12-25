@@ -10,23 +10,42 @@ import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabel
 import { ClaimOver } from "./late.js"
 import { unmention } from "./guard.js"
 import { actorOf } from "./names.js"
-import { DEFAULT_LEASE, fence, REVIEW_ASK } from "./settings.js"
-import {
-  byUrgency,
-  claimedBy,
-  holderOf,
-  isOperatorAsk,
-  isReviewAssistant,
-  label,
-  listTasks,
-  nameLabel,
-  ranOut,
-  readTask,
-  takeable,
-} from "./tasks.js"
+import { fence, REVIEW_ASK } from "./settings.js"
+import { blockEnded, blockedKind, byUrgency, claimedBy, holderOf, isOperatorAsk, isReviewAssistant, label, listTasks, nameLabel, ranOut, readTask, takeable } from "./tasks.js"
+import type { BoardTimes } from "./times.js"
 import type { ToolContext } from "./tools.js"
 
-const leaseOf = (input: Input): number => wholeNumber(input, "lease", 30, 3600) ?? DEFAULT_LEASE
+const leaseOf = (input: Input, times: BoardTimes): number => wholeNumber(input, "lease", 30, 3600) ?? times.claimMinutes * 60
+const hoursOf = (input: Input): number | undefined => wholeNumber(input, "hours", 1, 720)
+
+/** Sets or extends a block's end on the server; `undefined` when the server has no such route (old server). */
+async function setBlockEnd(
+  context: ToolContext,
+  as: string,
+  id: string,
+  hours: number | undefined,
+): Promise<string | undefined> {
+  try {
+    const answer = await context.watcher.client.post<{ until?: unknown }>(
+      as,
+      `/tasks/${id}/block-until`,
+      hours === undefined ? {} : { hours },
+    )
+    if (typeof answer?.until === "string" && Number.isFinite(Date.parse(answer.until))) return answer.until
+    throw new Error(`The board did not say when the block on #${id} ends.`)
+  } catch (error) {
+    if (error instanceof BoardError && error.status === 404) return undefined
+    throw error
+  }
+}
+
+/** Records the lease the board actually gave, which a lower claim setting may have shortened. */
+async function rememberLease(context: ToolContext, entry: SessionState, id: string, started: number): Promise<void> {
+  const claim = entry.claims.find((one) => one.task === id)
+  if (!claim) return
+  claim.lease = Math.max(1, Math.round((Date.parse(claim.until) - started) / 1000))
+  await context.watcher.save()
+}
 
 const waiting = (id: string, { told, failed }: Told): string =>
   failed !== undefined
@@ -63,16 +82,18 @@ export async function claim(
   const { watcher, machine } = context
   const me = entry.name
   const tasks = watcher.tasks(entry)
-  const lease = leaseOf(input)
+  const lease = leaseOf(input, await context.times())
   const wanted = optional(input.id)
   const assistant = isReviewAssistant(session)
   let got: { task: Message; claim: { until: string } } | null = null
+  let started = context.now()
 
   if (wanted !== undefined) {
     const id = messageID(wanted)
     const task = await readTask(watcher.client, me, id)
     checkMachine(context, task)
     if (assistant && !isOperatorAsk(task)) throw new Error(`The review assistant can claim only review-ask tasks made by the operator, not #${id}.`)
+    started = context.now()
     got = await tasks.claim(id, { channel: entry.channel, lease })
   } else {
     const kind = optional(input.kind)
@@ -83,6 +104,7 @@ export async function claim(
     const candidates = assistant ? ready.filter(isOperatorAsk) : ready
     for (const task of candidates.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
       try {
+        started = context.now()
         got = await tasks.claim(task.id, { channel: entry.channel, lease })
         break
       } catch (error) {
@@ -93,14 +115,17 @@ export async function claim(
     if (!got) {
       const left = candidates.filter(ranOut)
       const names = left.map((task) => `#${task.id} (${claimedBy(task)})`).join(", ")
+      const ended = ready.filter(blockEnded)
+      const endedNames = ended.map((task) => `#${task.id}`).join(", ")
       return {
         id: "",
-        content: `No ${kind} task is left to claim.${left.length > 0 ? ` Their claim ran out, so take them only by number: ${names}.` : ""} Ask to be woken with zboard_tasks({"kind":"${kind}","wake":true}).`,
+        content: `No ${kind} task is left to claim.${left.length > 0 ? ` Their claim ran out, so take them only by number: ${names}.` : ""}${ended.length > 0 ? ` Their block ended, so take them only by number: ${endedNames}.` : ""} Ask to be woken with zboard_tasks({"kind":"${kind}","wake":true}).`,
       }
     }
   }
   if (!got) throw new Error(`#${wanted} could not be claimed. Read it with zboard_read.`)
   const id = got.task.id
+  await rememberLease(context, entry, id, started)
   const warning = await relabel(context, me, id)
   const thread = await context.thread(me, id, { limit: 10 }).catch((error) => `The thread could not be read: ${errorMessage(error)}`)
   const stuck = assistant ? "Stuck: action fail, with a note." : "Stuck: action block or fail, with a note."
@@ -227,6 +252,7 @@ async function finish(
   action: "complete" | "fail" | "block",
   note: string,
   child?: string,
+  hours?: number,
 ): Promise<string> {
   const { watcher, now } = context
   const me = entry.name
@@ -253,17 +279,75 @@ async function finish(
       `Your claim on #${id} is over and your note is not saved yet: ${explain(failed)} Do not redo the work. Make the same call again to save it.`,
     )
   }
+  let until: string | undefined
+  let endFailed = ""
+  if (action === "block") {
+    try {
+      until = await setBlockEnd(context, me, id, hours)
+    } catch (error) {
+      endFailed = ` Warning: the block's end was not set (${errorMessage(error)}); the block itself counts.`
+    }
+  }
   const off = [unclaimedChange(me), ...(child ? [unclaimedChange(child)] : [])]
+  const blockChange: Change = {
+    set: {
+      "blocked-by": me,
+      ...(until ? { "block-until": until } : {}),
+      ...(until && hours !== undefined
+        ? { "blocked-at": new Date(Date.parse(until) - hours * 3_600_000).toISOString() }
+        : {}),
+    },
+    unset: ["block-ended"],
+  }
   const warning = await relabel(
     context,
     me,
     id,
     ...off,
-    action === "block" ? { set: { "blocked-by": me } } : endedChange(me, now()),
+    action === "block" ? blockChange : endedChange(me, now()),
   )
   const said = action === "complete" ? "Completed" : action === "fail" ? "Failed" : "Blocked"
-  const after = action === "block" ? " Once the reason is gone, unblock it and claim it again." : ""
-  return `${said} #${id}.${after}${waiting(id, told)}${warning}`
+  const after =
+    action === "block"
+      ? until
+        ? ` It runs until ${when(until)}; renew extends it, or unblock it early.`
+        : " Once the reason is gone, unblock it and claim it again."
+      : ""
+  return `${said} #${id}.${after}${waiting(id, told)}${endFailed}${warning}`
+}
+
+/** Extends a block, and shows the new end in the task's thread. */
+async function extendBlock(
+  context: ToolContext,
+  entry: SessionState,
+  id: string,
+  hours: number | undefined,
+  note: string | undefined,
+  assistant = false,
+): Promise<string> {
+  const me = entry.name
+  const until = await setBlockEnd(context, me, id, hours)
+  if (!until) {
+    // An old server has no block end: renewing a task not held says so, as today.
+    await context.watcher.tasks(entry).renew(id, (await context.times()).claimMinutes * 60)
+    throw new Error(`The board did not set an end for #${id}.`)
+  }
+  const warning = await relabel(context, me, id, {
+    set: {
+      "block-until": until,
+      ...(hours !== undefined
+        ? { "blocked-at": new Date(Date.parse(until) - hours * 3_600_000).toISOString() }
+        : {}),
+    },
+  })
+  let reply = ""
+  try {
+    const text = `Block extended until ${when(until)}.${note ? ` ${assistant ? unmention(note) : note}` : ""}`
+    await postMessage(context.watcher.client, me, { re: id }, text)
+  } catch (error) {
+    reply = ` But the reply that shows the extension was not posted (${errorMessage(error)}): post it yourself with zboard_post({"reply_to":"${id}","text":"..."}).`
+  }
+  return `Block on #${id} now runs until ${when(until)}.${reply}${warning}`
 }
 
 export async function act(
@@ -282,8 +366,22 @@ export async function act(
   const done = (content: string) => ({ id, content })
 
   if (action === "renew") {
+    const times = await context.times()
+    const hours = hoursOf(input)
     const note = optional(input.note)
-    const { until } = await tasks.renew(id, leaseOf(input))
+    if (!entry.claims.some((claim) => claim.task === id)) {
+      const task = await readTask(watcher.client, me, id)
+      if (task.task?.state === "blocked") {
+        if (blockedKind(task) === "edited")
+          throw new Error(
+            `#${id} is held by the board because its text was edited: that hold does not expire and cannot be extended.`,
+          )
+        return done(await extendBlock(context, entry, id, hours, note, assistant))
+      }
+    }
+    const started = context.now()
+    const { until } = await tasks.renew(id, leaseOf(input, times))
+    await rememberLease(context, entry, id, started)
     const warning = await relabel(context, me, id, ...(note ? [{ set: { progress: progressLabel(note) } }] : []))
     return done(`You hold task #${id} until ${when(until)}.${warning}`)
   }
@@ -294,9 +392,12 @@ export async function act(
   }
   if (action === "complete" || action === "fail" || action === "block") {
     const why = { complete: "what came of the task", fail: "why it cannot be done", block: "what it waits for" }[action]
+    const hours = action === "block" ? hoursOf(input) : undefined
     const note = required(input, "note", why)
     const body = assistant ? unmention(note) : note
-    return done(await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, body, child)))
+    return done(
+      await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, body, child, hours)),
+    )
   }
   if (action === "unblock" || action === "reopen") {
     const state = (await readTask(watcher.client, me, id)).task?.state

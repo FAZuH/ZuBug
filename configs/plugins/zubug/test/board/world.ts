@@ -19,6 +19,13 @@ export interface Request {
   authorization: string
 }
 
+export interface Times {
+  claimMinutes: number
+  claimWarnMinutes: number
+  blockDays: number
+  blockWarnHours: number
+}
+
 export async function until<T>(what: string, check: () => T | Promise<T>, ms = 4000): Promise<NonNullable<T>> {
   const end = performance.now() + ms
   for (;;) {
@@ -71,7 +78,16 @@ export function fakeZb(): FakeMcp {
 /** One `zb serve` address: its own URL, so a plugin on it has its own state. */
 export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
   const requests: Request[] = []
-  const mode = { board: "up" as "up" | "none" | "down", failing: undefined as RegExp | undefined, before: undefined as ((method: string, path: string, profile: string) => Promise<void>) | undefined }
+  const mode = {
+    board: "up" as "up" | "none" | "down",
+    failing: undefined as RegExp | undefined,
+    before: undefined as ((method: string, path: string, profile: string) => Promise<void>) | undefined,
+    /** Answer GET /zubug/settings with these four times; undefined forwards to the old server. */
+    times: undefined as Times | undefined,
+    /** Answer POST /tasks/:id/block-until as the step-5 server does, writing the labels. */
+    blocks: false,
+    blockCalls: [] as Array<{ id: string; body: Record<string, unknown> }>,
+  }
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -88,6 +104,34 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
       if (mode.board === "down") return new Response("<html>bad gateway</html>", { status: 502 })
       if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ error: { code: "unauthorized" } }, { status: 401 })
       await mode.before?.(request.method, url.pathname.replace("/board/api", ""), request.headers.get("x-board-profile") ?? "")
+      if (url.pathname === "/board/api/zubug/settings" && mode.times !== undefined) return Response.json(mode.times)
+      const block = mode.blocks ? /^\/board\/api\/tasks\/(\d+)\/block-until$/.exec(url.pathname) : null
+      if (block) {
+        if (request.method !== "POST") return Response.json({ error: { code: "method_not_allowed" } }, { status: 405 })
+        const raw = await request.text()
+        let body: Record<string, unknown> = {}
+        try {
+          if (raw.trim()) body = JSON.parse(raw) as Record<string, unknown>
+        } catch {
+          return Response.json({ error: { code: "invalid_request", message: "not JSON" } }, { status: 400 })
+        }
+        const id = block[1]!
+        mode.blockCalls.push({ id, body })
+        const hours = typeof body.hours === "number" ? body.hours : (mode.times?.blockDays ?? 3) * 24
+        if (!Number.isInteger(hours) || hours < 1 || hours > 720)
+          return Response.json({ error: { code: "invalid_request", message: "hours: 1 to 720" } }, { status: 400 })
+        const start = Date.now()
+        const until = new Date(start + hours * 3600_000).toISOString()
+        const written = await fetch(`http://board/board/api/messages/${id}/labels`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-zubug-role": "agent", "x-board-profile": "zubug-server" },
+          body: JSON.stringify({ set: { "block-until": until, "blocked-at": new Date(start).toISOString() } }),
+          unix: board.unix,
+        } as RequestInit)
+        if (!written.ok) return written
+        await written.text()
+        return Response.json({ until })
+      }
       const headers = new Headers(request.headers)
       headers.delete("authorization")
       headers.set("x-zubug-role", "agent")
@@ -180,3 +224,27 @@ export async function onBoard(board: BoardServer, path: string, as = "observer")
 }
 
 export const taskOf = async (board: BoardServer, id: string) => (await onBoard(board, `/messages/${id}?limit=100`))
+
+/** Writes labels as another agent, the way the server does. */
+export async function setLabels(board: BoardServer, id: string, change: object): Promise<void> {
+  const response = await fetch(`http://board/board/api/messages/${id}/labels`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-zubug-role": "agent", "x-board-profile": "zubug-server" },
+    body: JSON.stringify(change),
+    unix: board.unix,
+  } as RequestInit)
+  if (!response.ok) throw new Error(`labels ${response.status}: ${await response.text()}`)
+  await response.text()
+}
+
+/** Blocks a task as the person on the web does: no `blocked-by` label. */
+export async function webBlock(board: BoardServer, id: string, reason: string): Promise<void> {
+  const response = await fetch(`http://board/board/api/tasks/${id}/block`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-zubug-role": "operator" },
+    body: JSON.stringify({ reason }),
+    unix: board.unix,
+  } as RequestInit)
+  if (!response.ok) throw new Error(`block ${response.status}: ${await response.text()}`)
+  await response.text()
+}

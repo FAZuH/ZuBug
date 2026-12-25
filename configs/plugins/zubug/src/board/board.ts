@@ -17,6 +17,7 @@ import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
 import { isReviewAssistant } from "./tasks.js"
+import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
 import { addTools } from "./tools.js"
 
 /** Test seams, under the plugin option `_board`. */
@@ -64,6 +65,47 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const now = () => clock.now()
   const machine = machineName()
   const { front, save, close } = await openFront(url, ctx.storage, now)
+  // No answer (old server, no board, unreachable) means the defaults.
+  const fetchTimes = async (): Promise<BoardTimes> => {
+    try {
+      const secret = token()
+      if (!secret) return DEFAULT_TIMES
+      const { tokenSource } = connect()
+      const response = await fetch(`${url}/zubug/settings`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${secret}`, "x-board-profile": "zubug" },
+        redirect: "error",
+        ...(tokenSource === "zb login" ? { proxy: false } : {}),
+        signal: AbortSignal.timeout(5_000),
+      })
+      if (!response.ok) return DEFAULT_TIMES
+      if (!(response.headers.get("content-type") ?? "").toLowerCase().includes("json")) return DEFAULT_TIMES
+      return parseTimes(await response.json().catch(() => null))
+    } catch {
+      return DEFAULT_TIMES
+    }
+  }
+  const refreshTimes = async (force = false): Promise<BoardTimes> => {
+    const state = (front.times ??= { value: DEFAULT_TIMES, at: -Infinity })
+    if (!force && now() - state.at < TIMES_REFRESH_MS) return state.value
+    if (state.loading) {
+      await state.loading
+      return state.value
+    }
+    let loading: Promise<void>
+    loading = fetchTimes()
+      .then((value) => {
+        state.value = value
+        state.at = now()
+      })
+      .finally(() => {
+        if (state.loading === loading) state.loading = undefined
+      })
+    state.loading = loading
+    await loading
+    return state.value
+  }
+  await refreshTimes(true)
   let watcher: Watcher
 
   const sessionFacts = async (sessionID: string) => {
@@ -185,6 +227,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     save,
     watcher: () => watcher,
     now,
+    times: () => refreshTimes(),
     machine,
     paused,
     deliver,
@@ -281,6 +324,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     join,
     lookup,
     now,
+    times: () => refreshTimes(),
     machine,
     hooks,
     programs,

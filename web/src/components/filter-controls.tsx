@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode, RefObject } from "react";
 
+import { CloseIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TableHead } from "@/components/ui/table";
@@ -12,6 +13,7 @@ import {
   type SortDir,
   type SortState,
 } from "@/lib/filters";
+import { popoverShift } from "@/lib/popover-shift";
 import { updateSearch } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
@@ -33,23 +35,6 @@ function ChevronDownIcon(props: ComponentProps<"svg">) {
       {...props}
     >
       <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
-
-function CloseIcon(props: ComponentProps<"svg">) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.75}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      {...props}
-    >
-      <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
 }
@@ -129,6 +114,26 @@ export function MultiSelect({
   };
   useOutsideClose(open, rootRef, close);
 
+  const popoverRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const popover = popoverRef.current;
+    const root = rootRef.current;
+    if (!open || !popover || !root) return;
+    const place = () => {
+      const { left } = root.getBoundingClientRect();
+      popover.style.left = popoverShift(left, popover.offsetWidth, document.documentElement.clientWidth) + "px";
+    };
+    place();
+    // Only now: focusing a box that is off the screen scrolls the page sideways.
+    popover.querySelector<HTMLInputElement>("input[data-find]")?.focus();
+    window.addEventListener("resize", place);
+    window.addEventListener("orientationchange", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("orientationchange", place);
+    };
+  }, [open]);
+
   const write = (values: string[]) => {
     updateSearch((p) => {
       writeMulti(p, paramKey, values);
@@ -167,13 +172,14 @@ export function MultiSelect({
       </Button>
       {open && (
         <div
+          ref={popoverRef}
           role="dialog"
           aria-label={label + " filter"}
           className="absolute left-0 z-30 mt-1 w-64 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md"
         >
           {field && (
             <Input
-              autoFocus
+              data-find
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter values…"
@@ -184,14 +190,14 @@ export function MultiSelect({
           <div className="flex items-center justify-between px-1 pb-1">
             <button
               type="button"
-              className="text-xs text-muted-foreground hover:text-foreground"
+              className="text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-w-11"
               onClick={() => write(Array.from(new Set([...selected, ...shown])))}
             >
               Select all
             </button>
             <button
               type="button"
-              className="text-xs text-muted-foreground hover:text-foreground"
+              className="text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-w-11"
               onClick={() => write([])}
             >
               Clear
@@ -210,7 +216,7 @@ export function MultiSelect({
               <li key={value} role="option" aria-selected={selected.includes(value)}>
                 <label
                   htmlFor={`${idBase}-${i}`}
-                  className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent"
+                  className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent pointer-coarse:min-h-11"
                 >
                   <input
                     id={`${idBase}-${i}`}
@@ -304,7 +310,7 @@ export function Combobox({
           open && highlight >= 0 ? idBase + "-opt-" + highlight : undefined
         }
         aria-label={"Filter by " + label}
-        className="pr-8 font-mono text-xs"
+        className="pr-8 font-mono text-xs pointer-coarse:pr-11"
         onChange={(e) => {
           setText(e.target.value);
           setOpen(true);
@@ -335,7 +341,7 @@ export function Combobox({
           type="button"
           aria-label={"Clear " + label}
           onClick={clear}
-          className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+          className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground pointer-coarse:right-0 pointer-coarse:flex pointer-coarse:size-11 pointer-coarse:items-center pointer-coarse:justify-center"
         >
           <CloseIcon className="size-3.5" />
         </button>
@@ -360,7 +366,7 @@ export function Combobox({
               onClick={() => choose(value)}
               onMouseEnter={() => setHighlight(i)}
               className={cn(
-                "cursor-pointer px-3 py-1.5 font-mono text-xs",
+                "cursor-pointer px-3 py-1.5 font-mono text-xs [overflow-wrap:anywhere] pointer-coarse:py-3.5",
                 i === highlight && "bg-accent",
               )}
             >
@@ -404,7 +410,7 @@ export function SortableHead({
           });
         }}
         className={cn(
-          "inline-flex items-center gap-1 font-medium",
+          "inline-flex items-center gap-1 font-medium pointer-coarse:min-w-11",
           active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
       >

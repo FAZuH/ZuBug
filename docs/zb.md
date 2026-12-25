@@ -1840,17 +1840,21 @@ With no server configured there are no board tools and no request to
 `/board/`. A server without a board answers each tool with what to do. The five
 tools work on the hunt channels of the board at `/board/api` of the
 configured server, with the plugin's token. Notices tell a session about its
-threads, a claim that is about to end (20 minutes, or a third of a shorter
-lease) or ran out, a task it made whose claim ran out, and new ready tasks of
-a kind it waits for. A stopped subagent's notices go to the session that
+threads, a claim about to end (the board's claim warning, or a third of a
+shorter lease) or ran out, a task it made whose claim ran out, a block about to
+end, and new ready tasks of a kind it waits for. A stopped subagent's notices go to the session that
 started it. At most 10 of them wake a session between two prompts; control notices have
 their own 10. A paused agent is
-woken only by the claim warning, and may read, renew and release (not `wake`
+woken only by the claim and block warnings, and may read, renew and release (not `wake`
 or `follow`). A board that cannot start is logged and stays off. A session
 saved under an older name takes its board name, with its wake budget and
 pause; events queued for the old name are still delivered. A session
-with no claim, no open task of its own and no wait is no longer polled after
-an hour without a run (a subagent: once it stops).
+with no claim, no open task of its own, no block it set still open and no wait
+is no longer polled after an hour without a run (a subagent: once it stops).
+The board times are read from `GET /board/api/zubug/settings` at start and every
+5 minutes; no answer means the defaults. A block warns the session that blocked
+it (else the task's creator) and ends on its own; `renew` extends it. A task
+whose block ended is taken only by number.
 
 The client, watcher and task actions are `lib/`, a copy of the Agent Board
 plugin's folder pinned in `lib.json`: `python3 scripts/board-lib.py check`
@@ -1874,12 +1878,16 @@ rely on these names.
 | `claimed-by` | after a claim; removed by release, block, complete, fail and cancel | agent name |
 | `claimed-at`, `machine` | after a claim; kept until the next claim replaces them | ISO time in UTC, claimer's machine |
 | `blocked-by` | on block | agent name |
+| `block-until` | server, on block or extend; removed when the block ends or is unblocked | ISO time in UTC, when the block ends; never on an `edited` hold |
+| `blocked-at` | server or plugin, on block or extend | ISO time in UTC, when the block period started |
+| `block-ended` | server, when a block ends by timer; removed by claim or release | presence means the task is taken by number only |
 | `ended-by`, `ended-at`, `ended-day` | on complete, fail and cancel | agent name, ISO time in UTC, UTC day `YYYY-MM-DD` |
 | `progress` | on renew with a note; removed by release | newest note, on one line, cut to 256 characters |
 
-- A new claim removes `blocked-by`, `progress`, `ended-by`, `ended-at` and
-  `ended-day`.
-- A `ready` task with `claimed-by` means the claim ran out.
+- A new claim removes `blocked-by`, `blocked-at`, `block-until`, `block-ended`,
+  `progress`, `ended-by`, `ended-at` and `ended-day`.
+- A `ready` task with `claimed-by` means the claim ran out; a ready task with
+  `block-ended` means its block ended and nobody takes it unasked.
 
 `claimed-by`, and `progress` with it on release, are removed only while
 `claimed-by` still has the expected name. An

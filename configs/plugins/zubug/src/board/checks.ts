@@ -8,20 +8,22 @@ import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
 import {
   assistantClaimEnding,
+  blockEnding,
   fence,
   IDLE_BEFORE_LEAVE_MS,
   pausedClaimEnding,
   UNTRUSTED,
-  WARN_BEFORE_MS,
   wording,
 } from "./settings.js"
-import { claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import type { BoardTimes } from "./times.js"
 
 export interface CheckContext {
   front: Front
   save: () => Promise<void>
   watcher: () => Watcher
   now: () => number
+  times: () => Promise<BoardTimes>
   machine: string
   /** Whether a notice of this session would reach a paused agent. */
   paused: (sessionID: string) => Promise<boolean>
@@ -51,12 +53,13 @@ function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: 
 
 const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claimed-at")}`
 
-function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState): MoreNotice[] {
+function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: SessionState, times: BoardTimes): MoreNotice[] {
   const session = front.sessions[sessionID]!
   const paused = pausedNames().has(session.name)
+  const warnBefore = times.claimWarnMinutes * 60_000
   return entry.claims.flatMap((claim) => {
     const left = Date.parse(claim.until) - now()
-    if (claim.lapsed || left <= 0 || left >= Math.min(WARN_BEFORE_MS, (claim.lease * 1000) / 3)) return []
+    if (claim.lapsed || left <= 0 || left >= Math.min(warnBefore, (claim.lease * 1000) / 3)) return []
     // A renewal changes `until`, so the new end is warned again.
     const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
     const said = paused
@@ -65,6 +68,39 @@ function claimWarnings({ front, now }: CheckContext, sessionID: string, entry: S
         ? assistantClaimEnding(claim)
         : wording.claimEnding(claim)
     return [{ key, ...said, metadata: { threadID: claim.task, warning: true } }]
+  })
+}
+
+/** A block about to end, for the session that blocked it (or the creator, if the web did). */
+function blockWarnings(
+  { front, now }: CheckContext,
+  session: FrontSession,
+  tasks: Message[],
+  times: BoardTimes,
+): MoreNotice[] {
+  const paused = pausedNames().has(session.name)
+  return tasks.flatMap((task) => {
+    if (task.task?.state !== "blocked" || blockedKind(task) === "edited") return []
+    const until = label(task, "block-until")
+    const end = Date.parse(until ?? "")
+    if (!until || !Number.isFinite(end)) return []
+    const blocker = label(task, "blocked-by")
+    const owner = blocker !== undefined && /^[\w.-]{1,64}$/.test(blocker) ? blocker : nameOf(task.task!.by)
+    if (owner !== session.name) return []
+    const left = end - now()
+    if (left <= 0) return []
+    const started = Date.parse(label(task, "blocked-at") ?? "")
+    const length = Number.isFinite(started) && started <= end ? end - started : times.blockDays * 86_400_000
+    // Never earlier than the last third of the block.
+    const lead = Math.min(times.blockWarnHours * 3_600_000, length / 3)
+    if (left >= lead) return []
+    return [
+      {
+        key: `block-ending:${task.id}:${until}`,
+        ...blockEnding(task.id, until, paused),
+        metadata: { threadID: task.id, warning: true },
+      },
+    ]
   })
 }
 
@@ -138,7 +174,14 @@ const holdsNothing = (session: FrontSession, entry: SessionState, tasks: Message
   session.waits.length === 0 &&
   session.held.length === 0 &&
   !tasks.some(
-    (task) => nameOf(task.task!.by) === session.name || (task.task!.for !== null && nameOf(task.task!.for) === session.name),
+    (task) =>
+      nameOf(task.task!.by) === session.name ||
+      (task.task!.for !== null && nameOf(task.task!.for) === session.name) ||
+      // A block this session set stays watched until it ends, so its warning can wake it.
+      (task.task!.state === "blocked" &&
+        blockedKind(task) !== "edited" &&
+        label(task, "blocked-by") === session.name &&
+        Number.isFinite(Date.parse(label(task, "block-until") ?? ""))),
   )
 
 /** True when the session left the watcher. */
@@ -173,11 +216,13 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
     await save()
     for (const notice of held) await context.deliver(sessionID, notice).catch(log)
   }
-  const warnings = claimWarnings(context, sessionID, entry)
+  const warnings = claimWarnings(context, sessionID, entry, await context.times())
   try {
     const taken = await snapshot(context, sessionID, session.name)
+    const times = await context.times()
     const notices = [
       ...warnings,
+      ...blockWarnings(context, session, taken.tasks, times),
       ...leftTasks(context, session, taken.tasks),
       ...(await kindNotices(context, session, taken.tasks)),
     ]

@@ -7,6 +7,7 @@ import {
   startProxy,
   taskOf,
   until,
+  webBlock,
   type AgentOptions,
   type BoardServer,
   type Plugin,
@@ -263,6 +264,21 @@ describe("the review-assistant's task limits", () => {
     await expect(plugin.task("ses_ask", { action: "release", id, note: "not mine" })).rejects.toThrow(
       /may only release a task it holds/,
     )
+    expect((await taskOf(board, id)).replies).toEqual([])
+  })
+
+  test("the review-assistant cannot extend a block on a task it does not hold, and block stays refused", async () => {
+    const { board, plugin } = await world({ sessions: assistantSessions() })
+    const id = await operator(board)()
+    await webBlock(board, id, "waiting for an answer")
+
+    await expect(plugin.task("ses_ask", { action: "renew", id, hours: 2, note: "more time @someone" })).rejects.toThrow(
+      /may only renew a task it holds/,
+    )
+    await expect(plugin.task("ses_ask", { action: "block", id, hours: 2, note: "no" })).rejects.toThrow(
+      /may only claim, renew, release, complete and fail/,
+    )
+    expect((await taskOf(board, id)).message.task.state).toBe("blocked")
     expect((await taskOf(board, id)).replies).toEqual([])
   })
 })

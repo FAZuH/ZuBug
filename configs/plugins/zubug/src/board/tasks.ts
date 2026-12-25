@@ -47,13 +47,21 @@ export const nameLabel = (task: Message, key: string, fallback: string): string 
 export const claimedBy = (task: Message): string => nameLabel(task, "claimed-by", "an agent")
 export const epochOf = (task: Message): number => (task.task as { epoch?: number } | undefined)?.epoch ?? 0
 export const holderOf = (task: Message): string | undefined => (task.task?.claim ? nameOf(task.task.claim.actor) : undefined)
+/** The board's own hold kind, such as `edited` (never expires), or the blocker's own name. */
+export const blockedKind = (task: Message): string | undefined => {
+  const blocked = task.task?.blocked as { kind?: unknown } | null | undefined
+  return typeof blocked?.kind === "string" ? blocked.kind : undefined
+}
+
+/** Ready again after its block ended: nobody takes it unasked. */
+export const blockEnded = (task: Message): boolean => label(task, "block-ended") !== undefined
 
 /** Ready again, but its last claim was never ended on purpose. */
 export const ranOut = (task: Message): boolean => task.task?.state === "ready" && label(task, "claimed-by") !== undefined
 
 /** Ready, and nothing says this agent on this machine may not take it unasked. */
 export function takeable(task: Message, name: string, machine: string): boolean {
-  if (task.task?.state !== "ready" || ranOut(task)) return false
+  if (task.task?.state !== "ready" || ranOut(task) || blockEnded(task)) return false
   if (task.task.for && nameOf(task.task.for) !== name) return false
   const wanted = label(task, "for-machine")
   return wanted === undefined || wanted.toLowerCase() === machine.toLowerCase()
@@ -73,6 +81,7 @@ export function taskLine(task: Message): string {
     `${label(task, "hunt") ?? "?"} ${label(task, "kind") ?? "?"}${label(task, "focus") ? `/${label(task, "focus")}` : ""}`,
     info.claim ? `held by ${nameOf(info.claim.actor)} until ${info.claim.until.slice(11, 16)} UTC` : "",
     ranOut(task) ? `claim ran out (${label(task, "claimed-by")})` : "",
+    blockEnded(task) ? "block ended; take it by number" : "",
     info.for ? `for ${nameOf(info.for)}` : "",
     label(task, "for-machine") ? `for machine ${label(task, "for-machine")}` : "",
     label(task, "machine") ? `on ${label(task, "machine")}` : "",

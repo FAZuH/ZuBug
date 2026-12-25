@@ -7,8 +7,6 @@ export const REVIEW_ASK = "review-ask"
 export const LABEL = "ZuBug board"
 export const TAG = "zubug-board"
 export const CHANNELS = "hunts/"
-export const WARN_BEFORE_MS = 20 * 60_000
-export const DEFAULT_LEASE = 3600
 export const IDLE_BEFORE_LEAVE_MS = 60 * 60_000
 export const POLL_INTERVAL_MS = 5_000
 export const RETRY_MS = 20_000
@@ -59,4 +57,11 @@ export const pausedClaimEnding: Wording["claimEnding"] = (claim) => ({
 export const assistantClaimEnding: Wording["claimEnding"] = (claim) => ({
   description: `Claim on #${claim.task} is about to end`,
   text: `You hold task #${claim.task} until ${when(claim.until)}. Finish it, or use zboard_task with action renew, release or fail. After that another agent may take it.`,
+})
+
+export const blockEnding = (id: string, until: string, paused: boolean) => ({
+  description: `Block on #${id} is about to end`,
+  text: paused
+    ? `Task #${id} is blocked until ${when(until)}. You are paused: extend it with zboard_task({"action":"renew","id":"${id}"}), or do nothing: it reopens on its own.`
+    : `Task #${id} is blocked until ${when(until)}. Extend it with zboard_task({"action":"renew","id":"${id}"}), unblock it early with action unblock, or do nothing: it reopens on its own.`,
 })
