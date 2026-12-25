@@ -2670,8 +2670,11 @@ over 1024 bytes. For local work the files also stay inside `--to`/`--from`.
 ### Record folders and links
 
 A record folder that is itself a link must lead to a record folder of the
-store, or every command that resolves the record refuses it. A whole
-`findings/`, `hunts/` or `programs/` folder may be a link to another place.
+store, or every command that resolves the record refuses it. The same holds
+for a link higher up: a platform or handle folder under `findings/` or
+`programs/` that leads outside is refused too. A whole `findings/`, `hunts/`
+or `programs/` folder may be a link to another place. `import records` checks
+every record folder before it writes anything.
 A record without a folder on disk works as usual.
 
 A record file that a report, a stage view or a check reads (`FORM.md`,

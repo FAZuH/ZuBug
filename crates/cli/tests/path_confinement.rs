@@ -780,3 +780,230 @@ fn doctor_does_not_scan_a_file_that_leads_out_of_its_record_folder() {
         "{out}{err}"
     );
 }
+
+// ------------------------------------------------------------- import records
+
+/// `zb import records` of these lines; file sources are read from `<tmp>/src`,
+/// which holds `new.md`.
+fn import(t: &T, entries: &[Value], extra: &[&str]) -> (i32, String, String) {
+    let src = t.tmp.join("src");
+    t.write_text(&src.join("new.md"), "imported\n");
+    let lines: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+    let path = t.tmp.join("import.jsonl");
+    t.write_text(&path, &lines);
+    let (path, src) = (path.to_str().unwrap(), src.to_str().unwrap());
+    let mut args = vec!["import", "records", path, "--src-root", src, "--force"];
+    args.extend(extra);
+    t.run(&args)
+}
+
+fn finding_entry(id: &str, files: &[&str]) -> Value {
+    let files: serde_json::Map<String, Value> = files
+        .iter()
+        .map(|dest| (dest.to_string(), json!("new.md")))
+        .collect();
+    json!({
+        "kind": "finding",
+        "record": {"id": id, "program": "hackerone/acme", "title": "Imported", "state": "provisional"},
+        "files": files,
+    })
+}
+
+#[test]
+fn import_writes_nothing_into_a_linked_finding_folder() {
+    let (t, _) = fixture();
+    let outside = linked_out_finding(&t);
+    let before = tree_snapshot(&outside);
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &["NOTES.md", ".scratch/x.md"])],
+            &["--update"],
+        ),
+        BAD_FOLDER,
+    );
+    assert_eq!(tree_snapshot(&outside), before);
+}
+
+#[test]
+fn import_writes_nothing_below_a_scratch_folder_that_leads_out() {
+    let (t, _) = fixture();
+    let outside = outside_folder(&t);
+    let scratch = finding_dir(&t).join(".scratch");
+    fs::remove_dir_all(&scratch).unwrap();
+    symlink(&outside, &scratch).unwrap();
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/a/b/x.md"])],
+            &["--update"],
+        ),
+        "escapes the record directory",
+    );
+    assert!(!outside.join("a").exists());
+}
+
+#[test]
+fn import_creates_no_finding_below_a_linked_platform_folder() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside-platform");
+    fs::create_dir_all(&outside).unwrap();
+    t.program("bugcrowd/acme", &[]);
+    symlink(&outside, t.root.join("findings/bugcrowd")).unwrap();
+    let mut entry = finding_entry("x", &["NOTES.md"]);
+    entry["record"]["program"] = json!("bugcrowd/acme");
+    assert_refused(import(&t, &[entry], &[]), BAD_FOLDER);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn import_writes_nothing_into_a_linked_program_folder() {
+    let (t, _) = fixture();
+    let program = t.root.join("programs/hackerone/acme");
+    let outside = t.tmp.join("outside-program");
+    fs::rename(&program, &outside).unwrap();
+    symlink(&outside, &program).unwrap();
+    let before = tree_snapshot(&outside);
+    let entry = json!({
+        "kind": "program",
+        "record": {"platform": "hackerone", "handle": "acme", "state": "open"},
+        "files": {"notes.md": "new.md"},
+    });
+    assert_refused(import(&t, &[entry], &["--update"]), BAD_FOLDER);
+    assert_eq!(tree_snapshot(&outside), before);
+}
+
+#[test]
+fn import_refuses_a_record_of_a_linked_hunt_folder() {
+    let (t, hunt) = fixture();
+    let hunt_dir = t.root.join("hunts").join(&hunt);
+    fs::rename(&hunt_dir, t.tmp.join("outside-hunt")).unwrap();
+    symlink(t.tmp.join("outside-hunt"), &hunt_dir).unwrap();
+    let (date, id) = hunt.split_at(10);
+    let entry = json!({
+        "kind": "hunt",
+        "record": {"id": &id[1..], "date": date, "program": "hackerone/acme", "state": "open"},
+    });
+    assert_refused(import(&t, &[entry], &["--update"]), BAD_FOLDER);
+}
+
+#[test]
+fn import_writes_nothing_for_a_finding_of_a_linked_hunt_folder() {
+    let (t, hunt) = fixture();
+    let hunt_dir = t.root.join("hunts").join(&hunt);
+    fs::rename(&hunt_dir, t.tmp.join("outside-hunt")).unwrap();
+    symlink(t.tmp.join("outside-hunt"), &hunt_dir).unwrap();
+    let mut entry = finding_entry("second", &["NOTES.md"]);
+    entry["record"]["hunt"] = json!(hunt);
+    assert_refused(import(&t, &[entry], &[]), BAD_FOLDER);
+    assert!(!t.root.join("findings/hackerone/acme/second").exists());
+}
+
+#[test]
+fn import_writes_nothing_when_a_destination_parent_is_a_dangling_link() {
+    let (t, _) = fixture();
+    let scratch = finding_dir(&t).join(".scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    symlink(t.tmp.join("not-there"), scratch.join("a")).unwrap();
+    let notes = fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap();
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &["NOTES.md", ".scratch/a/x.md"])],
+            &["--update"],
+        ),
+        "parent is not a directory",
+    );
+    assert_eq!(
+        fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap(),
+        notes
+    );
+}
+
+#[test]
+fn import_writes_nothing_below_an_archive_folder_that_leads_out() {
+    let (t, _) = fixture();
+    let outside = outside_folder(&t);
+    fs::create_dir_all(t.root.join("archive")).unwrap();
+    symlink(&outside, t.root.join("archive/old")).unwrap();
+    let entry = json!({"kind": "archive", "files": {"old/a/b/x.md": "new.md"}});
+    assert_refused(
+        import(&t, &[entry], &[]),
+        "escapes the record directory",
+    );
+    assert!(!outside.join("a").exists());
+}
+
+#[test]
+fn import_follows_a_link_that_stays_in_the_record_folder() {
+    let (t, _) = fixture();
+    let scratch = finding_dir(&t).join(".scratch");
+    fs::create_dir_all(scratch.join("runs")).unwrap();
+    symlink("runs", scratch.join("latest")).unwrap();
+    let (code, out, err) = import(
+        &t,
+        &[finding_entry("cache-poison", &[".scratch/latest/new/x.md"])],
+        &["--update"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(scratch.join("runs/new/x.md").is_file());
+}
+
+// ------------------------------------------- other commands that make folders
+
+#[test]
+fn new_records_are_not_made_below_a_linked_folder() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside-platform");
+    fs::create_dir_all(&outside).unwrap();
+    t.zb_ok(&["platform", "add", "bugcrowd", "--name", "Bugcrowd"]);
+    symlink(&outside, t.root.join("programs/bugcrowd")).unwrap();
+    assert_refused(t.run(&["program", "add", "bugcrowd/acme"]), BAD_FOLDER);
+    let policies = t.tmp.join("policies");
+    t.write_text(
+        &policies.join("acme.json"),
+        r#"{"data":{"team":{"handle":"acme"}}}"#,
+    );
+    let (code, out, err) = t.run(&[
+        "import",
+        "policies",
+        policies.to_str().unwrap(),
+        "--platform",
+        "bugcrowd",
+    ]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(format!("{out}{err}").contains(BAD_FOLDER), "{out}{err}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn sync_setup_does_not_clone_below_a_linked_folder() {
+    let (t, _) = fixture();
+    let outside = t.tmp.join("outside-platform");
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, t.root.join("findings/bugcrowd")).unwrap();
+    assert_refused(
+        t.run(&[
+            "finding",
+            "sync-setup",
+            "bugcrowd/acme/x",
+            "--url",
+            "http://127.0.0.1:9",
+        ]),
+        BAD_FOLDER,
+    );
+}
+
+#[test]
+fn hunt_add_does_not_make_a_folder_in_a_linked_tree_entry() {
+    let (t, hunt) = fixture();
+    let outside = t.tmp.join("outside-hunt");
+    fs::create_dir_all(&outside).unwrap();
+    let next = format!("{}-lane2", &hunt[..10]);
+    symlink(&outside, t.root.join("hunts").join(next)).unwrap();
+    assert_refused(
+        t.run(&["hunt", "add", "lane2", "--program", "acme"]),
+        BAD_FOLDER,
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
