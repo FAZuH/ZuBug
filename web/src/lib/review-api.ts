@@ -103,7 +103,7 @@ const REFUSALS: Record<number, string> = {
   413: "The file is too large to save.",
   422: "The text is not valid UTF-8 or has a NUL character, so it was not saved.",
   428: "The server did not get the file's version. Reload the page, then save again.",
-  503: "The server is busy with this file. Save again in a moment.",
+  503: "The finding's folder is busy, so nothing was written. Try again in a moment.",
 };
 
 export async function saveFile(f: FindingRef, path: string, raw: string, sha: string): Promise<SaveResult> {

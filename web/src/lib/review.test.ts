@@ -195,21 +195,41 @@ describe("splitChecks", () => {
   test("counts only what is not explained", () => {
     expect(splitChecks([item("B5", "unjustified"), item("B21", "justified")])).toEqual({
       failed: [],
+      evidence: [],
       warnings: [item("B5", "unjustified")],
       explained: [item("B21", "justified")],
+    });
+  });
+
+  test("sets an evidence warning apart so the page can show each one on its own", () => {
+    const changed = { code: "EVIDENCE", level: "warning", message: "evidence changed since the PoC receipt: .scratch/evidence/run.txt" };
+    const missing = { code: "EVIDENCE", level: "warning", message: "evidence missing since the PoC receipt: .scratch/evidence/gone.txt" };
+    const other = item("B5", "unjustified");
+    expect(splitChecks([changed, other, missing])).toEqual({
+      failed: [],
+      evidence: [changed, missing],
+      warnings: [other],
+      explained: [],
     });
   });
 
   test("keeps a check that could not run apart from warnings", () => {
     expect(splitChecks([item("CHECK", "error")])).toEqual({
       failed: [item("CHECK", "error")],
+      evidence: [],
       warnings: [],
       explained: [],
     });
   });
 
   test("warns about a level it does not know", () => {
-    expect(splitChecks([item("B9", "new-level")]).warnings).toEqual([item("B9", "new-level")]);
+    const unknown = item("B9", "new-level");
+    expect(splitChecks([unknown])).toEqual({
+      failed: [],
+      evidence: [],
+      warnings: [unknown],
+      explained: [],
+    });
   });
 });
 

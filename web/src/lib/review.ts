@@ -141,12 +141,14 @@ export function verdictTone(result: string): "good" | "bad" | "plain" {
 
 /**
  * `error`: the check could not run. `justified`: already explained, so not a
- * warning. Everything else, `unjustified` included, is one.
+ * warning. Everything else, `unjustified` included, is one. `EVIDENCE`
+ * warnings are set apart so the page shows each file by name on its own.
  */
-export function splitChecks<T extends { level: string }>(checks: T[]) {
+export function splitChecks<T extends { code: string; level: string }>(checks: T[]) {
   return {
     failed: checks.filter((c) => c.level === "error"),
-    warnings: checks.filter((c) => c.level !== "error" && c.level !== "justified"),
+    evidence: checks.filter((c) => c.level !== "error" && c.level !== "justified" && c.code === "EVIDENCE"),
+    warnings: checks.filter((c) => c.level !== "error" && c.level !== "justified" && c.code !== "EVIDENCE"),
     explained: checks.filter((c) => c.level === "justified"),
   };
 }
