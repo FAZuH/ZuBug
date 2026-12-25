@@ -1,5 +1,5 @@
-//! Lane manifests and evidence packaging stay inside the folder they name,
-//! whatever links the store holds.
+//! Record folders, record files, evidence packaging and imports stay inside the
+//! folder they name, whatever links the store holds.
 
 mod common;
 use std::fs;
@@ -45,244 +45,11 @@ fn finding_dir(t: &T) -> PathBuf {
     t.root.join(FINDING_DIR)
 }
 
-fn in_finding(rel: &str) -> String {
-    format!("{FINDING_DIR}/{rel}")
-}
-
-fn lane_file(t: &T, hunt: &str) -> PathBuf {
-    t.root.join("lanes").join(hunt).join("video.json")
-}
-
-fn claim(t: &T, lane: &str) -> String {
-    let claim: Value =
-        serde_json::from_str(&t.zb_ok(&["lane", "claim", lane, "--agent", "a/video", "--json"]))
-            .unwrap();
-    claim["nonce"].as_str().unwrap().to_string()
-}
-
-/// A claimed lane whose stored manifest is replaced, as a record written
-/// before the manifest was checked would be.
-fn claimed_lane_with(t: &T, hunt: &str, key: &str, entries: Value) -> (String, String) {
-    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
-    let lane = format!("{hunt}/video");
-    let nonce = claim(t, &lane);
-    let path = lane_file(t, hunt);
-    let mut record = t.read_json(&path);
-    record[key] = entries;
-    t.write_json(&path, &record);
-    (lane, nonce)
-}
-
 /// Refused by `zb`, for the reason named: not by some earlier failure.
 fn assert_refused(run: (i32, String, String), reason: &str) {
     let (code, out, err) = run;
     assert_eq!(code, 1, "accepted: {out}{err}");
     assert!(err.contains(reason), "expected {reason:?}: {err}");
-}
-
-fn open_with(t: &T, flag: &str, rel: &str) -> (i32, String, String) {
-    t.run(&["lane", "open", "lane1", "--kind", "video", flag, rel])
-}
-
-#[test]
-fn lane_open_refuses_store_secrets_and_state_files() {
-    let (t, hunt) = fixture();
-    for name in ["auth.db", "web-snapshot.db", "other.key"] {
-        t.write_text(&t.root.join(name), "secret");
-    }
-    t.write_text(&t.root.join("config.json"), "{}");
-    for rel in [
-        "serve-token",
-        "store.db",
-        "auth.db",
-        "config.json",
-        "web-snapshot.db",
-        "other.key",
-        ".zubug",
-        "lanes/events.jsonl",
-    ] {
-        assert_refused(open_with(&t, "--input", rel), "not a file of a finding");
-        assert_refused(open_with(&t, "--output", rel), "not a file of a finding");
-    }
-    assert!(!lane_file(&t, &hunt).exists(), "no lane was created");
-}
-
-#[test]
-fn lane_materialize_refuses_a_stored_manifest_naming_the_token() {
-    let (t, hunt) = fixture();
-    let (lane, nonce) = claimed_lane_with(
-        &t,
-        &hunt,
-        "inputs",
-        json!([{"path": "serve-token", "sha256": sha256_hex(TOKEN.as_bytes())}]),
-    );
-    let work = t.tmp.join("work");
-    let run = t.run(&[
-        "lane",
-        "materialize",
-        &lane,
-        "--nonce",
-        &nonce,
-        "--to",
-        work.to_str().unwrap(),
-    ]);
-    assert_refused(run, "not a file of a finding");
-    assert!(!work.join("serve-token").exists(), "the token was copied");
-}
-
-#[test]
-fn lane_submit_refuses_a_stored_manifest_naming_the_token() {
-    let (t, hunt) = fixture();
-    let (lane, nonce) = claimed_lane_with(
-        &t,
-        &hunt,
-        "outputs",
-        json!([{"path": "serve-token", "sha256": null}]),
-    );
-    let work = t.tmp.join("work");
-    t.write_text(&work.join("serve-token"), "replaced");
-    let run = t.run(&[
-        "lane",
-        "submit",
-        &lane,
-        "--nonce",
-        &nonce,
-        "--from",
-        work.to_str().unwrap(),
-    ]);
-    assert_refused(run, "not a file of a finding");
-    assert_eq!(
-        fs::read_to_string(t.root.join("serve-token")).unwrap(),
-        TOKEN
-    );
-}
-
-#[test]
-fn lane_open_refuses_a_link_that_leads_out_of_the_record_folder() {
-    let (t, _) = fixture();
-    let attachments = finding_dir(&t).join("attachments");
-    fs::create_dir_all(&attachments).unwrap();
-    symlink(t.root.join("serve-token"), attachments.join("token.txt")).unwrap();
-    symlink(&t.root, finding_dir(&t).join("up")).unwrap();
-    assert_refused(
-        open_with(&t, "--input", &in_finding("attachments/token.txt")),
-        "not a file inside its record folder",
-    );
-    assert_refused(
-        open_with(&t, "--input", &in_finding("up/serve-token")),
-        "not a file inside its record folder",
-    );
-}
-
-#[test]
-fn lane_open_refuses_a_record_folder_that_is_a_link_to_the_store() {
-    let (t, _) = fixture();
-    let programs = t.root.join("programs/hackerone");
-    symlink(&t.root, programs.join("linked")).unwrap();
-    assert_refused(
-        open_with(&t, "--input", "programs/hackerone/linked/serve-token"),
-        "resolves outside the store's record folders",
-    );
-}
-
-#[test]
-fn lane_submit_refuses_an_output_through_a_link_out_of_the_record_folder() {
-    let (t, hunt) = fixture();
-    symlink(&t.root, finding_dir(&t).join("up")).unwrap();
-    let rel = in_finding("up/serve-token");
-    let (lane, nonce) =
-        claimed_lane_with(&t, &hunt, "outputs", json!([{"path": rel, "sha256": null}]));
-    let work = t.tmp.join("work");
-    t.write_text(&work.join(&rel), "replaced");
-    let run = t.run(&[
-        "lane",
-        "submit",
-        &lane,
-        "--nonce",
-        &nonce,
-        "--from",
-        work.to_str().unwrap(),
-    ]);
-    assert_refused(run, "lane output escapes");
-    assert_eq!(
-        fs::read_to_string(t.root.join("serve-token")).unwrap(),
-        TOKEN
-    );
-}
-
-#[test]
-fn lane_open_refuses_git_internals() {
-    let (t, _) = fixture();
-    assert_refused(
-        open_with(&t, "--input", &in_finding(".git/config")),
-        ".git and .gitignore are not allowed",
-    );
-    assert_refused(
-        open_with(&t, "--output", &in_finding(".git/config")),
-        ".git and .gitignore are not allowed",
-    );
-}
-
-#[test]
-fn lane_files_cannot_reach_git_internals_through_a_link() {
-    let (t, hunt) = fixture();
-    symlink(".git", finding_dir(&t).join("history")).unwrap();
-    let rel = in_finding("history/config");
-    assert_refused(
-        open_with(&t, "--input", &rel),
-        "not a file inside its record folder",
-    );
-    let (lane, nonce) =
-        claimed_lane_with(&t, &hunt, "outputs", json!([{"path": rel, "sha256": null}]));
-    let work = t.tmp.join("work");
-    t.write_text(&work.join(&rel), "replaced");
-    let run = t.run(&[
-        "lane",
-        "submit",
-        &lane,
-        "--nonce",
-        &nonce,
-        "--from",
-        work.to_str().unwrap(),
-    ]);
-    assert_refused(run, ".git and .gitignore are not allowed");
-}
-
-#[test]
-fn lane_materialize_follows_links_that_stay_in_the_finding() {
-    let (t, hunt) = fixture();
-    let dir = finding_dir(&t);
-    t.write_text(&dir.join(".scratch/video/final.mp4"), "video bytes");
-    symlink(".scratch/video/final.mp4", dir.join("POC.mp4")).unwrap();
-    fs::create_dir_all(dir.join("attachments")).unwrap();
-    symlink("../POC.mp4", dir.join("attachments/POC.mp4")).unwrap();
-    t.zb_ok(&[
-        "lane",
-        "open",
-        "lane1",
-        "--kind",
-        "video",
-        "--input",
-        &in_finding("POC.mp4"),
-        "--input",
-        &in_finding("attachments/POC.mp4"),
-    ]);
-    let lane = format!("{hunt}/video");
-    let nonce = claim(&t, &lane);
-    let work = t.tmp.join("work");
-    t.zb_ok(&[
-        "lane",
-        "materialize",
-        &lane,
-        "--nonce",
-        &nonce,
-        "--to",
-        work.to_str().unwrap(),
-    ]);
-    assert_eq!(
-        fs::read(work.join(in_finding("attachments/POC.mp4"))).unwrap(),
-        b"video bytes"
-    );
 }
 
 // ---------------------------------------------------------------- record folders
@@ -947,6 +714,84 @@ fn import_follows_a_link_that_stays_in_the_record_folder() {
     );
     assert_eq!(code, 0, "{out}{err}");
     assert!(scratch.join("runs/new/x.md").is_file());
+}
+
+/// `.scratch/g` in the finding is a link to the finding's own `.git`.
+fn link_into_git(t: &T) {
+    let scratch = finding_dir(t).join(".scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    symlink("../.git", scratch.join("g")).unwrap();
+    assert!(finding_dir(t).join(".git/config").is_file());
+}
+
+const NOT_IN_GIT: &str = ".git and .gitignore are not allowed";
+
+#[test]
+fn import_writes_nothing_when_a_destination_leads_into_git() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    let git = tree_snapshot(&finding_dir(&t).join(".git"));
+    let notes = fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap();
+    assert_refused(
+        import(
+            &t,
+            &[
+                finding_entry("second", &["NOTES.md"]),
+                finding_entry("cache-poison", &["NOTES.md", ".scratch/g/config"]),
+            ],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert_eq!(tree_snapshot(&finding_dir(&t).join(".git")), git);
+    assert_eq!(
+        fs::read_to_string(finding_dir(&t).join("NOTES.md")).unwrap(),
+        notes
+    );
+    assert!(!t.root.join("findings/hackerone/acme/second").exists());
+}
+
+#[test]
+fn import_makes_no_new_file_below_git_through_a_link() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/g/new/x.md"])],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert!(!finding_dir(&t).join(".git/new").exists());
+}
+
+#[test]
+fn a_dry_run_refuses_a_destination_that_leads_into_git() {
+    let (t, _) = fixture();
+    link_into_git(&t);
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/g/config"])],
+            &["--update", "--dry-run"],
+        ),
+        NOT_IN_GIT,
+    );
+}
+
+#[test]
+fn import_refuses_a_destination_named_below_git() {
+    let (t, _) = fixture();
+    assert_refused(
+        import(
+            &t,
+            &[finding_entry("cache-poison", &[".scratch/clone/.git/config"])],
+            &["--update"],
+        ),
+        NOT_IN_GIT,
+    );
+    assert!(!finding_dir(&t).join(".scratch/clone").exists());
 }
 
 // ------------------------------------------- other commands that make folders

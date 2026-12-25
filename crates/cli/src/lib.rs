@@ -12,12 +12,10 @@ mod gc;
 mod hooks;
 mod import_records;
 mod install_init;
-mod lane;
 mod mcp_connect;
 mod misc;
 mod net;
 mod server_guard;
-mod watch;
 mod wiki;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -335,7 +333,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,lane,gc,watch,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -2391,15 +2389,15 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let spec = Spec {
                 values: &["agent", "machine", "session", "project", "state"],
                 bools: &["json"],
-                multis: &["lane"],
+                multis: &[],
             };
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "--agent NAME [--machine M] [--session S] [--project P] [--lane L] [--state busy|idle|paused] [--json]",
-                    "  --agent NAME          agent id this presence belongs to (required)\n  --machine M           machine running the agent (default: this host's name when the agent has no stored machine)\n  --session S           harness session id\n  --project P           project the agent works in\n  --lane L              lane the agent currently holds (repeatable; replaces the stored set)\n  --state S             busy, idle or paused\n  --json                print the stored record as JSON\n\nOmitted fields keep their stored value; last_seen is stamped now and first_seen kept.\n",
+                    "--agent NAME [--machine M] [--session S] [--project P] [--state busy|idle|paused] [--json]",
+                    "  --agent NAME          agent id this presence belongs to (required)\n  --machine M           machine running the agent (default: this host's name when the agent has no stored machine)\n  --session S           harness session id\n  --project P           project the agent works in\n  --state S             busy, idle or paused\n  --json                print the stored record as JSON\n\nOmitted fields keep their stored value; last_seen is stamped now and first_seen kept.\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -2410,7 +2408,6 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("machine"),
                 parsed.get("session"),
                 parsed.get("project"),
-                parsed.all("lane"),
                 parsed.get("state"),
                 parsed.flag("json"),
             ))
@@ -2433,10 +2430,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
   --limit N             page size, 1-1000 (default 100)
   --json                print the full page as JSON
 
-Every poll also scans lane claims and enqueues one claim_expiring event per
-claim warning window min(ttl/4, 900)s. A successful lane claim enqueues one
-assignment event for the claiming agent. Unacked events are redelivered;
-acked ones are not. Events are retained for 7 days and an older cursor is an
+Unacked events are redelivered; acked ones are not. Events are retained for 7 days and an older cursor is an
 error.
 ",
                 ),
@@ -2450,298 +2444,6 @@ error.
                     cursor: parse_i64_opt(&parsed, "cursor")?,
                     ack: parse_i64_opt(&parsed, "ack")?,
                     limit: parse_i64_opt(&parsed, "limit")?,
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("lane", "open") => {
-            let spec = Spec {
-                values: &[
-                    "kind",
-                    "focus",
-                    "title",
-                    "parts",
-                    "source-event",
-                    "priority",
-                ],
-                bools: &[],
-                multis: &["requires", "input", "output"],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "hunt --kind KIND [--focus F] [--title T] [--parts N] [--source-event E] [--priority normal|high|low] [--requires LANE]", "  --kind KIND           lane kind, [a-z0-9-]+ (required)\n  --focus F             area slug for the board: [a-z0-9][a-z0-9-]*, max 48 chars\n  --title T             one-line card title (immutable; sentences belong in notes)\n  --parts N             split into N part lanes <kind>#i/N sharing one parent (each claims independently; the parent rolls up when all are done)\n  --source-event E      event name or JSON object {event, finding, ts}\n  --priority P          normal (default), high or low\n  --requires LANE       lane this one depends on (repeatable, canonicalized to the hunt dir)\n  --input PATH          store-relative file the lane needs; recorded with its sha256 (repeatable)\n  --output PATH         store-relative file the lane produces; submitted back by hash (repeatable)\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["hunt"])?;
-            let kind = req_opt(&parsed, "kind")?;
-            zb(crate::lane::cmd_lane_open(
-                store,
-                crate::lane::OpenOpts {
-                    hunt: parsed.pos[0].clone(),
-                    kind,
-                    focus: parsed.get("focus"),
-                    title: parsed.get("title"),
-                    parts: parse_i64_opt(&parsed, "parts")?,
-                    source_event: parsed.get("source-event"),
-                    priority: parsed.get("priority"),
-                    requires: parsed.all("requires"),
-                    inputs: parsed.all("input"),
-                    outputs: parsed.all("output"),
-                },
-            ))
-        }
-        ("lane", "list") => {
-            let spec = Spec {
-                values: &["kind", "hunt", "state", "agent", "program", "focus"],
-                bools: &["available", "mine", "json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--state S] [--agent A] [--program P] [--focus F] [--available] [--mine] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --state S             only lanes in this stored state\n  --agent A             only lanes whose claim names agent A (even an expired one)\n  --program P           only lanes whose hunt belongs to program P\n  --focus F             only lanes whose focus matches F (trimmed, lowercased)\n  --available           only lanes a claim could take right now\n  --mine                only lanes claimed by $ZB_AGENT_ID\n  --json                print records as JSON with derived board fields\n"),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::lane::cmd_lane_list(
-                store,
-                crate::lane::ListOpts {
-                    kind: parsed.get("kind"),
-                    hunt: parsed.get("hunt"),
-                    state: parsed.get("state"),
-                    agent: parsed.get("agent"),
-                    program: parsed.get("program"),
-                    focus: parsed.get("focus"),
-                    available: parsed.flag("available"),
-                    mine: parsed.flag("mine"),
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("lane", "load") => {
-            let spec = Spec {
-                values: &[],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "[--json]",
-                    "  --json                print per-machine rows as JSON\nper machine: live claims split into working and claimed, expired claims counted apart\n",
-                ),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::lane::cmd_lane_load(
-                store,
-                crate::lane::LoadOpts {
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("lane", "show") => {
-            let spec = Spec {
-                values: &[],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane [--json]", "  --json                print the full record as JSON (with expiry fields when claimed)\n  text adds program/focus/title/handoff lines when the lane has them\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            zb(crate::lane::cmd_lane_show(
-                store,
-                &parsed.pos[0],
-                parsed.flag("json"),
-            ))
-        }
-        ("lane", "claim") => {
-            let spec = Spec {
-                values: &["agent", "focus", "ttl", "session"],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane --agent ID [--focus F] [--ttl DURATION] [--session S] [--json]", "  --agent ID            agent identity taking the claim (required)\n  --focus F             area slug to work: [a-z0-9][a-z0-9-]*, max 48 chars (overwrites the stored focus)\n  --ttl DURATION        lease length, e.g. 2h, 30m, 90s (default from config lanes.default_ttl_seconds)\n  --session S           session id recorded on the claim\n  --json                print the claim as JSON\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            let agent = req_opt(&parsed, "agent")?;
-            zb(crate::lane::cmd_lane_claim(
-                store,
-                crate::lane::ClaimOpts {
-                    lane: parsed.pos[0].clone(),
-                    agent,
-                    focus: parsed.get("focus"),
-                    ttl: parsed.get("ttl"),
-                    session: parsed.get("session"),
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("lane", "heartbeat") => {
-            let spec = Spec {
-                values: &["nonce", "focus", "ttl", "phase", "percent", "note"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane --nonce N [--focus F] [--ttl DURATION] [--phase P] [--percent N] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --focus F             area slug to correct mid-work: [a-z0-9][a-z0-9-]*, max 48 chars (never clears a handoff)\n  --ttl DURATION        new lease length from now (default: the claim's ttl)\n  --phase P             progress phase, e.g. record, edit\n  --percent N           progress percent, 0-100\n  --note TEXT           progress note (the first progress heartbeat clears the handoff)\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            let nonce = req_opt(&parsed, "nonce")?;
-            zb(crate::lane::cmd_lane_heartbeat(
-                store,
-                crate::lane::HeartbeatOpts {
-                    lane: parsed.pos[0].clone(),
-                    nonce,
-                    focus: parsed.get("focus"),
-                    ttl: parsed.get("ttl"),
-                    phase: parsed.get("phase"),
-                    percent: parse_i64_opt(&parsed, "percent")?,
-                    note: parsed.get("note"),
-                },
-            ))
-        }
-        ("lane", "release") => {
-            let spec = Spec {
-                values: &["nonce", "outcome", "note"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane --nonce N [--outcome done|parked|blocked] [--note TEXT]", "  --nonce N             nonce of the current claim (required)\n  --outcome OUTCOME     done, parked or blocked; omit to return the lane to open\n  --note TEXT           note stored with the result, or, with no outcome, the handoff note for the next holder\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            let nonce = req_opt(&parsed, "nonce")?;
-            zb(crate::lane::cmd_lane_release(
-                store,
-                crate::lane::ReleaseOpts {
-                    lane: parsed.pos[0].clone(),
-                    nonce,
-                    outcome: parsed.get("outcome"),
-                    note: parsed.get("note"),
-                },
-            ))
-        }
-        ("lane", "materialize") => {
-            let spec = Spec {
-                values: &["nonce", "to"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane --nonce N --to DIR", "  --nonce N             nonce of the current claim (required)\n  --to DIR              local directory to copy the input manifest into\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            let nonce = req_opt(&parsed, "nonce")?;
-            let to = req_opt(&parsed, "to")?;
-            zb(crate::lane::cmd_lane_materialize(
-                store,
-                crate::lane::MaterializeOpts {
-                    lane: parsed.pos[0].clone(),
-                    nonce,
-                    to,
-                },
-            ))
-        }
-        ("lane", "submit") => {
-            let spec = Spec {
-                values: &["nonce", "from"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "lane --nonce N --from DIR", "  --nonce N             nonce of the current claim (required)\n  --from DIR             local directory holding the expected outputs\n"),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["lane"])?;
-            let nonce = req_opt(&parsed, "nonce")?;
-            let from = req_opt(&parsed, "from")?;
-            zb(crate::lane::cmd_lane_submit(
-                store,
-                crate::lane::SubmitOpts {
-                    lane: parsed.pos[0].clone(),
-                    nonce,
-                    from,
-                },
-            ))
-        }
-        ("lane", "stats") => {
-            let spec = Spec {
-                values: &["since", "group-by"],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--since 7d] [--group-by agent|machine|kind|day] [--json]", "  --since DURATION      only events newer than this, e.g. 7d, 24h (default: all)\n  --group-by FIELD      agent, machine, kind or day (default: one total row)\n  --json                print rows as JSON\n"),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::lane::cmd_lane_stats(
-                store,
-                crate::lane::StatsOpts {
-                    since: parsed.get("since"),
-                    group_by: parsed.get("group-by"),
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("watch", "lane") => {
-            let spec = Spec {
-                values: &["kind", "hunt", "agent", "ttl", "timeout"],
-                bools: &["claim", "json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--kind K] [--hunt R] [--claim --agent ID [--ttl T]] [--timeout 10m] [--json]", "  --kind K              only lanes of this kind\n  --hunt R              only lanes of this hunt\n  --claim               claim the lane atomically on wake\n  --agent ID            agent identity for --claim (required with it)\n  --ttl DURATION        lease length for --claim (default from config lanes.default_ttl_seconds)\n  --timeout DURATION    give up after this long (default 10m); exits 8 with no claim\n  --json                print the lane record as JSON\n"),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::watch::cmd_watch_lane(
-                store,
-                crate::watch::WatchLaneOpts {
-                    kind: parsed.get("kind"),
-                    hunt: parsed.get("hunt"),
-                    claim: parsed.flag("claim"),
-                    agent: parsed.get("agent"),
-                    ttl: parsed.get("ttl"),
-                    timeout: parsed.get("timeout"),
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
-        ("watch", "events") => {
-            let spec = Spec {
-                values: &["since", "count"],
-                bools: &["follow", "json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--since OFFSET] [--count N] [--follow] [--json]", "  --since OFFSET        byte offset to start at; must be a line boundary (default: end of log)\n  --count N             stop after N events (0 prints none)\n  --follow              keep streaming new events until interrupted\n  --json                print events as a JSON array (while following: JSONL as before)\n"),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::watch::cmd_watch_events(
-                store,
-                crate::watch::WatchEventsOpts {
-                    since: parse_i64_opt(&parsed, "since")?,
-                    count: parse_i64_opt(&parsed, "count")?,
-                    follow: parsed.flag("follow"),
                     as_json: parsed.flag("json"),
                 },
             ))

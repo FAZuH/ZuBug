@@ -109,18 +109,6 @@ pub(crate) fn auto(stdout: &str) -> String {
     }
 }
 
-/// Move a lane record's `claim` to the top level, so that `nonce` sits where
-/// claiming a named lane puts it. Anything else is returned unchanged.
-pub(crate) fn lift_claim(stdout: &str) -> String {
-    let Ok(Value::Object(mut record)) = serde_json::from_str::<Value>(stdout) else {
-        return stdout.to_string();
-    };
-    if let Some(Value::Object(claim)) = record.remove("claim") {
-        record.extend(claim);
-    }
-    Value::Object(record).to_string()
-}
-
 /// Keep the identifying fields of a finding or hunt hit; ledger entries are
 /// already the whole record.
 pub(crate) fn slim_hit(hit: &mut Value) {

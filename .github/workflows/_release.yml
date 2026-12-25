@@ -254,19 +254,29 @@ jobs:
           body: ${{ steps.changelog.outputs.changelog }}
           files: release-assets/zb-linux-x86_64
 
+      # The release is public once the tag is pushed. These steps must not
+      # fail the run: a re-run would stop at the guard on the pushed tag.
       - name: Open the release PR back to main
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          git push origin "HEAD:refs/heads/$BRANCH"
+          if ! git push origin "HEAD:refs/heads/$BRANCH"; then
+            echo "::warning::Release $TAG is published, but $BRANCH was not pushed. Open the release PR back to main by hand, from the tag if the branch is missing."
+            exit 1
+          fi
           body=$(mktemp)
           cat > "$body" <<EOF
           Brings the release commit for $TAG back to main: CHANGELOG.md, the Cargo workspace version and lockfiles, and the version files.
 
           Merge with a merge commit (do not squash or rebase): the next release requires $TAG to be reachable from main.
           EOF
-          gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "chore(release): $TAG" --body-file "$body"
+          if ! gh pr create --repo "$REPO" --base main --head "$BRANCH" --title "chore(release): $TAG" --body-file "$body"; then
+            echo "::warning::Release $TAG is published, but the PR from $BRANCH back to main was not opened (check that 'Allow GitHub Actions to create and approve pull requests' is on). Open it by hand."
+            rm -f "$body"
+            exit 1
+          fi
           rm -f "$body"
 
       - name: Prepare Discord post
@@ -295,6 +305,7 @@ jobs:
 
       - name: Post Release on Discord
         if: ${{ steps.discord.outputs.enabled == 'true' }}
+        continue-on-error: true
         uses: tsickert/discord-webhook@v6.0.0
         with:
           webhook-url: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}

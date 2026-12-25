@@ -66,7 +66,6 @@ SCALES = {
         "hunts": 5,
         "findings": 13,
         "ledger": 4,
-        "lanes": 4,
         "agents": 2,
     },
     "small": {
@@ -76,7 +75,6 @@ SCALES = {
         "hunts": 8,
         "findings": 26,
         "ledger": 7,
-        "lanes": 8,
         "agents": 3,
     },
     "large": {
@@ -86,7 +84,6 @@ SCALES = {
         "hunts": 16,
         "findings": 60,
         "ledger": 14,
-        "lanes": 12,
         "agents": 4,
     },
 }
@@ -177,10 +174,6 @@ TITLE_SUBJECTS = [
     "Session token is accepted after logout",
     "Unbounded query allows expensive scans",
 ]
-
-LANE_KINDS = ["triage", "poc", "draft", "recon", "report", "video"]
-LANE_STATES = ["open", "claimed", "working", "parked", "blocked", "done"]
-LANE_FOCUS = ["auth", "api", "web", "pki", "mobile"]
 
 # Severity specs cycle in this order. The first block is ordered so the tiny
 # scale (13 findings) already carries every severity type and level except
@@ -697,68 +690,6 @@ def seed(scale: str, root: Path) -> dict:
             ]
         zb.run(*args)
 
-    # ---- lanes: open, claimed, working, parked, blocked, done ----
-    lanes: list[dict] = []
-    for n in range(cfg["lanes"]):
-        hunt = hunts[n % len(hunts)]
-        kind = LANE_KINDS[n % len(LANE_KINDS)]
-        priority = ["normal", "high", "low"][n % 3]
-        focus = LANE_FOCUS[n % len(LANE_FOCUS)]
-        args = [
-            "lane",
-            "open",
-            hunt["full"],
-            "--kind",
-            kind,
-            "--title",
-            f"Synthetic {kind} lane {n + 1}",
-            "--priority",
-            priority,
-            "--focus",
-            focus,
-        ]
-        if n >= 1 and scale != "tiny":
-            args += ["--requires", lanes[n - 1]["id"]]
-        if n == 1 and scale != "tiny":
-            args += ["--parts", "2"]
-        zb.run(*args)
-        lane_id = f"{hunt['full']}/{kind}"
-        split = n == 1 and scale != "tiny"
-        claim_target = f"{lane_id}#1/2" if split else lane_id
-        lane_state = LANE_STATES[n % len(LANE_STATES)]
-        if lane_state != "open":
-            claimed = zb.json(
-                "lane", "claim", claim_target, "--agent", "seed-agent-a", "--ttl", "2h", "--json"
-            )
-            nonce = claimed["nonce"]
-            if lane_state == "working":
-                zb.run(
-                    "lane",
-                    "heartbeat",
-                    claim_target,
-                    "--nonce",
-                    nonce,
-                    "--phase",
-                    "record",
-                    "--percent",
-                    "40",
-                    "--note",
-                    "Synthetic progress note",
-                )
-            elif lane_state in ("parked", "blocked", "done"):
-                zb.run(
-                    "lane",
-                    "release",
-                    claim_target,
-                    "--nonce",
-                    nonce,
-                    "--outcome",
-                    lane_state,
-                    "--note",
-                    f"Synthetic {lane_state} outcome",
-                )
-        lanes.append({"id": lane_id, "claim_target": claim_target, "hunt": hunt["full"], "state": lane_state})
-
     # ---- agent presence ----
     for n in range(cfg["agents"]):
         state = ["idle", "busy", "paused"][n % 3]
@@ -776,8 +707,6 @@ def seed(scale: str, root: Path) -> dict:
             "--state",
             state,
         ]
-        if state == "busy" and lanes:
-            args += ["--lane", lanes[n % len(lanes)]["claim_target"]]
         zb.run(*args)
 
     # ---- gate checks: a subset must pass, a non-open program must block ----
@@ -824,7 +753,6 @@ def seed(scale: str, root: Path) -> dict:
         "programs": programs,
         "hunts": hunts,
         "findings": findings,
-        "lanes": lanes,
         "gate_pass": gate_pass,
         "gate_blocked": gate_blocked,
         "gate_ruled_out": gate_ruled_out,
@@ -890,10 +818,6 @@ def summarize(root: Path, state: dict) -> None:
         ("ledger_by_verdict", "ledger by verdict"),
     ):
         print(f"{label}: {counts[key]}")
-    lane_states: dict = {}
-    for lane in state["lanes"]:
-        lane_states[lane["state"]] = lane_states.get(lane["state"], 0) + 1
-    print(f"lanes by state: {dict(sorted(lane_states.items()))}")
     print(
         "gate checks: {} PASS, {} BLOCKED, {} RULED_OUT".format(
             state["gate_pass"], state["gate_blocked"], state["gate_ruled_out"]
@@ -913,19 +837,6 @@ def summarize(root: Path, state: dict) -> None:
         listed = len(zb.json(kind, "list", "--json") or [])
         if listed != counts[table]:
             fail(f"count mismatch: zb {kind} list has {listed}, {table} table has {counts[table]}")
-    lane_records = zb.json("lane", "list", "--json") or []
-    listed_lanes = {entry.get("lane", "") for entry in lane_records}
-    missing = [
-        lane["id"]
-        for lane in state["lanes"]
-        if not any(name == lane["id"] or name.startswith(lane["id"] + "#") for name in listed_lanes)
-    ]
-    if missing:
-        fail(f"count mismatch: zb lane list is missing {missing}")
-    print(
-        f"lane list: {len(lane_records)} records for {len(state['lanes'])} opened lanes "
-        f"(part lanes included)"
-    )
     print(f"record counts match zb list queries ({state['zb'].calls} zb calls)")
 
 

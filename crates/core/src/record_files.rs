@@ -100,65 +100,43 @@ fn below_tree(store: &Store, kind: RecordKind, reached: &Path) -> Option<PathBuf
     reached.strip_prefix(base).ok().map(Path::to_path_buf)
 }
 
+/// What [`require_own_git_dir`] refuses, without the server's paths.
+pub const GIT_DIR_NOT_OWN: &str = ".git is a symlink or a file, not a directory, so zb does not \
+     run git here. Put the repository itself at .git, or remove .git and run \
+     `zb finding git-init` to start a new history";
+
+/// git may write to a finding only when its `.git` is a directory of its own,
+/// or is not there yet: a symlink or a `gitdir:` file sends git elsewhere.
+pub fn require_own_git_dir(dir: &Path) -> Res<()> {
+    match std::fs::symlink_metadata(dir.join(".git")) {
+        Ok(meta) if !meta.is_dir() => zb_err(format!("{}/{}", dir.display(), GIT_DIR_NOT_OWN)),
+        _ => Ok(()),
+    }
+}
+
 /// Make the folder of a new record, not through a link that leads elsewhere.
 pub fn make_record_dir(store: &Store, dir: &Path) -> Res<()> {
     require_record_dir(store, dir)?;
     std::fs::create_dir_all(dir).map_err(|e| os_error_text(&e))
 }
 
-/// The record folder of a store path that a lane names: a file of one finding,
-/// hunt or program. The store's secrets and state are in no record folder.
-/// Looks at the name only.
-pub fn lane_record_dir(store: &Store, rel: &str) -> Res<PathBuf> {
-    check_file_path(rel)
-        .map_err(|reason| format!("lane file {}: {}", mask_value_str(rel), reason))?;
-    record_dir_of(store, &store.root.join(rel)).ok_or_else(|| {
-        format!(
-            "not a file of a finding, hunt or program: {}",
-            mask_value_str(rel)
-        )
-    })
+/// Why a file may not be written to a place in a record folder.
+#[derive(Debug)]
+pub enum Misplaced {
+    /// Links lead it out of the folder.
+    Outside,
+    /// No record file can be where it lands.
+    Unfit(&'static str),
 }
 
-/// [`lane_record_dir`] that is there, and is still a record folder.
-fn existing_lane_record(store: &Store, rel: &str) -> Res<PathBuf> {
-    let dir = lane_record_dir(store, rel)?;
-    std::fs::metadata(&dir)
-        .map_err(|e| format!("{}: {}", mask_value_str(rel), os_error_text(&e)))?;
-    require_record_dir(store, &dir)?;
-    Ok(dir)
-}
-
-/// Open a lane input, which links must not lead out of its record folder.
-pub fn open_lane_input(store: &Store, rel: &str) -> Res<File> {
-    let dir = existing_lane_record(store, rel)?;
-    let inner = store.root.join(rel);
-    let inner = inner.strip_prefix(&dir).ok().and_then(Path::to_str);
-    inner
-        .and_then(|inner| open_inside(&dir, inner).ok())
-        .map(|(_, file)| file)
-        .ok_or_else(|| {
-            format!(
-                "input {}: not a file inside its record folder",
-                mask_value_str(rel)
-            )
-        })
-}
-
-/// Refuse a lane output that links would write out of its record folder.
-pub fn check_lane_output(store: &Store, rel: &str) -> Res<()> {
-    let dir = existing_lane_record(store, rel)?;
-    let inner = require_inside(&store.root.join(rel), &dir, "lane output")?;
-    // A link inside the folder may still lead where no record file can be.
+/// Whether a write to `target`, following the links on the way, lands where a
+/// record file of the folder `dir` can be.
+pub fn check_destination(target: &Path, dir: &Path) -> Result<(), Misplaced> {
+    let inner = require_inside(target, dir, "destination").map_err(|_| Misplaced::Outside)?;
     match inner.to_str() {
         Some("") => Ok(()),
-        Some(inner) => check_file_path(inner)
-            .map(drop)
-            .map_err(|reason| format!("lane output {}: {}", mask_value_str(rel), reason)),
-        None => zb_err(format!(
-            "lane output {}: not UTF-8",
-            mask_value_str(rel)
-        )),
+        Some(inner) => check_file_path(inner).map(drop).map_err(Misplaced::Unfit),
+        None => Err(Misplaced::Unfit("not UTF-8")),
     }
 }
 
@@ -264,7 +242,7 @@ fn walk(
                 let link = leave_cache
                     && child.is_none()
                     && !path.starts_with("attachments/")
-                    && std::fs::symlink_metadata(root.join(&path))?.is_symlink();
+                    && std::fs::symlink_metadata(root.join(&path)).is_ok_and(|m| m.is_symlink());
                 if cache || link {
                     out.skipped.push(path);
                 } else if let Some(child) = &child {
@@ -580,6 +558,34 @@ mod tests {
             kind: RecordKind::Hunt,
             dir: store.root.join("hunts/h"),
         }
+    }
+
+    /// The predicate runs after a name is listed and before the file is looked
+    /// at, so it can take the file away at that point.
+    #[test]
+    fn a_file_removed_during_the_walk_does_not_fail_it() {
+        let store = store_with("vanish", "hunts/h/notes.md");
+        let record = hunt(&store);
+        let remove_then_allow = |_: &[&str]| {
+            std::fs::remove_file(record.dir.join("notes.md")).unwrap();
+            true
+        };
+        let walked = record.walked(&remove_then_allow, true);
+        assert!(walked.is_ok(), "{:?}", walked.err());
+    }
+
+    #[test]
+    fn a_folder_removed_during_the_walk_does_not_fail_it() {
+        let store = store_with("vanish-folder", "hunts/h/sub/notes.md");
+        let record = hunt(&store);
+        let remove_then_allow = |segments: &[&str]| {
+            if segments.first() == Some(&"sub") {
+                let _ = std::fs::remove_dir_all(record.dir.join("sub"));
+            }
+            true
+        };
+        let walked = record.walked(&remove_then_allow, true);
+        assert!(walked.is_ok(), "{:?}", walked.err());
     }
 
     /// A caller with a narrower list than `/files/` gets only what it allows,

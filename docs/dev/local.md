@@ -71,8 +71,8 @@ server; run it rather than exporting these by hand:
 `scripts/seed-store.py --root <dir> --scale tiny|small|large` writes a
 deterministic fictional dataset through the `zb` CLI only: platforms,
 vendors, programs in every state, hunts in every state, findings in every
-state with CVSS/vendor/text/null severities, ledger verdicts, lanes in
-several states and agent presence. Dates span about 90 days and every list
+state with CVSS/vendor/text/null severities, ledger verdicts and agent
+presence. Dates span about 90 days and every list
 filter has both matching and non-matching rows.
 
 The root must be disposable: under this checkout's `target/` or `.scratch/`,
@@ -93,7 +93,7 @@ scripts/smoke-local.sh
 
 Seeds `target/local-dev/smoke/store`, starts `zb serve` on a free port,
 checks `/api/health`, `GET /`, first-run setup plus logout/login, non-zero
-counts for overview/programs/findings/hunts/lanes/agents, matching and empty
+counts for overview/programs/findings/hunts/agents, matching and empty
 results for the list filters, MCP `tools/list` parity between HTTP and stdio,
 and a clean exit on SIGTERM. Evidence lands in `target/local-dev/smoke.log`
 and `target/local-dev/smoke-evidence/`.

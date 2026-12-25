@@ -262,8 +262,6 @@ enum Out {
     Hits,
     /// A long text read from a character offset.
     Window,
-    /// A claimed lane record, with the claim's fields at the top level.
-    Claim,
     /// The findings review view.
     Review,
     /// Untouched: read by the plugin, not by a model.
@@ -395,7 +393,7 @@ const fn tool(
 }
 
 const RECORD_KINDS: &[&str] = &[
-    "program", "policy", "hunt", "finding", "price", "lane", "vendor", "platform", "schema",
+    "program", "policy", "hunt", "finding", "price", "vendor", "platform", "schema",
 ];
 
 fn get_record(a: &Args) -> Result<Plan, String> {
@@ -410,10 +408,6 @@ fn get_record(a: &Args) -> Result<Plan, String> {
         "hunt" => ("hunt_show", take(a, &["ref"])),
         "finding" => ("finding_show", take(a, &["ref"])),
         "price" => ("finding_price", take(a, &["ref"])),
-        "lane" => (
-            "lane_show",
-            with(take(a, &["ref=lane"]), "json", json!(true)),
-        ),
         "vendor" => ("vendor_show", take(a, &["ref=id"])),
         _ => ("platform_show", take(a, &["ref=id"])),
     };
@@ -562,28 +556,6 @@ fn commit_finding(a: &Args) -> Result<Plan, String> {
     Ok(Plan::new(vec![init, commit], Out::Auto))
 }
 
-fn claim_lane(a: &Args) -> Result<Plan, String> {
-    if a.contains_key("lane") {
-        reject(a, &["kind", "hunt", "timeout"], "claiming a named lane")?;
-        let args = take(a, &["lane", "agent", "focus", "ttl", "session"]);
-        return Ok(run("lane_claim", with(args, "json", json!(true))));
-    }
-    reject(a, &["focus", "session"], "waiting for a lane; pass `lane`")?;
-    let args = take(a, &["kind", "hunt", "agent", "ttl", "timeout"]);
-    Ok(Plan::new(
-        vec![call("watch_lane", with(args, "claim", json!(true)))],
-        Out::Claim,
-    ))
-}
-
-fn copy_lane_files(a: &Args) -> Result<Plan, String> {
-    Ok(if text(a, "direction") == "materialize" {
-        run("lane_materialize", take(a, &["lane", "nonce", "dir=to"]))
-    } else {
-        run("lane_submit", take(a, &["lane", "nonce", "dir=from"]))
-    })
-}
-
 const POC_PARTS: &[&str] = &["record", "section", "checklist", "verdict"];
 
 const POC_SECTION_NAMES: [&str; POC_SECTIONS.len()] = {
@@ -708,14 +680,6 @@ fn review_findings(a: &Args) -> Result<Plan, String> {
     ))
 }
 
-fn get_lane_stats(a: &Args) -> Result<Plan, String> {
-    if text(a, "view") == "load" {
-        reject(a, &["since", "groupBy"], "view=load")?;
-        return Ok(run("lane_load", with(Args::new(), "json", json!(true))));
-    }
-    Ok(run("lane_stats", take(a, &["since", "groupBy"])))
-}
-
 fn get_workspace(a: &Args) -> Result<Plan, String> {
     if text(a, "view") == "check" {
         return Ok(run("workspace_check", take(a, &["repo"])));
@@ -744,7 +708,7 @@ static TOOLS: &[Tool] = &[
     // Default: reads.
     tool("get_record", Core, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
         &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
-    tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings, lanes have list_lanes.",
+    tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
         &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
     tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
         &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
@@ -764,9 +728,6 @@ static TOOLS: &[Tool] = &[
     tool("check_repo", Core, READ_OPEN, "Is a GitHub repo eligible for a program: scope rows plus live archived/private flags. offline=true skips GitHub. run_gate gives the program-level verdict.",
         &[s("repo").req(), s("program").req(), b("offline")],
         |a| Ok(run("program_repo_check", with(a.clone(), "json", json!(true))))),
-    tool("list_lanes", Core, READ, "The lane board with state and claim. available=true for claimable lanes, mine=true for yours. One lane: get_record kind=lane.",
-        &[s("kind"), s("hunt"), s("state"), s("agent"), s("program"), s("focus"), b("available"), b("mine"), LIMIT, OFFSET],
-        |a| Plan::new(vec![call("lane_list", take(a, &["kind", "hunt", "state", "agent", "program", "focus", "available", "mine"]))], Out::List).paged(a, LIST_LIMIT)),
 
     // Default: writes.
     tool("add_ledger_entry", Core, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
@@ -791,19 +752,6 @@ static TOOLS: &[Tool] = &[
         &[s("ref").req(), l("files").req().about("absolute paths on the server; over HTTP a relative one is read from the finding folder")], attach_file),
     tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
         &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
-    tool("open_lane", Core, WRITE, "Create a claimable lane under a hunt. parts splits it; input and output name store files that copy_lane_files moves.",
-        &[s("hunt").req(), s("kind").req(), s("focus"), s("title"), i("parts"), s("sourceEvent"), e("priority", &["normal", "high", "low"]), l("requires"), l("input"), l("output")],
-        |a| Ok(run("lane_open", a.clone()))),
-    tool("claim_lane", Core, WRITE, "Take a leased claim and get its nonce. Without lane, waits up to timeout for a claimable one matching kind and hunt.",
-        &[s("agent").req(), s("lane"), s("kind"), s("hunt"), s("focus"), s("ttl"), s("session"), s("timeout").or(Dflt::S("60s"))], claim_lane),
-    tool("heartbeat_lane", Core, WRITE, "Keep your lane claim alive and optionally record progress.",
-        &[s("lane").req(), s("nonce").req(), s("focus"), s("ttl"), s("phase"), i("percent"), s("note")],
-        |a| Ok(run("lane_heartbeat", a.clone()))),
-    tool("release_lane", Core, WRITE, "End your lane claim. Omit outcome to reopen the lane, with note as the handoff.",
-        &[s("lane").req(), s("nonce").req(), e("outcome", &["done", "parked", "blocked"]), s("note")],
-        |a| Ok(run("lane_release", a.clone()))),
-    tool("copy_lane_files", Core, DESTROY, "For a claimed lane: materialize copies its inputs from the store into dir; submit verifies its outputs in dir and overwrites them in the store.",
-        &[s("lane").req(), s("nonce").req(), e("direction", &["materialize", "submit"]).req(), s("dir").req()], copy_lane_files),
 
     // Stage records.
     tool("set_report", Stages, WRITE, "Write hunter report fields. The first write needs target, component, entryPoint, sink, rootCause, cwe, impact and prerequisites.",
@@ -835,8 +783,6 @@ static TOOLS: &[Tool] = &[
         &[s("query"), i("limit").or(Dflt::I(6))], review_findings),
     tool("get_finding_stats", Ops, READ, "Count findings in buckets.",
         &[e("groupBy", &["severity", "state", "program", "program,severity"])], |a| Ok(run("finding_stats", a.clone()))),
-    tool("get_lane_stats", Ops, READ, "Lane activity. view=stats: claims and outcomes, optionally since and grouped. view=load: live claims per machine.",
-        &[e("view", &["stats", "load"]).or(Dflt::S("stats")), s("since").about("like 7d"), e("groupBy", &["agent", "machine", "kind", "day"])], get_lane_stats),
     tool("record_notify", Ops, WRITE, "Record that a finding round was announced, refusing duplicates. sent=true records one already sent and skips eligibility.",
         &[s("ref").req(), i("round"), b("sent")], |a| Ok(run("finding_notify_record", a.clone()))),
     tool("plan_gc", Ops, READ, "Dry plan of duplicate and stale data that could be reclaimed. Writes nothing.",
@@ -875,7 +821,7 @@ static TOOLS: &[Tool] = &[
 
     // Called by the ZuBug plugin, not by a model.
     tool("report_presence", Presence, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
-        &[s("agent").req(), s("machine").req(), s("session"), s("project"), l("lane"), s("state")],
+        &[s("agent").req(), s("machine").req(), s("session"), s("project"), s("state")],
         |a| raw("agent_status", a.clone())),
     tool("poll_events", Presence, WRITE, "Plugin use: read one agent's events and acknowledge up to ack.",
         &[s("agent").req(), i("cursor"), i("ack"), i("limit")],
@@ -1007,10 +953,6 @@ pub(crate) fn instructions(scope: &Scope) -> String {
             "Record dead ends and results with add_ledger_entry.",
         ),
         (
-            &["claim_lane", "heartbeat_lane", "release_lane"],
-            "Lane work: claim_lane, heartbeat_lane while working, release_lane when done.",
-        ),
-        (
             &["create_finding", "update_finding", "commit_finding"],
             "Findings: create_finding, update_finding, commit_finding.",
         ),
@@ -1115,20 +1057,7 @@ fn run_argv(
     root: Option<&str>,
     executor: &dyn ToolExecutor,
 ) -> Result<ToolOutcome, String> {
-    let mut argv = ops::build_argv(op, args, root);
-    ops::bound_blocking_argv(op, &mut argv);
-    executor.run(op.name, &argv)
-}
-
-/// Run one CLI operation and hand back its streams unshaped, for callers that
-/// are not a model (the web API).
-pub fn run_op(
-    name: &str,
-    args: &Args,
-    root: Option<&str>,
-    executor: &dyn ToolExecutor,
-) -> Result<ToolOutcome, String> {
-    run_argv(find_op(name), args, root, executor)
+    executor.run(op.name, &ops::build_argv(op, args, root))
 }
 
 /// Some commands report a verdict through their exit code and print it.
@@ -1190,8 +1119,6 @@ fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
                 .join("\n");
             push_text(plan, text, &mut blocks);
         }
-        // The claimer needs the nonce wherever it falls, so nothing is cut.
-        Out::Claim => blocks.push(shape::whole(&shape::lift_claim(first))),
         Out::Window => {
             let (chunk, note) = shape::window(first, plan.offset);
             blocks.push(chunk);

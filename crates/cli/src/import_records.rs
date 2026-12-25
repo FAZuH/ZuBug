@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::commands::link_finding;
-use crate::confined::require_inside;
+use crate::files::check_file_path;
+use crate::record_files::check_destination;
 use crate::record_files::require_record_dir;
+use crate::record_files::Misplaced;
 use crate::net::*;
 use crate::secrets::{redact, scan_secrets, value_looks_secret};
 use crate::store::*;
@@ -240,14 +242,26 @@ fn import_dest(kind: &str, dest: &Value, base: &Path) -> Res<String> {
             path_text_str(dest_s)
         ));
     }
+    let unfit = |reason: &str| {
+        format!(
+            "file destination not allowed: \'{}\': {}",
+            path_text_str(dest_s),
+            reason
+        )
+    };
+    // The name as given, then where it leads.
+    check_file_path(&normalized).map_err(unfit)?;
     // Below a folder that is not there, there is no link to follow.
-    if base.exists()
-        && require_inside(&base.join(&normalized), base, "file destination").is_err()
-    {
-        return zb_err(format!(
-            "file destination escapes the record directory: \'{}\'",
-            path_text_str(dest_s)
-        ));
+    if base.exists() {
+        check_destination(&base.join(&normalized), base).map_err(|misplaced| {
+            match misplaced {
+                Misplaced::Outside => format!(
+                    "file destination escapes the record directory: \'{}\'",
+                    path_text_str(dest_s)
+                ),
+                Misplaced::Unfit(reason) => unfit(reason),
+            }
+        })?;
     }
     Ok(normalized)
 }

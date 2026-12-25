@@ -42,9 +42,7 @@ pub(crate) enum Verb {
     Serve,
     Auth,
     Agent,
-    Lane,
     Gc,
-    Watch,
     File,
 }
 
@@ -60,7 +58,7 @@ enum Access {
 }
 
 impl Verb {
-    const ALL: [Verb; 34] = [
+    const ALL: [Verb; 32] = [
         Verb::Init,
         Verb::Path,
         Verb::Platform,
@@ -91,9 +89,7 @@ impl Verb {
         Verb::Serve,
         Verb::Auth,
         Verb::Agent,
-        Verb::Lane,
         Verb::Gc,
-        Verb::Watch,
         Verb::File,
     ];
 
@@ -129,9 +125,7 @@ impl Verb {
             Verb::Serve => "serve",
             Verb::Auth => "auth",
             Verb::Agent => "agent",
-            Verb::Lane => "lane",
             Verb::Gc => "gc",
-            Verb::Watch => "watch",
             Verb::File => "file",
         }
     }
@@ -229,16 +223,6 @@ impl Verb {
                 "check" => Some("check_finding"),
                 _ => None,
             }),
-            Verb::Lane => Records(match sub {
-                "open" => Some("open_lane"),
-                "list" | "show" => Some("list_lanes"),
-                "load" | "stats" => Some("get_lane_stats"),
-                "claim" => Some("claim_lane"),
-                "heartbeat" => Some("heartbeat_lane"),
-                "release" => Some("release_lane"),
-                "materialize" | "submit" => Some("copy_lane_files"),
-                _ => None,
-            }),
             Verb::Path => Records(Some("get_path")),
             Verb::Report => Records(Some("set_report")),
             Verb::Compliance => Records(Some("set_compliance")),
@@ -249,7 +233,7 @@ impl Verb {
             Verb::Check => Records(Some("check_finding")),
             Verb::Doctor => Records(Some("run_doctor")),
             Verb::Status => Records(Some("get_status")),
-            Verb::Import | Verb::Agent | Verb::Watch => Records(None),
+            Verb::Import | Verb::Agent => Records(None),
         }
     }
 }

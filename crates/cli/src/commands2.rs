@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::confined::{read_text_within, read_within};
+use crate::record_files::require_own_git_dir;
 use crate::record_files::{make_record_dir, require_record_dir};
 use crate::commands::program_ref_matches;
 use crate::git::finding_git_init;
@@ -306,6 +307,7 @@ pub fn cmd_finding_commit(
         }
     }
     let (dir, record) = store.load_finding(reference)?;
+    require_own_git_dir(&dir)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
             "finding {} is not a git repository ({}); run: zb finding git-init {}",
@@ -607,6 +609,7 @@ pub fn cmd_finding_sync_setup(
     url: Option<String>,
 ) -> Res<i32> {
     let (dir, canonical_ref) = resolve_local_finding_dir(store, reference)?;
+    require_own_git_dir(&dir)?;
     let name = remote_name.unwrap_or_else(|| "host".to_string());
     check_component("remote name", &name)?;
     let origin = match url {
@@ -1257,8 +1260,7 @@ fn search_summary(record: &Value) -> String {
 // ------------------------------------------------------- finding migrate
 
 /// Lock held while a migration writes. Agents writing the store do not take
-/// it, so the lane-claim guard below is the other half of "no other agent is
-/// writing".
+/// it, so run a migration with hunts stopped.
 const MIGRATION_LOCK: &str = ".migrate.lock";
 
 struct MigrateEntry {
@@ -1300,9 +1302,6 @@ fn finding_migrate(store: &Store, apply: bool) -> Res<i32> {
     } else {
         None
     };
-    if apply {
-        refuse_active_lane_writers(store)?;
-    }
     let plan = plan_finding_migration(store)?;
     for entry in &plan.entries {
         println!("{}: {} -> {}", entry.reference, entry.legacy, entry.typed);
@@ -1601,36 +1600,6 @@ fn band_label(level: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     }
-}
-
-/// Refuse to rewrite the shared store while another agent holds a live lane
-/// claim. Expired claims do not block: the lane is up for grabs anyway.
-fn refuse_active_lane_writers(store: &Store) -> Res<()> {
-    let (records, _malformed) = crate::lane::lane_records(store);
-    let now = chrono::Utc::now();
-    let mut active: Vec<String> = records
-        .iter()
-        .filter_map(|(_, record)| {
-            let state = get_str(record, "state")?;
-            if matches!(state.as_str(), "done" | "cancelled") {
-                return None;
-            }
-            let claim = record.get("claim").filter(|claim| !claim.is_null())?;
-            if crate::lane::claim_expired(claim, now) {
-                return None;
-            }
-            get_str(record, "lane")
-        })
-        .collect();
-    active.sort();
-    if active.is_empty() {
-        return Ok(());
-    }
-    zb_err(format!(
-        "finding migrate: refusing to write while {} lane claim(s) are active: {} (release them with zb lane release, or retry after the lease expires)",
-        active.len(),
-        active.join(", ")
-    ))
 }
 
 /// Copy the whole store root next to itself before the first write, so a bad

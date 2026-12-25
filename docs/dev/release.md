@@ -31,6 +31,10 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
    `github-actions[bot]`;
 8. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
 
+Steps 7 and 8 are best-effort: a failure there fails the step but not the
+release, because the release is already public. The PR step prints a warning
+with the manual recovery.
+
 The ruleset rejects direct pushes to `main`, so the release commit reaches
 `main` through that PR. Merge it with a merge commit: a squash or rebase
 leaves the tagged commit out of `main`'s history, and the next release refuses
@@ -49,11 +53,16 @@ push can leave `<version>` images in GHCR without a release (pullable if the
 package is public). The next run for that version builds again and overwrites
 those tags.
 
-If a run fails after the tag is pushed (for example publishing the GitHub
-Release or opening the PR), the tag and the images exist and `main` is
-unchanged. Re-running does not recover, because the guard sees the unreleased
-tag and stops before any image is pushed: delete the tag and the
-`chore/release-vX.Y.Z` branch if it was pushed, then dispatch again.
+If publishing the GitHub Release fails after the tag is pushed, the tag and
+the images exist and `main` is unchanged. Re-running does not recover,
+because the guard sees the unreleased tag and stops before any image is
+pushed: delete the tag and the `chore/release-vX.Y.Z` branch if it was
+pushed, then dispatch again.
+
+If opening the release PR or posting to Discord fails, the step shows failed
+and the run still succeeds, because the release is already public. The PR
+step prints a warning with the manual recovery. Open the release PR by hand
+from `chore/release-vX.Y.Z`, or from the tag if the branch was not pushed.
 
 ## Running a release
 

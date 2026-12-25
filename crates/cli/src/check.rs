@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::confined::{read_text_within, read_within};
+use crate::record_files::require_own_git_dir;
+use crate::record_files::GIT_DIR_NOT_OWN;
 use crate::store::Store;
 use crate::util::*;
 
@@ -1262,8 +1264,32 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                     if !meta.is_file() || meta.len() > 2_000_000 {
                         continue;
                     }
-                    let Ok(bytes) = std::fs::read(&p) else {
+                    let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                        warn(
+                            &mut warnings,
+                            "B8",
+                            "an attachment with a name that is not UTF-8 was not scanned"
+                                .to_string(),
+                        );
                         continue;
+                    };
+                    // A warning quotes what it finds, so a symlink that leads
+                    // out of the finding is not read.
+                    let bytes = match read_within(&dir, &format!("attachments/{}", name)) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            warn(
+                                &mut warnings,
+                                "B8",
+                                format!(
+                                    "attachments/{} was not scanned: {}",
+                                    name,
+                                    os_error_text(&e)
+                                ),
+                            );
+                            continue;
+                        }
+                        Err(_) => continue,
                     };
                     if bytes.contains(&0) {
                         continue;
@@ -1271,10 +1297,6 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                     let Ok(text_att) = String::from_utf8(bytes) else {
                         continue;
                     };
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
                     scan_private(
                         &text_att,
                         &format!("attachments/{}", name),
@@ -1537,7 +1559,10 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             );
         }
     }
-    if dir.join(".git").exists() {
+    if require_own_git_dir(&dir).is_err() {
+        // No path: the web review page shows these warnings.
+        warn(&mut warnings, "B16", format!("finding {GIT_DIR_NOT_OWN}"));
+    } else if dir.join(".git").exists() {
         let has_head = crate::git::git_line(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
         if has_head {
             if let Ok(status) = crate::git::git_line(&dir, &["status", "--porcelain"]) {

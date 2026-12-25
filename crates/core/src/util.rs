@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -330,23 +330,7 @@ pub fn atomic_copy(dest: &Path, data: &[u8], atime_ns: i64, mtime_ns: i64) -> Re
     temp.persist(dest).map_err(|e| os_error_text(&e))
 }
 
-pub fn append_jsonl(path: &Path, record: &Value) -> Res<()> {
-    ensure_parent(path)?;
-    let line = format!("{}\n", compact_json(record));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .append(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|e| os_error_text(&e))?;
-    f.lock_exclusive().map_err(|e| os_error_text(&e))?;
-    let r = f.write_all(line.as_bytes()).map_err(|e| os_error_text(&e));
-    let _ = f.unlock();
-    r
-}
-
-/// Host name for claim and event attribution: $HOSTNAME, then
+/// Host name for event attribution: $HOSTNAME, then
 /// /proc/sys/kernel/hostname, then the kernel nodename file, else "unknown".
 pub fn hostname() -> String {
     if let Ok(name) = std::env::var("HOSTNAME") {

@@ -282,27 +282,3 @@ fn migrate_hides_itself_from_group_help_but_still_runs() {
     let out = t.zb_ok(&["finding", "migrate"]);
     assert!(out.contains("dry run"), "{}", out);
 }
-
-#[test]
-fn migrate_apply_refuses_while_a_lane_claim_is_active() {
-    let t = T::new();
-    setup(&t);
-    t.zb_ok(&["hunt", "add", "lane1", "--program", "acme"]);
-    let hunt = t
-        .zb_ok(&["path", "--hunt", "lane1"])
-        .trim()
-        .rsplit('/')
-        .next()
-        .unwrap()
-        .to_string();
-    t.zb_ok(&["lane", "open", "lane1", "--kind", "video"]);
-    let lane = format!("{}/video", hunt);
-    t.zb_ok(&["lane", "claim", &lane, "--agent", "a/video", "--ttl", "1h"]);
-
-    let (code, _out, err) = t.run(&["finding", "migrate", "--apply"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("claimed") || err.contains("active"), "{}", err);
-
-    let out = t.zb_ok(&["finding", "migrate"]);
-    assert!(out.contains("dry run"), "dry run stays read-only: {}", out);
-}
