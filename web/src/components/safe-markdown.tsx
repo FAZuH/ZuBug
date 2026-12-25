@@ -12,7 +12,7 @@ const Address = ({ children }: { children: string }) => (
   </bdi>
 );
 
-const components: Components = {
+const linkComponents: Components = {
   a({ node: _, href = "", children }) {
     const to = safeHref(href);
     if (to === null)
@@ -52,11 +52,32 @@ const components: Components = {
   },
 };
 
-export default function SafeMarkdown({ text }: { text: string }) {
+const plainLinkComponents: Components = {
+  ...linkComponents,
+  a({ node: _, href = "", children }) {
+    return (
+      <span>
+        {children}
+        {href && !href.startsWith("#") && (
+          <>
+            {" "}
+            <Address>{`(${href})`}</Address>
+          </>
+        )}
+      </span>
+    );
+  },
+};
+
+export default function SafeMarkdown({ text, plainLinks = false }: { text: string; plainLinks?: boolean }) {
   return (
     <div className="review-markdown">
       {/* The address is kept as written so it can be shown; `a` and `img` above decide what it may do. */}
-      <Markdown remarkPlugins={[remarkGfm]} urlTransform={(url) => url} components={components}>
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        urlTransform={(url) => url}
+        components={plainLinks ? plainLinkComponents : linkComponents}
+      >
         {text}
       </Markdown>
     </div>

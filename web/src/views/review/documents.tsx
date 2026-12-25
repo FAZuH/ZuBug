@@ -1,5 +1,5 @@
 // Showing one file of a finding. Everything here was written by or copied from the target.
-import { Component, lazy, Suspense, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useState, type ReactNode, type RefObject } from "react";
 
 import { ErrorAlert, LoadingRows } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -105,19 +105,35 @@ export function TextBody({
   return <>{children(load.data)}</>;
 }
 
-export function Video({ finding, file }: { finding: FindingRef; file: ReviewFile }) {
+export function Video({
+  finding,
+  file,
+  videoRef,
+  onTime,
+}: {
+  finding: FindingRef;
+  file: ReviewFile;
+  videoRef?: RefObject<HTMLVideoElement>;
+  /** The current time, when it moves or after a seek. */
+  onTime?: (seconds: number) => void;
+}) {
   const url = fileUrl(finding, file.path);
   const [failed, setFailed] = useState(false);
+  const report = (video: HTMLVideoElement) => onTime?.(video.currentTime);
   return (
     <div className="flex flex-col gap-2">
       <video
         key={url}
+        ref={videoRef}
         controls
         playsInline
         preload="metadata"
         src={url}
         aria-label={"Video " + file.path}
         className="aspect-video w-full rounded-md border bg-black"
+        onLoadedMetadata={(e) => report(e.currentTarget)}
+        onTimeUpdate={(e) => report(e.currentTarget)}
+        onSeeked={(e) => report(e.currentTarget)}
         onError={() => {
           setFailed(true);
           void probeFile(url);
