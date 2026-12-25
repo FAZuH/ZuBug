@@ -2544,14 +2544,37 @@ python3 scripts/archive-lane-data.py --root <store> --out <dir> --apply
   one `db/<table>.jsonl` per table, holding the rows as they were. It reads the
   archive back, compares it with what it read from the store, and only then
   deletes. An archive that does not read back complete deletes nothing.
-- The server image has no python3. On the server, run the script on the host
-  against the data folder, or in a container that mounts the data volume:
+- The server image has no python3. For the server's store, run the block below
+  from a checkout of this repo on the server. It runs the script in a container
+  that mounts the data volume (`<project>_data` under Compose), as the server's
+  user, uid 10001.
+- The container cannot see the host, so the block checks on the host that
+  `<dir>` is in no git work tree and no store. It makes `<dir>` if it is new and
+  gives it to uid 10001. Give it a new folder: an existing one that uid 10001
+  cannot write stops `--apply` before anything is deleted.
 
 ```bash
-docker run --rm --user 10001:10001 -v <data volume>:/data -v <dir>:/out \
-  -v "$PWD/scripts:/tool:ro" python:3-slim \
-  python /tool/archive-lane-data.py --root /data --out /out
+( set -eu
+  out=$(realpath -m <dir>)    # the folder for the archive
+  apply=                      # dry run; then run the block again with apply=--apply
+  d=$out
+  while [ "$d" != / ]; do
+    if [ -e "$d/.git" ] || [ -e "$d/store.db" ]; then
+      echo "$out is inside the git work tree or store $d" >&2
+      exit 1
+    fi
+    d=$(dirname "$d")
+  done
+  if [ ! -e "$out" ]; then
+    mkdir -m 700 "$out"
+    docker run --rm -v "$out:/out" python:3-slim chown 10001:10001 /out
+  fi
+  docker run --rm -i --user 10001:10001 -v <data volume>:/data -v "$out:/out" \
+    python:3-slim python - --root /data --out /out $apply < scripts/archive-lane-data.py
+)
 ```
+
+The folder and the archive belong to uid 10001, so read them with `sudo`.
 
 
 ## Install and workspace
