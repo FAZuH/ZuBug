@@ -711,7 +711,7 @@ fn estimate_amount(finding: &Value, program: Option<&Value>, band_key: &str) -> 
         let payout_row = scope
             .and_then(|scope_rows| {
                 scope_rows.iter().find(|r| {
-                    !crate::price::row_is_archived(r)
+                    !crate::scope::row_is_archived(r)
                         && r.get("asset").and_then(|v| v.as_str()) == Some(asset.as_str())
                 })
             })

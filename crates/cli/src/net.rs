@@ -641,7 +641,7 @@ pub fn payout_value(source: &str, rows: Vec<Value>, fetched_at: &str) -> Value {
 pub fn derive_offers_bounties(scopes: &[Value]) -> Option<bool> {
     let live: Vec<&Value> = scopes
         .iter()
-        .filter(|s| !crate::price::row_is_archived(s))
+        .filter(|s| !crate::scope::row_is_archived(s))
         .collect();
     if live.is_empty() {
         return None;

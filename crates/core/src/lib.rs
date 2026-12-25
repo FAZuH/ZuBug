@@ -3,6 +3,7 @@ pub mod dirs;
 pub mod evidence;
 pub mod git;
 pub mod price;
+pub mod scope;
 pub mod secrets;
 pub mod severity;
 pub mod stages;

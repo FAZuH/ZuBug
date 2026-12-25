@@ -1825,7 +1825,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                 if let Some(existing) = &asset_val {
                     if !existing.is_empty()
                         && existing != a
-                        && !crate::price::covered_by_wildcard(
+                        && !crate::scope::covered_by_wildcard(
                             &program_scope(store, &platform, &handle)?,
                             existing,
                             a,
@@ -1978,7 +1978,7 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                     .and_then(|v| v.as_array())
                     .map(|a| {
                         a.iter()
-                            .filter(|r| !crate::price::row_is_archived(r))
+                            .filter(|r| !crate::scope::row_is_archived(r))
                             .filter_map(|r| r.as_object())
                             .filter_map(|o| o.get("asset").cloned())
                             .collect()
@@ -3745,11 +3745,11 @@ pub fn cmd_gate(
     if let Some(tested) = &asset {
         // Same scope precedence as the price resolver: exact, then wildcard,
         // then the org-level row (case-insensitive).
-        if let Err(reason) = crate::price::gate_scope_row(&scope, tested) {
+        if let Err(reason) = crate::scope::gate_scope_row(&scope, tested) {
             reasons.push(reason);
         }
     } else if !scope.iter().any(|r| {
-        !crate::price::row_is_archived(r)
+        !crate::scope::row_is_archived(r)
             && r.as_object().and_then(|o| o.get("bounty")) == Some(&Value::Bool(true))
     }) {
         reasons.push("no scope row with bounty true".to_string());
@@ -3771,9 +3771,9 @@ pub fn cmd_gate(
             Ok(true) => {
                 warnings.push(format!("repository {} is archived on GitHub", tested));
                 // A scope row that already blocks has given its own reason.
-                if crate::price::gate_scope_row(&scope, tested).is_ok() {
-                    let excluding = crate::price::archived_excluding_row(&scope, tested)
-                        .or_else(|| crate::price::archived_excluding_row(live_rows, tested));
+                if crate::scope::gate_scope_row(&scope, tested).is_ok() {
+                    let excluding = crate::scope::archived_excluding_row(&scope, tested)
+                        .or_else(|| crate::scope::archived_excluding_row(live_rows, tested));
                     if let Some(row) = excluding {
                         reasons.push(format!(
                             "scope row '{}' excludes archived repositories (exclude_archived) and '{}' is archived on GitHub",

@@ -108,7 +108,7 @@ fn with_saved_flags(live: Vec<Value>, saved: &[Value]) -> Vec<Value> {
             let asset = row_name(&row);
             let same = saved
                 .iter()
-                .filter(|r| crate::price::same_scope_entry(r, asset));
+                .filter(|r| crate::scope::same_scope_entry(r, asset));
             let mut excluded: Vec<Value> = vec![];
             let mut no_archived = false;
             for kept in same {
@@ -131,7 +131,7 @@ fn with_saved_flags(live: Vec<Value>, saved: &[Value]) -> Vec<Value> {
     rows.extend(
         saved
             .iter()
-            .filter(|r| crate::price::row_is_archived(r))
+            .filter(|r| crate::scope::row_is_archived(r))
             .cloned(),
     );
     rows
@@ -186,7 +186,7 @@ pub fn judge(fetched: Fetched, saved: &[Value], asset: &str) -> LiveCheck {
                 unverified = Some(format!("the live scope may be truncated: {why}"));
             } else {
                 rows = with_saved_flags(live.rows, saved);
-                let hits = crate::price::scope_hits(&rows, asset);
+                let hits = crate::scope::scope_hits(&rows, asset);
                 put("match", Value::String(hits.level.to_string()));
                 if let Some(row) = hits.deciding.first() {
                     put("covering_row", (*row).clone());
@@ -204,7 +204,7 @@ pub fn judge(fetched: Fetched, saved: &[Value], asset: &str) -> LiveCheck {
                         "no target in the public Bugcrowd brief covers the asset, and the brief may list group-level targets only"
                             .to_string(),
                     );
-                } else if let Err(reason) = crate::price::gate_scope_row(&rows, asset) {
+                } else if let Err(reason) = crate::scope::gate_scope_row(&rows, asset) {
                     blockers.push(reason);
                 }
             }
