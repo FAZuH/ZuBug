@@ -257,6 +257,51 @@ describe("check-in", () => {
     expect(server.last().findings).toEqual(["p/h/ok"])
   })
 
+  test("a persisted overlong applied entry is dropped instead of blocking every check-in", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const overlong = `r-hunt-box-1-per_${"x".repeat(1024)}`
+    const key = stateKey(storage)
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      applied: [overlong, "r-hunt-box-1-per_ok"],
+    })
+
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    expect(server.last().applied).toEqual(["r-hunt-box-1-per_ok"])
+    expect((storage.data.get(key) as { applied: string[] }).applied).toEqual([])
+  })
+
+  test("a persisted overlong slot id is dropped and released before check-in", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const at = Date.parse("2026-01-05T12:00:00Z")
+    const overlong = `s-ses_a-call_${"x".repeat(1024)}`
+    const key = stateKey(storage)
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      slots: {
+        [overlong]: { session: "ses_a", campaign: "c-3", at, ends: 0 },
+        "s-ses_a-call_ok": { session: "ses_a", campaign: "c-3", at, ends: 0 },
+      },
+    })
+
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    expect(server.last().slots).toEqual(["s-ses_a-call_ok"])
+    expect(server.slotDeletes).toEqual([overlong])
+    expect(Object.keys((storage.data.get(key) as { slots: object }).slots)).toEqual(["s-ses_a-call_ok"])
+  })
+
   test.each(["findings", "applied"] as const)(
     "a persisted %s list over 4096 is sent in bounded rounds",
     async (field) => {
