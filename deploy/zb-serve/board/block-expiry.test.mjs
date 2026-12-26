@@ -2,7 +2,7 @@
 // The clock is a file the test rewrites, and the check runs often, so no test waits a minute.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -62,7 +62,11 @@ async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, 
     rmSync(dir, { recursive: true, force: true })
   })
 
-  const setClock = (ms) => writeFileSync(clockFile, iso(ms))
+  // Renamed into place: a check that read a half-written clock would take the real time instead.
+  const setClock = (ms) => {
+    writeFileSync(`${clockFile}.part`, iso(ms))
+    renameSync(`${clockFile}.part`, clockFile)
+  }
   const send = (role, method, path, body, headers = {}) =>
     new Promise((resolve, reject) => {
       const sent = { host: "zubug.test", ...headers }
