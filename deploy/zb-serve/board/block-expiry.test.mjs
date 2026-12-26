@@ -449,6 +449,15 @@ const failWrites = (board, name, payload) => {
   return () => run(`drop trigger ${name}`)
 }
 const failMark = (board) => failWrites(board, "fail_mark", '"block-ended":"1"')
+
+const eventCount = (board) => {
+  const db = new DatabaseSync(join(board.dir, "local.db"))
+  try {
+    return db.prepare("select count(*) as n from a2_events").get().n
+  } finally {
+    db.close()
+  }
+}
 const failReply = (board) => failWrites(board, "fail_reply", '"text":"Block ended.')
 
 async function blockedForAnHour(t, options) {
@@ -562,6 +571,20 @@ test("an unblock that changes nothing does not drop an end still owed", async (t
   await endIsComplete(board, id)
 })
 
+const readDelayPreload = `data:text/javascript,${encodeURIComponent(`
+    import { writeFileSync } from "node:fs"
+    import { join } from "node:path"
+    const json = Response.prototype.json
+    Response.prototype.json = async function (...args) {
+      const value = await json.apply(this, args)
+      if (value?.message?.task) {
+        writeFileSync(join(process.env.BOARD_DATA, "read-signal"), "1")
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+      return value
+    }
+  `)}`
+
 async function strangerCase(t, prepare) {
   // No minute check after the start, so only the request under test can write.
   const board = await start(t, { every: "3600" })
@@ -603,20 +626,7 @@ test("block-until on a failed task does not reopen it", async (t) => {
 
 test("block-until does not reopen a claimed task that its holder fails while block-until reads it", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "bb-"))
-  const preload = `data:text/javascript,${encodeURIComponent(`
-    import { writeFileSync } from "node:fs"
-    import { join } from "node:path"
-    const json = Response.prototype.json
-    Response.prototype.json = async function (...args) {
-      const value = await json.apply(this, args)
-      if (value?.message?.task) {
-        writeFileSync(join(process.env.BOARD_DATA, "read-signal"), "1")
-        await new Promise((resolve) => setTimeout(resolve, 300))
-      }
-      return value
-    }
-  `)}`
-  const board = await start(t, { dir, preload })
+  const board = await start(t, { dir, preload: readDelayPreload })
   const id = await newTask(board)
   const claimed = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })
   assert.equal(claimed.status, 200, claimed.raw)
@@ -630,11 +640,28 @@ test("block-until does not reopen a claimed task that its holder fails while blo
   assert.equal(await stateOf(board, id), "failed")
 })
 
+test("block-until does not undo a reassignment made while block-until reads the task", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bb-"))
+  const board = await start(t, { dir, preload: readDelayPreload })
+  const id = await newTask(board)
+  const first = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/assign`, { for: "zubug:user:hunt+agent-b" })
+  assert.equal(first.status, 200, first.raw)
+  const pending = blockUntil(board, id, { hours: 1 }, "agent-b")
+  await until("block-until reads the task", () => existsSync(join(dir, "read-signal")), 5000)
+  const second = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/assign`, { for: "zubug:user:hunt+agent-c" })
+  assert.equal(second.status, 200, second.raw)
+  const refused = await pending
+  assert.equal(refused.status, 409, refused.raw)
+  assert.equal(refused.body.error.code, "task_not_blocked")
+  assert.equal((await readTask(board, id)).message.task.for, "zubug:user:hunt+agent-c")
+})
+
 test("a pending end on a canceled task clears the block labels", async (t) => {
   const { board, id } = await blockedForAnHour(t)
   const mend = failMark(board)
   board.setClock(T0 + HOUR)
   await until("the end is pending", () => readBlocks(board)[id]?.ending)
+  await lifted(board, id)
   const canceled = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/cancel`, { reason: "dropped" })
   assert.equal(canceled.status, 200, canceled.raw)
   await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
@@ -651,4 +678,108 @@ test("a pending end whose task is missing is logged and dropped", async (t) => {
   const board = await start(t, { blocks })
   await until("the entry is dropped", () => readBlocks(board)[999] === undefined, 2000)
   assert.match(board.output.join(""), /block end dropped/)
+})
+
+const states = [
+  ["ready", async () => {}, 409, "task_not_blocked"],
+  [
+    "blocked",
+    async (board, id) => {
+      assert.equal((await board.send("operator", "POST", `/board/api/tasks/${id}/block`, { reason: "waiting" })).status, 200)
+    },
+    200,
+    undefined,
+  ],
+  [
+    "claimed",
+    async (board, id) => {
+      assert.equal((await agent(board, "agent-b", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })).status, 200)
+    },
+    409,
+    "task_not_blocked",
+  ],
+  [
+    "waiting",
+    async (board, id) => {
+      const need = await agent(board, "agent-a", "POST", "/board/api/tasks", { channel: "general", text: "the need" })
+      assert.equal(need.status, 201, need.raw)
+      const set = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/needs`, { needs: [need.body.task.id] })
+      assert.equal(set.status, 200, set.raw)
+    },
+    409,
+    "task_not_blocked",
+  ],
+  [
+    "failed",
+    async (board, id) => {
+      const claimed = await agent(board, "agent-b", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })
+      assert.equal(claimed.status, 200, claimed.raw)
+      const { epoch, token } = claimed.body.claim
+      const failed = await agent(board, "agent-b", "POST", `/board/api/tasks/${id}/fail`, { epoch, token, reason: "could not" })
+      assert.equal(failed.status, 200, failed.raw)
+    },
+    409,
+    "task_not_blocked",
+  ],
+  [
+    "completed",
+    async (board, id) => {
+      const claimed = await agent(board, "agent-b", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })
+      assert.equal(claimed.status, 200, claimed.raw)
+      const { epoch, token } = claimed.body.claim
+      const completed = await agent(board, "agent-b", "POST", `/board/api/tasks/${id}/complete`, { epoch, token })
+      assert.equal(completed.status, 200, completed.raw)
+    },
+    409,
+    "task_not_blocked",
+  ],
+  [
+    "canceled",
+    async (board, id) => {
+      assert.equal((await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/cancel`, { reason: "dropped" })).status, 200)
+    },
+    409,
+    "task_not_blocked",
+  ],
+  [
+    "edited",
+    async (board, id) => {
+      await setLabels(board, id, { set: { "block-until": iso(T0 + HOUR), "blocked-at": iso(T0) } })
+      assert.equal((await agent(board, "agent-b", "POST", `/board/api/messages/${id}/edit`, { text: "changed text" })).status, 200)
+    },
+    409,
+    "task_edited",
+  ],
+]
+
+for (const [state, prepare, status, code] of states) {
+  test(`block-until refuses a stranger and lets the owner through on a ${state} task`, async (t) => {
+    const { board, id } = await strangerCase(t, prepare)
+    const before = (await readTask(board, id)).message.task
+    const beforeRefusal = eventCount(board)
+    const refused = await blockUntil(board, id, { hours: 1 }, "agent-c")
+    assert.equal(refused.status, 403, refused.raw)
+    assert.equal(refused.body.error.code, "task_not_owned")
+    assert.equal(eventCount(board), beforeRefusal)
+    const afterRefusal = (await readTask(board, id)).message.task
+    assert.equal(afterRefusal.state, before.state)
+    assert.equal(afterRefusal.for, before.for)
+    const beforeAllowed = eventCount(board)
+    const allowed = await blockUntil(board, id, { hours: 1 }, "agent-a")
+    assert.equal(allowed.status, status, allowed.raw)
+    if (code) assert.equal(allowed.body.error.code, code)
+    if (code === "task_not_blocked") assert.equal(eventCount(board), beforeAllowed)
+    const afterAllowed = (await readTask(board, id)).message.task
+    assert.equal(afterAllowed.state, before.state)
+    assert.equal(afterAllowed.for, before.for)
+  })
+}
+
+test("block-until refuses the claimant of a task it does not own", async (t) => {
+  const { board, id } = await strangerCase(t, async (made, task) => {
+    assert.equal((await agent(made, "agent-b", "POST", `/board/api/tasks/${task}/claim`, { lease: 600 })).status, 200)
+  })
+  const refused = await blockUntil(board, id, { hours: 1 }, "agent-b")
+  assert.equal(refused.status, 403, refused.raw)
+  assert.equal(refused.body.error.code, "task_not_owned")
 })

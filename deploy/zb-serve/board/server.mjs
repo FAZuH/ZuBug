@@ -510,9 +510,9 @@ const withHeaders = (response, set) => {
 }
 
 // An agent may set a block's end where it may change the task: its own, or with manage in the
-// channel. The board itself checks that on a write that changes nothing: assigning the task to the
-// actor it is already assigned to.
-async function mayActOnTask(request, id, task) {
+// channel. The board checks that on an assign whose valid body its ownActor refuses after the
+// ownership check and before any write: a 400 invalid_request means the caller may change the task.
+async function mayActOnTask(request, id) {
   if (request.headers.get("x-zubug-role") !== "agent") return null
   const headers = new Headers()
   headers.set("x-zubug-role", "agent")
@@ -525,13 +525,13 @@ async function mayActOnTask(request, id, task) {
     new Request(`${OWN}${API}/tasks/${id}/assign`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ for: task.for }),
+      body: JSON.stringify({ for: "block-until-probe" }),
       signal: request.signal,
     }),
     { internal: true },
   )
   const body = await response.json().catch(() => null)
-  if (response.ok || response.status === 409) return null
+  if (response.status === 400 && body?.error?.code === "invalid_request") return null
   return fail(response.status, body?.error?.code ?? "forbidden", body?.error?.message ?? `#${id} cannot be changed by this agent`)
 }
 
@@ -552,7 +552,7 @@ async function blockUntil(request, id) {
   return withBlocks(async () => {
     const { message } = await taskMessage(id)
     if (!message) return fail(404, "task_not_found", `#${id} isn't a task`)
-    const denied = await mayActOnTask(request, id, message.task)
+    const denied = await mayActOnTask(request, id)
     if (denied) return denied
     if (message.task.state !== "blocked") return fail(409, "task_not_blocked", `#${id} is ${message.task.state}, not blocked`)
     if (message.task.blocked?.kind === "edited") {
