@@ -167,7 +167,15 @@ normal Save with `If-Match`. When the text to replace is gone, the card says
 it may already be applied if the new text is in the file, else that it no
 longer fits; it never claims the change was applied.
 Documents come from the target: src/components/safe-markdown.tsx renders them
-with raw HTML as text, no images, and only http, https and mailto links.
+with raw HTML as text, no markdown images, and only http, https and mailto
+links. Code fences are highlighted with rehype-highlight (common languages
+plus http, dockerfile and nginx). Mermaid fences load the renderer only on
+demand in one hidden frame whose own CSP allows only the bundled script,
+inline styles, data: images and bundled fonts, so a diagram cannot fetch
+URLs; a sanitised data:image/svg+xml image whose alt text is the source
+reaches the page, and a loading, broken, refused or timed out diagram shows
+plain source. GitHub callouts render, and heading and footnote links scroll
+inside the document with md- prefixed ids.
 
 Work is the tasks of the board at /board/api (channel hunts/). src/lib/work.ts
 says what a task means; src/lib/board.ts makes the board's requests. While the
