@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { startBoard, type Board, type BoardSeams } from "./board/board.js"
+import { startCampaigns, type Campaigns, type CampaignSeams } from "./campaign/index.js"
 import { pausedNames } from "./board/front.js"
 import { discoverConnection, type ConnectionConfig } from "./config.js"
 import {
@@ -74,7 +75,9 @@ export interface ExecuteAfterEventLike {
   sessionID: string
   tool: string
   input?: unknown
+  id?: string
   status: "completed" | "error"
+  result?: unknown
 }
 
 export interface ToolDomainLike {
@@ -124,6 +127,9 @@ export interface SyntheticInputLike {
 export interface SessionLike {
   get(input: { sessionID: string }): Promise<unknown>
   synthetic(input: SyntheticInputLike): Promise<unknown>
+  // Used by campaigns only.
+  interrupt?(input: { sessionID: string }): Promise<unknown>
+  list?(input: { parentID: string }): Promise<unknown>
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,
@@ -145,6 +151,9 @@ export interface PluginContextLike {
   event: EventDomainLike
   session: SessionLike
   tool: ToolDomainLike
+  // What campaigns report about the machine.
+  model?: { default?: () => Promise<unknown> }
+  plugin?: { list?: () => Promise<unknown> }
 }
 
 // Compile-time tie to the real v2 API: the import above is type-only (erased
@@ -728,6 +737,17 @@ const server = {
       }),
     )
 
+    let campaigns: Campaigns | undefined
+    try {
+      campaigns = await startCampaigns(ctx, {
+        projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
+        seams: ctx.options?._campaign as CampaignSeams | undefined,
+        log,
+      })
+    } catch (error) {
+      log(new Error(`campaigns are off: ${error instanceof Error ? error.message : String(error)}`))
+    }
+
     try {
       board = await startBoard(ctx, {
         projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
@@ -735,6 +755,7 @@ const server = {
         seams: ctx.options?._board as BoardSeams | undefined,
         mcpFetch: fetchImpl,
         log,
+        ...(campaigns ? { campaignLabel: campaigns.taskLabel } : {}),
       })
       if (board) registrations.push(board.registration)
     } catch (error) {
@@ -742,7 +763,10 @@ const server = {
       log(new Error(`board is off: ${error instanceof Error ? error.message : String(error)}`))
     }
 
+    campaigns?.start(async (sessionID, note) => board?.releaseClaims(sessionID, note))
+
     return async () => {
+      await campaigns?.stop()
       board?.stop()
       stopped = true
       if (pollTimer !== undefined) clearTimeout(pollTimer)
