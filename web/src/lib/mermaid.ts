@@ -110,7 +110,6 @@ const SVG_TAGS = new Set([
 
 const DROP_CONTENT = new Set([
   "script",
-  "foreignobject",
   "iframe",
   "object",
   "embed",
@@ -133,6 +132,8 @@ const DROP_CONTENT = new Set([
   "animatetransform",
   "set",
 ]);
+
+const FOREIGN_TAGS = new Set(["div", "span", "p", "b", "i", "em", "strong", "small", "sub", "sup", "code", "br", "wbr"]);
 
 function localName(tag: string): string {
   const lower = tag.toLowerCase();
@@ -164,8 +165,24 @@ function sanitizeCss(css: string): string {
 }
 
 const UNSAFE_VALUE = /(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|expression\s*\(|url\s*\(\s*['"]?(?!#))/i;
+const LINK_ATTRIBUTES = new Set([
+  "href",
+  "xlink:href",
+  "target",
+  "rel",
+  "download",
+  "hreflang",
+  "referrerpolicy",
+  "ping",
+  "rev",
+  "charset",
+  "coords",
+  "shape",
+  "media",
+  "type",
+]);
 
-function cleanAttributes(raw: string): string {
+function cleanAttributes(raw: string, unwrapLink = false): string {
   let out = "";
   const re = /([^\s=\/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
   let match: RegExpExecArray | null;
@@ -174,6 +191,7 @@ function cleanAttributes(raw: string): string {
     const value = match[2] ?? match[3] ?? match[4] ?? "";
     const lower = name.toLowerCase();
     if (lower.startsWith("on")) continue;
+    if (unwrapLink && LINK_ATTRIBUTES.has(lower)) continue;
     if (["src", "srcset", "action", "formaction", "dynsrc", "lowsrc", "ping", "background"].includes(lower)) continue;
     if (lower === "href" || lower === "xlink:href") {
       if (!value.trim().startsWith("#")) continue;
@@ -186,6 +204,59 @@ function cleanAttributes(raw: string): string {
     }
     out += ` ${name}="${escapeAttr(value)}"`;
   }
+  return out;
+}
+
+/** Safe HTML labels for foreignObject: plain text and simple tags, nothing active. */
+function sanitizeForeignContent(inner: string): string | null {
+  let out = "";
+  const stack: string[] = [];
+  let hasElement = false;
+  let i = 0;
+  while (i < inner.length) {
+    const lt = inner.indexOf("<", i);
+    if (lt === -1) {
+      out += inner.slice(i);
+      break;
+    }
+    out += inner.slice(i, lt);
+    if (inner.startsWith("<!--", lt)) {
+      const close = inner.indexOf("-->", lt + 4);
+      if (close === -1) return null;
+      i = close + 3;
+      continue;
+    }
+    const end = tagEnd(inner, lt);
+    if (end === -1) return null;
+    const raw = inner.slice(lt, end + 1);
+    i = end + 1;
+    const match = /^<\s*(\/?)\s*([A-Za-z][\w:.-]*)/.exec(raw);
+    if (!match) return null;
+    const closing = match[1] === "/";
+    const name = match[2];
+    const tag = localName(name);
+    const selfClosing = /\/\s*>$/.test(raw);
+
+    if (DROP_CONTENT.has(tag) || tag === "style" || tag === "svg" || tag === "math" || tag === "template" || tag === "a") {
+      return null;
+    }
+    if (closing) {
+      const top = stack[stack.length - 1];
+      if (top && localName(top) === tag) {
+        stack.pop();
+        out += `</${top}>`;
+      }
+      continue;
+    }
+    if (!FOREIGN_TAGS.has(tag)) continue;
+    hasElement = true;
+    const attrs = raw
+      .replace(/^<\s*[A-Za-z][\w:.-]*/, "")
+      .replace(/\/?\s*>$/, "");
+    out += `<${name}${cleanAttributes(attrs, true)}${selfClosing ? "/>" : ">"}`;
+    if (!selfClosing) stack.push(name);
+  }
+  if (stack.length > 0 || !hasElement) return null;
   return out;
 }
 
@@ -210,7 +281,7 @@ export function sanitizeMermaidSvg(input: string): string | null {
   if (svg.length === 0 || svg.length > MAX_MERMAID_SVG || !/^<svg[\s>]/i.test(svg)) return null;
 
   let out = "";
-  const stack: string[] = [];
+  const stack: { key: string; emitted: string }[] = [];
   let skipTag: string | null = null;
   let skipDepth = 0;
   let i = 0;
@@ -272,9 +343,10 @@ export function sanitizeMermaidSvg(input: string): string | null {
     }
 
     if (closing) {
-      if (stack.length > 0 && localName(stack[stack.length - 1]) === tag) {
+      const top = stack[stack.length - 1];
+      if (top && top.key === tag) {
         stack.pop();
-        if (SVG_TAGS.has(tag)) out += `</${name}>`;
+        if (top.emitted) out += `</${top.emitted}>`;
       }
       continue;
     }
@@ -289,13 +361,35 @@ export function sanitizeMermaidSvg(input: string): string | null {
       continue;
     }
 
-    if (!SVG_TAGS.has(tag)) continue;
-
-    const attrs = raw
+    const attrsRaw = raw
       .replace(/^<\s*[A-Za-z][\w:.-]*/, "")
       .replace(/\/?\s*>$/, "");
-    out += `<${name}${cleanAttributes(attrs)}${selfClosing ? "/>" : ">"}`;
-    if (!selfClosing) stack.push(name);
+
+    if (tag === "foreignobject") {
+      if (selfClosing) {
+        out += `<${name}${cleanAttributes(attrsRaw)}/>`;
+        continue;
+      }
+      const rest = svg.slice(i);
+      const close = /<\/foreignobject\s*>/i.exec(rest);
+      if (!close) return null;
+      const safe = sanitizeForeignContent(rest.slice(0, close.index));
+      i += close.index + close[0].length;
+      if (safe === null) continue;
+      out += `<${name}${cleanAttributes(attrsRaw)}>${safe}</${name}>`;
+      continue;
+    }
+
+    if (tag === "a") {
+      out += `<g${cleanAttributes(attrsRaw, true)}${selfClosing ? "/>" : ">"}`;
+      if (!selfClosing) stack.push({ key: "a", emitted: "g" });
+      continue;
+    }
+
+    if (!SVG_TAGS.has(tag)) continue;
+
+    out += `<${name}${cleanAttributes(attrsRaw)}${selfClosing ? "/>" : ">"}`;
+    if (!selfClosing) stack.push({ key: tag, emitted: name });
   }
 
   if (skipTag !== null || stack.length > 0) return null;

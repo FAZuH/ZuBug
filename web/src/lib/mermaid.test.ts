@@ -43,6 +43,18 @@ test("a safe diagram SVG keeps its shapes, local references and size", () => {
   expect(mermaidSvgSize(clean ?? "")).toEqual({ width: 120, height: 80 });
 });
 
+test("a linked node keeps its layout attributes when the link is removed", () => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 160"><g class="nodes"><a xlink:href="https://example.invalid/clicked" href="javascript:alert(1)" target="_blank" rel="noopener" data-look="classic" transform="translate(20 30)" class="clickable" style="cursor:pointer"><g class="node" id="source-node"><rect width="80" height="40"/><text>Source node</text></g></a></g></svg>';
+  const clean = sanitizeMermaidSvg(svg);
+  expect(clean).not.toBeNull();
+  expect(clean).toContain('transform="translate(20 30)"');
+  expect(clean).toContain('class="clickable"');
+  expect(clean).toContain('data-look="classic"');
+  expect(clean).toContain('id="source-node"');
+  expect(clean).not.toMatch(/<a\b|xlink:href|href=|target=|rel=/i);
+});
+
 test.each([
   ['flowchart LR\n  A@{ img: "http://example.invalid/pixel.png", w: 60, h: 60 } --> B', true],
   ['flowchart LR\n  A@{ shape: image, img: "//example.invalid/pixel.png" } --> B', true],
@@ -57,6 +69,17 @@ test("mermaid source allows the size limit and refuses one character over it", (
   expect(mermaidSourceAllowed("x".repeat(MAX_MERMAID_SOURCE))).toBe(true);
   expect(mermaidSourceAllowed("x".repeat(MAX_MERMAID_SOURCE + 1))).toBe(false);
   expect(mermaidSourceAllowed('flowchart LR\n  A@{ img: "http://example.invalid/pixel.png" } --> B')).toBe(false);
+});
+
+test("a foreignObject label keeps safe text and attributes", () => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><switch><foreignObject x="10" y="10" width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml" class="label" style="text-align: center">Start</div></foreignObject><text x="50" y="25">Start</text></switch></svg>';
+  const clean = sanitizeMermaidSvg(svg);
+  expect(clean).toContain("<foreignObject");
+  expect(clean).toContain('x="10"');
+  expect(clean).toContain('class="label"');
+  expect(clean).toContain("Start");
+  expect(clean).not.toMatch(/<script|<img|\son\w+=|href=/i);
 });
 
 test.each([
