@@ -28,10 +28,10 @@ export function refreshCampaign(id: string): Promise<unknown> {
 }
 
 export function useCampaigns(): Resource<Campaign[]> {
-  return useSyncExternalStore(campaignsStore.subscribe, campaignsStore.getSnapshot);
+  return useSyncExternalStore(campaignsStore.subscribe, campaignsStore.getSnapshot, campaignsStore.getSnapshot);
 }
 
 export function useCampaignDetail(id: string): Resource<CampaignDetail> {
   const store = campaignDetailStore(id);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

@@ -10,13 +10,39 @@ import {
   parseCampaignChanges,
   parseCampaignForm,
   type Campaign,
+  type CampaignCoreInput,
   type CampaignFormDraft,
+  type CampaignFormResult,
+  type CampaignFullInput,
 } from "@/lib/campaigns";
 import { navigate } from "@/lib/router";
 import { CampaignDetailInfo } from "./campaign-detail-info";
 import { CampaignFields, useAssignmentOptions } from "./campaign-form";
 import { campaignDetailStore, refreshCampaign, useCampaignDetail } from "./data";
 import { BackLink, CampaignHeader } from "./parts";
+
+export function editorDraft(campaign: Campaign, edits: Partial<CampaignFormDraft>): CampaignFormDraft {
+  const prepared = campaign.status === "prepared";
+  const ended = campaign.status === "ended";
+  const server = campaignFormOf(campaign);
+  return ended ? server : { ...server, ...edits, ...(!prepared && { programs: server.programs, coordinator: server.coordinator }) };
+}
+
+export function editorSaveInput(
+  campaign: Campaign,
+  draft: CampaignFormDraft,
+): CampaignFormResult<CampaignCoreInput | CampaignFullInput> {
+  return campaign.status === "prepared" ? parseCampaignForm(draft) : parseCampaignChanges(draft);
+}
+
+/** Keep typed fields on a failed save or a failed refresh. */
+export function editsAfterSave(
+  edits: Partial<CampaignFormDraft>,
+  result: { kind: "ok" } | { kind: "failed"; message: string },
+  detailError: string,
+): Partial<CampaignFormDraft> {
+  return result.kind === "failed" || detailError ? edits : {};
+}
 
 function CampaignEditor({ campaign }: { campaign: Campaign }) {
   const prepared = campaign.status === "prepared";
@@ -30,9 +56,7 @@ function CampaignEditor({ campaign }: { campaign: Campaign }) {
   const options = useAssignmentOptions(prepared);
 
   const server = campaignFormOf(campaign);
-  const draft: CampaignFormDraft = ended
-    ? server
-    : { ...server, ...edits, ...(!prepared && { programs: server.programs, coordinator: server.coordinator }) };
+  const draft = editorDraft(campaign, edits);
   const dirty = Object.keys(editedFields(draft, server)).length > 0;
 
   async function save(e: FormEvent) {
@@ -40,16 +64,16 @@ function CampaignEditor({ campaign }: { campaign: Campaign }) {
     if (!dirty || busy) return;
     setSaved(false);
     setSaveError("");
-    const parsed = prepared ? parseCampaignForm(draft) : parseCampaignChanges(draft);
+    const parsed = editorSaveInput(campaign, draft);
     setErrors(parsed.errors);
     if (!parsed.value) return;
     setBusy(true);
     const result = await updateCampaign(campaign.id, parsed.value);
     await refreshCampaign(campaign.id);
+    const detailError = campaignDetailStore(campaign.id).getSnapshot().error;
     setBusy(false);
+    setEdits((current) => editsAfterSave(current, result, detailError));
     if (result.kind === "failed") return setSaveError(result.message);
-    // If the refresh failed the server's copy here is the old one: keep the text.
-    if (!campaignDetailStore(campaign.id).getSnapshot().error) setEdits({});
     setSaved(true);
   }
 

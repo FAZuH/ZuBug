@@ -1,5 +1,7 @@
 // /campaigns: the current one first with Stop or Resume, then the prepared one
 // with Start, Edit and Discard, then the past ones.
+import type { ReactNode } from "react";
+
 import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,10 +49,15 @@ function CurrentCard({ campaign }: { campaign: Campaign }) {
   );
 }
 
-export function CampaignsView() {
-  const campaigns = useCampaigns();
-  const list = campaigns.data ?? [];
-  const current = currentCampaign(list);
+export interface CampaignsBoardProps {
+  data: Campaign[] | null;
+  error: string;
+  onRetry: () => void;
+  currentCard?: ReactNode;
+}
+
+export function CampaignsBoard({ data, error, onRetry, currentCard }: CampaignsBoardProps) {
+  const list = data ?? [];
   const prepared = list.find((campaign) => campaign.status === "prepared") ?? null;
   const past = orderedCampaigns(list).filter((campaign) => campaign.status === "ended");
 
@@ -65,7 +72,7 @@ export function CampaignsView() {
           >
             Budgets
           </Link>
-          {campaigns.data !== null && !prepared && (
+          {data !== null && !prepared && (
             <Link to="/campaigns/new" className={cn(buttonVariants({ size: "sm" }), "pointer-coarse:min-h-11")}>
               New campaign
             </Link>
@@ -73,18 +80,18 @@ export function CampaignsView() {
         </div>
       </div>
 
-      {campaigns.data === null && campaigns.error ? (
-        <ErrorAlert title="Couldn't load campaigns." onRetry={() => void campaignsStore.refresh()} />
-      ) : campaigns.data === null ? (
+      {data === null && error ? (
+        <ErrorAlert title="Couldn't load campaigns." onRetry={onRetry} />
+      ) : data === null ? (
         <LoadingRows />
       ) : (
         <>
-          {campaigns.error && <ErrorText>{campaigns.error}</ErrorText>}
+          {error && <ErrorText>{error}</ErrorText>}
           {list.length === 0 ? (
             <p className="text-sm text-muted-foreground">No campaigns.</p>
           ) : (
             <div className="space-y-3">
-              {current && <CurrentCard key={current.id} campaign={current} />}
+              {currentCard}
               {prepared && (
                 <article key={prepared.id} aria-label={"Campaign " + prepared.id} className={CARD}>
                   <CampaignHeader campaign={prepared} title={<CampaignLink campaign={prepared} />} edit />
@@ -107,5 +114,18 @@ export function CampaignsView() {
         </>
       )}
     </div>
+  );
+}
+
+export function CampaignsView() {
+  const campaigns = useCampaigns();
+  const current = currentCampaign(campaigns.data ?? []);
+  return (
+    <CampaignsBoard
+      data={campaigns.data}
+      error={campaigns.error}
+      onRetry={() => void campaignsStore.refresh()}
+      currentCard={current ? <CurrentCard key={current.id} campaign={current} /> : null}
+    />
   );
 }

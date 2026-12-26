@@ -5,7 +5,7 @@ import {
   parseBudgets,
   parseCampaign,
   parseCampaignDetail,
-  parseCampaigns,
+  parseCampaignPage,
   parseProgramOptions,
   type BudgetSettings,
   type Campaign,
@@ -56,8 +56,34 @@ export async function load<T>(
   return parsed;
 }
 
-export const loadCampaigns = (signal?: AbortSignal): Promise<Campaign[]> =>
-  load(campaignsUrl, signal, "campaigns", parseCampaigns);
+const CAMPAIGN_PAGE = 500;
+
+export async function loadCampaigns(signal?: AbortSignal): Promise<Campaign[]> {
+  const out: Campaign[] = [];
+  const seen = new Set<string>();
+  let offset = 0;
+  for (;;) {
+    const page = await load(
+      campaignsUrl + "?limit=" + CAMPAIGN_PAGE + "&offset=" + offset,
+      signal,
+      "campaigns",
+      parseCampaignPage,
+    );
+    const fresh = page.campaigns.filter((campaign) => !seen.has(campaign.id));
+    for (const campaign of page.campaigns) {
+      if (!seen.has(campaign.id)) {
+        seen.add(campaign.id);
+        out.push(campaign);
+      }
+    }
+    const count = page.count > 0 ? page.count : page.campaigns.length;
+    if (page.total === null || out.length >= page.total) break;
+    if (count <= 0 || fresh.length === 0) break;
+    offset += count;
+    if (offset >= page.total) break;
+  }
+  return out;
+}
 export const loadCampaignDetail = (id: string, signal?: AbortSignal): Promise<CampaignDetail> =>
   load(campaignUrl(id), signal, "the campaign", parseCampaignDetail);
 export const loadBudgets = (signal?: AbortSignal): Promise<BudgetSettings> =>

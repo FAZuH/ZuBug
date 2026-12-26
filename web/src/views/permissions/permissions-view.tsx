@@ -12,6 +12,21 @@ import { ResourceStore } from "@/views/overview/resource-store";
 import { REQUEST_POLL_MS, waitingStore } from "./data";
 import { RequestCard } from "./request-card";
 
+/** What a card shows: the outcome here, else "Closed" once gone. */
+export function cardClosed(card: Card, decided: ReadonlyMap<string, string>): string | null {
+  return decided.get(card.key) ?? (card.gone ? "Closed" : null);
+}
+
+/** Keeps pending cards; decided or gone cards leave. */
+export function clearClosedCards(cards: Card[], decided: ReadonlyMap<string, string>): Card[] {
+  return cards.filter((card) => cardClosed(card, decided) === null);
+}
+
+/** The request id and decision the page sends for one card. */
+export async function decideCard(card: Card, decision: Decision) {
+  return decide(card.request.id, decision);
+}
+
 export function PermissionsView() {
   // Its own store: a list from an earlier visit is never shown as waiting.
   const [store] = useState(() => new ResourceStore<RequestList>(browserHost, loadRequests, REQUEST_POLL_MS));
@@ -24,11 +39,11 @@ export function PermissionsView() {
     setBoard({ from: list.data, cards: mergeCards(board.cards, list.data.requests) });
   }
 
-  const closed = (card: Card) => decided.get(card.key) ?? (card.gone ? "Closed" : null);
+  const closed = (card: Card) => cardClosed(card, decided);
   const anyClosed = board.cards.some((card) => closed(card) !== null);
 
   async function send(card: Card, decision: Decision, outcome: string) {
-    const result = await decide(card.request.id, decision);
+    const result = await decideCard(card, decision);
     if (result.kind === "ok") {
       setDecided((old) => new Map(old).set(card.key, outcomeText(result.data.outcome, outcome)));
     }
@@ -53,7 +68,7 @@ export function PermissionsView() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setBoard({ ...board, cards: board.cards.filter((card) => closed(card) === null) })}
+            onClick={() => setBoard({ ...board, cards: clearClosedCards(board.cards, decided) })}
             className="pointer-coarse:min-h-11"
           >
             Clear closed

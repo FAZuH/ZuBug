@@ -63,10 +63,19 @@ export function parseCampaign(value: unknown): Campaign | null {
   };
 }
 
+export function parseCampaignPage(body: unknown): { campaigns: Campaign[]; count: number; total: number | null } | null {
+  const raw = rec(body);
+  if (!raw || !Array.isArray(raw.campaigns)) return null;
+  const campaigns = raw.campaigns.map(parseCampaign).filter((c): c is Campaign => c !== null);
+  return {
+    campaigns,
+    count: typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : campaigns.length,
+    total: typeof raw.total === "number" && Number.isFinite(raw.total) ? raw.total : null,
+  };
+}
+
 export function parseCampaigns(body: unknown): Campaign[] | null {
-  const list = rec(body)?.campaigns;
-  if (!Array.isArray(list)) return null;
-  return list.map(parseCampaign).filter((c): c is Campaign => c !== null);
+  return parseCampaignPage(body)?.campaigns ?? null;
 }
 
 /** The running or stopped one first, then the prepared one, then past ones. */

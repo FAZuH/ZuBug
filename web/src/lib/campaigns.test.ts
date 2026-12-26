@@ -22,6 +22,7 @@ import {
   parseCampaignChanges,
   parseCampaignDetail,
   parseCampaignForm,
+  parseCampaignPage,
   parseCampaigns,
   parseProgramOptions,
   parseTargets,
@@ -108,6 +109,18 @@ describe("parseCampaigns", () => {
       campaigns: [{ id: "c-3", status: "running" }, { id: "c-2", status: "ended" }, { id: "c-1" }],
     };
     expect(parseCampaigns(answer)?.map((c) => c.id)).toEqual(["c-3", "c-2"]);
+  });
+
+  test("a page keeps its count and total, when the server sends them", () => {
+    expect(parseCampaignPage({ count: 2, total: 5, campaigns: [{ id: "c-3", status: "running" }] })).toEqual({
+      campaigns: [expect.objectContaining({ id: "c-3" })],
+      count: 2,
+      total: 5,
+    });
+    expect(parseCampaignPage({ campaigns: [{ id: "c-3", status: "running" }] })).toMatchObject({
+      count: 1,
+      total: null,
+    });
   });
 
   test.each([[{}], [{ campaigns: "none" }], [null]])("no campaigns list in %p is null", (body) => {

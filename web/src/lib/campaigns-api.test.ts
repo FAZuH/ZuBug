@@ -60,7 +60,56 @@ test("the path helpers encode ids, names and grants", () => {
 test("loading campaigns reads the list", async () => {
   answer({ campaigns: [{ id: "c-3", status: "running", programs: [], targets: [] }] });
   expect((await loadCampaigns())?.map((c) => c.id)).toEqual(["c-3"]);
-  expect(calls[0].url).toBe("/api/campaigns");
+  expect(calls[0].url).toBe("/api/campaigns?limit=500&offset=0");
+});
+
+test("loading campaigns pages until total is covered", async () => {
+  const pages = [
+    { count: 2, total: 5, campaigns: [{ id: "c-5", status: "ended" }, { id: "c-4", status: "ended" }] },
+    { count: 2, total: 5, campaigns: [{ id: "c-3", status: "running" }, { id: "c-2", status: "ended" }] },
+    { count: 1, total: 5, campaigns: [{ id: "c-1", status: "ended" }] },
+  ];
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify(pages[urls.length - 1]), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+
+  expect((await loadCampaigns()).map((c) => c.id)).toEqual(["c-5", "c-4", "c-3", "c-2", "c-1"]);
+  expect(urls).toEqual([
+    "/api/campaigns?limit=500&offset=0",
+    "/api/campaigns?limit=500&offset=2",
+    "/api/campaigns?limit=500&offset=4",
+  ]);
+});
+
+test("a list page that advances nothing stops instead of looping", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({ count: 1, total: 3, campaigns: [{ id: "c-1", status: "ended" }] }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+  expect((await loadCampaigns()).map((c) => c.id)).toEqual(["c-1"]);
+  expect(urls).toHaveLength(2);
+});
+
+test("an empty page before total still stops", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify({ count: 0, total: 3, campaigns: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  expect(await loadCampaigns()).toEqual([]);
+  expect(urls).toHaveLength(1);
 });
 
 test("a load failure keeps the server's error", async () => {

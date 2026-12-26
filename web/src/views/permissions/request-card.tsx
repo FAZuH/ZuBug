@@ -95,6 +95,23 @@ function QuestionFields({
   );
 }
 
+export type CardAction = "approve_once" | "approve_campaign" | "refuse" | "answer" | "done" | "dismiss";
+
+/** The exact decision body and outcome word for one card action. */
+export function decisionFor(
+  action: CardAction,
+  message = "",
+  answers: string[][] | null = null,
+): { decision: Decision; outcome: string } | null {
+  const withMessage = messageOf(message);
+  if (action === "approve_once") return { decision: { decision: "approve_once" }, outcome: "Approved once" };
+  if (action === "approve_campaign") return { decision: { decision: "approve_campaign" }, outcome: "Allowed for the campaign" };
+  if (action === "refuse") return { decision: { decision: "refuse", ...withMessage }, outcome: "Refused" };
+  if (action === "done") return { decision: { decision: "done", ...withMessage }, outcome: "Done" };
+  if (action === "dismiss") return { decision: { decision: "refuse", ...withMessage }, outcome: "Dismissed" };
+  return answers ? { decision: { decision: "answer", answers }, outcome: "Answered" } : null;
+}
+
 export interface RequestCardViewProps {
   request: PendingRequest;
   now: number;
@@ -126,7 +143,10 @@ export function RequestCardView({
 }: RequestCardViewProps) {
   const off = busy || closed !== null;
   const left = request.deadline === null ? null : Date.parse(request.deadline) - now;
-  const withMessage = messageOf(message);
+  const send = (action: CardAction, answers: string[][] | null = null, text = message) => {
+    const payload = decisionFor(action, text, answers);
+    if (payload) onDecide(payload.decision, payload.outcome);
+  };
 
   const messageField = (label: string, placeholder: string) => (
     <Input
@@ -161,7 +181,7 @@ export function RequestCardView({
           <Button
             type="button"
             disabled={off || !approvable}
-            onClick={() => onDecide({ decision: "approve_once" }, "Approved once")}
+            onClick={() => send("approve_once")}
             className={TOUCH}
           >
             Approve once
@@ -170,7 +190,7 @@ export function RequestCardView({
             type="button"
             variant="outline"
             disabled={off || !approvable}
-            onClick={() => onDecide({ decision: "approve_campaign" }, "Allowed for the campaign")}
+            onClick={() => send("approve_campaign")}
             className={cn("h-auto min-h-9 py-2 whitespace-normal", TOUCH)}
           >
             {allowWords(request.tool)}
@@ -182,7 +202,7 @@ export function RequestCardView({
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => onDecide({ decision: "refuse", ...withMessage }, "Refused")}
+            onClick={() => send("refuse")}
             className={REFUSE}
           >
             Refuse{others > 0 && ` +${others} ${others === 1 ? "other" : "others"}`}
@@ -208,7 +228,7 @@ export function RequestCardView({
           <Button
             type="button"
             disabled={off || !answers}
-            onClick={() => answers && onDecide({ decision: "answer", answers }, "Answered")}
+            onClick={() => answers && send("answer", answers)}
             className={TOUCH}
           >
             Answer
@@ -217,7 +237,7 @@ export function RequestCardView({
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => onDecide({ decision: "refuse" }, "Refused")}
+            onClick={() => send("refuse", null, "")}
             className={REFUSE}
           >
             Refuse
@@ -239,7 +259,7 @@ export function RequestCardView({
           <Button
             type="button"
             disabled={off}
-            onClick={() => onDecide({ decision: "done", ...withMessage }, "Done")}
+            onClick={() => send("done")}
             className={TOUCH}
           >
             Done
@@ -248,7 +268,7 @@ export function RequestCardView({
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => onDecide({ decision: "refuse", ...withMessage }, "Dismissed")}
+            onClick={() => send("dismiss")}
             className={REFUSE}
           >
             Dismiss
