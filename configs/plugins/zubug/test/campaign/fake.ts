@@ -18,6 +18,7 @@ export const CAMPAIGN = {
   assignment: { coordinator: true, orchestrator: true },
   task_label: "campaign=c-3",
   joined_at: "2026-01-05T10:00:00Z",
+  permission_timeout_minutes: 30,
 }
 
 export function fakeCampaignServer() {
@@ -29,10 +30,19 @@ export function fakeCampaignServer() {
     warnGrace: { percent: 120, seconds: 300 },
     goneSlots: [] as string[],
     slot: { granted: true } as { granted: boolean; reason?: string },
+    autoAccept: false,
+    openRequests: [] as object[],
+    decisions: [] as object[],
+    requestDeadline: null as string | null,
+    requestFail: null as number | null,
   }
   const checkIns: CheckIn[] = []
   const slotPuts: Array<{ slot: string; body: Record<string, unknown> }> = []
   const slotDeletes: string[] = []
+  const requestPuts: Array<{ id: string; body: Record<string, unknown> }> = []
+  const requestDeletes: string[] = []
+  const appliedIds = new Set<string>()
+  const openRequests = new Map<string, { id: string; kind: string; task: string | null }>()
   const requests: Array<{ method: string; path: string; authorization: string; origin: string | null }> = []
 
   const handle = async (request: Request): Promise<Response> => {
@@ -47,16 +57,26 @@ export function fakeCampaignServer() {
     if (mode.status === "down") return Response.json({ error: "made to fail" }, { status: 500 })
     if (request.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ error: "no" }, { status: 401 })
     if (path === "/plugin/check-in") {
-      checkIns.push((await request.json()) as CheckIn)
+      const body = (await request.json()) as CheckIn
+      checkIns.push(body)
+      for (const id of body.applied) {
+        appliedIds.add(id)
+        openRequests.delete(id)
+      }
+      const decided = new Set(mode.decisions.map((one) => (one as { id?: string }).id ?? ""))
+      const manual = mode.openRequests.filter((one) => !decided.has((one as { id?: string }).id ?? ""))
+      const listed = [...manual, ...openRequests.values()].filter(
+        (one, index, all) => all.findIndex((other) => (other as { id?: string }).id === (one as { id?: string }).id) === index,
+      )
       return Response.json({
         campaign: mode.campaign,
         stop: mode.stop,
         limits: mode.limits,
         warn_grace: mode.warnGrace,
-        auto_accept: false,
+        auto_accept: mode.autoAccept,
         gone_slots: mode.goneSlots,
-        open_requests: [],
-        decisions: [],
+        open_requests: listed,
+        decisions: mode.decisions.filter((one) => !appliedIds.has((one as { id?: string }).id ?? "")),
       })
     }
     const slot = /^\/plugin\/slots\/([^/]+)$/.exec(path)?.[1]
@@ -68,6 +88,25 @@ export function fakeCampaignServer() {
       slotDeletes.push(decodeURIComponent(slot))
       return new Response(null, { status: 204 })
     }
+    const requestId = /^\/plugin\/requests\/([^/]+)$/.exec(path)?.[1]
+    if (requestId && request.method === "PUT") {
+      const id = decodeURIComponent(requestId)
+      if (mode.requestFail !== null) return Response.json({ error: "made to fail" }, { status: mode.requestFail })
+      const body = (await request.json()) as Record<string, unknown>
+      requestPuts.push({ id, body })
+      if (typeof body.kind === "string") {
+        const task = typeof body.task === "string" ? body.task : null
+        if (!openRequests.has(id)) openRequests.set(id, { id, kind: body.kind, task })
+      }
+      return Response.json({ id, status: "pending", deadline: mode.requestDeadline })
+    }
+    if (requestId && request.method === "DELETE") {
+      if (mode.requestFail !== null) return Response.json({ error: "made to fail" }, { status: mode.requestFail })
+      const id = decodeURIComponent(requestId)
+      requestDeletes.push(id)
+      openRequests.delete(id)
+      return new Response(null, { status: 204 })
+    }
     return Response.json({ error: "not found" }, { status: 404 })
   }
 
@@ -77,6 +116,8 @@ export function fakeCampaignServer() {
     checkIns,
     slotPuts,
     slotDeletes,
+    requestPuts,
+    requestDeletes,
     requests,
     last: (): CheckIn => checkIns.at(-1)!,
     stop(fields: Record<string, unknown>) {
@@ -126,6 +167,8 @@ export interface PluginOptions {
   plugins?: object[]
   env?: Record<string, string | undefined>
   settings?: Record<string, unknown>
+  permissions?: Record<string, Array<Record<string, unknown>>>
+  forms?: Record<string, Array<Record<string, unknown>>>
   onInterrupt?: (sessionID: string) => Promise<void>
   seams?: Record<string, unknown>
 }
@@ -147,6 +190,8 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     sessionDirectory: project,
     storage,
     sessions,
+    ...(options.permissions ? { permissions: options.permissions } : {}),
+    ...(options.forms ? { forms: options.forms } : {}),
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {

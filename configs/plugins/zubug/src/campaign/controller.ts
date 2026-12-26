@@ -1,10 +1,12 @@
 // The check-in loop of one machine, and what it enforces on campaign sessions:
 // subagent slots, stops, and the refusals that go with them.
 import { asRecord } from "../json.js"
+import type { FormDomainLike, PermissionDomainLike } from "../server.js"
 import type { CampaignClient } from "./client.js"
 import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
 import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
+import { createRequestFlow, type BoardActions } from "./request-flow.js"
 import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
 
@@ -38,6 +40,9 @@ export interface ControllerDeps {
   registry: Registry
   client: CampaignClient
   session: SessionActions
+  permission?: PermissionDomainLike
+  form?: FormDomainLike
+  board: () => BoardActions | undefined
   machine: string
   now: () => number
   persist: () => Promise<void>
@@ -85,6 +90,22 @@ export function createController(deps: ControllerDeps) {
   const stop = (): Stop | null => effectiveStop(state, online, now())
 
   const current = (entry: CampaignSession): boolean => entry.campaign === state.campaign?.id
+
+  const flow = createRequestFlow({
+    state,
+    runtime,
+    registry,
+    client,
+    ...(deps.permission ? { permission: deps.permission } : {}),
+    ...(deps.form ? { form: deps.form } : {}),
+    machine: deps.machine,
+    now,
+    persist,
+    log: deps.log,
+    online: () => online,
+    board: deps.board,
+    over: (entry) => entry.over === true || !current(entry) || state.campaign?.status === "ended",
+  })
 
   /** No model turn: the session is counted and its hunting has to stop. */
   const latched = (entry: CampaignSession): boolean =>
@@ -164,8 +185,23 @@ export function createController(deps: ControllerDeps) {
   }
 
   const beforeTool = async (call: ToolCall): Promise<void> => {
+    const args = asRecord(call.input)
+    if (call.id && typeof args?.command === "string") {
+      const entry = await registry.resolve(call.sessionID)
+      if (entry) {
+        // The permission ask names only the call id; the full command is here.
+        runtime.commands.delete(call.id)
+        runtime.commands.set(call.id, args.command)
+        if (runtime.commands.size > 2000) {
+          for (const key of runtime.commands.keys()) {
+            runtime.commands.delete(key)
+            if (runtime.commands.size <= 1500) break
+          }
+        }
+      }
+    }
     const subagent = call.tool === "subagent"
-    const claim = call.tool === "zboard_task" && asRecord(call.input)?.action === "claim"
+    const claim = call.tool === "zboard_task" && args?.action === "claim"
     const elsewhere = SESSION_TOOLS.has(call.tool)
     if (!subagent && !claim && !elsewhere) return
     const entry = await registry.resolve(call.sessionID)
@@ -220,6 +256,10 @@ export function createController(deps: ControllerDeps) {
   }
 
   const onEvent = async (type: string, data: Record<string, unknown>): Promise<void> => {
+    if (type === "permission.asked" || type === "permission.replied" || type === "form.created" || type === "form.replied" || type === "form.cancelled") {
+      await flow.observe(type, data)
+      return
+    }
     if (type === "shell.created") {
       const info = asRecord(data.info)
       const owner = asRecord(info?.metadata)?.sessionID
@@ -246,6 +286,7 @@ export function createController(deps: ControllerDeps) {
       releaseSlots((slot) => slot.child === sessionID)
       delete state.sessions[sessionID]
       runtime.runs.delete(sessionID)
+      await flow.sessionDeleted(sessionID)
       return persist()
     }
     if (type === "session.usage.updated") {
@@ -433,6 +474,8 @@ export function createController(deps: ControllerDeps) {
   const accept = (answer: Answer, sent: CheckIn): void => {
     online = true
     failing = false
+    state.autoAccept = answer.autoAccept
+    state.applied = state.applied.filter((id) => !sent.applied.includes(id))
     for (const entry of Object.values(state.sessions)) {
       if (answer.campaign === null) entry.over = true
       else if (entry.campaign !== answer.campaign.id || answer.campaign.status === "ended") entry.over = true
@@ -472,19 +515,25 @@ export function createController(deps: ControllerDeps) {
 
   /** One round. Answers how long to wait for the next one. */
   const tick = async (baseMs?: number): Promise<number> => {
+    await flow.settled()
+    const mark = flow.mark()
     const sent = await build()
     let gone: string[] = []
     let ok = false
+    let accepted: Answer | undefined
     try {
       const result = await client.checkIn(sent)
       if (result.supported) {
         accept(result.answer, sent)
+        accepted = result.answer
         gone = result.answer.goneSlots
         ok = true
       } else fail()
     } catch (error) {
       fail(error)
     }
+    if (accepted) await flow.afterAnswer(accepted, sent, mark)
+    await flow.tick()
     await enforce()
     await retake(gone)
     sweep()
@@ -499,8 +548,15 @@ export function createController(deps: ControllerDeps) {
     beforeTurn,
     onEvent,
     tick,
-    /** Resolves when the slot deletions on their way are done. */
-    settled: async (): Promise<void> => void (await Promise.all(deleting)),
+    /** Resolves when the slot and request operations on their way are done. */
+    settled: async (): Promise<void> => {
+      await Promise.all(deleting)
+      await flow.settled()
+    },
+    /** Lists permissions and questions OpenCode already holds for campaign sessions. */
+    scan: async (): Promise<void> => void (await flow.scan()),
+    needsYou: (sessionID: string, input: unknown) => flow.needsYou(sessionID, input),
+    close: (): void => flow.close(),
     /** For the board: `undefined` for a session outside any campaign. */
     async taskLabel(sessionID: string): Promise<{ key: string; value: string } | undefined> {
       const entry = await registry.resolve(sessionID)

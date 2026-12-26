@@ -1,0 +1,222 @@
+// The needs-you tool: a campaign session files a request and parks its task on
+// the real board, keeps extending it while open, and handles Done and dismiss.
+import { afterEach, describe, expect, test } from "bun:test"
+import type { CampaignApi } from "../../src/campaign/index.ts"
+import { cleanupAll, flush, memoryStorage } from "../harness.ts"
+import { setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
+import { fakeCampaignServer } from "./fake.ts"
+
+afterEach(cleanupAll)
+
+async function setup(options: { project?: string; storage?: ReturnType<typeof memoryStorage> } = {}) {
+  const board = await startBoard()
+  const proxy = startProxy(board)
+  const server = fakeCampaignServer()
+  proxy.mode.campaigns = (request) => {
+    const headers = new Headers(request.headers)
+    headers.set("authorization", "Bearer campaign-token-000111222")
+    return server.handle(new Request(request, { headers }))
+  }
+  const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
+  let api: CampaignApi | undefined
+  const sessions = new Map<string, { agent?: string; parentID?: string }>([
+    ["ses_orc", { agent: "foreman" }],
+    ["ses_hunter", { agent: "hunter", parentID: "ses_orc" }],
+    ["ses_mine", { agent: "build" }],
+  ])
+  let plugin = await startPlugin(proxy, {
+    ...(options.project ? { project: options.project } : {}),
+    ...(options.storage ? { storage: options.storage } : {}),
+    sessions,
+    campaign: {
+      manual: true,
+      now: () => clock.now,
+      zbVersion: async () => "0.7.0",
+      onStart: (started: CampaignApi) => (api = started),
+    },
+  })
+  const tick = async (): Promise<void> => {
+    await flush()
+    await api!.tick()
+    await api!.settled()
+    await flush()
+  }
+  await tick()
+  api!.register("ses_orc", "orchestrator")
+  if (!options.project) {
+    plugin.emitData("session.created", { sessionID: "ses_hunter", parentID: "ses_orc", agent: "hunter" })
+    await flush()
+  }
+  await tick()
+  const labelledTask = async (focus: string): Promise<string> => {
+    const id = await plugin.create("ses_mine", { text: "Record the proof", focus })
+    await setLabels(board, id, { set: { campaign: "c-3" } })
+    return id
+  }
+  const open = async (focus = "account"): Promise<{ id: string; card: string; request: string }> => {
+    const id = await labelledTask(focus)
+    await plugin.task("ses_hunter", { action: "claim", id })
+    const card = await plugin.call("ses_hunter", "zubug_needs_you", {
+      detail: "Needs a second account to continue.",
+      task: id,
+    })
+    return { id, card, request: server.requestPuts.at(-1)!.id }
+  }
+  return {
+    board,
+    proxy,
+    server,
+    clock,
+    tick,
+    plugin,
+    api: () => api,
+    labelledTask,
+    open,
+    restarted: async (storage = memoryStorage(), project?: string) => {
+      await plugin.stop()
+      api = undefined
+      plugin = await startPlugin(proxy, {
+        project: project ?? plugin.project,
+        storage,
+        sessions,
+        campaign: {
+          manual: true,
+          now: () => clock.now,
+          zbVersion: async () => "0.7.0",
+          onStart: (started: CampaignApi) => (api = started),
+        },
+      })
+      return plugin
+    },
+  }
+}
+
+const blockUntilCalls = (proxy: { requests: Array<{ method: string; path: string }> }, task: string): number =>
+  proxy.requests.filter((one) => one.path.endsWith(`/tasks/${task}/block-until`)).length
+
+describe("needs you", () => {
+  test("the tool files the request, parks the task, and tells the agent to take other work", async () => {
+    const { board, server, plugin, open } = await setup()
+
+    const { id, card, request } = await open()
+
+    expect(request).toMatch(/^r-box-a-ny_[0-9a-f]+$/)
+    expect(server.requestPuts.at(-1)!.body).toMatchObject({
+      campaign: "c-3",
+      machine: "box-a",
+      session: "ses_hunter",
+      kind: "needs_you",
+      detail: "Needs a second account to continue.",
+      task: id,
+    })
+    const hunter = await plugin.nameOf("ses_hunter")
+    const task = (await taskOf(board, id)).message
+    expect(task.task.state).toBe("blocked")
+    expect(task.labels["blocked-by"]).toBe(hunter)
+    expect(card).toContain("take other work")
+  })
+
+  test("the detail's secrets are removed from the board block and task thread", async () => {
+    const { board, plugin, labelledTask } = await setup()
+    const id = await labelledTask("secret")
+    await plugin.task("ses_hunter", { action: "claim", id })
+
+    await plugin.call("ses_hunter", "zubug_needs_you", {
+      detail: "Use sk-abcdefgh12345678 for the second account",
+      task: id,
+    })
+
+    const thread = JSON.stringify(await taskOf(board, id))
+    expect(thread).not.toContain("sk-abcdefgh12345678")
+  })
+
+  test("the task is optional", async () => {
+    const { server, tick, plugin } = await setup()
+
+    const card = await plugin.call("ses_hunter", "zubug_needs_you", { detail: "No board task here" })
+
+    expect(card).toContain("filed")
+    expect(card).not.toContain("Task #")
+    expect(server.requestPuts.at(-1)!.body).not.toHaveProperty("task")
+    await tick()
+  })
+
+  test("only campaign sessions with a synced server and a detail can file one", async () => {
+    const { plugin, labelledTask } = await setup()
+    const id = await labelledTask("bad")
+
+    await expect(plugin.call("ses_mine", "zubug_needs_you", { detail: "Help", task: id })).rejects.toThrow("campaign sessions")
+    await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "  ", task: id })).rejects.toThrow("detail is required")
+  })
+
+  test("while open the task's block is extended", async () => {
+    const { proxy, clock, tick, open } = await setup()
+    const { id } = await open()
+    const before = blockUntilCalls(proxy, id)
+
+    clock.now += 6 * 60 * 60 * 1000 + 1
+    await tick()
+
+    expect(blockUntilCalls(proxy, id)).toBe(before + 1)
+  })
+
+  test("done reopens the task and posts the operator's message", async () => {
+    const { board, server, tick, open } = await setup()
+    const { id, request } = await open()
+    server.mode.decisions = [
+      { id: request, outcome: "done", task: id, message: "Account created: deadbolt://example-vault/example-item/password" },
+    ]
+
+    await tick()
+
+    const task = await taskOf(board, id)
+    expect(task.message.task.state).toBe("ready")
+    expect(task.replies.map((one: { text: string }) => one.text).join("\n")).toContain("deadbolt://example-vault/example-item/password")
+  })
+
+  test("dismiss after a restart stays blocked and posts the message", async () => {
+    const first = await setup()
+    const { id, request } = await first.open("restart-dismiss")
+    first.server.mode.openRequests = [{ id: request, kind: "needs_you", task: id }]
+    await first.restarted(memoryStorage())
+    await first.tick()
+    first.server.mode.decisions = [{ id: request, outcome: "refused", task: id, message: "Dismissed after restart" }]
+    await first.tick()
+    const task = await taskOf(first.board, id)
+    expect(task.message.task.state).toBe("blocked")
+    expect(task.replies.map((one: { text: string }) => one.text).join("\n")).toContain("Dismissed after restart")
+  })
+
+  test("dismiss leaves the task blocked, posts the message, and stops extending", async () => {
+    const { board, proxy, server, clock, tick, open } = await setup()
+    const { id, request } = await open()
+    server.mode.decisions = [
+      { id: request, outcome: "refused", task: id, message: "Wrong request; use the test account." },
+    ]
+
+    await tick()
+
+    const task = await taskOf(board, id)
+    expect(task.message.task.state).toBe("blocked")
+    expect(task.replies.map((one: { text: string }) => one.text).join("\n")).toContain("Wrong request; use the test account.")
+    const before = blockUntilCalls(proxy, id)
+    clock.now += 12 * 60 * 60 * 1000
+    await tick()
+    expect(blockUntilCalls(proxy, id)).toBe(before)
+  })
+
+  test("open_requests restores a parked task after a restart and extends it again", async () => {
+    const first = await setup()
+    const { id, request } = await first.open("restart")
+    first.server.mode.openRequests = [{ id: request, kind: "needs_you", task: id }]
+    const before = blockUntilCalls(first.proxy, id)
+
+    await first.restarted(memoryStorage())
+    await first.tick()
+
+    expect(blockUntilCalls(first.proxy, id)).toBe(before + 1)
+    first.server.mode.decisions = [{ id: request, outcome: "done", task: id, message: "Done after restart" }]
+    await first.tick()
+    expect((await taskOf(first.board, id)).message.task.state).toBe("ready")
+  })
+})

@@ -135,6 +135,9 @@ export interface HarnessOptions {
   sessions?: Map<string, { agent?: string; parentID?: string; tokens?: Record<string, unknown> }>
   // Extra context members, such as the model and plugin domains.
   context?: Record<string, unknown>
+  // Pending permissions and question forms OpenCode already holds.
+  permissions?: Record<string, Array<Record<string, unknown>>>
+  forms?: Record<string, Array<Record<string, unknown>>>
   // Runs inside session.interrupt, as what an interrupt sets off does.
   onInterrupt?: (sessionID: string) => Promise<void>
 }
@@ -163,6 +166,21 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   // injections reject (a session that refuses to wake).
   const syntheticCalls: Array<Record<string, unknown>> = []
   let syntheticFailures = 0
+  // Pending permissions and question forms by session, and the plugin's answers.
+  const permissions = new Map<string, Array<Record<string, unknown>>>(
+    Object.entries(options.permissions ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
+  )
+  const forms = new Map<string, Array<Record<string, unknown>>>(
+    Object.entries(options.forms ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
+  )
+  const permissionLists: string[] = []
+  const formLists: string[] = []
+  const permissionReplies: Array<Record<string, unknown>> = []
+  const formReplies: Array<Record<string, unknown>> = []
+  const formCancels: Array<Record<string, unknown>> = []
+  let permissionReplyFailures = 0
+  let formReplyFailures = 0
+  let formCancelFailures = 0
   const ctx = {
     ...options.context,
     options: { _events: options.events ?? false, ...options.options },
@@ -198,6 +216,51 @@ export async function setupPlugin(options: HarnessOptions = {}) {
           .filter(([, facts]) => facts.parentID === input?.parentID)
           .map(([id, facts]) => ({ id, ...facts })),
       }),
+      form: {
+        list: async (input?: { sessionID: string }) => {
+          formLists.push(input?.sessionID ?? "")
+          return forms.get(input?.sessionID ?? "") ?? []
+        },
+        reply: async (input: Record<string, unknown>) => {
+          sessionCalls.push("form.reply")
+          if (formReplyFailures > 0) {
+            formReplyFailures -= 1
+            throw new Error("form reply rejected")
+          }
+          formReplies.push(input)
+          const sessionID = String(input.sessionID ?? "")
+          const formID = String(input.formID ?? "")
+          forms.set(sessionID, (forms.get(sessionID) ?? []).filter((one) => one.id !== formID))
+        },
+        cancel: async (input: Record<string, unknown>) => {
+          sessionCalls.push("form.cancel")
+          if (formCancelFailures > 0) {
+            formCancelFailures -= 1
+            throw new Error("form cancel rejected")
+          }
+          formCancels.push(input)
+          const sessionID = String(input.sessionID ?? "")
+          const formID = String(input.formID ?? "")
+          forms.set(sessionID, (forms.get(sessionID) ?? []).filter((one) => one.id !== formID))
+        },
+      },
+    },
+    permission: {
+      list: async (input?: { sessionID: string }) => {
+        permissionLists.push(input?.sessionID ?? "")
+        return permissions.get(input?.sessionID ?? "") ?? []
+      },
+      reply: async (input: Record<string, unknown>) => {
+        sessionCalls.push("permission.reply")
+        if (permissionReplyFailures > 0) {
+          permissionReplyFailures -= 1
+          throw new Error("permission reply rejected")
+        }
+        permissionReplies.push(input)
+        const sessionID = String(input.sessionID ?? "")
+        const requestID = String(input.requestID ?? "")
+        permissions.set(sessionID, (permissions.get(sessionID) ?? []).filter((one) => one.id !== requestID))
+      },
     },
     tool: {
       transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
@@ -241,6 +304,22 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     syntheticCalls,
     failSynthetic: (times = 1) => {
       syntheticFailures = times
+    },
+    permissions,
+    forms,
+    permissionLists,
+    formLists,
+    permissionReplies,
+    formReplies,
+    formCancels,
+    failPermissionReply: (times = 1) => {
+      permissionReplyFailures = times
+    },
+    failFormReply: (times = 1) => {
+      formReplyFailures = times
+    },
+    failFormCancel: (times = 1) => {
+      formCancelFailures = times
     },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),
