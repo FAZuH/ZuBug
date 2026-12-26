@@ -94,6 +94,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["auth", "status"],
     &["auth", "logout"],
     &["auth", "git-credential"],
+    &["account", "reset-password"],
     &["gc", "plan"],
     &["gc", "dedup"],
     &["gc", "sweep"],

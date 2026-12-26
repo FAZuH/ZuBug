@@ -218,14 +218,16 @@ a token file into the volume before first start:
    writable by uid 10001.
 
 4. `docker compose up -d`. Open the web UI, complete first-run setup (set
-   the web password), and verify the MCP healthcheck turns healthy
+   the `admin` password), and verify the MCP healthcheck turns healthy
    (`docker compose ps`). Later token rotation is done from the web
    Settings page; it rewrites the token file in place (`/data/serve-token`
-   by default, or `ZUBUG_SERVE_TOKEN_FILE`).
+   by default, or `ZUBUG_SERVE_TOKEN_FILE`). A lost admin password is reset
+   on the server with `zb account reset-password admin` (the new password is
+   read from a prompt or stdin, never argv).
 
-The volume persists across container recreation: store.db, auth.db (web
-password + sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the web
-snapshot (if taken), and a rotated serve-token all survive.
+The volume persists across container recreation: store.db, auth.db (accounts,
+password hashes and sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the
+web snapshot (if taken), and a rotated serve-token all survive.
 
 ## Add a platform or program
 
@@ -282,7 +284,8 @@ The board is at `/board/`. `proxy` asks `zb serve`
 | Caller | May |
 |---|---|
 | the ZuBug bearer token | use `/board/api/`: read, post, react and label. On a task in `hunts/` it may also block, unblock, reopen, assign, cancel and set what it needs, whoever created it. It must send a name in `x-board-profile`. |
-| the web login cookie | everything, and the board's web page |
+| the admin web login cookie | everything, and the board's web page |
+| a reviewer web login cookie | nothing: `/api/auth/check` answers `403`, so `/board/` and its API are refused (the rest of the web app keeps working with the reviewer route list) |
 | neither | nothing: `401`. A browser that opens a page is sent to `/`, the web login. |
 
 `board` has no network. It listens on a Unix socket in the volume
@@ -392,9 +395,12 @@ volume stays.
 Stop the container (`docker compose down`, keep the volume) and restart
 the previous `zb serve` with the same root and token file (and any
 relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/config/cache env). The
-previous binary reads the same store; note the newer binary may have
-created `auth.db` and the web snapshot under the web state dir, which the
-old binary ignores.
+previous binary reads the same store. The newer binary migrates `auth.db` to
+accounts: the old password moves to `admin`, old sessions are deleted, and the
+legacy `credential` row keeps a copy of the admin password, so the previous
+binary accepts the current admin password and has no reviewer sessions. It may
+also have created the web snapshot under the web state dir, which the old
+binary ignores.
 
 ## Contract
 

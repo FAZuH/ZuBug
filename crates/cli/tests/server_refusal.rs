@@ -811,6 +811,7 @@ const REFUSED: &[&str] = &[
 
 /// Commands about this machine, or the moving of files: they still run.
 const RUNS: &[&str] = &[
+    "account reset-password",
     "auth git-credential",
     "auth login",
     "auth logout",

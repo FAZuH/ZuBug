@@ -12,6 +12,7 @@ use crate::committer::{self, Written};
 use zb_core::git::Repo;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
+use crate::access;
 use crate::auth;
 use crate::httpd;
 use crate::util::*;
@@ -438,8 +439,18 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     if early_realm.is_transfer() {
         let refusal = |status, message: &str| crate::web::err_response(status, message);
         let web = early_realm == RouteRealm::SessionFiles;
-        let denied = if web && !session_valid(&state, &request) {
+        let account = if web {
+            session_account(&state, &request)
+        } else {
+            None
+        };
+        let gate_refusal = account
+            .as_ref()
+            .and_then(|account| access::gate(account, &request.method, request.path()).err());
+        let denied = if web && account.is_none() {
             Some(refusal(401, "unauthorized"))
+        } else if let Some(response) = gate_refusal {
+            Some(response)
         } else if web && !matches!(request.method.as_str(), "GET" | "PUT") {
             Some(refusal(405, "method not allowed").with_header("Allow", "GET, PUT"))
         } else if web
@@ -482,7 +493,14 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         let root = state.root.as_deref();
         if web {
             // A save from the page commits itself.
-            crate::review::files(&mut writer, &mut reader, &request, &state.web);
+            crate::review::files(
+                &mut writer,
+                &mut reader,
+                &request,
+                &state.web,
+                &state.auth,
+                account.as_ref().expect("web session was checked"),
+            );
         } else {
             crate::files::handle(&mut writer, &mut reader, &request, root);
             if request.method == "PUT" {
@@ -669,15 +687,18 @@ fn log_auth_err(context: &str, e: &crate::webauth::AuthErr) {
     }
 }
 
-fn session_valid(state: &ServerState, request: &httpd::Request) -> bool {
+fn session_account(
+    state: &ServerState,
+    request: &httpd::Request,
+) -> Option<crate::webauth::Account> {
     match state
         .auth
         .validate_session(request.cookie(crate::webauth::SESSION_COOKIE))
     {
-        Ok(valid) => valid,
+        Ok(account) => account,
         Err(e) => {
             log_auth_err("auth database error", &e);
-            false
+            None
         }
     }
 }
@@ -688,22 +709,37 @@ fn auth_check(state: &ServerState, request: &httpd::Request) -> httpd::Response 
     if !origin_matches_host(request) {
         return crate::web::err_response(403, "forbidden");
     }
-    let role = match request.bearer_token() {
-        Some(token) => {
-            let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
-            auth::token_matches(&token_hash, Some(token)).then_some("agent")
-        }
-        None => session_valid(state, request).then_some("operator"),
-    };
-    match role {
-        Some(role) => httpd::Response::empty(200).with_header("X-ZuBug-Role", role),
-        None => crate::web::err_response(401, "unauthorized"),
+    if let Some(token) = request.bearer_token() {
+        let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
+        return if auth::token_matches(&token_hash, Some(token)) {
+            httpd::Response::empty(200).with_header("X-ZuBug-Role", "agent")
+        } else {
+            crate::web::err_response(401, "unauthorized")
+        };
     }
+    let Some(account) = session_account(state, request) else {
+        return crate::web::err_response(401, "unauthorized");
+    };
+    if let Err(response) = access::gate(&account, request.method.as_str(), request.path()) {
+        return response;
+    }
+    httpd::Response::empty(200).with_header("X-ZuBug-Role", "operator")
 }
 
 fn json_body_password(request: &httpd::Request) -> Option<String> {
     let value: Value = serde_json::from_slice(&request.body).ok()?;
     value.get("password")?.as_str().map(|s| s.to_string())
+}
+
+fn json_body_login(request: &httpd::Request) -> Option<(Option<String>, String)> {
+    let value: Value = serde_json::from_slice(&request.body).ok()?;
+    let password = value.get("password")?.as_str()?.to_string();
+    let name = match value.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => return None,
+    };
+    Some((name, password))
 }
 
 fn password_login_response(
@@ -724,6 +760,9 @@ fn password_login_response(
             ),
         ),
         Err(AuthErr::InvalidCredentials) => crate::web::err_response(401, "invalid credentials"),
+        Err(AuthErr::InvalidName) => crate::web::err_response(400, "invalid account name"),
+        Err(AuthErr::NotFound) => crate::web::err_response(404, "account not found"),
+        Err(AuthErr::NotAllowed) => crate::web::err_response(400, "not allowed"),
         Err(e @ AuthErr::Internal(_)) => {
             log_auth_err(context, &e);
             crate::web::err_response(500, "server error")
@@ -746,15 +785,20 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         return;
     }
     if method == "GET" && path == "/api/auth/me" {
+        let account = session_account(state, request);
         let response = match state.auth.has_credential() {
-            Ok(exists) => httpd::Response::json(
-                200,
-                &json!({
-                    "authenticated": session_valid(state, request),
+            Ok(exists) => {
+                let mut body = json!({
+                    "authenticated": account.is_some(),
                     "credential_exists": exists,
                     "needs_setup": !exists,
-                }),
-            ),
+                });
+                if let Some(account) = &account {
+                    body["name"] = json!(account.name);
+                    body["role"] = json!(account.role.as_str());
+                }
+                httpd::Response::json(200, &body)
+            }
             Err(e) => {
                 log_auth_err("auth database error", &e);
                 crate::web::err_response(500, "server error")
@@ -783,22 +827,29 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     if method == "POST" && path == "/api/auth/setup" {
         let result = match json_body_password(request) {
-            Some(password) => state.auth.create_credential(&password),
+            Some(password) => state.auth.setup_admin(&password),
             None => Err(crate::webauth::AuthErr::TooShort),
         };
         password_login_response(stream, result, "auth setup failed");
         return;
     }
     if method == "POST" && path == "/api/auth/login" {
-        let result = match json_body_password(request) {
-            Some(password) => state.auth.verify_password(&password),
+        let result = match json_body_login(request) {
+            Some((name, password)) => state
+                .auth
+                .login(name.as_deref(), &password)
+                .map(|(token, _account)| token),
             None => Err(crate::webauth::AuthErr::InvalidCredentials),
         };
         password_login_response(stream, result, "auth login failed");
         return;
     }
-    if !session_valid(state, request) {
+    let Some(account) = session_account(state, request) else {
         let response = crate::web::err_response(401, "unauthorized");
+        let _ = httpd::write_response(stream, &response);
+        return;
+    };
+    if let Err(response) = access::gate(&account, method, path) {
         let _ = httpd::write_response(stream, &response);
         return;
     }
@@ -823,10 +874,17 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     let segments = crate::web::path_segments(path);
     let query = crate::web::parse_query(&request.target);
-    let response = crate::web::dispatch_api(&state.web, method, &segments, &query, &request.body);
+    let response = crate::web::dispatch_api(
+        &state.web,
+        &state.auth,
+        &account,
+        method,
+        &segments,
+        &query,
+        &request.body,
+    );
     let _ = httpd::write_response(stream, &response);
 }
-
 
 /// Tear pass 3 forced-interleaving seam (cfg(test) only, compiled out of
 /// production binaries): when armed, the first reset caller pauses between

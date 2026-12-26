@@ -2323,7 +2323,7 @@ fn auth_check_leaves_sessions_and_events_unchanged() {
     let sessions = || -> (i64, i64) {
         auth_db
             .query_row(
-                "SELECT COUNT(*), MAX(expires_at) FROM sessions",
+                "SELECT COUNT(*), MAX(expires_at) FROM account_sessions",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
