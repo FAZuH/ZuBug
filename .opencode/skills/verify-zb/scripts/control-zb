@@ -36,6 +36,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 19 tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 19 tools, path, one SSE event), SIGTERM exit 0
+  campaigns-probe <run>  start zb serve on loopback, cover budgets, campaigns, machines, plugin check-in/slots and /api/auth/check admin/reviewer/bearer gates
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   board-probe <run>      npm ci and node --test the board server on Node 22, then start it on a run-local socket and check health/settings/task
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
@@ -735,6 +736,679 @@ PYEOF
   printf 'FAIL serve: probe assertions failed (see evidence/serve-assertions.txt)\n' >&2
   return 1
 }
+campaigns_assert() { # <assertions-file> <name> <ok|anything-else>
+  if [ "$3" = ok ]; then
+    printf '%s=ok\n' "$2" >>"$1"
+  else
+    printf '%s=fail\n' "$2" >>"$1"
+  fi
+}
+
+campaigns_assertions_ok() { # <assertions-file>
+  local file=$1
+  [ -s "$file" ] && ! grep -qvE '^[a-z0-9_]+=ok$' "$file"
+}
+
+campaigns_json() { # <file> <python-expression using d> -> ok/fail
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    ok = bool(eval(sys.argv[2], {}, {"d": d}))
+except Exception:
+    ok = False
+print("ok" if ok else "fail")
+PY
+}
+
+campaigns_field() { # <file> <field> -> string value or empty
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    value = d.get(sys.argv[2]) if isinstance(d, dict) else None
+    print(value if isinstance(value, str) else "")
+except Exception:
+    pass
+PY
+}
+
+campaigns_schema_version() { # <doctor-json> -> integer schema version or empty
+  python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+    if report.get("errors"):
+        raise ValueError("doctor errors")
+    info = report.get("info")
+    if not isinstance(info, list):
+        raise ValueError("info")
+    versions = []
+    for line in info:
+        if isinstance(line, str):
+            match = re.fullmatch(r"store\.db: schema version (\d+)", line)
+            if match:
+                versions.append(int(match.group(1)))
+    if len(versions) != 1:
+        raise ValueError("schema version line")
+    print(versions[0])
+except Exception:
+    pass
+PY
+}
+
+campaigns_stop_server() {
+  local p="${CAMPAIGNS_SERVER_PID:-}" rc=0
+  CAMPAIGNS_SERVER_PID=""
+  if [ -n "$p" ]; then
+    if kill -0 "$p" 2>/dev/null; then
+      kill -TERM "$p" 2>/dev/null || true
+    fi
+    wait "$p" 2>/dev/null
+    rc=$?
+  fi
+  return "$rc"
+}
+
+campaigns_expect() { # <assertions> <name> <want-status> <got-status> <file> <expr|->
+  local assertions=$1 name=$2 want=$3 got=$4 file=$5 expr=${6:-}
+  if [ "$got" != "$want" ]; then
+    campaigns_assert "$assertions" "$name" fail
+    printf '%s: status=%s want=%s file=%s\n' "$name" "$got" "$want" "$file" >>"$CAMPAIGNS_DETAIL"
+    return 0
+  fi
+  if [ "$expr" = "-" ]; then
+    campaigns_assert "$assertions" "$name" ok
+    return 0
+  fi
+  local res
+  res=$(campaigns_json "$file" "$expr") || true
+  case "$res" in
+    ok) ;;
+    *) res=fail ;;
+  esac
+  campaigns_assert "$assertions" "$name" "$res"
+  if [ "$res" != ok ]; then
+    printf '%s: body expression failed: %s file=%s result=%s\n' "$name" "$expr" "$file" "$res" >>"$CAMPAIGNS_DETAIL"
+  fi
+}
+
+campaigns_header() { # <headers-file> <header-name> -> value
+  tr -d '\r' < "$1" 2>/dev/null | awk -v h="$2" '
+    BEGIN { h = tolower(h) }
+    {
+      line = tolower($0)
+      if (index(line, h ":") == 1) {
+        sub(/^[^:]*:[ \t]*/, "")
+        print
+        exit
+      }
+    }'
+}
+
+campaigns_http() { # <method> <path> <out> <cookie|-> <auth-header-file|-> <body|-> [curl args...]
+  local method=$1 path=$2 cookie=$4 auth=$5 body=$6
+  local -a args=(-s --max-time 20 -o "$3" -w '%{http_code}' -X "$method")
+  shift 6
+  if [ "$body" != "-" ]; then
+    args+=(-H 'Content-Type: application/json' --data-binary "$body")
+  fi
+  if [ "$cookie" != "-" ]; then
+    args+=(-b "$cookie" -c "$cookie")
+  fi
+  if [ "$auth" != "-" ]; then
+    args+=(-H @"$auth")
+  fi
+  curl "${args[@]}" "$@" "$base$path" || true
+}
+
+cmd_campaigns_probe() {
+  local run store home token auth_header base port pid rc api_version
+  local out assertions detail admin_cookie reviewer_cookie status role
+  local seed serve_log serve_out doctor_json doctor_err doctor_rc schema_version
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  if ! command -v python3 >/dev/null 2>&1; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'python3_missing: python3 is required for campaigns-probe assertion checks\n'
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/campaigns-probe.log"
+    printf 'FAIL campaigns: python3 is required (see evidence/campaigns-probe.log)\n' >&2
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'curl_missing: curl is required for campaigns-probe HTTP requests\n'
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/campaigns-probe.log"
+    printf 'FAIL campaigns: curl is required (see evidence/campaigns-probe.log)\n' >&2
+    return 1
+  fi
+  BIN=$(resolve_binary || true)
+  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    local reason
+    reason=$(binary_missing_reason)
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'binary_missing: %s\n' "$reason"
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/campaigns-probe.log"
+    printf 'FAIL campaigns: %s (see evidence/campaigns-probe.log)\n' "$reason" >&2
+    return 1
+  fi
+  store="$run/instance/store"
+  home="$run/instance/home"
+  assertions="$run/evidence/campaigns-assertions.txt"
+  detail="$run/evidence/campaigns-detail.log"
+  CAMPAIGNS_DETAIL="$detail"
+  : >"$assertions"
+  : >"$detail"
+  seed="$run/evidence/campaigns-seed.log"
+  : >"$seed"
+  doctor_json="$run/evidence/campaigns-doctor.json"
+  doctor_err="$run/evidence/campaigns-doctor.err"
+  if [ ! -f "$store/.zubug" ]; then
+    if ! run_pinned "$run" init >>"$seed" 2>&1; then
+      campaigns_assert "$assertions" schema_read fail
+      printf 'campaigns-probe: store init failed before schema version check\n' >>"$detail"
+      cat "$assertions"
+      printf 'FAIL campaigns: store init failed before schema version check (see evidence/campaigns-seed.log)\n' >&2
+      return 1
+    fi
+  fi
+  if run_pinned "$run" doctor --json >"$doctor_json" 2>"$doctor_err"; then
+    doctor_rc=0
+  else
+    doctor_rc=$?
+  fi
+  schema_version=$(campaigns_schema_version "$doctor_json") || true
+  case "$schema_version" in
+    ''|*[!0-9]*) schema_version="" ;;
+  esac
+  if [ "$doctor_rc" -ne 0 ] || [ -z "$schema_version" ]; then
+    campaigns_assert "$assertions" schema_read fail
+    printf 'campaigns-probe: cannot read store schema version from doctor --json (exit=%s)\n' "$doctor_rc" >>"$detail"
+    cat "$assertions"
+    printf 'FAIL campaigns: cannot read store schema version from doctor --json (see evidence/campaigns-doctor.json)\n' >&2
+    return 1
+  fi
+  if [ "$schema_version" -lt 5 ]; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'skip: store schema version %s is below 5; campaigns routes require schema 5\n' "$schema_version"
+    } >"$run/evidence/campaigns-probe.log"
+    printf 'SKIP campaigns: store schema version %s is below 5 (campaigns routes require schema 5); no route assertions run\n' "$schema_version"
+    return 0
+  fi
+  token="$run/instance/server-token"
+  auth_header="$run/instance/auth-header"
+  admin_cookie="$run/instance/admin-cookie"
+  reviewer_cookie="$run/instance/reviewer-cookie"
+  printf 'verify-serve-token-%s\n' "$$" >"$token"
+  chmod 600 "$token" || return 1
+  printf 'Authorization: Bearer %s\n' "$(cat "$token")" >"$auth_header"
+  chmod 600 "$auth_header" || return 1
+  : >"$admin_cookie"
+  chmod 600 "$admin_cookie" || return 1
+  : >"$reviewer_cookie"
+  chmod 600 "$reviewer_cookie" || return 1
+  local seed_ok=ok
+  if ! run_pinned "$run" program add hackerone/acme --name Acme --state open >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  if ! run_pinned "$run" finding new hackerone/acme/cache-poison --title "Cache poisoning" >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  campaigns_assert "$assertions" seed "$seed_ok"
+
+  serve_log="$run/evidence/campaigns-serve.log"
+  serve_out="$run/evidence/campaigns-serve.out"
+  : >"$serve_log"
+  (
+    CDPATH= cd -- "$run" || exit 127
+    exec env "${ENV_SCRUB_ARGS[@]}" \
+      HOME="$home" \
+      XDG_CONFIG_HOME="$home/.config" \
+      OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+      ZUBUG_DATA= \
+      ZUBUG_CACHE= \
+      USER=tester \
+      GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_CONFIG_SYSTEM=/dev/null \
+      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
+  ) >"$serve_out" 2>"$serve_log" &
+  pid=$!
+  CAMPAIGNS_SERVER_PID=$pid
+  trap 'campaigns_stop_server' EXIT
+  trap 'campaigns_stop_server; exit 130' INT
+  trap 'campaigns_stop_server; exit 143' TERM
+  port=""
+  for _ in $(seq 1 100); do
+    port=$(sed -n 's/.*http:\/\/127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' "$serve_log" | head -1)
+    [ -n "$port" ] && break
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$port" ]; then
+    campaigns_stop_server
+    campaigns_assert "$assertions" server_start fail
+    printf 'server_start: no listening address in %s\n' "$serve_log" >>"$detail"
+    cat "$assertions"
+    printf 'FAIL campaigns: server did not start (see evidence/campaigns-serve.log)\n' >&2
+    return 1
+  fi
+  campaigns_assert "$assertions" server_start ok
+  base="http://127.0.0.1:$port"
+  out="$run/evidence/campaigns-http"
+
+  # Public version and auth setup. Both cookie jars stay under instance/, never evidence.
+  status=$(campaigns_http GET /api/version "$out-version.json" - - -)
+  campaigns_expect "$assertions" web_version 200 "$status" "$out-version.json" \
+    'isinstance(d.get("api_version"), str) and len(d.get("api_version")) > 0 and d.get("store_path") is None'
+  api_version=$(python3 - "$out-version.json" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("api_version", ""))
+except Exception:
+    print("")
+PY
+)
+  status=$(campaigns_http POST /api/auth/setup "$out-setup.json" "$admin_cookie" - '{"password":"verify-admin-pass-123"}')
+  if [ "$status" = 200 ] && grep -q 'zb_session' "$admin_cookie"; then
+    campaigns_assert "$assertions" admin_setup ok
+  else
+    campaigns_assert "$assertions" admin_setup fail
+    printf 'admin_setup: status=%s cookie_file=%s\n' "$status" "$admin_cookie" >>"$detail"
+  fi
+  status=$(campaigns_http POST /api/accounts "$out-account.json" "$admin_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
+  campaigns_expect "$assertions" reviewer_account 201 "$status" "$out-account.json" \
+    'd.get("account", {}).get("name") == "rev1" and d.get("account", {}).get("role") == "reviewer"'
+  status=$(campaigns_http POST /api/auth/login "$out-rev-login.json" "$reviewer_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
+  if [ "$status" = 200 ] && grep -q 'zb_session' "$reviewer_cookie"; then
+    campaigns_assert "$assertions" reviewer_login ok
+  else
+    campaigns_assert "$assertions" reviewer_login fail
+  fi
+
+  # The proxy's forward-auth contract for /board/*.
+  status=$(campaigns_http GET /api/auth/check "$out-auth-none.json" - - -)
+  campaigns_expect "$assertions" proxy_auth_no_cred 401 "$status" "$out-auth-none.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http GET /api/auth/check "$out-auth-agent.json" - "$auth_header" - -D "$out-auth-agent.headers")
+  role=$(campaigns_header "$out-auth-agent.headers" X-ZuBug-Role)
+  if [ "$status" = 200 ] && [ "$role" = agent ]; then
+    campaigns_assert "$assertions" proxy_role_agent ok
+  else
+    campaigns_assert "$assertions" proxy_role_agent fail
+    printf 'proxy_role_agent: status=%s role=%s\n' "$status" "$role" >>"$detail"
+  fi
+  status=$(campaigns_http GET /api/auth/check "$out-auth-operator.json" "$admin_cookie" - - -D "$out-auth-operator.headers")
+  role=$(campaigns_header "$out-auth-operator.headers" X-ZuBug-Role)
+  if [ "$status" = 200 ] && [ "$role" = operator ]; then
+    campaigns_assert "$assertions" proxy_role_operator ok
+  else
+    campaigns_assert "$assertions" proxy_role_operator fail
+    printf 'proxy_role_operator: status=%s role=%s\n' "$status" "$role" >>"$detail"
+  fi
+  status=$(campaigns_http GET /api/auth/check "$out-auth-wrong.json" "$admin_cookie" - - \
+    -H 'Authorization: Bearer wrong-token')
+  campaigns_expect "$assertions" proxy_wrong_bearer_cookie 401 "$status" "$out-auth-wrong.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http GET /api/auth/check "$out-auth-origin.json" - "$auth_header" - \
+    -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" proxy_foreign_origin 403 "$status" "$out-auth-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # New admin-only routes reject a missing cookie and a reviewer cookie.
+  status=$(campaigns_http GET /api/budgets "$out-gate-budgets-unauth.json" - - -)
+  campaigns_expect "$assertions" gate_unauth_budgets 401 "$status" "$out-gate-budgets-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http GET /api/campaigns "$out-gate-campaigns-unauth.json" - - -)
+  campaigns_expect "$assertions" gate_unauth_campaigns 401 "$status" "$out-gate-campaigns-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http GET /api/machines "$out-gate-machines-unauth.json" - - -)
+  campaigns_expect "$assertions" gate_unauth_machines 401 "$status" "$out-gate-machines-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http GET /api/budgets "$out-gate-budgets-rev.json" "$reviewer_cookie" - -)
+  campaigns_expect "$assertions" gate_reviewer_budgets 403 "$status" "$out-gate-budgets-rev.json" \
+    'isinstance(d.get("error"), str)'
+  status=$(campaigns_http GET /api/campaigns "$out-gate-campaigns-rev.json" "$reviewer_cookie" - -)
+  campaigns_expect "$assertions" gate_reviewer_campaigns 403 "$status" "$out-gate-campaigns-rev.json" \
+    'isinstance(d.get("error"), str)'
+  status=$(campaigns_http GET /api/machines "$out-gate-machines-rev.json" "$reviewer_cookie" - -)
+  campaigns_expect "$assertions" gate_reviewer_machines 403 "$status" "$out-gate-machines-rev.json" \
+    'isinstance(d.get("error"), str)'
+  status=$(campaigns_http POST /api/budgets "$out-origin-budgets.json" "$admin_cookie" - \
+    '{"fleet":{},"machines":{},"warn_grace":{"percent":120,"seconds":300}}' \
+    -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" origin_refusal_budgets 403 "$status" "$out-origin-budgets.json" \
+    'isinstance(d.get("error"), str)'
+  status=$(campaigns_http POST /api/campaigns "$out-origin-campaigns.json" "$admin_cookie" - \
+    '{"instruction":"must not be created"}' -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" origin_refusal_campaigns 403 "$status" "$out-origin-campaigns.json" \
+    'isinstance(d.get("error"), str)'
+
+  # Budgets: defaults, whole-object replacement, validation, method refusal.
+  status=$(campaigns_http GET /api/budgets "$out-budgets-default.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" budgets_default 200 "$status" "$out-budgets-default.json" \
+    'd.get("fleet") == {} and d.get("machines") == {} and d.get("warn_grace") == {"percent": 120, "seconds": 300}'
+  budgets_body='{"fleet":{"time_seconds":{"limit":14400,"mode":"warn"},"tokens":{"limit":5000000,"mode":"warn"},"findings":{"limit":3,"mode":"soft","counts_from":"poc_verified"},"subagents":{"limit":2}},"machines":{"hunt-box-1":{"tokens":{"limit":2000000,"mode":"warn"},"subagents":{"limit":1}}},"warn_grace":{"percent":120,"seconds":300}}'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-set.json" "$admin_cookie" - "$budgets_body")
+  campaigns_expect "$assertions" budgets_replace 200 "$status" "$out-budgets-set.json" \
+    'd["fleet"]["time_seconds"] == {"limit": 14400, "mode": "warn"} and d["fleet"]["tokens"] == {"limit": 5000000, "mode": "warn"} and d["fleet"]["subagents"] == {"limit": 2} and d["machines"]["hunt-box-1"]["tokens"] == {"limit": 2000000, "mode": "warn"} and d["machines"]["hunt-box-1"]["subagents"] == {"limit": 1} and d["warn_grace"] == {"percent": 120, "seconds": 300}'
+  status=$(campaigns_http GET /api/budgets "$out-budgets-get.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" budgets_roundtrip 200 "$status" "$out-budgets-get.json" \
+    'd["fleet"]["tokens"]["limit"] == 5000000 and d["machines"]["hunt-box-1"]["tokens"]["limit"] == 2000000 and d["fleet"]["findings"]["counts_from"] == "poc_verified"'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-bad-limit.json" "$admin_cookie" - \
+    '{"fleet":{"tokens":{"limit":0,"mode":"warn"}}}')
+  campaigns_expect "$assertions" budgets_bad_limit 400 "$status" "$out-budgets-bad-limit.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-bad-filters.json" "$admin_cookie" - \
+    '{"fleet":{"findings":{"limit":3,"mode":"soft","min_severity":"high","min_price_usd":100}}}')
+  campaigns_expect "$assertions" budgets_bad_filters 400 "$status" "$out-budgets-bad-filters.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PATCH /api/budgets "$out-budgets-patch.json" "$admin_cookie" - - -D "$out-budgets-patch.headers")
+  allow=$(campaigns_header "$out-budgets-patch.headers" Allow)
+  if [ "$status" = 405 ] && printf '%s' "$allow" | grep -q 'GET' && printf '%s' "$allow" | grep -q 'POST'; then
+    campaigns_assert "$assertions" budgets_method_not_allowed ok
+  else
+    campaigns_assert "$assertions" budgets_method_not_allowed fail
+    printf 'budgets_method_not_allowed: status=%s allow=%s\n' "$status" "$allow" >>"$detail"
+  fi
+
+  # Plugin auth: bearer only, cookie rejected, Origin refused.
+  checkin_idle='{"api":1,"machine":"hunt-box-1","boot_id":"b-1","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-noauth.json" - - "$checkin_idle")
+  campaigns_expect "$assertions" plugin_no_token 401 "$status" "$out-plugin-noauth.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-cookie.json" "$admin_cookie" - "$checkin_idle")
+  campaigns_expect "$assertions" plugin_cookie_rejected 401 "$status" "$out-plugin-cookie.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-wrong.json" - - "$checkin_idle" \
+    -H 'Authorization: Bearer wrong-token')
+  campaigns_expect "$assertions" plugin_wrong_token 401 "$status" "$out-plugin-wrong.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-origin.json" - "$auth_header" "$checkin_idle" \
+    -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" plugin_foreign_origin 403 "$status" "$out-plugin-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  slot_auth_body='{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}'
+  status=$(campaigns_http PUT /plugin/slots/s-noauth "$out-plugin-slot-noauth.json" - - "$slot_auth_body")
+  campaigns_expect "$assertions" plugin_slot_no_token 401 "$status" "$out-plugin-slot-noauth.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-cookie "$out-plugin-slot-cookie.json" "$admin_cookie" - "$slot_auth_body")
+  campaigns_expect "$assertions" plugin_slot_cookie_rejected 401 "$status" "$out-plugin-slot-cookie.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-wrong "$out-plugin-slot-wrong.json" - - "$slot_auth_body" \
+    -H 'Authorization: Bearer wrong-token')
+  campaigns_expect "$assertions" plugin_slot_wrong_token 401 "$status" "$out-plugin-slot-wrong.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-origin "$out-plugin-slot-origin.json" - "$auth_header" "$slot_auth_body" \
+    -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" plugin_slot_foreign_origin 403 "$status" "$out-plugin-slot-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Healthy idle check-in, machine list, auto_accept and an unhealthy machine's problems.
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-idle.json" - "$auth_header" "$checkin_idle")
+  campaigns_expect "$assertions" checkin_idle 200 "$status" "$out-checkin-idle.json" \
+    'd.get("campaign") is None and d.get("stop") is None and d.get("auto_accept") is False and d.get("gone_slots") == [] and d.get("open_requests") == [] and d.get("decisions") == [] and d.get("warn_grace") == {"percent": 120, "seconds": 300}'
+  status=$(campaigns_http GET /api/machines "$out-machines-list.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_list 200 "$status" "$out-machines-list.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("healthy") is True and m.get("problems") == [] and isinstance(m.get("last_check_in"), str) and len(m.get("last_check_in")) > 0 and m.get("zb_version") == "'"$api_version"'" and m.get("auto_accept") is False and m.get("assignment") == {"coordinator": False, "orchestrator": False} for m in d["machines"])'
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-machine-auto.json" "$admin_cookie" - \
+    '{"auto_accept":true}')
+  campaigns_expect "$assertions" machine_auto_accept 200 "$status" "$out-machine-auto.json" \
+    'd.get("name") == "hunt-box-1" and d.get("auto_accept") is True'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-auto.json" - "$auth_header" "$checkin_idle")
+  campaigns_expect "$assertions" checkin_auto_accept 200 "$status" "$out-checkin-auto.json" \
+    'd.get("auto_accept") is True and d.get("campaign") is None'
+  unready='{"api":1,"machine":"unready-box","boot_id":"b-u","zb_version":"'"$api_version"'","ready":{"workspace":false,"model":false,"context_watch":false},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-unready.json" - "$auth_header" "$unready")
+  campaigns_expect "$assertions" checkin_unready 200 "$status" "$out-checkin-unready.json" \
+    'd.get("campaign") is None'
+  status=$(campaigns_http GET /api/machines "$out-machines-unready.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_unhealthy_problems 200 "$status" "$out-machines-unready.json" \
+    'any(m.get("name") == "unready-box" and m.get("healthy") is False and {"workspace", "model", "context_watch"}.issubset(set(m.get("problems", []))) for m in d["machines"])'
+
+  # Unsupported api is 409 and records the machine's version problem.
+  bad_api='{"api":2,"machine":"versions-box","boot_id":"b-v","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-bad-api.json" - "$auth_header" "$bad_api")
+  campaigns_expect "$assertions" plugin_unsupported_api 409 "$status" "$out-plugin-bad-api.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http GET /api/machines "$out-machines-version.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_version_problem 200 "$status" "$out-machines-version.json" \
+    'any(m.get("name") == "versions-box" and "version" in m.get("problems", []) for m in d["machines"])'
+
+  # A session entry without counts is 400.
+  missing_counts='{"api":1,"machine":"hunt-box-1","boot_id":"b-bad","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[{"session":"ses_bad","role":"hunter","state":"running","tokens":{"input":1}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-plugin-missing-counts.json" - "$auth_header" "$missing_counts")
+  campaigns_expect "$assertions" plugin_missing_counts 400 "$status" "$out-plugin-missing-counts.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Campaign lifecycle while machines are healthy.
+  c_body='{"programs":["hackerone/acme"],"instruction":"Look at the export features.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-create.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaigns_create 201 "$status" "$out-campaign-create.json" \
+    'd.get("id") == "c-1" and d.get("status") == "prepared" and d.get("programs") == ["hackerone/acme"] and d.get("instruction") == "Look at the export features." and d.get("targets") == ["app.example.com"] and d.get("coordinator_machine") is None and d.get("permission_timeout_minutes") == 30 and isinstance(d.get("created_at"), str) and d.get("started_at") is None and d.get("ended_at") is None'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-second.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaigns_second_prepared 409 "$status" "$out-campaign-second.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http GET /api/campaigns "$out-campaign-list.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_list 200 "$status" "$out-campaign-list.json" \
+    'd.get("count") == 1 and d.get("total") == 1 and len(d.get("campaigns", [])) == 1 and d["campaigns"][0].get("id") == "c-1"'
+  status=$(campaigns_http POST /api/campaigns/c-1 "$out-campaign-update.json" "$admin_cookie" - \
+    '{"instruction":"Updated instruction","targets":["app.example.com","api.example.com"],"permission_timeout_minutes":45,"coordinator_machine":"hunt-box-1"}')
+  campaigns_expect "$assertions" campaigns_update_prepared 200 "$status" "$out-campaign-update.json" \
+    'd.get("instruction") == "Updated instruction" and d.get("targets") == ["app.example.com", "api.example.com"] and d.get("permission_timeout_minutes") == 45 and d.get("coordinator_machine") == "hunt-box-1" and d.get("status") == "prepared"'
+  status=$(campaigns_http DELETE /api/campaigns/c-1 "$out-campaign-delete.json" "$admin_cookie" - -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" campaigns_delete_prepared ok
+  else
+    campaigns_assert "$assertions" campaigns_delete_prepared fail
+    printf 'campaigns_delete_prepared: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http GET /api/campaigns/c-1 "$out-campaign-deleted.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_deleted_404 404 "$status" "$out-campaign-deleted.json" \
+    'isinstance(d.get("error"), str)'
+
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c2.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaigns_create_c2 201 "$status" "$out-campaign-c2.json" \
+    'd.get("id") == "c-2" and d.get("status") == "prepared"'
+  status=$(campaigns_http POST /api/campaigns/c-2/start "$out-campaign-c2-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_start 200 "$status" "$out-campaign-c2-start.json" \
+    'd.get("id") == "c-2" and d.get("status") == "running" and d.get("coordinator_machine") == "hunt-box-1" and isinstance(d.get("started_at"), str) and d.get("ended_at") is None'
+  status=$(campaigns_http GET /api/campaigns/c-2 "$out-campaign-c2-detail.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_detail 200 "$status" "$out-campaign-c2-detail.json" \
+    'd.get("campaign", {}).get("id") == "c-2" and d.get("campaign", {}).get("status") == "running" and set(d.get("usage", {}).keys()) == {"fleet", "machines"} and isinstance(d.get("limits"), list) and d.get("stops") == [] and d.get("waiting") is None and d.get("findings") == [] and d.get("grants") == [] and any(x.get("scope") == "fleet" and x.get("budget") == "tokens" and x.get("limit") == 5000000 and x.get("mode") == "warn" for x in d.get("limits", [])) and any(x.get("scope") == "machine" and x.get("machine") == "hunt-box-1" and x.get("limit") == 2000000 for x in d.get("limits", []))'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c3.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaigns_create_c3 201 "$status" "$out-campaign-c3.json" \
+    'd.get("id") == "c-3" and d.get("status") == "prepared"'
+  status=$(campaigns_http GET "/api/campaigns?limit=1&offset=0" "$out-campaign-page.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_list_page 200 "$status" "$out-campaign-page.json" \
+    'd.get("count") == 1 and d.get("total") == 2 and d["campaigns"][0].get("id") == "c-3"'
+  status=$(campaigns_http POST /api/campaigns/c-3/start "$out-campaign-start-conflict.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_start_conflict 409 "$status" "$out-campaign-start-conflict.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/campaigns/c-2/stop "$out-campaign-c2-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaigns_stop_admin 200 "$status" "$out-campaign-c2-stop.json" \
+    'd.get("id") == "c-2" and d.get("status") == "stopped"'
+  status=$(campaigns_http POST /api/campaigns/c-3/start "$out-campaign-c3-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_start_after_stop 200 "$status" "$out-campaign-c3-start.json" \
+    'd.get("id") == "c-3" and d.get("status") == "running" and d.get("coordinator_machine") == "hunt-box-1"'
+  status=$(campaigns_http GET /api/campaigns/c-2 "$out-campaign-c2-ended.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_stopped_ended 200 "$status" "$out-campaign-c2-ended.json" \
+    'd.get("campaign", {}).get("status") == "ended" and isinstance(d.get("campaign", {}).get("ended_at"), str)'
+
+  # Finding state change after start, then the first assigned check-in.
+  if run_pinned "$run" finding set cache-poison state=poc_verified >>"$seed" 2>&1; then
+    campaigns_assert "$assertions" finding_state_seed ok
+  else
+    campaigns_assert "$assertions" finding_state_seed fail
+  fi
+  assigned='{"api":1,"machine":"hunt-box-1","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-3","sessions":[{"session":"ses_a1","parent":null,"role":"hunter","state":"running","counts":true,"tokens":{"input":400000,"output":60000,"reasoning":20000,"cache_read":900000,"cache_write":50000}},{"session":"ses_coord","parent":null,"role":"coordinator","state":"running","counts":false,"tokens":{"input":999999,"output":999999,"reasoning":999999,"cache_read":999999,"cache_write":999999}}],"slots":[],"findings":["hackerone/acme/cache-poison"],"quota_wait_until":"2030-01-01T00:00:00Z","warnings":[{"kind":"woken_without_work","session":"ses_a1","at":"2026-01-05T11:00:00Z"}],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-assigned.json" - "$auth_header" "$assigned")
+  campaigns_expect "$assertions" checkin_assigned 200 "$status" "$out-checkin-assigned.json" \
+    'd.get("campaign", {}).get("id") == "c-3" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("programs") == ["hackerone/acme"] and d["campaign"].get("assignment") == {"coordinator": True, "orchestrator": True} and d["campaign"].get("task_label") == "campaign=c-3" and isinstance(d["campaign"].get("joined_at"), str) and d.get("stop") is None and d.get("auto_accept") is True and d.get("gone_slots") == [] and d.get("open_requests") == [] and d.get("decisions") == [] and any(x.get("scope") == "fleet" and x.get("budget") == "tokens" and x.get("limit") == 5000000 and x.get("used") == 530000 and x.get("mode") == "warn" for x in d.get("limits", [])) and any(x.get("scope") == "machine" and x.get("machine") == "hunt-box-1" and x.get("budget") == "tokens" and x.get("limit") == 2000000 and x.get("used") == 530000 for x in d.get("limits", []))'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-c3-detail.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" checkin_usage_findings_waiting 200 "$status" "$out-campaign-c3-detail.json" \
+    'd["campaign"]["status"] == "running" and d["usage"]["fleet"]["tokens"] == 530000 and d["usage"]["machines"]["hunt-box-1"]["tokens"] == 530000 and d["usage"]["fleet"]["findings"] == 1 and d["findings"] == ["hackerone/acme/cache-poison"] and d["waiting"] == {"reason": "quota", "until": "2030-01-01T00:00:00Z"} and d["stops"] == []'
+  status=$(campaigns_http GET /api/machines "$out-machines-assigned.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_assignment_warnings 200 "$status" "$out-machines-assigned.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("assignment") == {"coordinator": True, "orchestrator": True} and m.get("auto_accept") is True and any(w.get("kind") == "woken_without_work" for w in m.get("warnings", [])) for m in d["machines"])'
+
+  # Lower token report must not lower the stored maximum; cache_read is ignored.
+  lower='{"api":1,"machine":"hunt-box-1","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-3","sessions":[{"session":"ses_a1","parent":null,"role":"hunter","state":"running","counts":true,"tokens":{"input":50,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}},{"session":"ses_b2","parent":null,"role":"hunter","state":"running","counts":true,"tokens":{"input":100000,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-lower.json" - "$auth_header" "$lower")
+  campaigns_expect "$assertions" checkin_tokens_max 200 "$status" "$out-checkin-lower.json" \
+    'any(x.get("scope") == "fleet" and x.get("budget") == "tokens" and x.get("used") == 630000 for x in d.get("limits", []))'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-usage2.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" usage_tokens_max 200 "$status" "$out-campaign-usage2.json" \
+    'd["usage"]["fleet"]["tokens"] == 630000 and d["usage"]["machines"]["hunt-box-1"]["tokens"] == 630000 and d["waiting"] is None'
+
+  # Slots: grant, idempotent retry, machine cap, renewal/gone_slots, delete.
+  slot_body='{"campaign":"c-3","machine":"hunt-box-1","session":"ses_b2"}'
+  status=$(campaigns_http PUT /plugin/slots/s-ses_b2-call_1 "$out-slot-grant.json" - "$auth_header" "$slot_body")
+  campaigns_expect "$assertions" slots_grant 200 "$status" "$out-slot-grant.json" \
+    'd.get("granted") is True and isinstance(d.get("expires_at"), str)'
+  status=$(campaigns_http PUT /plugin/slots/s-ses_b2-call_1 "$out-slot-repeat.json" - "$auth_header" "$slot_body")
+  repeat_ok=$(campaigns_json "$out-slot-repeat.json" 'd.get("granted") is True and isinstance(d.get("expires_at"), str)')
+  grant_exp=$(campaigns_field "$out-slot-grant.json" expires_at)
+  repeat_exp=$(campaigns_field "$out-slot-repeat.json" expires_at)
+  if [ "$status" = 200 ] && [ "$repeat_ok" = ok ] && [ -n "$grant_exp" ] && [ "$grant_exp" = "$repeat_exp" ]; then
+    campaigns_assert "$assertions" slots_idempotent ok
+  else
+    campaigns_assert "$assertions" slots_idempotent fail
+    printf 'slots_idempotent: status=%s repeat_ok=%s grant_exp=%s repeat_exp=%s\n' "$status" "$repeat_ok" "$grant_exp" "$repeat_exp" >>"$detail"
+  fi
+  status=$(campaigns_http PUT /plugin/slots/s-ses_b2-call_2 "$out-slot-machine-cap.json" - "$auth_header" "$slot_body")
+  campaigns_expect "$assertions" slots_machine_cap 200 "$status" "$out-slot-machine-cap.json" \
+    'd.get("granted") is False and d.get("reason") == "machine_cap"'
+  renew='{"api":1,"machine":"hunt-box-1","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-3","sessions":[],"slots":["s-ses_b2-call_1","s-missing-slot"],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-slots.json" - "$auth_header" "$renew")
+  campaigns_expect "$assertions" checkin_gone_slots 200 "$status" "$out-checkin-slots.json" \
+    'd.get("gone_slots") == ["s-missing-slot"] and d.get("campaign", {}).get("id") == "c-3"'
+  status=$(campaigns_http DELETE /plugin/slots/s-ses_b2-call_1 "$out-slot-delete.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" slots_delete ok
+  else
+    campaigns_assert "$assertions" slots_delete fail
+    printf 'slots_delete: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http DELETE /plugin/slots/s-ses_b2-call_1 "$out-slot-delete2.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" slots_delete_idempotent ok
+  else
+    campaigns_assert "$assertions" slots_delete_idempotent fail
+    printf 'slots_delete_idempotent: status=%s\n' "$status" >>"$detail"
+  fi
+  fleet_cap_budgets='{"fleet":{"time_seconds":{"limit":14400,"mode":"warn"},"tokens":{"limit":5000000,"mode":"warn"},"findings":{"limit":3,"mode":"soft","counts_from":"poc_verified"},"subagents":{"limit":1}},"machines":{"hunt-box-1":{"tokens":{"limit":2000000,"mode":"warn"},"subagents":{"limit":2}}},"warn_grace":{"percent":120,"seconds":300}}'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-fleet-cap.json" "$admin_cookie" - "$fleet_cap_budgets")
+  campaigns_expect "$assertions" budgets_replace_for_caps 200 "$status" "$out-budgets-fleet-cap.json" \
+    'd["fleet"]["subagents"] == {"limit": 1} and d["machines"]["hunt-box-1"]["subagents"] == {"limit": 2}'
+  status=$(campaigns_http PUT /plugin/slots/s-fleet-1 "$out-slot-fleet1.json" - "$auth_header" "$slot_body")
+  campaigns_expect "$assertions" slots_fleet_first 200 "$status" "$out-slot-fleet1.json" \
+    'd.get("granted") is True'
+  status=$(campaigns_http PUT /plugin/slots/s-fleet-2 "$out-slot-fleet2.json" - "$auth_header" "$slot_body")
+  campaigns_expect "$assertions" slots_fleet_cap 200 "$status" "$out-slot-fleet2.json" \
+    'd.get("granted") is False and d.get("reason") == "fleet_cap"'
+  campaigns_http DELETE /plugin/slots/s-fleet-1 "$out-slot-fleet-del.json" - "$auth_header" - >/dev/null
+  campaigns_http DELETE /plugin/slots/s-fleet-2 "$out-slot-fleet-del2.json" - "$auth_header" - >/dev/null
+  status=$(campaigns_http POST /api/budgets "$out-budgets-caps-restore.json" "$admin_cookie" - "$budgets_body")
+  campaigns_expect "$assertions" budgets_caps_restore 200 "$status" "$out-budgets-caps-restore.json" \
+    'd["fleet"]["subagents"] == {"limit": 2} and d["machines"]["hunt-box-1"]["subagents"] == {"limit": 1}'
+
+  # Admin stop/resume and the stopped slot reason.
+  status=$(campaigns_http POST /api/campaigns/c-3/stop "$out-campaign-c3-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaigns_stop_c3 200 "$status" "$out-campaign-c3-stop.json" \
+    'd.get("status") == "stopped"'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-c3-admin-stop.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_admin_stop_detail 200 "$status" "$out-campaign-c3-admin-stop.json" \
+    'd["campaign"]["status"] == "stopped" and any(s.get("scope") == "fleet" and s.get("cause") == "admin" and s.get("mode") == "force" and s.get("interrupt") is True and "budget" not in s for s in d.get("stops", []))'
+  status=$(campaigns_http PUT /plugin/slots/s-stopped "$out-slot-stopped.json" - "$auth_header" "$slot_body")
+  campaigns_expect "$assertions" slots_stopped 200 "$status" "$out-slot-stopped.json" \
+    'd.get("granted") is False and d.get("reason") == "stopped"'
+  status=$(campaigns_http POST /api/campaigns/c-3/resume "$out-campaign-c3-resume.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_resume_admin 200 "$status" "$out-campaign-c3-resume.json" \
+    'd.get("status") == "running"'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-c3-resumed.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_resume_clears_stop 200 "$status" "$out-campaign-c3-resumed.json" \
+    'd["campaign"]["status"] == "running" and d.get("stops") == []'
+
+  # Budget stop on check-in, blocked resume, and auto-running on a raised budget.
+  low_tokens='{"fleet":{"time_seconds":{"limit":14400,"mode":"warn"},"tokens":{"limit":1000,"mode":"soft"},"findings":{"limit":3,"mode":"soft","counts_from":"poc_verified"},"subagents":{"limit":2}},"machines":{"hunt-box-1":{"tokens":{"limit":2000000,"mode":"warn"},"subagents":{"limit":1}}},"warn_grace":{"percent":120,"seconds":300}}'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-low-tokens.json" "$admin_cookie" - "$low_tokens")
+  campaigns_expect "$assertions" budgets_low_tokens 200 "$status" "$out-budgets-low-tokens.json" \
+    'd["fleet"]["tokens"] == {"limit": 1000, "mode": "soft"}'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-budget-stop.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" budget_stop_stored 200 "$status" "$out-campaign-budget-stop.json" \
+    'd["campaign"]["status"] == "stopped" and any(s.get("scope") == "fleet" and s.get("cause") == "budget" and s.get("budget") == "tokens" and s.get("mode") == "soft" and s.get("interrupt") is False for s in d.get("stops", [])) and any(x.get("scope") == "fleet" and x.get("budget") == "tokens" and x.get("limit") == 1000 and x.get("used") == 630000 for x in d.get("limits", []))'
+  stop_checkin='{"api":1,"machine":"hunt-box-1","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-3","sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-budget-stop.json" - "$auth_header" "$stop_checkin")
+  campaigns_expect "$assertions" checkin_budget_stop 200 "$status" "$out-checkin-budget-stop.json" \
+    'd.get("campaign", {}).get("status") == "stopped" and d.get("stop", {}).get("scope") == "fleet" and d.get("stop", {}).get("cause") == "budget" and d.get("stop", {}).get("budget") == "tokens" and d.get("stop", {}).get("mode") == "soft" and d.get("stop", {}).get("interrupt") is False'
+  status=$(campaigns_http POST /api/campaigns/c-3/resume "$out-campaign-resume-blocked.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_resume_blocked 409 "$status" "$out-campaign-resume-blocked.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/budgets "$out-budgets-raise.json" "$admin_cookie" - "$budgets_body")
+  campaigns_expect "$assertions" budgets_raise_resumes 200 "$status" "$out-budgets-raise.json" \
+    'd["fleet"]["tokens"] == {"limit": 5000000, "mode": "warn"}'
+  status=$(campaigns_http GET /api/campaigns/c-3 "$out-campaign-auto-running.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" budget_change_auto_running 200 "$status" "$out-campaign-auto-running.json" \
+    'd["campaign"]["status"] == "running" and d.get("stops") == []'
+
+  # Prepared stop refusal and non-prepared delete refusal.
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c4.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaigns_create_c4 201 "$status" "$out-campaign-c4.json" \
+    'd.get("id") == "c-4" and d.get("status") == "prepared"'
+  status=$(campaigns_http POST /api/campaigns/c-4/stop "$out-campaign-c4-stop.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaigns_stop_prepared 409 "$status" "$out-campaign-c4-stop.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /api/campaigns/c-4 "$out-campaign-c4-delete.json" "$admin_cookie" - -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" campaigns_delete_c4 ok
+  else
+    campaigns_assert "$assertions" campaigns_delete_c4 fail
+    printf 'campaigns_delete_c4: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http DELETE /api/campaigns/c-3 "$out-campaign-c3-delete.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" campaigns_delete_nonprepared 409 "$status" "$out-campaign-c3-delete.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Replacing budgets with empty objects removes every stored budget.
+  status=$(campaigns_http POST /api/budgets "$out-budgets-cleared.json" "$admin_cookie" - \
+    '{"fleet":{},"machines":{},"warn_grace":{"percent":120,"seconds":300}}')
+  campaigns_expect "$assertions" budgets_clear_replace 200 "$status" "$out-budgets-cleared.json" \
+    'd.get("fleet") == {} and d.get("machines") == {}'
+  status=$(campaigns_http GET /api/budgets "$out-budgets-cleared-get.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" budgets_cleared 200 "$status" "$out-budgets-cleared-get.json" \
+    'd.get("fleet") == {} and d.get("machines") == {} and d.get("warn_grace") == {"percent": 120, "seconds": 300}'
+
+  campaigns_stop_server
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    campaigns_assert "$assertions" shutdown ok
+  else
+    campaigns_assert "$assertions" shutdown fail
+    printf 'shutdown: exit=%s\n' "$rc" >>"$detail"
+  fi
+  cat "$assertions"
+  if campaigns_assertions_ok "$assertions"; then
+    printf 'PASS campaigns: budgets, campaigns lifecycle, machines, plugin check-in/slots and /api/auth/check gates\n'
+    printf 'evidence: %s\n' "$assertions"
+    return 0
+  fi
+  printf 'FAIL campaigns: probe assertions failed (see evidence/campaigns-assertions.txt and campaigns-detail.log)\n' >&2
+  return 1
+}
+
 gc_env_run() {
   local run=$1
   shift
@@ -1336,6 +2010,7 @@ main() {
     zb) shift; cmd_zb "$@" ;;
     mcp-probe) shift; cmd_mcp_probe "$@" ;;
     serve-probe) shift; cmd_serve_probe "$@" ;;
+    campaigns-probe) shift; cmd_campaigns_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
     board-probe) shift; cmd_board_probe "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
@@ -1351,5 +2026,7 @@ main() {
   esac
 }
 
-main "$@"
-exit $?
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+  exit $?
+fi
