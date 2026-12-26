@@ -7,7 +7,7 @@ aggregated over its sessions). Issue #226 added the
 core, #227 the heartbeat, #228 the addressed-event poller, which injects control
 notices into the session under a wake budget (at most 10 wakes between two user
 prompts, counted apart from the 10 for board notices), #230 the pause gate that refuses a paused agent's mutating tool calls,
-and #301 the board tools.
+#301 the board tools and #382 per-program agent memory.
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -46,6 +46,9 @@ Precedence, highest first:
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
 | Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
 | Campaigns | `ZUBUG_CAMPAIGNS` env | `plugin.json` `campaigns` | `config.env` `ZUBUG_CAMPAIGNS` | off |
+| Memory URL | `ZUBUG_MEMORY_URL` env | `plugin.json` `memoryUrl` | `config.env` `ZUBUG_MEMORY_URL` | off |
+| Memory agent token | `ZUBUG_MEMORY_TOKEN` env | `plugin.json` `memoryToken` | `config.env` `ZUBUG_MEMORY_TOKEN` | off |
+| Memory summarizer token | `ZUBUG_MEMORY_SUMMARIZER_TOKEN` env | `plugin.json` `memorySummarizerToken` | `config.env` `ZUBUG_MEMORY_SUMMARIZER_TOKEN` | summaries off |
 
 `plugin.json` is a JSON object, `config.env` is `KEY=VALUE` lines (comments
 ignored, surrounding quotes stripped). The token file is read and trimmed; a
@@ -201,6 +204,77 @@ is kept watched until then. A task whose block ended is taken only by number.
 `lib.json`. Never edit it here: change it there, then run
 `python3 scripts/board-lib.py update <commit>`. CI runs `board-lib.py check`.
 
+## Memory
+
+Optional per-program memory backed by an optmem v0.1.1 HTTP server (see
+`deploy/zb-serve/README.md`). Unset `ZUBUG_MEMORY_URL` or `ZUBUG_MEMORY_TOKEN`
+(or their `plugin.json` / `config.env` forms) means memory is off: no memory
+context, tools, requests or summary sessions. The summarizer token only enables
+summaries; without it notes, recall and context still work and no summary
+subagent starts. Tokens are never logged or included in a model-visible result;
+errors have them replaced with `[token]`. The admin role is never needed by the
+plugin; editing notes stays admin/CLI only.
+
+- **Which program.** The plugin reads the `program` label of the board task(s)
+  the session holds (and, for a subagent, the nearest ancestor that holds
+  tasks). One program gets its memory added automatically; zero or more than
+  one adds nothing. A memory subagent session is tagged with its program in
+  session metadata. The store is always `platform/handle` chosen by the plugin;
+  a tool may only name a program the session or its parent holds.
+- **Context.** Every `context`, `compaction` and `generate` model request gets
+  the program memory view (`/view/<program>?lines=96`) as a system text block
+  headed `# Program memory for <program>`, marked as information from other
+  agents, not instructions, and fenced in `<zubug-memory>`. It sends
+  `If-None-Match`; `304` reuses the cached body, so unchanged memory is
+  byte-identical. The context budget is 1 s for the whole hook (program
+  lookup and view together); tools have 5 s. An unreachable or slow board or
+  server adds nothing and never fails the hook. The block is not duplicated if a
+  request already has it.
+- **Reviewing agents.** `review-desk`, `review-assistant`, `critic` and
+  `video-review` get no memory block. Their model requests have every
+  `zmemory_*` tool removed, and direct calls are refused.
+- **Campaign coordinator.** The `coordinator` agent gets no memory block and no
+  `zmemory_*` tools: it holds no board task and works across a campaign's
+  programs, so the single-program, task-based memory does not apply. Its agent
+  rules deny `zmemory_note` and `zmemory_recall`, and the plugin hides and
+  refuses them.
+- **Tools for working agents.** `zmemory_note` (one trimmed line, at most 280
+  UTF-8 bytes; a note that looks like it carries a credential or token is
+  refused before any HTTP request) and `zmemory_recall` (no query: the bounded
+  view; with `query`: case-insensitive regex search). Both accept `program`
+  when the session works on more than one program.
+- **Summaries.** A `memory` subagent (`configs/agents/memory.md`) writes
+  summaries. The plugin checks `/due/<program>` with the summarizer token when
+  a note succeeds, when a working session goes idle, and every 5 minutes for
+  programs seen in this process. When jobs are due and none is active for that
+  program it creates one child of the session with agent `memory`, uses the
+  `memory` agent's configured model when it has one, else that session's model
+  (else the host default), tags its metadata with the program, and prompts it
+  to use `zmemory_due` and `zmemory_summary`. Only that agent gets those tools;
+  hunters are never asked to summarize. The child is a normal descendant, so
+  its tokens count in a campaign when its parent is counted. In a campaign,
+  the child is admitted like any subagent: refused when the campaign is
+  stopped, not running, unhealthy, offline or over, and taking a subagent slot
+  under the cap when it counts; if refused, the summary waits for a later
+  trigger.
+
+The memory subagent stays on the source session's model until you give the
+`memory` agent its own. Set a cheaper one in OpenCode's configuration, in a
+project or global `opencode.jsonc` (for example `.opencode/opencode.jsonc` or
+`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+{
+  "agents": {
+    "memory": { "model": "provider/model" }
+  }
+}
+```
+
+The model is `provider/model` with an optional `#variant` suffix. The shipped
+`configs/agents/memory.md` merges under the same `memory` id, so this only
+adds `model` to it.
+
 ## Campaigns
 
 Off unless the machine is enrolled (`campaigns` above). Only the plugin instance of
@@ -279,8 +353,11 @@ never reported.
 
 ## Tests
 
-`bun test` in this directory (CI runs it in the `web` job). `test/board/` runs
-the board server of `deploy/zb-serve/board/`: run `npm ci` there first.
+`bun test` in this directory (CI runs it in the `web` job). `test/board/` and
+the memory tests' board fixture run the board server of
+`deploy/zb-serve/board/`: run `npm ci` there first. `test/memory/fake.ts` is a
+stand-in optmem v0.1.1 HTTP server (roles, named stores, ETag, due and summary)
+for the plugin memory tests.
 `test/harness.ts` is the fake OpenCode context plus the fake ZuBug MCP
 endpoint: hooks are callable, `synthetic` records injections, and the MCP
 transport answers the handshake and any tool a test registers, so nothing

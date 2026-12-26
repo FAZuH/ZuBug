@@ -158,6 +158,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 You are the `scout`. You find the range and check that it is fresh; you never

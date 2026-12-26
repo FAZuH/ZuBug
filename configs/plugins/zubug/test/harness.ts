@@ -137,7 +137,16 @@ export interface HarnessOptions {
   // Which tool.transform call rejects, counted from 1.
   failingTransform?: number
   // What session.get answers beside the location: agent, parentID and tokens by id.
-  sessions?: Map<string, { agent?: string; parentID?: string; tokens?: Record<string, unknown> }>
+  sessions?: Map<
+    string,
+    {
+      agent?: string
+      parentID?: string
+      tokens?: Record<string, unknown>
+      metadata?: Record<string, unknown>
+      model?: { id: string; providerID: string; variant?: string }
+    }
+  >
   // Extra context members, such as the model and plugin domains.
   context?: Record<string, unknown>
   // Pending permissions and question forms OpenCode already holds.
@@ -160,8 +169,20 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   })
   const storage = options.storage ?? memoryStorage()
   const events = fakeEvents()
+  const sessions =
+    options.sessions ??
+    new Map<
+      string,
+      {
+        agent?: string
+        parentID?: string
+        tokens?: Record<string, unknown>
+        metadata?: Record<string, unknown>
+        model?: { id: string; providerID: string; variant?: string }
+      }
+    >()
   // Several registrations of one hook all run, in order, as in the host.
-  const handlers = new Map<string, Array<(event: { sessionID: string }) => Promise<void> | void>>()
+  const handlers = new Map<string, Array<(event: { sessionID: string } & Record<string, unknown>) => Promise<void> | void>>()
   const toolHooks = new Map<string, Array<(event: ExecuteBeforeEventLike) => Promise<void> | void>>()
   const interrupts: string[] = []
   const tools = new Map<string, ToolInfoLike>()
@@ -208,10 +229,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
       get: async (input?: { sessionID: string }) => {
         if (options.sessionGetFails) throw new Error("session unavailable")
         if (options.sessionNotFound?.has(input?.sessionID ?? "")) throw new Error("Session not found")
-        const facts = options.sessions?.get(input?.sessionID ?? "")
+        const facts = sessions.get(input?.sessionID ?? "")
         return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },
-      hook: async (name: string, callback: (event: { sessionID: string }) => Promise<void> | void) => {
+      hook: async (name: string, callback: (event: { sessionID: string } & Record<string, unknown>) => Promise<void> | void) => {
         handlers.set(name, [...(handlers.get(name) ?? []), callback])
         return { dispose: async () => void disposed.push(name) }
       },
@@ -232,7 +253,20 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         const args = input ?? {}
         const id = `${options.createdSessionPrefix ?? ""}ses_created_${++createdCount}`
         const agent = typeof args.agent === "string" ? args.agent : "build"
-        options.sessions?.set(id, { agent })
+        const parent = typeof args.parentID === "string" ? sessions.get(args.parentID) : undefined
+        const metadata =
+          args.metadata !== undefined
+            ? (args.metadata as Record<string, unknown>)
+            : parent?.metadata
+        const facts = {
+          agent,
+          ...(typeof args.parentID === "string" ? { parentID: args.parentID } : {}),
+          ...(metadata !== undefined ? { metadata } : {}),
+          ...(args.model && typeof args.model === "object"
+            ? { model: args.model as { id: string; providerID: string; variant?: string } }
+            : {}),
+        }
+        sessions.set(id, facts)
         createdSessions.push({ id, input: args })
         return { id }
       },
@@ -255,9 +289,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         switchCalls.push(input ?? {})
         const sessionID = String(input?.sessionID ?? "")
         const agent = String(input?.agent ?? "")
-        const facts = options.sessions?.get(sessionID)
+        const facts = sessions.get(sessionID)
         if (facts) facts.agent = agent
-        else options.sessions?.set(sessionID, { agent })
+        else sessions.set(sessionID, { agent })
       },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
@@ -265,7 +299,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         await options.onInterrupt?.(input?.sessionID ?? "")
       },
       list: async (input?: { parentID?: string }) => ({
-        data: [...(options.sessions ?? new Map())]
+        data: [...sessions]
           .filter(([, facts]) => facts.parentID === input?.parentID)
           .map(([id, facts]) => ({ id, ...facts })),
       }),
@@ -348,10 +382,14 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     await cleanup()
   }
   registerCleanup(stop)
-  const trigger = async (name: string, sessionID: string): Promise<void> => {
+  const trigger = async (
+    name: string,
+    sessionID: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> => {
     const registered = handlers.get(name)
     if (!registered) throw new Error(`no ${name} hook registered`)
-    for (const handler of registered) await handler({ sessionID })
+    for (const handler of registered) await handler({ sessionID, ...extra })
   }
   const toolHook = async (name: string, event: ExecuteBeforeEventLike): Promise<void> => {
     const registered = toolHooks.get(name)
@@ -363,6 +401,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     disposed,
     sessionCalls,
     syntheticCalls,
+    sessions,
     failSynthetic: (times = 1) => {
       syntheticFailures = times
     },
@@ -402,7 +441,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),
-    context: (sessionID: string) => trigger("context", sessionID),
+    context: (sessionID: string, extra?: Record<string, unknown>) => trigger("context", sessionID, extra),
+    compaction: (sessionID: string, extra?: Record<string, unknown>) =>
+      trigger("compaction", sessionID, extra),
+    generate: (sessionID: string, extra?: Record<string, unknown>) => trigger("generate", sessionID, extra),
     idle: (sessionID: string) => trigger("experimental.idle", sessionID),
     emit: (type: string, sessionID: string) => events.emit(type, sessionID),
     emitData: (type: string, data: Record<string, unknown>) => events.emitData(type, data),

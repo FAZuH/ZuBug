@@ -2266,6 +2266,9 @@ Precedence, highest first:
 | Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
 | Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
+| Memory URL | `ZUBUG_MEMORY_URL` env | `plugin.json` `memoryUrl` | `config.env` `ZUBUG_MEMORY_URL` | off |
+| Memory agent token | `ZUBUG_MEMORY_TOKEN` env | `plugin.json` `memoryToken` | `config.env` `ZUBUG_MEMORY_TOKEN` | off |
+| Memory summarizer token | `ZUBUG_MEMORY_SUMMARIZER_TOKEN` env | `plugin.json` `memorySummarizerToken` | `config.env` `ZUBUG_MEMORY_SUMMARIZER_TOKEN` | summaries off |
 
 `plugin.json` is a JSON object and `config.env` is `KEY=VALUE` lines
 (comments ignored, surrounding quotes stripped). The token file is read and
@@ -2334,7 +2337,10 @@ memory. Presence state is runtime only and is not persisted.
   is configured, with where it came from. The token itself is never shown.
 
 With a server configured it also has `zboard_task`, `zboard_tasks`,
-`zboard_post`, `zboard_read` and `zboard_inbox` (next section).
+`zboard_post`, `zboard_read` and `zboard_inbox` (next section). With memory
+configured and a board task on one program, working agents also get
+`zmemory_note` and `zmemory_recall`; the memory subagent gets `zmemory_due` and
+`zmemory_summary`.
 
 ### Plugin board tools and notices
 
@@ -2361,6 +2367,47 @@ whose block ended is taken only by number.
 The client, watcher and task actions are `lib/`, a copy of the Agent Board
 plugin's folder pinned in `lib.json`: `python3 scripts/board-lib.py check`
 compares it, `update <commit>` replaces it.
+
+### Plugin memory
+
+With `ZUBUG_MEMORY_URL` and `ZUBUG_MEMORY_TOKEN` set (env, `plugin.json` or
+`config.env`; unset means off), the plugin keeps per-program memory through the
+optional optmem service (see `deploy/zb-serve/README.md`). A session gets the
+memory of the program labelled on its board task; a subagent gets the program
+of the nearest ancestor holding a task; a session on more than one program gets
+nothing automatically. The plugin picks the store (`<platform>/<handle>`), the
+model cannot.
+
+On every `context`, `compaction` and `generate` model request, one program's
+memory view (`/view`, at most 96 lines, ETag revalidated) is added as a system
+text block, marked as information from other agents and not instructions, and
+fenced in `<zubug-memory>`. Unchanged memory is byte-identical. The context
+hook has a 1 s budget for program lookup and view together; if the board or
+optmem is unreachable or slow the block is simply absent and the turn
+continues. `review-desk`, `review-assistant`, `critic` and `video-review` get
+no memory block and no `zmemory_*` tools. The campaign `coordinator` agent
+also gets no memory block or `zmemory_*` tools: it holds no board task and
+works across programs, so the single-program task-based memory does not apply;
+its rules deny `zmemory_note` and `zmemory_recall`.
+
+Working agents get `zmemory_note` (one line, at most 280 UTF-8 bytes; notes
+that look like a credential or token are refused before sending) and
+`zmemory_recall` (view without `query`, case-insensitive regex search with
+`query`). A session on more than one program passes `program` to name one it
+holds. Tokens are never shown to a model or logged.
+
+A small `memory` subagent (`configs/agents/memory.md`) writes summaries through
+the optmem `/due` and `/summary` routes with the summarizer token. The plugin
+starts one child of the session (same program, the configured `memory` agent
+model or the source session's model when known, tagged in session metadata)
+when `/due` reports jobs: after a note, on session idle, and every 5 minutes.
+Only the memory subagent sees `zmemory_due` and `zmemory_summary`; hunters are
+never asked to summarize. Its tokens count in a campaign when its parent is
+counted, and in a campaign the child is refused when the campaign is stopped,
+not running, unhealthy, offline or over, or when a slot under the cap is
+denied; a refused summary waits for a later trigger. Note editing is admin/CLI
+only on optmem; the plugin has no edit tool. Set `agents.memory.model` in
+OpenCode's configuration for a cheaper summarizer model.
 
 ### Board task labels
 

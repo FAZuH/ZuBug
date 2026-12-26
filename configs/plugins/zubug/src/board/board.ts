@@ -386,6 +386,20 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     },
     /** The name the session has on the board, once it has one. */
     known: (sessionID: string): string | undefined => front.sessions[sessionID]?.name,
+    /** Programs of the tasks this session holds now, with no network failure raised. */
+    programs: async (sessionID: string): Promise<string[]> => {
+      const session = front.sessions[sessionID]
+      const entry = watcher.sessions[sessionID]
+      if (!session || !entry) return []
+      const tasks = await programs.heldTasks(session, entry, front.lastTasks ?? []).catch(() => [])
+      return [
+        ...new Set(
+          tasks
+            .map(({ task }) => label(task, "program"))
+            .filter((program): program is string => program !== undefined),
+        ),
+      ]
+    },
     name: async (sessionID: string): Promise<string> => (await create(sessionID)).name,
     prompted(sessionID: string): void {
       const session = front.sessions[sessionID]

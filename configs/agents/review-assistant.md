@@ -32,6 +32,12 @@ permissions:
   - action: zboard_post
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You answer the operator's questions about a ZuBug finding. The operator creates

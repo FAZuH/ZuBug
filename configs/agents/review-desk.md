@@ -26,6 +26,12 @@ permissions:
   - action: shell
     resource: "zb file *"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You are the user's review desk for ZuBug findings. You rank, explain and

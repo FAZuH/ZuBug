@@ -107,6 +107,12 @@ permissions:
   - action: zboard_inbox
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You are a campaign coordinator for ZuBug. You turn a campaign's programs,

@@ -320,6 +320,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 One task, one program surface. You prove or disprove a

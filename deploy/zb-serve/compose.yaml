@@ -83,7 +83,41 @@ services:
       retries: 3
       start_period: 10s
 
-  # The only published port. /board/ goes to the board, everything else to zb-serve.
+  # Optional per-program agent memory (#382). Off unless configured: start it
+  # with `docker compose --profile optmem up -d` after seeding its token file.
+  # The proxy serves it at /memory/ with TLS at the ingress.
+  optmem:
+    profiles: ["optmem"]
+    build:
+      context: ./optmem
+      args:
+        OPTMEM_VERSION: ${ZB_SERVE_OPTMEM_VERSION:-v0.1.1}
+        OPTMEM_MCP_SHA256: ${ZB_SERVE_OPTMEM_SHA256:-212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722}
+    image: zb-optmem:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OPTMEM_BIND: 0.0.0.0:8787
+      OPTMEM_TOKEN_FILE: /data/optmem-mcp-token
+      OPTMEM_MEMORY_DIR: /data/memory
+      OPTMEM_ALLOWED_HOST: ${ZB_SERVE_OPTMEM_ALLOWED_HOST:-}
+    volumes:
+      - optmem-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/healthz >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The only published port. /board/ goes to the board, /memory/ to optmem when
+  # running, and everything else to zb-serve.
   proxy:
     build:
       context: ./proxy
@@ -100,6 +134,7 @@ services:
     environment:
       PROXY_PORT: ${ZB_SERVE_PORT:-7700}
       ZB_UPSTREAM: zb-serve:${ZB_SERVE_PORT:-7700}
+      ZB_OPTMEM_UPSTREAM: ${ZB_SERVE_OPTMEM_UPSTREAM:-optmem:8787}
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
@@ -119,3 +154,4 @@ volumes:
   data:
   board-data:
   board-socket:
+  optmem-data:
