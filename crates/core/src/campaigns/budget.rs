@@ -670,14 +670,13 @@ pub(super) fn budget_fingerprint(conn: &Connection, campaign_id: &str) -> Campai
             "program.data",
             data.as_deref().unwrap_or("<missing>"),
         );
-        let (count, max_seq): (i64, i64) = conn
+        let max_seq: i64 = conn
             .query_row(
-                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM events WHERE program = ?1",
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE program = ?1",
                 params![program],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .map_err(|e| db_err("fingerprint events", e))?;
-        fingerprint_part(&mut buf, "events.count", &count.to_string());
         fingerprint_part(&mut buf, "events.max_seq", &max_seq.to_string());
     }
     Ok(sha256_hex(&buf))
@@ -891,12 +890,13 @@ pub(super) struct AppliedBudgetState {
     pub fingerprint: String,
 }
 
-pub(super) fn validate_and_apply_plan_tx(
+fn validate_and_apply_plan_tx_inner(
     conn: &Connection,
     campaign_id: &str,
     snapshot: &BudgetSnapshot,
     now: DateTime<Utc>,
     changed: &BTreeSet<BudgetKey>,
+    want_fingerprint: bool,
 ) -> CampaignResult<Option<AppliedBudgetState>> {
     if load_settings(conn)? != snapshot.settings {
         return Ok(None);
@@ -912,19 +912,48 @@ pub(super) fn validate_and_apply_plan_tx(
     } else {
         BudgetPlan::default()
     };
-    let campaign = if plan.is_empty() {
+    let empty = plan.is_empty();
+    let campaign = if empty {
         campaign
     } else {
         apply_budget_plan_tx(conn, campaign_id, &plan)?
             .ok_or_else(|| not_found("campaign not found"))?
     };
-    let stops = load_stops(conn, campaign_id)?;
-    let fingerprint = budget_fingerprint(conn, campaign_id)?;
+    let stops = if empty {
+        stops
+    } else {
+        load_stops(conn, campaign_id)?
+    };
+    let fingerprint = if want_fingerprint && !empty {
+        budget_fingerprint(conn, campaign_id)?
+    } else {
+        snapshot.fingerprint.clone()
+    };
     Ok(Some(AppliedBudgetState {
         campaign,
         stops,
         fingerprint,
     }))
+}
+
+pub(super) fn validate_and_apply_plan_tx(
+    conn: &Connection,
+    campaign_id: &str,
+    snapshot: &BudgetSnapshot,
+    now: DateTime<Utc>,
+    changed: &BTreeSet<BudgetKey>,
+) -> CampaignResult<Option<AppliedBudgetState>> {
+    validate_and_apply_plan_tx_inner(conn, campaign_id, snapshot, now, changed, true)
+}
+
+pub(super) fn validate_and_apply_plan_tx_without_fingerprint(
+    conn: &Connection,
+    campaign_id: &str,
+    snapshot: &BudgetSnapshot,
+    now: DateTime<Utc>,
+    changed: &BTreeSet<BudgetKey>,
+) -> CampaignResult<Option<AppliedBudgetState>> {
+    validate_and_apply_plan_tx_inner(conn, campaign_id, snapshot, now, changed, false)
 }
 
 pub(super) struct EvaluatedCampaign {
@@ -939,7 +968,7 @@ pub(super) fn evaluate_campaign(
     now: DateTime<Utc>,
     changed: &BTreeSet<BudgetKey>,
 ) -> CampaignResult<EvaluatedCampaign> {
-    loop {
+    for _ in 0..super::MAX_RETRY_ROUNDS {
         let state = read_budget_state_db(store, id, now, changed)?;
         if state.plan.is_empty() {
             return Ok(EvaluatedCampaign {
@@ -961,6 +990,7 @@ pub(super) fn evaluate_campaign(
             });
         }
     }
+    Err(conflict("campaign state changed concurrently; retry"))
 }
 
 pub(super) fn strictest_stop_for_machine(
@@ -1160,7 +1190,7 @@ pub(super) fn campaign_detail_value(
         "stops": stops,
         "waiting": waiting,
         "findings": snapshot.fleet_findings,
-        "grants": [],
+        "grants": super::requests::grants_for_campaign(conn, &campaign.id)?,
     }))
 }
 

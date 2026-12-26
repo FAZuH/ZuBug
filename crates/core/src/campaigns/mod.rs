@@ -17,11 +17,21 @@ use crate::util::fmt_ts;
 mod budget;
 mod model;
 mod plugin;
+mod requests;
 
 pub use model::*;
 pub use plugin::plugin_check_in;
 pub use plugin::plugin_slot_delete;
 pub use plugin::plugin_slot_put;
+pub use requests::decide_request;
+pub use requests::list_requests;
+pub use requests::plugin_request_delete;
+pub use requests::plugin_request_put;
+pub use requests::plugin_request_put_outcome;
+pub use requests::revoke_grant;
+pub use requests::RequestPutOutcome;
+
+pub(super) const MAX_RETRY_ROUNDS: usize = 64;
 
 #[cfg(test)]
 mod tests;
@@ -514,7 +524,7 @@ pub fn get_budgets(store: &Store) -> CampaignResult<Value> {
 
 pub fn set_budgets(store: &Store, value: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
     let new_settings = BudgetSettings::from_json(value)?;
-    loop {
+    for _ in 0..MAX_RETRY_ROUNDS {
         let (old, changed, states) = with_conn(store, |conn| {
             let old = load_settings(conn)?;
             let changed = changed_budget_keys(&old, &new_settings);
@@ -563,6 +573,7 @@ pub fn set_budgets(store: &Store, value: &Value, now: DateTime<Utc>) -> Campaign
             return Ok(new_settings.to_json());
         }
     }
+    Err(conflict("campaign state changed concurrently; retry"))
 }
 
 pub fn create_campaign(store: &Store, body: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
@@ -705,6 +716,8 @@ pub fn delete_campaign(store: &Store, id: &str) -> CampaignResult<()> {
             "campaign_reported_findings",
             "campaign_stops",
             "campaign_slots",
+            "campaign_requests",
+            "campaign_grants",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE campaign = ?1"),
@@ -747,6 +760,7 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                     params![ended.id],
                 )
                 .map_err(|e| db_err("end campaign slots", e))?;
+                requests::stale_campaign_requests_tx(tx, &ended.id)?;
             }
         }
         let coordinator = match row
@@ -846,7 +860,7 @@ pub fn stop_campaign(
 }
 
 pub fn resume_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
-    loop {
+    for _ in 0..MAX_RETRY_ROUNDS {
         let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
         if evaluated.campaign.status == "prepared" || evaluated.campaign.status == "ended" {
             return Err(conflict("only a running or stopped campaign can resume"));
@@ -905,9 +919,11 @@ pub fn resume_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignR
         tx.commit().map_err(|e| db_err("commit resume", e))?;
         return Ok(data);
     }
+    Err(conflict("campaign state changed concurrently; retry"))
 }
 
 pub fn get_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
+    requests::expire_due_if_needed(store, now)?;
     let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
     with_conn(store, |conn| {
         budget::campaign_detail_value(
@@ -926,6 +942,7 @@ pub fn list_campaigns(
     offset: i64,
     now: DateTime<Utc>,
 ) -> CampaignResult<Value> {
+    requests::expire_due_if_needed(store, now)?;
     let active_ids: Vec<String> = with_conn(store, |conn| {
         Ok(active_campaigns(conn)?
             .into_iter()

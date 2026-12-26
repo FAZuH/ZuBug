@@ -100,6 +100,7 @@ pub struct WebState {
     pub root: PathBuf,
     by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
     pub(crate) evidence_zip_cache: crate::review::EvidenceZipCache,
+    pub(crate) discord: Option<Arc<crate::discord::DiscordNotifier>>,
 }
 
 impl WebState {
@@ -112,6 +113,7 @@ impl WebState {
             root,
             by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
             evidence_zip_cache: crate::review::EvidenceZipCache::new(),
+            discord: None,
         }
     }
 }

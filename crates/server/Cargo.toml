@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 zb-core = { path = "../core" }
+zb-http = { path = "../http" }
 zb-mcp = { path = "../mcp" }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sha2 = "0.10"

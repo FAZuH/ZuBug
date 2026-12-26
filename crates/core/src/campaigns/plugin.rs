@@ -50,6 +50,7 @@ struct CheckIn {
     findings: Vec<String>,
     quota_wait_until: Option<String>,
     warnings: Vec<Value>,
+    applied: Vec<String>,
 }
 
 struct WrittenCheckIn {
@@ -237,6 +238,7 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
         findings,
         quota_wait_until,
         warnings: parse_warnings(obj)?,
+        applied: parse_string_array(obj, "applied")?,
     })
 }
 
@@ -424,7 +426,12 @@ fn apply_check_in_writes(
             params![machine],
         )
         .map_err(|e| db_err("free slots on boot", e))?;
+        if let Some(new_boot) = &check_in.boot_id {
+            super::requests::stale_old_requests_tx(tx, &machine, new_boot)?;
+        }
     }
+    super::requests::expire_due_tx(tx, &now_string)?;
+    super::requests::mark_applied_tx(tx, &machine, &check_in.applied)?;
 
     if let Some(map) = data.as_object_mut() {
         map.insert("name".to_string(), json!(machine));
@@ -618,6 +625,12 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         }
         None => Vec::new(),
     };
+    let (open_requests, decisions) = with_conn(store, |conn| {
+        Ok((
+            super::requests::open_requests_for_machine(conn, &machine)?,
+            super::requests::decisions_for_machine(conn, &machine)?,
+        ))
+    })?;
     Ok(json!({
         "campaign": campaign_value,
         "stop": stop,
@@ -628,8 +641,8 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         },
         "auto_accept": written.auto_accept,
         "gone_slots": written.gone_slots,
-        "open_requests": [],
-        "decisions": [],
+        "open_requests": open_requests,
+        "decisions": decisions,
     }))
 }
 
@@ -650,10 +663,10 @@ pub fn plugin_slot_put(
     let session = required_string(obj, "session")?;
     let now_string = now_text(now);
     let changed = std::collections::BTreeSet::new();
-    loop {
+    for _ in 0..super::MAX_RETRY_ROUNDS {
         let state = budget::read_budget_state_db(store, &campaign_id, now, &changed)?;
         let outcome = with_tx(store, |tx| {
-            let Some(applied) = budget::validate_and_apply_plan_tx(
+            let Some(applied) = budget::validate_and_apply_plan_tx_without_fingerprint(
                 tx,
                 &campaign_id,
                 &state.snapshot,
@@ -741,6 +754,7 @@ pub fn plugin_slot_put(
             return Ok(response);
         }
     }
+    Err(conflict("campaign state changed concurrently; retry"))
 }
 
 pub fn plugin_slot_delete(store: &Store, slot: &str) -> CampaignResult<()> {

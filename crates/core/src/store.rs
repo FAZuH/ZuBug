@@ -1,7 +1,13 @@
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
+
+use rusqlite::params;
+use rusqlite::Connection;
+use rusqlite::OpenFlags;
+use rusqlite::OptionalExtension;
+use serde_json::Map;
+use serde_json::Value;
 
 use crate::record_files::require_record_dir;
 use crate::secrets::refuse_secrets;
@@ -24,7 +30,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -64,6 +70,40 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL);
          CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine);",
     ),
+    (
+        6,
+        "CREATE TABLE IF NOT EXISTS campaign_requests (
+           seq INTEGER PRIMARY KEY AUTOINCREMENT,
+           id TEXT NOT NULL UNIQUE,
+           campaign TEXT NOT NULL,
+           machine TEXT NOT NULL,
+           session TEXT NOT NULL,
+           boot_id TEXT NOT NULL DEFAULT '',
+           kind TEXT NOT NULL,
+           status TEXT NOT NULL,
+           outcome TEXT,
+           deadline TEXT,
+           applied INTEGER NOT NULL DEFAULT 0,
+           created_at TEXT NOT NULL,
+           tool TEXT NOT NULL DEFAULT '',
+           target_hash TEXT NOT NULL DEFAULT '',
+           data TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS campaign_requests_machine ON campaign_requests (machine, status, applied);
+         CREATE INDEX IF NOT EXISTS campaign_requests_campaign ON campaign_requests (campaign, status);
+         CREATE INDEX IF NOT EXISTS campaign_requests_deadline ON campaign_requests (status, deadline);
+         CREATE TABLE IF NOT EXISTS campaign_grants (
+           seq INTEGER PRIMARY KEY AUTOINCREMENT,
+           id TEXT NOT NULL UNIQUE,
+           campaign TEXT NOT NULL,
+           tool TEXT NOT NULL,
+           target_hash TEXT NOT NULL,
+           target TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS campaign_grants_campaign ON campaign_grants (campaign);
+         CREATE UNIQUE INDEX IF NOT EXISTS campaign_grants_match ON campaign_grants (campaign, tool, target_hash);",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -94,6 +134,13 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause))",
     "CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine)",
+    "CREATE TABLE IF NOT EXISTS campaign_requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, boot_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT, deadline TEXT, applied INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, tool TEXT NOT NULL DEFAULT '', target_hash TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaign_requests_machine ON campaign_requests (machine, status, applied)",
+    "CREATE INDEX IF NOT EXISTS campaign_requests_campaign ON campaign_requests (campaign, status)",
+    "CREATE INDEX IF NOT EXISTS campaign_requests_deadline ON campaign_requests (status, deadline)",
+    "CREATE TABLE IF NOT EXISTS campaign_grants (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, campaign TEXT NOT NULL, tool TEXT NOT NULL, target_hash TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaign_grants_campaign ON campaign_grants (campaign)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS campaign_grants_match ON campaign_grants (campaign, tool, target_hash)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
@@ -215,7 +262,9 @@ fn prune_agent_events(conn: &mut Connection, now: chrono::DateTime<chrono::Utc>)
         .map_err(|e| sql_err("agent events", e))?;
     let rows: Vec<(String, i64)> = {
         let mut stmt = tx
-            .prepare("SELECT agent, MAX(seq) FROM agent_events WHERE created_at < ?1 GROUP BY agent")
+            .prepare(
+                "SELECT agent, MAX(seq) FROM agent_events WHERE created_at < ?1 GROUP BY agent",
+            )
             .map_err(|e| sql_err("agent events", e))?;
         let rows = stmt
             .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -225,8 +274,11 @@ fn prune_agent_events(conn: &mut Connection, now: chrono::DateTime<chrono::Utc>)
         rows
     };
     if !rows.is_empty() {
-        tx.execute("DELETE FROM agent_events WHERE created_at < ?1", params![cutoff])
-            .map_err(|e| sql_err("agent events", e))?;
+        tx.execute(
+            "DELETE FROM agent_events WHERE created_at < ?1",
+            params![cutoff],
+        )
+        .map_err(|e| sql_err("agent events", e))?;
         for (agent, seq) in rows {
             tx.execute(
                 "INSERT INTO agent_event_meta (key, value) VALUES (?1, ?2)
@@ -2940,9 +2992,11 @@ impl Store {
             .optional()
             .map_err(|e| sql_err("presence", e))?;
         match text {
-            Some(text) => Ok(Some(serde_json::from_str(&text).map_err(|e| {
-                format!("presence: invalid JSON in store: {}", e)
-            })?)),
+            Some(text) => {
+                Ok(Some(serde_json::from_str(&text).map_err(|e| {
+                    format!("presence: invalid JSON in store: {}", e)
+                })?))
+            }
             None => Ok(None),
         }
     }
@@ -2955,7 +3009,9 @@ impl Store {
             .prepare("SELECT agent, data FROM agent_presence ORDER BY agent")
             .map_err(|e| sql_err("presence", e))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| sql_err("presence", e))?;
         let mut out = vec![];
         for row in rows {
@@ -3245,7 +3301,10 @@ impl Store {
             let recorded_action = serde_json::from_str::<Value>(&payload_text)
                 .ok()
                 .and_then(|payload| {
-                    payload.get("action").and_then(Value::as_str).map(str::to_string)
+                    payload
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
                 })
                 .unwrap_or_else(|| action.to_string());
             return Ok(AgentControlOutcome::Duplicate(make_obj(vec![
@@ -3262,7 +3321,15 @@ impl Store {
             "INSERT INTO agent_control_audit
              (agent, command_id, action, actor, payload, event_seq, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![agent, command_id, action, actor, compact_json(&payload), event_seq, now],
+            params![
+                agent,
+                command_id,
+                action,
+                actor,
+                compact_json(&payload),
+                event_seq,
+                now
+            ],
         )
         .map_err(|e| sql_err("control audit", e))?;
         // A corrupt presence row is refused like the read path tolerates
@@ -3300,10 +3367,7 @@ impl Store {
                     // Restore only while the paused state this control wrote
                     // is still current: a heartbeat that reported busy/idle
                     // meanwhile wins over the remembered pre-pause state.
-                    let current = obj
-                        .get("state")
-                        .and_then(Value::as_str)
-                        .unwrap_or("idle");
+                    let current = obj.get("state").and_then(Value::as_str).unwrap_or("idle");
                     if current == "paused" {
                         let restored = obj
                             .get("paused_from")
@@ -3581,10 +3645,7 @@ fn finding_creation_event(data: &Value, slug: &str) -> Res<Option<(String, Value
         ("finding", Value::String(finding)),
         (
             "data",
-            make_obj(vec![
-                ("state_from", Value::Null),
-                ("state_to", state),
-            ]),
+            make_obj(vec![("state_from", Value::Null), ("state_to", state)]),
         ),
     ]);
     refuse_secrets(&event)?;
@@ -3784,18 +3845,13 @@ mod tests {
         );
         // The timeout is a parameter, so tests can pin a different one.
         let long = presence("2026-12-17T11:00:00Z", "idle");
-        assert_eq!(
-            presence_effective_state(&long, now, 2 * 3600),
-            "idle"
-        );
-        assert_eq!(
-            presence_effective_state(&long, now, 60),
-            "offline"
-        );
+        assert_eq!(presence_effective_state(&long, now, 2 * 3600), "idle");
+        assert_eq!(presence_effective_state(&long, now, 60), "offline");
     }
 
     fn test_store() -> Store {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/zb-tests/core-presence")
@@ -3819,7 +3875,10 @@ mod tests {
             ("session", Value::String("session-a".to_string())),
             ("project", Value::String("project-a".to_string())),
             ("state", Value::String("busy".to_string())),
-            ("last_seen", Value::String("2026-12-17T12:00:00Z".to_string())),
+            (
+                "last_seen",
+                Value::String("2026-12-17T12:00:00Z".to_string()),
+            ),
         ]);
         let first = store.presence_upsert(&full).unwrap();
         assert_eq!(
@@ -3831,7 +3890,10 @@ mod tests {
         let heartbeat = make_obj(vec![
             ("agent", Value::String("hunter-a".to_string())),
             ("state", Value::String("idle".to_string())),
-            ("last_seen", Value::String("2026-12-17T12:00:30Z".to_string())),
+            (
+                "last_seen",
+                Value::String("2026-12-17T12:00:30Z".to_string()),
+            ),
         ]);
         let second = store.presence_upsert(&heartbeat).unwrap();
         assert_eq!(get_str(&second, "machine").as_deref(), Some("machine-a"));
@@ -3847,13 +3909,19 @@ mod tests {
             Some("2026-12-17T12:00:00Z"),
             "first_seen survives later reports"
         );
-        assert_eq!(store.presence_get("hunter-a").unwrap().as_ref(), Some(&second));
+        assert_eq!(
+            store.presence_get("hunter-a").unwrap().as_ref(),
+            Some(&second)
+        );
 
         // ...while a field the report does carry replaces the stored one.
         let cleared = make_obj(vec![
             ("agent", Value::String("hunter-a".to_string())),
             ("project", Value::Null),
-            ("last_seen", Value::String("2026-12-17T12:01:00Z".to_string())),
+            (
+                "last_seen",
+                Value::String("2026-12-17T12:01:00Z".to_string()),
+            ),
         ]);
         let third = store.presence_upsert(&cleared).unwrap();
         assert_eq!(third.get("project"), Some(&Value::Null));
@@ -3906,15 +3974,21 @@ mod tests {
         // A new instance on the same root is a restarted process: the events
         // are in SQLite, not in memory.
         let reopened = Store::new(store.root.clone());
-        let poll = reopened.agent_events_poll("hunter-a", Some(0), 100).unwrap();
+        let poll = reopened
+            .agent_events_poll("hunter-a", Some(0), 100)
+            .unwrap();
         assert_eq!(seqs(&poll), vec![first, second]);
         assert_eq!(poll["next_cursor"], Value::from(second));
         assert_eq!(poll["latest_cursor"], Value::from(second));
         // An explicit cursor replays exactly what the caller has not seen.
-        let poll = reopened.agent_events_poll("hunter-a", Some(first), 100).unwrap();
+        let poll = reopened
+            .agent_events_poll("hunter-a", Some(first), 100)
+            .unwrap();
         assert_eq!(seqs(&poll), vec![second]);
         // The same cursor polled twice redelivers: at-least-once until acked.
-        let again = reopened.agent_events_poll("hunter-a", Some(0), 100).unwrap();
+        let again = reopened
+            .agent_events_poll("hunter-a", Some(0), 100)
+            .unwrap();
         assert_eq!(seqs(&again), vec![first, second]);
     }
 
@@ -3945,7 +4019,10 @@ mod tests {
         let b = append_control(&store, "hunter-b", "pause-b");
         let poll_a = store.agent_events_poll("hunter-a", None, 100).unwrap();
         assert_eq!(seqs(&poll_a), vec![a]);
-        assert_eq!(poll_a["events"][0]["payload"]["action"], Value::from("pause-a"));
+        assert_eq!(
+            poll_a["events"][0]["payload"]["action"],
+            Value::from("pause-a")
+        );
         let poll_b = store.agent_events_poll("hunter-b", None, 100).unwrap();
         assert_eq!(seqs(&poll_b), vec![b]);
         // An ack is addressed too: acking A leaves B untouched.
@@ -3972,7 +4049,10 @@ mod tests {
             .agent_event_append("hunter-b", "control", &payload, Some(key))
             .unwrap();
         assert!(other.is_some());
-        assert_eq!(seqs(&store.agent_events_poll("hunter-a", None, 100).unwrap()).len(), 1);
+        assert_eq!(
+            seqs(&store.agent_events_poll("hunter-a", None, 100).unwrap()).len(),
+            1
+        );
     }
 
     #[test]
@@ -4031,7 +4111,11 @@ mod tests {
         let err = store
             .agent_event_append("hunter-a", "not-a-kind", &payload, None)
             .unwrap_err();
-        assert!(err.contains("bad kind") && err.contains("control"), "{}", err);
+        assert!(
+            err.contains("bad kind") && err.contains("control"),
+            "{}",
+            err
+        );
         let err = store
             .agent_event_append("  ", "control", &payload, None)
             .unwrap_err();
