@@ -1768,25 +1768,24 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
     <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
       <div className="w-full max-w-sm space-y-4 rounded-lg border bg-card p-6 shadow-sm">
         <Brand />
-        <div>
-          <h1 className={PAGE_TITLE_CLASS}>
-            {needsSetup ? "Set the web password" : "Log in to zb web"}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {needsSetup
-              ? "First run: set the password for the admin account. It must be at least 8 characters."
-              : "Enter your name and password. Leave the name empty to log in as admin."}
-          </p>
-        </div>
-        <form onSubmit={submit} className="space-y-3">
+        {needsSetup && (
+          <div>
+            <h1 className={PAGE_TITLE_CLASS}>Set the web password</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              First run: set the password for the admin account. It must be at least 8 characters.
+            </p>
+          </div>
+        )}
+        <form
+          onSubmit={submit}
+          className="space-y-3"
+          aria-label={needsSetup ? "Set the web password" : "Log in"}
+        >
           {!needsSetup && (
             <div className="space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <label htmlFor="login-name" className="text-sm font-medium">
-                  Name
-                </label>
-                <span className="text-xs text-muted-foreground">Leave empty for admin.</span>
-              </div>
+              <label htmlFor="login-name" className="text-sm font-medium">
+                Name
+              </label>
               <Input
                 id="login-name"
                 type="text"

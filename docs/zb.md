@@ -1570,7 +1570,7 @@ There is one admin account, `admin`, and any number of reviewer accounts.
 
 **Sign in.** On the first visit the page shows **Set the web password**:
 set the password for the `admin` account (at least 8 characters).
-After that, **Log in to zb web** asks for **Name** and **Password**. Leave
+After that the login form asks for **Name** and **Password**. Leave
 **Name** empty to sign in as `admin`, or enter a reviewer's name. A wrong name,
 a wrong password and a disabled account show the same error.
 

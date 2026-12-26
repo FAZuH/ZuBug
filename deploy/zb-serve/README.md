@@ -243,7 +243,7 @@ root), the web snapshot (if taken), and a rotated serve-token all survive.
 ## Web accounts
 
 Open the web UI after first start and sign in. On the first visit the page
-shows **Set the web password**; after that **Log in to zb web** takes **Name**
+shows **Set the web password**; after that the login form takes **Name**
 and **Password**, and an empty **Name** signs in as `admin`, the only admin
 account. The admin creates reviewers, disables or enables them and sets their
 passwords in **Settings → Accounts**. On a finding's page, the **Reviewers**
