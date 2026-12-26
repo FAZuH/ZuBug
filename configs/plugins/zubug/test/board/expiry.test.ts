@@ -92,7 +92,9 @@ describe("board times read from the server", () => {
   })
 
   test("an old server (404) keeps today's claim default and block with hours", async () => {
-    const { board, proxy, plugin } = await world()
+    const { board, proxy, plugin } = await world({}, (proxy) => {
+      proxy.mode.old = true
+    })
     const id = await plugin.create("ses_maker")
 
     await plugin.task("ses_worker", { action: "claim", id })
