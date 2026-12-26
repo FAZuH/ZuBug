@@ -75,7 +75,8 @@ regardless of the host shell:
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
-| `ZB_SERVE_OPTMEM_VERSION` | n/a (optmem build arg) | `v0.1.0` |
+| `ZB_SERVE_OPTMEM_VERSION` | n/a (optmem build arg) | `v0.1.1` |
+| `ZB_SERVE_OPTMEM_SHA256` | n/a (optmem build arg) | `212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722` (v0.1.1 binary) |
 | `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
 | `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
 
@@ -327,12 +328,14 @@ up `store.db` too. See "History of the documents" in
 
 Optional per-program memory for agents (#382) can run beside `zb serve` from
 this `compose.yaml`. It is off unless started with the `optmem` profile, and
-the default compose render has no `optmem` service. It builds the
-`optmem-mcp` HTTP server from the pinned optmem source tag (`v0.1.0`; that
-release publishes only the `memo` CLI) into `zb-optmem:<tag>`; nothing is
-published to the host. `proxy` exposes it at `/memory/` with TLS at the ingress
-and strips that prefix before the upstream, so optmem sees its `/view/...`,
-`/note/...`, `/recall/...`, `/due/...` and `/summary/...` routes. Set
+the default compose render has no `optmem` service. It builds an optmem image
+from the published `optmem-mcp-linux-x64` `v0.1.1` release binary, checked
+against the pinned SHA-256 in `deploy/zb-serve/optmem/Dockerfile` (override
+with `ZB_SERVE_OPTMEM_VERSION` and `ZB_SERVE_OPTMEM_SHA256` together), into
+`zb-optmem:<tag>`; nothing is published to the host. `proxy` exposes it at
+`/memory/` with TLS at the ingress and strips that prefix before the upstream,
+so optmem sees its `/view/...`, `/note/...`, `/recall/...`, `/due/...` and
+`/summary/...` routes. Set
 `ZB_SERVE_OPTMEM_ALLOWED_HOST` to the public `Host` value clients and the proxy
 send (for example `zubug.example.test`) or optmem answers `403`.
 
@@ -350,17 +353,15 @@ Its data is in the named volume `optmem-data` at `/data`:
   `optmem-mcp --init`, so a fresh empty volume starts with an empty database.
 
 Setup, with the defaults from this directory (build the image and seed the
-volume before the first start; keep the temporary token file secret and remove
-it afterwards):
+volume before the first start; the seed runs as the image's `optmem` user,
+which owns `/data`; keep the temporary token file secret and remove it
+afterwards):
 
-    (umask 077; printf 'agent %s
-summarizer %s
-admin %s
-' \
+    (umask 077; printf 'agent %s\nsummarizer %s\nadmin %s\n' \
       "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > optmem-mcp-token)
     docker compose --profile optmem build optmem
-    docker compose --profile optmem run --rm --no-deps -T --user root --entrypoint sh optmem -c \
-      'set -e; mkdir -p /data/memory; chown -R 10001:10001 /data; chmod 700 /data /data/memory; umask 077; cat > /data/optmem-mcp-token; chown 10001:10001 /data/optmem-mcp-token' \
+    docker compose --profile optmem run --rm --no-deps -T --entrypoint sh optmem -c \
+      'set -e; rm -f /data/optmem-mcp-token; umask 077; cat > /data/optmem-mcp-token' \
       < optmem-mcp-token
     rm -f optmem-mcp-token
 
@@ -391,8 +392,8 @@ stopped, so the WAL is flushed:
 Restore replaces the database and token file, then starts the service:
 
     docker compose --profile optmem stop optmem
-    docker compose --profile optmem run --rm --no-deps -T --user root --entrypoint sh optmem -c \
-      'set -e; cd /data; rm -rf memory optmem-mcp-token; tar -xf -; chown -R 10001:10001 memory optmem-mcp-token; chmod 700 /data/memory; chmod 600 optmem-mcp-token' \
+    docker compose --profile optmem run --rm --no-deps -T --entrypoint sh optmem -c \
+      'set -e; cd /data; rm -rf memory optmem-mcp-token; tar -xf -; chmod 700 memory; chmod 600 optmem-mcp-token' \
       < optmem-backup.tar
     docker compose --profile optmem start optmem
 

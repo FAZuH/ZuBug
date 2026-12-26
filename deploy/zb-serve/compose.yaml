@@ -91,7 +91,8 @@ services:
     build:
       context: ./optmem
       args:
-        OPTMEM_VERSION: ${ZB_SERVE_OPTMEM_VERSION:-v0.1.0}
+        OPTMEM_VERSION: ${ZB_SERVE_OPTMEM_VERSION:-v0.1.1}
+        OPTMEM_MCP_SHA256: ${ZB_SERVE_OPTMEM_SHA256:-212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722}
     image: zb-optmem:${ZB_SERVE_IMAGE_TAG:-dev}
     restart: unless-stopped
     read_only: true

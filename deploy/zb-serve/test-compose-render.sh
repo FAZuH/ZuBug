@@ -46,6 +46,7 @@ RELOCATED_ENV=(
   "ZB_SERVE_BIND=10.1.2.3"
   "ZB_SERVE_CONTAINER_BIND=127.0.0.1"
   "ZB_SERVE_OPTMEM_VERSION=v9.9.9"
+  "ZB_SERVE_OPTMEM_SHA256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   "ZB_SERVE_OPTMEM_ALLOWED_HOST=memory.example.test"
   "ZB_SERVE_OPTMEM_UPSTREAM=optmem:9000"
 )
@@ -151,7 +152,10 @@ if mode == "relocated":
     assert optmem.get("profiles") == ["optmem"], f"{mode}: optmem profile {optmem.get('profiles')!r}"
     assert optmem.get("environment") == expected_optmem_env, f"{mode}: optmem environment {optmem.get('environment')!r}"
     assert optmem.get("image") == "zb-optmem:relocated", f"{mode}: optmem image {optmem.get('image')!r}"
-    assert optmem.get("build", {}).get("args") == {"OPTMEM_VERSION": "v9.9.9"}, f"{mode}: optmem build args {optmem.get('build')!r}"
+    assert optmem.get("build", {}).get("args") == {
+        "OPTMEM_VERSION": "v9.9.9",
+        "OPTMEM_MCP_SHA256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    }, f"{mode}: optmem build args {optmem.get('build')!r}"
     assert "ports" not in optmem, f"{mode}: optmem publishes a port {optmem['ports']!r}"
     optmem_volumes = optmem.get("volumes") or []
     assert len(optmem_volumes) == 1, f"{mode}: optmem volumes {optmem.get('volumes')!r}"
