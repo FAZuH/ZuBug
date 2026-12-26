@@ -21,6 +21,7 @@ export type RouteName =
   | "campaignDetail"
   | "campaignBudgets"
   | "machines"
+  | "permissions"
   | "settings";
 
 export interface Route {
@@ -53,6 +54,7 @@ export function parseRoute(pathname: string): Route {
     return { name: "campaigns" };
   }
   if (seg[0] === "machines") return { name: "machines" };
+  if (seg[0] === "permissions") return { name: "permissions" };
   if (seg[0] === "programs") {
     if (seg.length >= 3) return { name: "programDetail", platform: seg[1], handle: seg[2] };
     return { name: "programs" };

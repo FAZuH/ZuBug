@@ -2,6 +2,7 @@
 // grants. Server text stays plain text; only finding refs are links.
 import { useState } from "react";
 
+import { ExactBlock, Visible } from "@/components/exact-text";
 import { EYEBROW_CLASS } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { revokeGrant } from "@/lib/campaigns-api";
@@ -31,8 +32,10 @@ function Grants({ campaign, grants, revocable }: { campaign: string; grants: Gra
         {grants.map((grant) => (
           <li key={grant.id} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
             <div className="min-w-0 flex-1 space-y-1">
-              <span className="font-mono text-[11px] text-muted-foreground">{grant.tool}</span>
-              <p className="font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{grant.target}</p>
+              <p className="font-mono text-[11px] text-muted-foreground">
+                <Visible text={grant.tool} exact />
+              </p>
+              <ExactBlock label="Target" text={grant.target} />
             </div>
             {revocable && (
               <Button

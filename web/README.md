@@ -145,13 +145,15 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/budgets | admin | Replace the whole budget settings object |
 | GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings and auto accept |
 | POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} |
+| GET /api/requests?status=pending | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
+| POST /api/requests/{id}/decision | admin | Decide one (approve_once, approve_campaign, answer, done, refuse with an optional message); 409 with the reason when late |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
-router library; views are Overview, Active, Campaigns, Machines, Agents,
-Programs, Findings, Hunts, Events and Settings. Overview opens at / and
-/overview. Overview, Active, Agents, Campaigns, Machines, Review and Settings
-live in src/views/; the other views in src/App.tsx.
+router library; views are Overview, Active, Permissions, Campaigns, Machines,
+Agents, Programs, Findings, Hunts, Events and Settings. Overview opens at / and
+/overview. Overview, Active, Agents, Permissions, Campaigns, Machines, Review
+and Settings live in src/views/; the other views in src/App.tsx.
 
 Active shows each agent in one state of a state machine (idle, busy, working,
 holding, paused, offline), derived in the browser from /api/agents and the
@@ -202,6 +204,14 @@ until the new state is on screen. Budgets are saved whole: every listed machine
 is sent until Remove, and a value the form does not offer is sent back as it
 was. Pure parsing, budget and campaign form round trips, and button rules live
 in src/lib/campaigns.ts and src/lib/machines.ts.
+
+Permissions (/permissions) is admin only, with the waiting count on its nav
+item and in the Overview strip; reviewers never call the route. Cards keep
+their place and typed text across the ten-second refresh; a decision disabled
+the card until the new list answers, and a 409 shows the server's error on that
+card. Request text is shown as plain text through src/lib/visible.ts, which
+spells out control, bidi, zero-width and look-alike characters where a command
+or path is decided on. Rules live in src/lib/requests.ts.
 
 ## Fonts
 

@@ -115,6 +115,7 @@ test.each([
   ["/campaigns/c-3", { name: "campaignDetail", id: "c-3" }],
   ["/campaigns/c%203", { name: "campaignDetail", id: "c 3" }],
   ["/machines", { name: "machines" }],
+  ["/permissions", { name: "permissions" }],
 ] as const)("parseRoute reads %s", (path, expected) => {
   expect(parseRoute(path)).toEqual(expected as never);
 });

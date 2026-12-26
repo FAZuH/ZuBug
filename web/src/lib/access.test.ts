@@ -46,6 +46,8 @@ const REFUSED: [string, string][] = [
   ["POST", "/api/budgets"],
   ["GET", "/api/machines"],
   ["POST", "/api/machines/hunt-box-1"],
+  ["GET", "/api/requests?status=pending"],
+  ["POST", "/api/requests/r-hunt-box-1-per_1/decision"],
   ["POST", "/api/accounts/dana"],
   ["GET", "/api/findings/by-id/42"],
   ["GET", "/api/findings/by-id/42/review"],

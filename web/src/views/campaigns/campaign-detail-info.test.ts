@@ -32,7 +32,7 @@ const detail: CampaignDetail = {
   grants: [
     {
       id: "g-1",
-      tool: "bash",
+      tool: "shell",
       target: "curl https://app.example.com/export?token=example-token-full-target",
       created_at: "2026-01-05T10:20:00Z",
     },

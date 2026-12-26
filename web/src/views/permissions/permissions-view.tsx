@@ -1,0 +1,91 @@
+// /permissions: what waits for the admin's decision.
+import { useState, useSyncExternalStore } from "react";
+
+import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import { browserHost } from "@/lib/poller";
+import { mergeCards, outcomeText, refusedWith, type Card, type Decision, type RequestList } from "@/lib/requests";
+import { decide, loadRequests } from "@/lib/requests-api";
+import { useNow } from "@/lib/use-now";
+import { ResourceStore } from "@/views/overview/resource-store";
+import { REQUEST_POLL_MS, waitingStore } from "./data";
+import { RequestCard } from "./request-card";
+
+export function PermissionsView() {
+  // Its own store: a list from an earlier visit is never shown as waiting.
+  const [store] = useState(() => new ResourceStore<RequestList>(browserHost, loadRequests, REQUEST_POLL_MS));
+  const list = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [board, setBoard] = useState<{ from: RequestList | null; cards: Card[] }>({ from: null, cards: [] });
+  const [decided, setDecided] = useState<Record<string, string>>({});
+  const now = useNow(5_000);
+
+  if (list.data && list.data !== board.from) {
+    setBoard({ from: list.data, cards: mergeCards(board.cards, list.data.requests) });
+  }
+
+  const closed = (card: Card) => decided[card.key] ?? (card.gone ? "Closed" : null);
+  const anyClosed = board.cards.some((card) => closed(card) !== null);
+
+  async function send(card: Card, decision: Decision, outcome: string) {
+    const result = await decide(card.request.id, decision);
+    if (result.kind === "ok") {
+      setDecided((old) => ({ ...old, [card.key]: outcomeText(result.data.outcome, outcome) }));
+    }
+    await store.refresh();
+    void waitingStore.refresh();
+    return result;
+  }
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      {/* As high with the button as without: the cards below must not move. */}
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-3">
+        <ViewTitle>Permissions</ViewTitle>
+        {/* In this row, so a failed refresh does not push the cards down. */}
+        {list.data && list.error && (
+          <p role="alert" title={list.error} className="mr-auto min-w-0 truncate text-sm text-destructive">
+            Not updating
+          </p>
+        )}
+        {anyClosed && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setBoard({ ...board, cards: board.cards.filter((card) => closed(card) === null) })}
+            className="pointer-coarse:min-h-11"
+          >
+            Clear closed
+          </Button>
+        )}
+      </div>
+
+      {!list.data && list.error ? (
+        <ErrorAlert title="Couldn't load requests." onRetry={() => void store.refresh()}>
+          {list.error}
+        </ErrorAlert>
+      ) : !list.data ? (
+        <LoadingRows count={3} />
+      ) : (
+        <>
+          {board.cards.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Nothing is waiting.</p>
+          ) : (
+            <div className="space-y-4">
+              {board.cards.map((card) => (
+                <RequestCard
+                  key={card.key}
+                  request={card.request}
+                  now={now}
+                  closed={closed(card)}
+                  others={refusedWith(card.request, list.data?.requests ?? [])}
+                  onDecide={(decision, outcome) => send(card, decision, outcome)}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
