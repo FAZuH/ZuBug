@@ -236,10 +236,9 @@ fetch fails, quote no rules from the stale snapshot and put the failure in
 program record, quote no rules, and add `Needs: policy fetch (<policy_url or
 none>)` to the receipt.
 
-Do not run `run_gate`: it writes the gate event, and only the foreman
-writes store records. `gate` is `{}` until it is checked; when set,
-`gate.state` is lowercase `pass`, `blocked`, `by_hand` or `ruled_out`. Report that value;
-the foreman runs the check for GateTest.
+Do not run `run_gate`: it writes the gate event. `gate` is `{}` until it is
+checked; when set, `gate.state` is lowercase `pass`, `blocked`, `by_hand` or
+`ruled_out`. Report that value; the foreman runs the check for GateTest.
 
 Extract, quoting the policy text: exclusions, prohibited actions, rate limits
 and disclosure rules. A rule you could not find is reported as "not found in

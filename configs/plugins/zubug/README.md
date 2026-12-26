@@ -161,7 +161,9 @@ no state can wedge a session. `stop` stays notice-only.
 The plugin does not guard program writes (`add_program`, `update_program`).
 Their client-side permissions come from the agent frontmatter and the workspace
 default deny rules `zb mcp connect` writes into `.opencode/opencode.json`, so
-only scout may allow them.
+among shipped agents only scout may allow them. A hand-made agent with a
+wildcard allow can allow them too, and in a local-store workspace the `zb` CLI
+can write them from the shell.
 
 ## Board
 
