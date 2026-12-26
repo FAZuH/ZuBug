@@ -166,7 +166,7 @@ fn q_trimmed(query: &QueryMap, key: &str) -> Option<String> {
     trimmed_filter(&query.get(key).map(str::to_string))
 }
 
-fn q_i64(query: &QueryMap, key: &str) -> ApiResult<Option<i64>> {
+pub(crate) fn q_i64(query: &QueryMap, key: &str) -> ApiResult<Option<i64>> {
     match query.get(key) {
         None => Ok(None),
         Some(v) => v.trim().parse::<i64>().map(Some).map_err(|_| {
@@ -1621,7 +1621,7 @@ fn severity_filter_bucket(raw: &str) -> Option<String> {
     bucket_for_string_opt(t).map(|b| b.to_string())
 }
 
-fn clamp_limit(limit: Option<i64>) -> i64 {
+pub(crate) fn clamp_limit(limit: Option<i64>) -> i64 {
     limit.unwrap_or(500).clamp(1, 5000)
 }
 
@@ -2917,6 +2917,9 @@ pub fn dispatch_api(
             | ["api", "findings", _, _, _]
             | ["api", "findings", _, _, _, "review"]
     );
+    if let Some(response) = crate::campaigns::dispatch(st, method, &seg, query, body) {
+        return response;
+    }
     if let Some((platform, handle, slug)) = evidence_zip_route(&seg) {
         if method == "POST" {
             return crate::review::evidence_zip(st, auth, account, platform, handle, slug);

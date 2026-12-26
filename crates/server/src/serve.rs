@@ -573,6 +573,23 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         }
         return;
     }
+    if realm == RouteRealm::GatedPlugin {
+        if !token_ok(&state, request.bearer_token()) {
+            let response = crate::web::err_response(401, "unauthorized");
+            let _ = httpd::write_response(&mut writer, &response);
+            return;
+        }
+        if request.has_origin() {
+            let response =
+                crate::web::err_response(403, "requests with an Origin header are refused");
+            let _ = httpd::write_response(&mut writer, &response);
+            return;
+        }
+        let response =
+            crate::campaigns::plugin_dispatch(&state.web, &request.method, request.path(), &request.body);
+        let _ = httpd::write_response(&mut writer, &response);
+        return;
+    }
     if realm == RouteRealm::Api {
         handle_api(&mut writer, &request, &state);
         return;
@@ -624,6 +641,7 @@ enum RouteRealm {
     GatedMcp,
     GatedGit,
     GatedFiles,
+    GatedPlugin,
     /// The web app's file reads and saves, gated by its session.
     SessionFiles,
     Api,
@@ -654,6 +672,9 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
     }
     if path.starts_with("/api/files/") {
         return RouteRealm::SessionFiles;
+    }
+    if path == "/plugin" || path.starts_with("/plugin/") {
+        return RouteRealm::GatedPlugin;
     }
     if path == "/api" || path.starts_with("/api/") {
         return RouteRealm::Api;
@@ -1020,8 +1041,8 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         let _ = httpd::write_response(stream, &auth_check(state, request));
         return;
     }
-    // State-changing API posts: a present Origin must match the Host.
-    if method == "POST" && !origin_matches_host(request) {
+    // State-changing API requests: a present Origin must match the Host.
+    if matches!(method, "POST" | "PUT" | "DELETE") && !origin_matches_host(request) {
         let response = crate::web::err_response(403, "forbidden");
         let _ = httpd::write_response(stream, &response);
         return;
@@ -1866,6 +1887,8 @@ mod tests {
             "/api/files/",
             "/files",
             "/files/",
+            "/plugin",
+            "/plugin/",
             "/assets/",
             "/programs",
             "/",
@@ -1888,7 +1911,12 @@ mod tests {
                 if files && !has_git {
                     prop_assert_eq!(realm, RouteRealm::GatedFiles, "files-prefix-gated");
                 }
+                let plugin = path == "/plugin" || path.starts_with("/plugin/");
+                if plugin && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::GatedPlugin, "plugin-prefix-gated");
+                }
                 let reserved = files
+                    || plugin
                     || path.starts_with("/mcp/")
                     || path == "/git"
                     || path.starts_with("/git/")
@@ -1915,6 +1943,7 @@ mod tests {
                 }
                 if !reserved && path != "/mcp" && !has_git {
                     prop_assert!(realm != RouteRealm::GatedFiles, "files-gate-only-for-files");
+                    prop_assert!(realm != RouteRealm::GatedPlugin, "plugin-gate-only-for-plugin");
                     prop_assert_eq!(realm, RouteRealm::Static, "unknown-path-classifies-static");
                 }
                 prop_assert!(
@@ -1931,6 +1960,8 @@ mod tests {
         .example(("/api/", "stats".to_string(), false, false))
         .example(("/programs", "".to_string(), false, false))
         .example(("/api/files/", "finding".to_string(), false, false))
+        .example(("/plugin/", "check-in".to_string(), false, false))
+        .example(("/plugin", "".to_string(), false, false))
         .example(("/mcp", "".to_string(), false, false))
         .example(("/git", "anything".to_string(), true, true))
         .check();
