@@ -927,7 +927,7 @@ file and the suffix only has to dedupe within that file.
 The registered entry is `mcp.servers.zb-<hash>` as
 `{"type": "local", "command": [<absolute path to this zb>, "mcp"],
 "environment": {"ZUBUG_DATA": <store>, "ZB_MCP_TOOLSETS":
-"default,stages,wiki,ops"}, "timeout": {"execution": 180000}}` — replacing any existing
+"default,stages,wiki,ops,programs"}, "timeout": {"execution": 180000}}` — replacing any existing
 entry under that name wholesale (including a remote or disabled one)
 and preserving every other key and server. The per-server `timeout`
 caps one MCP tool execution at 3 minutes, below OpenCode's 12-hour
@@ -962,7 +962,7 @@ zb mcp connect --remote reviewer@hunt-host --remote-store /srv/zubug/store
 
 The registered entry is a local server whose command is the ssh wrapper
 `{"type": "local", "command": ["ssh", "reviewer@hunt-host",
-"ZUBUG_DATA=/srv/zubug/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+"ZUBUG_DATA=/srv/zubug/store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"],
 "timeout": {"execution": 180000}}`:
 no local `environment` field, and
 the remote login shell resolves `zb` from the remote user's PATH while
@@ -983,7 +983,7 @@ included, and exits 1:
 
 ```text
 zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" would use the local store.
-Use the MCP tool add_program (admin toolset). --root DIR targets a local store on purpose.
+Use the MCP tool add_program. --root DIR targets a local store on purpose.
 ```
 
 `--root` does not change which server `zb file` uses (see Record files).
@@ -1023,20 +1023,22 @@ tools are not affected.
 with the admin toolset:
 
 ```bash
-zb mcp connect --http 'http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,admin'
-zb mcp connect --http 'https://hunt-host.example/mcp?toolsets=default,stages,wiki,ops,admin'
+zb mcp connect --http 'http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs,admin'
+zb mcp connect --http 'https://hunt-host.example/mcp?toolsets=default,stages,wiki,ops,programs,admin'
 ```
 
 An `https://` URL verifies the server certificate and host name against the
 system trust store; there is no skip-verify option and no fallback to plain
 http.
 
-A URL with its own `toolsets=` is registered as given. The connection serves the
-whole workspace: the shipped subagents deny zb tools they do not list, but the
-`review-desk` and other primary agents get the admin tools unless their own
-rules deny them. Connect again
-without the query to drop them. The `--remote` (ssh) registration has no admin
-switch.
+A URL with its own `toolsets=` is kept, with `programs` added when missing.
+Without `--http` or `--remote`, an existing HTTP URL in the workspace is kept
+(its toolsets updated) rather than replaced with a local entry, and its
+existing keys and permissions are preserved. The connection
+serves the whole workspace: the shipped subagents deny zb tools they do not
+list, but the `review-desk` and other primary agents get the admin tools unless
+their own rules deny them. Connect again without the query to drop them. The
+`--remote` (ssh) registration has no admin switch.
 
 Registration always writes the exact project path directly, under a
 file lock — it never delegates to `opencode mcp add`. Delegating would
@@ -2053,6 +2055,7 @@ matching `zb` leaves. `tools/list` carries every schema.
 | `wiki` | `read_wiki`, `add_wiki_note` |
 | `ops` | `review_findings`, `get_finding_stats`, `record_notify`, `plan_gc`, `register_gc` |
 | `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
+| `programs` | `add_program`, `update_program` (the program record writes; also in `admin`) |
 | `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
 
 A connection gets `default` unless it names others: `--toolsets LIST` or
@@ -2184,8 +2187,8 @@ nothing else: each file with a zb block starts it with a `zb*_*` deny, then
 allows single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
 OpenCode matches a rule against `<server>_<tool>`, so rules are written
 `zb*_<tool>` (no tool name is an `_`-suffix of another). Scout, for example,
-allows its read tools plus `fetch_policy`; the wildcard deny covers every
-write it does not list:
+allows its read tools plus `fetch_policy`, `add_program` and `update_program`;
+the wildcard deny covers every write it does not list:
 
 ```yaml
 permissions:
@@ -2198,7 +2201,22 @@ permissions:
   - action: zb*_fetch_policy
     resource: "*"
     effect: allow
+  - action: zb*_add_program
+    resource: "*"
+    effect: allow
+  - action: zb*_update_program
+    resource: "*"
+    effect: allow
 ```
+
+`zb mcp connect` also writes workspace default deny rules for
+`zb*_add_program` and `zb*_update_program` into the project
+`.opencode/opencode.json` `permissions` array, keeping existing keys and rules.
+OpenCode applies workspace rules before agent rules: scout's frontmatter allows
+the two program writes, every other shipped agent denies them, and built-in
+agents such as `build` and `plan` stay denied. A hand-made agent with its own
+wildcard `allow` can override the workspace rule; remove or narrow that rule if
+only scout should write programs.
 
 Shell rules stay only where the MCP surface cannot go: CLI-only leaves
 (`gc sweep`, `video record`, ...) and pipelines whose point is the pipe

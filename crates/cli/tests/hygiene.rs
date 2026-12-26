@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (605 entries, 14 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (631 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
@@ -494,6 +494,8 @@ edit | * | deny
 webfetch | * | deny
 websearch | * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -543,6 +545,8 @@ shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -589,6 +593,8 @@ shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_findings | * | allow
@@ -655,6 +661,8 @@ shell | zb program add * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -670,6 +678,8 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # foreman.md
 * | * | allow
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 # hunter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -744,6 +754,8 @@ edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
 write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -780,6 +792,8 @@ zmemory_recall | * | allow
 # memory.md
 * | * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zmemory_due | * | allow
 zmemory_summary | * | allow
 # poc-video.md
@@ -839,6 +853,8 @@ shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
@@ -907,6 +923,8 @@ shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -943,6 +961,8 @@ shell | jq * | allow
 shell | find * | allow
 shell | sort * | allow
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -970,6 +990,8 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # review-assistant.md
 * | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
@@ -985,6 +1007,8 @@ zboard_tasks | * | deny
 zboard_post | * | deny
 zboard_read | * | deny
 zboard_inbox | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 shell | zb file * | allow
 zmemory_note | * | deny
 zmemory_recall | * | deny
@@ -1017,8 +1041,8 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
-zb*_add_program | * | ask
-zb*_update_program | * | ask
+zb*_add_program | * | allow
+zb*_update_program | * | allow
 shell | zb file pull * | allow
 shell | zb file status | allow
 shell | zb file status * | allow
@@ -1084,6 +1108,8 @@ shell | zb program set * | deny
 shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow

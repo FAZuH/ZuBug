@@ -5,6 +5,12 @@ permissions:
   - action: "*"
     resource: "*"
     effect: allow
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
 ---
 
 You are the `foreman` for the main hunting session. You route hunts, approve

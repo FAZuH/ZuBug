@@ -618,6 +618,12 @@ fn the_default_set_is_small_and_toolsets_are_exact() {
     assert_eq!(presence, ["report_presence", "poll_events"]);
     let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
     assert_eq!(two.len(), 21);
+    let programs = listed(&Scope::from_query("toolsets=programs").unwrap());
+    assert_eq!(programs, ["add_program", "update_program"]);
+    let admin = listed(&Scope::from_query("toolsets=admin").unwrap());
+    for tool in ["add_program", "update_program"] {
+        assert!(admin.contains(&tool.to_string()), "admin has {}", tool);
+    }
     assert_eq!(listed(&all()).len(), 47);
 }
 

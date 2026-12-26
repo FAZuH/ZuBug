@@ -5,6 +5,12 @@ permissions:
   - action: "*"
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
   - action: "zb*_get_record"
     resource: "*"
     effect: allow
