@@ -497,8 +497,9 @@ gate with BLOCKED until their pages and platform rules are captured;
 does not cover the other kinds.
 
 `fetch_snapshot` and the generic `fetch_policy --url` / `policy_url` route
-fetch only `http`/`https` URLs, including after redirects (at most 10 hops,
-each hop revalidated and pinned to the checked address), and refuse a host
+fetch only `http`/`https` URLs, including after redirects (at most 10
+requests: the initial fetch plus up to 9 followed redirects; each hop
+revalidated and pinned to the checked address), and refuse a host
 resolving to loopback, private, link-local, unspecified, multicast or other
 local addresses.
 `ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.

@@ -3238,6 +3238,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let fetched_at = utc_now();
         let previous = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
         let changed = previous.get("sha256").and_then(|v| v.as_str()) != Some(sha.as_str());
+        let html = raw_html.as_deref().unwrap_or("");
         crate::snapshots::save_snapshot(
             store,
             &crate::snapshots::SnapshotSave {
@@ -3247,8 +3248,8 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 name: "policy",
                 source: &source,
                 text: &policy_text,
-                html: raw_html.as_deref().unwrap_or(""),
-                not_stated: false,
+                html,
+                not_stated: policy_text.is_empty() && html.is_empty(),
                 keep_versions: crate::misc::snapshot_versions(store)?,
             },
         )?;

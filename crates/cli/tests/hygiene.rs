@@ -473,7 +473,6 @@ fn first_difference(expected: &str, actual: &str) -> String {
 // captured from the tree on 2026-12-27 (664 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
-// permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
 * | * | ask
 read | * | allow

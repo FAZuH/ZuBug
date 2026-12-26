@@ -847,9 +847,13 @@ fn spawn_policy_stub() -> (String, Arc<Mutex<Vec<String>>>) {
                 let filler = "Test only your own accounts. ".repeat(20);
                 ("200 OK", format!("<html><body><p>{}</p></body></html>", filler).into_bytes())
             } else if path == "/v1/engagements" {
-                ("200 OK", br#"{"data":[{"id":"1","code":"acme"}]}"#.to_vec())
+                ("200 OK", br#"{"data":[{"id":"1","code":"acme"},{"id":"2","code":"empty"}]}"#.to_vec())
             } else if path == "/v1/engagements/1/scope" {
                 ("200 OK", br#"{"in_scope":[{"value":"api.example.com","target_group_name":"Core"}],"out_of_scope":[]}"#.to_vec())
+            } else if path == "/v1/engagements/2/scope" {
+                ("200 OK", br#"{"in_scope":[],"out_of_scope":[]}"#.to_vec())
+            } else if path == "/v1/engagements/2/brief" {
+                ("200 OK", br#"{}"#.to_vec())
             } else if path == "/v1/engagements/1/brief" {
                 let filler = "Only test accounts you own. ".repeat(20);
                 ("200 OK", format!("{{\"description\":\"{}\"}}", filler).into_bytes())
@@ -968,6 +972,62 @@ fn test_policy_fetch_warns_when_the_page_is_a_login_form() {
 #[test]
 fn test_policy_fetch_is_quiet_for_a_readable_page() {
     assert_eq!(policy_fetch_stderr("/long"), "");
+}
+
+#[test]
+fn test_policy_fetch_with_empty_platform_policy_records_not_stated_snapshot() {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.program("bugcrowd/empty", &[]);
+    let (code, out, err) = t.run_env(
+        &["policy", "fetch", "empty"],
+        &[
+            ("ZB_BUGCROWD_API_TOKEN", "stub-token"),
+            ("ZB_BUGCROWD_API_BASE", &url),
+        ],
+    );
+    assert_eq!(code, 0, "{}", err);
+    assert!(
+        out.contains("bugcrowd/empty: policy fetched (changed)"),
+        "{}",
+        out
+    );
+    assert!(
+        err.contains("warning: the fetched policy text is empty"),
+        "{}",
+        err
+    );
+    let directory = t.root.join("programs/bugcrowd/empty");
+    let text = fs::read_to_string(directory.join("policy.md")).unwrap();
+    assert!(
+        text.contains(&format!("source: {}/v1/engagements/2/scope", url)),
+        "{}",
+        text
+    );
+    assert!(text.contains("sha256: "), "{}", text);
+    let record = t.read_json(&directory.join("program.json"));
+    assert_eq!(
+        record["policy"]["source"],
+        format!("{}/v1/engagements/2/scope", url)
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "bugcrowd/empty",
+        "--json",
+    ]))
+    .unwrap();
+    let entry = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("rules") && e["name"] == json!("policy"))
+        .expect("policy snapshot listed");
+    assert_eq!(entry["not_stated"], json!(true));
+    assert_eq!(entry["text_bytes"], json!(0));
+    assert_eq!(entry["html_bytes"], json!(0));
 }
 
 #[test]
