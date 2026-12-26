@@ -1474,35 +1474,39 @@ fn snapshot_fetch_refuses_non_http_and_local_urls_unless_overridden() {
     }
 
     let stub = html_stub("<h1>Policy</h1><p>Only tested assets.</p>");
-    for url in [
-        stub.clone(),
-        "http://10.0.0.1/".to_string(),
-        "http://192.168.1.1/".to_string(),
-        "http://169.254.169.254/latest".to_string(),
-        "http://[::1]:9/".to_string(),
-    ] {
-        let (code, _out, err) = t.run_env(
-            &[
-                "snapshot",
-                "fetch",
-                "--program",
-                "hackerone/acme",
-                "--kind",
-                "announcements",
-                "--name",
-                "local",
-                "--url",
-                &url,
-            ],
-            &[("ZB_HTTP_ALLOW_PRIVATE", "")],
-        );
-        assert_eq!(code, 1, "{} should be refused", url);
-        assert!(
-            err.contains("refusing to fetch") && err.contains("loopback, private, link-local"),
-            "{}: {}",
-            url,
-            err
-        );
+    for allow in ["", "0", "false", "true"] {
+        for url in [
+            stub.clone(),
+            "http://10.0.0.1/".to_string(),
+            "http://192.168.1.1/".to_string(),
+            "http://169.254.169.254/latest".to_string(),
+            "http://[::1]:9/".to_string(),
+        ] {
+            let (code, _out, err) = t.run_env(
+                &[
+                    "snapshot",
+                    "fetch",
+                    "--program",
+                    "hackerone/acme",
+                    "--kind",
+                    "announcements",
+                    "--name",
+                    "local",
+                    "--url",
+                    &url,
+                ],
+                &[("ZB_HTTP_ALLOW_PRIVATE", allow)],
+            );
+            assert_eq!(code, 1, "{} with allow {:?} should be refused", url, allow);
+            assert!(
+                err.contains("refusing to fetch")
+                    && err.contains("loopback, private, link-local"),
+                "{} with allow {:?}: {}",
+                url,
+                allow,
+                err
+            );
+        }
     }
     let listed: Value = serde_json::from_str(&t.zb_ok(&[
         "snapshot",
@@ -1584,4 +1588,53 @@ fn snapshot_fetch_refuses_non_http_and_local_urls_unless_overridden() {
         .map(|e| e["name"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(names, vec!["redirected"], "{:?}", after);
+}
+
+#[test]
+fn snapshot_fetch_refuses_an_oversized_response_before_saving() {
+    let t = T::new();
+    open_program(&t);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/huge", listener.local_addr().unwrap());
+    let body = vec![b'a'; MAX_SNAPSHOT_BYTES + 1];
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "huge",
+        "--url",
+        &url,
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(
+        err.contains("response from") && err.contains("exceeds the 8388608 byte limit"),
+        "{}",
+        err
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
 }

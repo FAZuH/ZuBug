@@ -1014,7 +1014,12 @@ fn only_scout_may_allow_program_writes() {
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
         let agent = path.file_name().unwrap().to_string_lossy().to_string();
-        for tool in ["add_program", "update_program"] {
+        for tool in [
+            "add_program",
+            "update_program",
+            "save_snapshot",
+            "fetch_snapshot",
+        ] {
             let effects = rule_effects(&text, &format!("zb*_{}", tool));
             if effects.iter().any(|effect| *effect == "allow") {
                 allows.push(format!("{}:{}", agent, tool));
@@ -1023,15 +1028,25 @@ fn only_scout_may_allow_program_writes() {
     }
     assert_eq!(
         allows,
-        ["scout.md:add_program", "scout.md:update_program"],
-        "only scout may allow program writes"
+        [
+            "scout.md:add_program",
+            "scout.md:update_program",
+            "scout.md:save_snapshot",
+            "scout.md:fetch_snapshot",
+        ],
+        "only scout may allow program and snapshot writes"
     );
 }
 
 #[test]
 fn scout_allows_program_writes_without_an_approval_rule() {
     let text = std::fs::read_to_string(repo_root().join("configs/agents/scout.md")).unwrap();
-    for tool in ["add_program", "update_program"] {
+    for tool in [
+        "add_program",
+        "update_program",
+        "save_snapshot",
+        "fetch_snapshot",
+    ] {
         assert_eq!(
             rule_effects(&text, &format!("zb*_{}", tool)),
             ["allow"],
@@ -1052,7 +1067,12 @@ fn every_other_shipped_agent_denies_program_writes() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for tool in ["add_program", "update_program"] {
+        for tool in [
+            "add_program",
+            "update_program",
+            "save_snapshot",
+            "fetch_snapshot",
+        ] {
             let effects = rule_effects(&text, &format!("zb*_{}", tool));
             if !effects.iter().any(|effect| *effect == "deny") {
                 missing.push(format!("{}:{}", agent, tool));
@@ -1062,7 +1082,7 @@ fn every_other_shipped_agent_denies_program_writes() {
     assert_eq!(
         missing,
         Vec::<String>::new(),
-        "every shipped agent except scout must deny program writes in its frontmatter"
+        "every shipped agent except scout must deny program and snapshot writes in its frontmatter"
     );
 }
 

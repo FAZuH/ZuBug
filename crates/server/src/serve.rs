@@ -537,7 +537,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         }
         return;
     }
-    let body_cap = if request.method == "POST" && request.path() == "/mcp" {
+    // Only an authenticated POST /mcp may present a snapshot capture payload;
+    // an unauthenticated caller gets the small cap before any byte is copied.
+    let body_cap = if request.method == "POST"
+        && request.path() == "/mcp"
+        && token_ok(&state, request.bearer_token())
+    {
         httpd::MCP_MAX_BODY_BYTES
     } else {
         httpd::MAX_BODY_BYTES

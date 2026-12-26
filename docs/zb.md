@@ -424,7 +424,8 @@ exist.
   limited to 8 MiB; at least one must be non-empty unless the snapshot is
   checked, not stated (below). A public page that needs no login or JavaScript
   is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
-  over HTTP on the server, saves its text and raw HTML, and never logs in. Any
+  over HTTP on the server, refuses a response over 8 MiB, saves its text and
+  raw HTML, and never logs in. Any
   other page — JavaScript-rendered or login-gated — is rendered in the
   client's browser through `browse execute` (`browse_execute` MCP tool): it
   visits only the program's and platform's own pages, writes a `{text, html}`
@@ -444,8 +445,9 @@ exist.
   attachments page, not the files.
 - `save_snapshot` never takes rendered text or HTML as tool arguments. The
   browser writes a capture `{text, html}` JSON file under the workspace
-  `.scratch` or the cache `work` folder (the only allowed roots; a symlink or
-  other path outside them is refused) and `save_snapshot` takes its path as
+  `.scratch` or the cache `work` folder (the only allowed roots; a path,
+  including a symlink, whose resolved location falls outside them is
+  refused) and `save_snapshot` takes its path as
   `file`. In a server workspace `zb mcp proxy` reads that file on the hunting
   machine and carries its contents to the server in the private `payloadB64`
   argument; the server decodes the payload and never reads a client path. A
@@ -496,8 +498,9 @@ does not cover the other kinds.
 
 `fetch_snapshot` and the generic `fetch_policy --url` / `policy_url` route
 fetch only `http`/`https` URLs, including after redirects (at most 10 hops,
-each hop revalidated), and refuse a host resolving to loopback, private,
-link-local, unspecified, multicast or other local addresses.
+each hop revalidated and pinned to the checked address), and refuse a host
+resolving to loopback, private, link-local, unspecified, multicast or other
+local addresses.
 `ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https.
@@ -2385,14 +2388,15 @@ permissions:
     effect: allow
 ```
 
-`zb mcp connect` also writes workspace default deny rules for
-`zb*_add_program` and `zb*_update_program` into the project
+`zb mcp connect` also writes workspace default deny rules for the program and
+snapshot write tools (`zb*_add_program`, `zb*_update_program`,
+`zb*_save_snapshot` and `zb*_fetch_snapshot`) into the project
 `.opencode/opencode.json` `permissions` array, keeping existing keys and rules.
 OpenCode applies workspace rules before agent rules: scout's frontmatter allows
-the two program writes, every other shipped agent denies them, and built-in
+those four writes, every other shipped agent denies them, and built-in
 agents such as `build` and `plan` stay denied. A hand-made agent with its own
 wildcard `allow` can override the workspace rule; remove or narrow that rule if
-only scout should write programs.
+only scout should write programs or snapshots.
 
 Shell rules stay only where the MCP surface cannot go: CLI-only leaves
 (`gc sweep`, `video record`, ...) and pipelines whose point is the pipe

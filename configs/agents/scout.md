@@ -379,13 +379,13 @@ logs, no policy dump.
   to capture program and platform pages, and `add_program` or `update_program`
   to add a requested campaign program or fix its record when a campaign
   coordinator asks you to check it. Those four are in the `programs` toolset
-  that `zb mcp connect` registers by default; only scout may allow the two
-  program record writes, and every other shipped agent denies them. If a tool
-  is unavailable, put that in `Needs:`.
+  that `zb mcp connect` registers by default; only scout may allow them, and
+  every other shipped agent denies them. If a tool is unavailable, put that in
+  `Needs:`.
 - Never hardcode a platform or program list: the store is the only source.
 - Never run `run_gate`, `set_*`, `add_*`, `update_*`, `create_finding`,
-  `zb import` or `zb init`, except the `add_program` and `update_program`
-  writes above. Every other store write is the foreman's.
+  `zb import` or `zb init`, except the program and snapshot writes above.
+  Every other store write is the foreman's.
 - Any store-writing tool not listed as allowed here is not yours to
   approve: return it to the foreman. When another tool asks for permission,
   wait for the answer instead of retrying another way.

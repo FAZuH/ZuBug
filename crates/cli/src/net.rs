@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -121,7 +121,7 @@ pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) 
 /// Tests reach loopback stubs; any other use must refuse local addresses.
 fn private_network_allowed() -> bool {
     std::env::var("ZB_HTTP_ALLOW_PRIVATE")
-        .map(|v| !v.trim().is_empty())
+        .map(|v| v.trim() == "1")
         .unwrap_or(false)
 }
 
@@ -178,34 +178,106 @@ fn ip_forbidden(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// A resolved address curl is pinned to for one checked host and port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CurlPin {
+    host: String,
+    port: u16,
+    addr: std::net::IpAddr,
+}
+
+impl CurlPin {
+    /// `curl --resolve` argument, with bracketed IPv6.
+    fn resolve_arg(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let addr = if self.addr.is_ipv6() {
+            format!("[{}]", self.addr)
+        } else {
+            self.addr.to_string()
+        };
+        format!("{}:{}:{}", host, self.port, addr)
+    }
+}
+
+/// A checked URL and, for a domain, the address curl must use instead of
+/// resolving the hostname again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckedUrl {
+    url: String,
+    pin: Option<CurlPin>,
+}
+
+type ResolveFn<'a> = dyn Fn(&str, u16) -> Result<Vec<std::net::SocketAddr>, String> + 'a;
+
+fn resolve_addrs(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+    use std::net::ToSocketAddrs;
+    (host, port)
+        .to_socket_addrs()
+        .map(|addrs| addrs.collect())
+        .map_err(|e| os_error_text(&e))
+}
+
 /// Accept only http/https URLs and, unless a test override is set, refuse a
 /// host that resolves to a local, loopback, private or link-local address.
-fn check_url_allowed(url: &str) -> Res<String> {
+/// Every resolved address is checked; a domain is pinned to the checked
+/// address so curl cannot resolve it differently.
+fn check_url_allowed_with<'a>(
+    url: &str,
+    allow_private: bool,
+    resolve: &ResolveFn<'a>,
+) -> Res<CheckedUrl> {
     let parsed = zb_http::parse_url(url)?;
-    if !private_network_allowed() {
-        use std::net::ToSocketAddrs;
-        let host = parsed.host.clone();
-        let addrs: Vec<std::net::SocketAddr> = (host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|e| {
-                format!(
-                    "cannot resolve {}: {}",
-                    url_text(url),
-                    mask_value_str(&os_error_text(&e))
-                )
-            })?
-            .collect();
-        if addrs.is_empty() {
-            return zb_err(format!("cannot resolve {}: no addresses", url_text(url)));
-        }
-        if addrs.iter().any(|a| ip_forbidden(a.ip())) {
-            return zb_err(format!(
-                "refusing to fetch {}: resolves to a loopback, private, link-local or local address; set ZB_HTTP_ALLOW_PRIVATE=1 only for tests",
-                url_text(url)
-            ));
-        }
+    let literal = parsed.host.parse::<std::net::IpAddr>().ok();
+    if allow_private {
+        return Ok(CheckedUrl {
+            url: url.to_string(),
+            pin: None,
+        });
     }
-    Ok(url.to_string())
+    if let Some(ip) = literal {
+        if ip_forbidden(ip) {
+            return Err(forbidden_url(url));
+        }
+        return Ok(CheckedUrl {
+            url: url.to_string(),
+            pin: None,
+        });
+    }
+    let addrs = resolve(&parsed.host, parsed.port).map_err(|e| {
+        format!(
+            "cannot resolve {}: {}",
+            url_text(url),
+            mask_value_str(&e)
+        )
+    })?;
+    if addrs.is_empty() {
+        return zb_err(format!(
+            "cannot resolve {}: no addresses",
+            url_text(url)
+        ));
+    }
+    if addrs.iter().any(|a| ip_forbidden(a.ip())) {
+        return Err(forbidden_url(url));
+    }
+    Ok(CheckedUrl {
+        url: url.to_string(),
+        pin: Some(CurlPin {
+            host: parsed.host,
+            port: parsed.port,
+            addr: addrs[0].ip(),
+        }),
+    })
+}
+
+fn forbidden_url(url: &str) -> String {
+    format!(
+        "refusing to fetch {}: resolves to a loopback, private, link-local or local address; set ZB_HTTP_ALLOW_PRIVATE=1 only for tests",
+        url_text(url)
+    )
 }
 
 struct GetReply {
@@ -216,8 +288,25 @@ struct GetReply {
     exit_code: i32,
 }
 
-fn curl_get_once(url: &str) -> Res<GetReply> {
-    let mut cmd = Command::new("curl");
+/// Marker bytes allowed past the body limit: curl appends the status and
+/// redirect markers after the body.
+const GET_MARKER_SLACK: usize = 64 * 1024;
+
+fn size_limit_error(url: &str, max_bytes: usize) -> String {
+    format!(
+        "response from {} exceeds the {} byte limit",
+        url_text(url),
+        max_bytes
+    )
+}
+
+fn curl_get_once(
+    url: &str,
+    max_bytes: usize,
+    pin: Option<&CurlPin>,
+    curl_program: &str,
+) -> Res<GetReply> {
+    let mut cmd = Command::new(curl_program);
     cmd.arg("-sS")
         .arg("--proto")
         .arg("=http,https")
@@ -225,16 +314,21 @@ fn curl_get_once(url: &str) -> Res<GetReply> {
         .arg("=http,https")
         .arg("--max-time")
         .arg("30")
+        .arg("--max-filesize")
+        .arg(max_bytes.to_string())
         .arg("-A")
-        .arg(USER_AGENT)
-        .arg("-w")
+        .arg(USER_AGENT);
+    if let Some(pin) = pin {
+        cmd.arg("--resolve").arg(pin.resolve_arg());
+    }
+    cmd.arg("-w")
         .arg("\n__ZB_HTTP_CODE__:%{http_code}\n__ZB_REDIRECT__:%{redirect_url}")
         .arg("--")
         .arg(url)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = match cmd.output() {
-        Ok(output) => output,
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return zb_err(format!(
                 "cannot reach {}: curl is not installed",
@@ -249,7 +343,60 @@ fn curl_get_once(url: &str) -> Res<GetReply> {
             ))
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return zb_err(format!(
+            "cannot reach {}: request failed (curl produced no output)",
+            url_text(url)
+        ));
+    };
+    let cap = max_bytes.saturating_add(GET_MARKER_SLACK);
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut read_error = None;
+    loop {
+        match stdout.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if raw.len().saturating_add(n) > cap {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(size_limit_error(url, max_bytes));
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                read_error = Some(e);
+                break;
+            }
+        }
+    }
+    drop(stdout);
+    if let Some(e) = read_error {
+        let _ = child.kill();
+        let _ = child.wait();
+        return zb_err(format!(
+            "cannot reach {}: {}",
+            url_text(url),
+            mask_value_str(&os_error_text(&e))
+        ));
+    }
+    let output = match child.wait_with_output() {
+        Ok(output) => output,
+        Err(e) => {
+            return zb_err(format!(
+                "cannot reach {}: {}",
+                url_text(url),
+                mask_value_str(&os_error_text(&e))
+            ))
+        }
+    };
+    if output.status.code() == Some(63) {
+        return Err(size_limit_error(url, max_bytes));
+    }
+    let stdout = String::from_utf8_lossy(&raw).to_string();
     let marker = "\n__ZB_HTTP_CODE__:";
     let (body, rest) = match stdout.rfind(marker) {
         Some(idx) => (
@@ -258,6 +405,9 @@ fn curl_get_once(url: &str) -> Res<GetReply> {
         ),
         None => (stdout.clone(), "000".to_string()),
     };
+    if body.len() > max_bytes {
+        return Err(size_limit_error(url, max_bytes));
+    }
     let (code_line, redirect_part) = match rest.find("\n__ZB_REDIRECT__:") {
         Some(idx) => (
             rest[..idx].to_string(),
@@ -284,27 +434,47 @@ fn curl_get_once(url: &str) -> Res<GetReply> {
 /// Fetch a user-supplied http/https URL only, validating every redirect hop
 /// and refusing local/private targets unless a test override is set.
 pub fn http_get(url: &str) -> Res<String> {
-    let mut current = check_url_allowed(url)?;
+    http_get_with(
+        url,
+        crate::snapshots::SNAPSHOT_HTML_MAX_BYTES,
+        private_network_allowed(),
+        &resolve_addrs,
+        "curl",
+    )
+}
+
+fn http_get_with<'a>(
+    url: &str,
+    max_bytes: usize,
+    allow_private: bool,
+    resolve: &ResolveFn<'a>,
+    curl_program: &str,
+) -> Res<String> {
+    let mut current = check_url_allowed_with(url, allow_private, resolve)?;
     for _ in 0..10 {
-        let reply = curl_get_once(&current)?;
+        let reply = curl_get_once(&current.url, max_bytes, current.pin.as_ref(), curl_program)?;
         if matches!(reply.code, 301 | 302 | 303 | 307 | 308) {
             if reply.redirect.is_empty() {
                 return zb_err(format!(
                     "HTTP {} from {} has no redirect location",
                     reply.code,
-                    url_text(&current)
+                    url_text(&current.url)
                 ));
             }
-            current = check_url_allowed(&reply.redirect)?;
+            current = check_url_allowed_with(&reply.redirect, allow_private, resolve)?;
             continue;
         }
         if reply.code >= 400 {
-            return zb_err(format!("HTTP {} from {}", reply.code, url_text(&current)));
+            return zb_err(format!(
+                "HTTP {} from {}",
+                reply.code,
+                url_text(&current.url)
+            ));
         }
         if !reply.success || reply.code == 0 {
             return zb_err(format!(
                 "cannot reach {}: request failed (curl exit {})",
-                url_text(&current),
+                url_text(&current.url),
                 reply.exit_code
             ));
         }
@@ -1672,6 +1842,176 @@ mod tests {
     #[test]
     fn escape_curl_config_value_escapes_backslash_and_quote() {
         assert_eq!(escape_curl_config_value("a\\b\"c"), "a\\\\b\\\"c");
+    }
+
+    fn net_scratch(tag: &str) -> PathBuf {
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let n = CTR.fetch_add(1, Ordering::SeqCst);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/zb-tests/net-unit")
+            .join(format!("{}-{}-{}", tag, std::process::id(), n));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-curl");
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn check_url_allowed_pins_resolved_address_and_rejects_mixed_answers() {
+        use std::net::SocketAddr;
+        let public: SocketAddr = "203.0.113.10:80".parse().unwrap();
+        let resolve = |_: &str, _: u16| Ok(vec![public]);
+        let checked =
+            check_url_allowed_with("http://Example.TEST/page?q=1", false, &resolve).unwrap();
+        assert_eq!(checked.url, "http://Example.TEST/page?q=1");
+        assert_eq!(
+            checked.pin,
+            Some(CurlPin {
+                host: "example.test".to_string(),
+                port: 80,
+                addr: public.ip(),
+            })
+        );
+        assert_eq!(
+            checked.pin.as_ref().unwrap().resolve_arg(),
+            "example.test:80:203.0.113.10"
+        );
+
+        let mixed = |_: &str, _: u16| -> Result<Vec<SocketAddr>, String> {
+            Ok(vec![
+                public,
+                "127.0.0.1:80".parse().unwrap(),
+            ])
+        };
+        let err = check_url_allowed_with("https://rebind.test/x", false, &mixed).unwrap_err();
+        assert!(
+            err.contains("refusing to fetch") && err.contains("loopback, private, link-local"),
+            "{}",
+            err
+        );
+        let err = check_url_allowed_with("http://10.0.0.1/", false, &mixed).unwrap_err();
+        assert!(err.contains("refusing to fetch"), "{}", err);
+
+        let never = |_: &str, _: u16| -> Result<Vec<SocketAddr>, String> {
+            panic!("literal IP and override must not resolve")
+        };
+        let literal = check_url_allowed_with("http://203.0.113.10/x", false, &never).unwrap();
+        assert_eq!(literal.pin, None);
+        let overridden = check_url_allowed_with("http://127.0.0.1:9/x", true, &never).unwrap();
+        assert_eq!(overridden.pin, None);
+
+        let v6 = |_: &str, _: u16| -> Result<Vec<SocketAddr>, String> {
+            Ok(vec!["[2001:db8::1]:443".parse().unwrap()])
+        };
+        let checked = check_url_allowed_with("https://ipv6.test/", false, &v6).unwrap();
+        assert_eq!(
+            checked.pin.as_ref().unwrap().resolve_arg(),
+            "ipv6.test:443:[2001:db8::1]"
+        );
+    }
+
+    #[test]
+    fn http_get_pins_each_redirect_hop_to_the_checked_address() {
+        use std::net::SocketAddr;
+        let dir = net_scratch("pin-hops");
+        let log = dir.join("args");
+        let script = format!(
+            "#!/bin/sh\n{{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf '%s\\n' '---'; }} >> '{}'\nfor url; do :; done\ncase \"$url\" in\n  'https://first.test/start')\n    printf 'first'\n    printf '\\n__ZB_HTTP_CODE__:302\\n__ZB_REDIRECT__:https://second.test/land'\n    ;;\n  *)\n    printf 'landing'\n    printf '\\n__ZB_HTTP_CODE__:200\\n__ZB_REDIRECT__:'\n    ;;\nesac\n",
+            log.display()
+        );
+        let curl = write_script(&dir, &script);
+        let resolve = |host: &str, port: u16| -> Result<Vec<SocketAddr>, String> {
+            let ip = match host {
+                "first.test" => "203.0.113.10",
+                "second.test" => "203.0.113.20",
+                other => return Err(format!("unexpected host {}", other)),
+            };
+            Ok(vec![format!("{}:{}", ip, port).parse().unwrap()])
+        };
+        let body = http_get_with(
+            "https://first.test/start",
+            1024 * 1024,
+            false,
+            &resolve,
+            curl.to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body, "landing");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<&str> = calls
+            .split("---\n")
+            .filter(|call| !call.trim().is_empty())
+            .collect();
+        assert_eq!(calls.len(), 2, "{}", calls.join("===="));
+        assert!(
+            calls[0].contains("--resolve\nfirst.test:443:203.0.113.10\n"),
+            "{}",
+            calls[0]
+        );
+        assert!(calls[0].contains("--max-filesize\n1048576\n"), "{}", calls[0]);
+        assert!(calls[0].ends_with("https://first.test/start\n"), "{}", calls[0]);
+        assert!(
+            calls[1].contains("--resolve\nsecond.test:443:203.0.113.20\n"),
+            "{}",
+            calls[1]
+        );
+        assert!(calls[1].ends_with("https://second.test/land\n"), "{}", calls[1]);
+    }
+
+    #[test]
+    fn http_get_bounds_a_streaming_body_and_maps_size_errors() {
+        let dir = net_scratch("size-limit");
+        let log = dir.join("args");
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nhead -c 204800 /dev/zero | tr '\\000' 'a'\nprintf '\\n__ZB_HTTP_CODE__:200\\n__ZB_REDIRECT__:'\n",
+            log.display()
+        );
+        let curl = write_script(&dir, &script);
+        let never = |_: &str, _: u16| -> Result<Vec<std::net::SocketAddr>, String> {
+            panic!("override must not resolve")
+        };
+        let err = http_get_with(
+            "https://big.test/page",
+            1024,
+            true,
+            &never,
+            curl.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds the 1024 byte limit"), "{}", err);
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert!(args.contains("--max-filesize\n1024\n"), "{}", args);
+
+        let small_over =
+            "#!/bin/sh\nprintf '%01025d' 0 | tr '0' 'a'\nprintf '\\n__ZB_HTTP_CODE__:200\\n__ZB_REDIRECT__:'\n";
+        let curl = write_script(&dir, small_over);
+        let err = http_get_with(
+            "https://over.test/page",
+            1024,
+            true,
+            &never,
+            curl.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds the 1024 byte limit"), "{}", err);
+
+        let exit63 = write_script(&dir, "#!/bin/sh\nexit 63\n");
+        let err = http_get_with(
+            "https://exit63.test/page",
+            1024,
+            true,
+            &never,
+            exit63.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds the 1024 byte limit"), "{}", err);
     }
     fn edge(node: Value) -> Value {
         json!({"node": node})

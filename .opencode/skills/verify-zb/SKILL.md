@@ -7,7 +7,7 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose task tools run CLI leaves (21 in the `default` toolset, more behind
+whose task tools run CLI leaves (19 in the `default` toolset, more behind
 `--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
 `zb serve`, the HTTP MCP and web server that `serve-probe`,
 `campaigns-probe` and `campaign-requests-probe` start and stop inside a run. Separately, `board-probe`
@@ -121,7 +121,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 21 tools.
+  exactly 19 tools.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -166,13 +166,10 @@ scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title 
 scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
 ```
 
-The last line exits 2 with result `BLOCKED` (`no policy snapshot` plus the
-missing program snapshot kinds and missing platform rules). On a pure-CLI
-seed that is the honest outcome, not a failure: capturing exit 2 plus the JSON
-is the proof for feature 03. `zb snapshot gaps --json` lists what is missing;
-a `PASS` needs the policy snapshot, all required program snapshot kinds, and
-the platform record with all required platform kinds (see
-features/03-gate-check.md).
+The last line exits 2 with result `BLOCKED` (`no policy snapshot`). On a
+pure-CLI seed that is the honest outcome, not a failure: capturing exit 2
+plus the JSON is the proof for feature 03. A `PASS` needs a seeded policy
+snapshot (see features/03-gate-check.md).
 
 Drive MCP through the probe, which sends one verbatim JSON-RPC batch
 (`initialize`, `notifications/initialized`, `tools/list`, `ping`,
@@ -183,7 +180,7 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 21 tools, a `ping` result, and a
+`mcp-probe` asserts protocol `2025-11-25`, 19 tools, a `ping` result, and a
 `get_path` result containing the run store, then saves the transcript.
 
 Drive `zb serve` through its probe, which starts the server on loopback with
@@ -195,7 +192,7 @@ scripts/control-zb serve-probe "$RUN"
 ```
 
 `serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
-a wrong token (the MCP realm only), `initialize`, 21 tools, a `get_path` call,
+a wrong token (the MCP realm only), `initialize`, 19 tools, a `get_path` call,
 one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
@@ -279,10 +276,10 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 21 tools and protocol
+  save the transcript to `evidence/`, assert 19 tools and protocol
   `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
-  a run-local 0600 token, assert 401s, initialize, 21 tools, a `get_path`
+  a run-local 0600 token, assert 401s, initialize, 19 tools, a `get_path`
   call, one SSE program event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb campaigns-probe <run>`: start `zb serve` on loopback with
@@ -369,18 +366,14 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   a DIR argument) it instead takes the workspace-setup path from the
   installed release, and fails with `no installed release ... run
   install.sh first` when there is none (feature 05).
-- Gate `PASS` needs the policy snapshot (`policy.md` under the program dir
-  plus `policy={fetched_at, source, sha256}` metadata whose hash matches the
-  normalized snapshot body), all required program snapshot kinds (`scope`,
-  `program`, `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and a
-  platform record with all required platform kinds (`code_of_conduct`,
-  `disclosure`, `severity`, `excluded`); there is no legacy policy-only
-  exemption. A pure CLI seed has none, so `gate check` honestly returns
-  `BLOCKED`, exit 2, with `no policy snapshot` and the missing snapshot or
-  platform reasons; `zb snapshot gaps --json` lists them. `policy.source` is
-  recorded metadata the gate never reads (it gates on `fetched_at` age and
-  the `sha256` match alone; seeding `source` matches the Rust fixtures but is
-  not load-bearing). `gate check` also mutates the program record (gate
+- Gate `PASS` needs a seeded policy snapshot: `policy.md` under the program
+  dir plus `policy={fetched_at, source, sha256}` metadata whose hash matches
+  the normalized snapshot body (the shape `tests/part1.rs` seeds). A pure
+  CLI seed has neither, so `gate check` honestly returns `BLOCKED`, exit 2,
+  `no policy snapshot`. `policy.source` is recorded metadata the gate
+  never reads (it gates on `fetched_at` age and the `sha256` match alone;
+  seeding `source` matches `tests/part1.rs` but is not load-bearing).
+  `gate check` also mutates the program record (gate
   state, `checked_at`, a `gate_check` event) even when blocked, once
   bound-asset resolution succeeds; a bound-mode refusal errors before any
   record is written (feature 03).

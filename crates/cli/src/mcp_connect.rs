@@ -738,7 +738,7 @@ pub fn apply_zb_entry_for(
 }
 
 /// The workspace default permission rules that the shipped agents override:
-/// only scout allows the program write tools in its own frontmatter. OpenCode
+/// only scout allows the program and snapshot write tools in its own frontmatter. OpenCode
 /// prepends workspace rules before agent rules, so scout's allow wins while the
 /// built-in build and plan agents stay denied (hand-made agents with their own
 /// wildcard allow can still override the workspace rule).
@@ -759,7 +759,12 @@ pub fn apply_program_write_rules(config: &mut Value) -> Res<()> {
         .or_insert_with(|| Value::Array(vec![]))
         .as_array_mut()
         .expect("validated permissions array");
-    for action in ["zb*_add_program", "zb*_update_program"] {
+    for action in [
+        "zb*_add_program",
+        "zb*_update_program",
+        "zb*_save_snapshot",
+        "zb*_fetch_snapshot",
+    ] {
         let exists = rules.iter().any(|rule| {
             rule.get("action").and_then(Value::as_str) == Some(action)
                 && rule.get("resource").and_then(Value::as_str) == Some("*")
@@ -2034,7 +2039,7 @@ mod program_rules_tests {
         });
         apply_program_write_rules(&mut config).expect("apply rules");
         let rules = config["permissions"].as_array().expect("rules array");
-        assert_eq!(rules.len(), 3, "{}", config);
+        assert_eq!(rules.len(), 5, "{}", config);
         assert_eq!(
             rules[0],
             json!({"action": "shell", "resource": "*", "effect": "ask"})
@@ -2046,6 +2051,14 @@ mod program_rules_tests {
         assert_eq!(
             rules[2],
             json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"})
+        );
+        assert_eq!(
+            rules[3],
+            json!({"action": "zb*_save_snapshot", "resource": "*", "effect": "deny"})
+        );
+        assert_eq!(
+            rules[4],
+            json!({"action": "zb*_fetch_snapshot", "resource": "*", "effect": "deny"})
         );
         assert_eq!(config["theme"], json!("dark"));
         let once = config.clone();
@@ -2068,7 +2081,20 @@ mod program_rules_tests {
         }
         let mut fresh = json!({});
         apply_program_write_rules(&mut fresh).expect("empty config gets permissions");
-        assert_eq!(fresh["permissions"].as_array().unwrap().len(), 2);
+        let fresh_rules = fresh["permissions"].as_array().unwrap();
+        assert_eq!(fresh_rules.len(), 4);
+        assert_eq!(
+            fresh_rules
+                .iter()
+                .map(|rule| rule["action"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "zb*_add_program",
+                "zb*_update_program",
+                "zb*_save_snapshot",
+                "zb*_fetch_snapshot",
+            ]
+        );
     }
 
     #[test]
@@ -2181,10 +2207,12 @@ mod program_rules_tests {
             json!({"type": "local", "command": ["/bin/true"]})
         );
         let rules = config["permissions"].as_array().unwrap();
-        assert_eq!(rules.len(), 3, "{}", config);
+        assert_eq!(rules.len(), 5, "{}", config);
         assert_eq!(rules[0], json!({"action": "read", "resource": "*", "effect": "allow"}));
-        assert_eq!(rules[1]["action"], json!("zb*_add_program"));
-        assert_eq!(rules[2]["action"], json!("zb*_update_program"));
+        assert_eq!(rules[1], json!({"action": "zb*_add_program", "resource": "*", "effect": "deny"}));
+        assert_eq!(rules[2], json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"}));
+        assert_eq!(rules[3], json!({"action": "zb*_save_snapshot", "resource": "*", "effect": "deny"}));
+        assert_eq!(rules[4], json!({"action": "zb*_fetch_snapshot", "resource": "*", "effect": "deny"}));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

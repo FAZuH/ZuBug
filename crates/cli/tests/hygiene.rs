@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (608 entries, 13 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (632 entries, 13 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
@@ -496,6 +496,8 @@ websearch | * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -545,6 +547,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -591,6 +595,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_findings | * | allow
@@ -657,6 +663,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -672,6 +680,8 @@ zubug_needs_you | * | allow
 * | * | allow
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 # hunter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -748,6 +758,8 @@ edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -838,6 +850,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
@@ -906,6 +920,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -942,6 +958,8 @@ shell | sort * | allow
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -969,6 +987,8 @@ zubug_needs_you | * | allow
 * | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
@@ -984,6 +1004,8 @@ zboard_read | * | deny
 zboard_inbox | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 shell | zb file * | allow
 # scout.md
 * | * | ask
@@ -1088,6 +1110,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow

@@ -28,8 +28,8 @@ task, and `tools/list` carries every schema. `zb mcp connect` registers the
 `default`, `stages`, `wiki`, `ops` and `programs` toolsets under a server named
 `zb-<id>`: in Code Mode call `tools["zb-<id>"].<tool>`. The `programs` toolset
 holds `add_program` and `update_program` (also in `admin`) plus `save_snapshot`
-and `fetch_snapshot`; only scout may call the program record writes, and every
-other shipped agent denies them. A permission rule's action is
+and `fetch_snapshot`; only scout may allow those writes, and every other shipped
+agent denies them. A permission rule's action is
 `zb-<id>_<tool>`, so rules are written `zb*_<tool>`.
 
 Keep the CLI only for:
@@ -108,13 +108,14 @@ zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,pro
 The `programs` toolset holds `save_snapshot` and `fetch_snapshot` plus
 `add_program` and `update_program` (also in `admin`); `zb mcp connect`
 registers it by default, so a hunting machine gets them without the admin
-toolset. Only scout is allowed `add_program` and `update_program`; every
-other shipped agent denies them. Connect also appends workspace default deny
-rules for `zb*_add_program` and `zb*_update_program` to the project
-`opencode.json` `permissions` array, preserving existing rules and any
-hand-edited HTTP URL (that URL keeps its query and gains `programs`); built-in
-agents are denied, while an agent whose own frontmatter allows the tools can
-override the workspace rule. The connection serves the whole workspace.
+toolset. Only scout is allowed those four writes; every other shipped agent
+denies them. Connect also appends workspace default deny rules for
+`zb*_add_program`, `zb*_update_program`, `zb*_save_snapshot` and
+`zb*_fetch_snapshot` to the project `opencode.json` `permissions` array,
+preserving existing rules and any hand-edited HTTP URL (that URL keeps its
+query and gains `programs`); built-in agents are denied, while an agent whose
+own frontmatter allows the tools can override the workspace rule. The
+connection serves the whole workspace.
 Apart from the program tools, the shipped subagents have no admin tool, but
 `review-desk` and other primary agents do, so the operator connects again
 without the query when done.
@@ -191,8 +192,8 @@ program with only `policy.md` or the `rules/policy` snapshot that
 - A public page that needs no login or JavaScript: call
   `fetch_snapshot(program: <ref>, kind: "...", name: "page", url: "<page URL>")`
   or `fetch_snapshot(platform: <id>, kind: "...", name: "page", url: "<page URL>")`
-  first. It fetches a public http/https page on the server and saves its text
-  and raw HTML; it never logs in.
+  first. It fetches a public http/https page on the server (a response over
+  8 MiB is refused) and saves its text and raw HTML; it never logs in.
 - Any other page (JavaScript-rendered, login-gated, or content the server fetch
   misses): capture it in the browser with `browse_execute` (the `browse_execute`
   MCP tool). Open only the program's or platform's own page; write a
@@ -220,7 +221,7 @@ program with only `policy.md` or the `rules/policy` snapshot that
   fetches a public http/https page on the server; generic `fetch_policy --url`
   and `policy_url` likewise accept only http/https including redirects, and
   refuse loopback, private and link-local targets unless the local-test
-  override `ZB_HTTP_ALLOW_PRIVATE` is set.
+  override `ZB_HTTP_ALLOW_PRIVATE=1` is set.
 - A page needing login, 2FA or a captcha follows issue #451: file a "needs you"
   request naming the program, page and what it asks for; the admin puts the
   login in the Deadbolt vault and the agent logs in itself in the browser.

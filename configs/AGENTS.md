@@ -93,8 +93,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   for admin operations the connection does not list (`vendor add`/`set`,
   `platform add`, `config show`, `doctor`, `wiki init`/`pull`; the `programs`
   toolset carries `save_snapshot`/`fetch_snapshot` and
-  `add_program`/`update_program`, of which only scout may allow the program
-  record writes for a requested campaign program), and for a shell pipeline whose point is
+  `add_program`/`update_program`, and only scout may allow any of those writes
+  (page snapshots and a requested campaign program's record)), and for a shell pipeline whose point is
   the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in
   a shell for what a listed tool does.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`

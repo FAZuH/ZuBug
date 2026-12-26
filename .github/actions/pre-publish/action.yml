@@ -164,32 +164,7 @@ runs:
           printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
         } | HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
             "$ZB_BIN" mcp proxy --url "$BASE/mcp" > "$PROBE_OUT"
-        python3 - "$PROBE_OUT" <<'PYEOF'
-        import json
-        import sys
-        init = tools = ping = None
-        have_ping = False
-        for line in open(sys.argv[1]):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if msg.get("id") == 1 and "result" in msg:
-                init = msg["result"]
-            elif msg.get("id") == 2 and "result" in msg:
-                tools = msg["result"].get("tools")
-            elif msg.get("id") == 3 and "result" in msg:
-                ping = msg["result"]
-                have_ping = True
-        assert init is not None, "no initialize result through proxy"
-        assert have_ping and ping == {}, f"ping result {ping!r}"
-        count = len(tools) if isinstance(tools, list) else None
-        assert count == 21, f"tools/list count {count!r}"
-        print("proxy probe: initialize ok, ping ok, tools/list = 21")
-        PYEOF
+        python3 .github/scripts/assert-mcp-probe.py "$PROBE_OUT"
         echo "smoke passed"
 
     # The compose test runs on the three images that are about to be pushed.
