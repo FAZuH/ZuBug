@@ -1041,7 +1041,7 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         let _ = httpd::write_response(stream, &auth_check(state, request));
         return;
     }
-    // State-changing API posts: a present Origin must match the Host.
+    // State-changing API requests: a present Origin must match the Host.
     if matches!(method, "POST" | "PUT" | "DELETE") && !origin_matches_host(request) {
         let response = crate::web::err_response(403, "forbidden");
         let _ = httpd::write_response(stream, &response);
