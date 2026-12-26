@@ -40,8 +40,8 @@ name. `--clean` refuses to remove anything but `target/local-dev/` itself.
 
 ## Web password and token
 
-- First run: open `http://127.0.0.1:7700/` and set the single-operator web
-  password. It is stored as an argon2id credential in
+- First run: open `http://127.0.0.1:7700/` and set the admin web password.
+  It is stored as an argon2id credential in
   `target/local-dev/store/auth.db`.
 - Later runs: log in with that password. `--clean` (or deleting `auth.db`)
   resets it to first-run setup.
