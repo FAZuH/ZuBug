@@ -62,6 +62,12 @@ permissions:
   - action: "zb*_*"
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
   - action: zb*_get_path
     resource: "*"
     effect: allow

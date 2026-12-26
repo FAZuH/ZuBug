@@ -65,8 +65,10 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   move`, `serve`, `mcp connect`/`proxy`, `auth
   login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
   for `gc register` in a server workspace (the cache registry is local),
-  for admin operations the connection does not list (`program set`, `config
-  show`, `doctor`, `wiki init`/`pull`), and for a shell pipeline whose point is
+  for admin operations the connection does not list (`vendor add`/`set`,
+  `platform add`, `config show`, `doctor`, `wiki init`/`pull`; the `programs`
+  toolset carries `add_program`/`update_program`, which only scout may allow
+  for a requested campaign program), and for a shell pipeline whose point is
   the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in
   a shell for what a listed tool does.
 - **Shared browser.** The browse server is shared. Never call `tabs_cleanup`
@@ -93,7 +95,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | review-assistant *(primary)* | Answers the review page's `review-ask` questions about one finding from the saved store copy and returns suggested edits as one `zb-suggest` block; read-only, no shell, files, web or zb write tools; never submits. | — |
 | foreman *(primary)* | The main hunting session: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
 | coordinator *(primary)* | Campaign work: for requested programs runs scout then creates hunts and labelled board tasks; does not hunt. | zubug-workflow, zubug-data, zubug-scope |
-| scout | Discovery, scope and novelty before a hunt; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
+| scout | Discovery, scope and novelty before a hunt; adds or updates a requested campaign program; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
 | hunter | Finds and packages a candidate; owns `FORM.md` and `NOTES.md`. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | poc | Independent verifier of the candidate; never the finder. | zubug-data, zubug-workflow templates, zubug-scope, hackerone-report-format (HackerOne only) |

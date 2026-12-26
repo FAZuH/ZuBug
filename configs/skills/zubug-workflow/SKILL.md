@@ -36,6 +36,14 @@ signup/login requests any captcha solve up front, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.
 
+Scout may add or update a requested campaign program with `add_program` or
+`update_program` when the record is missing or stale. A program is ready only
+when its record has source `url`, `policy_url`, `scope[]` covering every
+in-scope and out-of-scope asset (out-of-scope rows carry `bounty: false`), and
+a fetched `policy.md` snapshot (`fetch_policy`). When not ready, scout reports
+the missing items (for example a login-gated policy page) in `Needs:`; do not
+create hunts or tasks for that program.
+
 | Stage | Owner | Produces |
 |---|---|---|
 | Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, novelty verdict, 1-3 candidates. |

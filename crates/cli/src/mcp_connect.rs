@@ -12,8 +12,11 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_EXECUTION_TIMEOUT_MS: u64 = 180_000;
 
 /// What `zb mcp connect` offers: the default tools plus report stages, the
-/// wiki and finding operations. Admin and presence stay opt-in.
-pub const REGISTERED_TOOLSETS: &str = "default,stages,wiki,ops";
+/// wiki and finding operations, and the program write tools. Admin and
+/// presence stay opt-in.
+pub const REGISTERED_TOOLSETS: &str = "default,stages,wiki,ops,programs";
+/// The program write toolset, added to already-registered URLs on connect.
+pub const PROGRAM_WRITE_TOOLSET: &str = "programs";
 
 /// Map an executable under `<root>/configs/releases/<release>/bin/<name>`
 /// to `<root>/configs/current/bin/<name>` so a registered MCP command
@@ -290,18 +293,114 @@ pub fn connect_target_for(
     }
 }
 
-/// The endpoint URL with the registered toolsets, unless it already names its
-/// own. The query is checked here so that a typo fails now, not on every call.
-fn with_toolsets(mut url: String) -> Res<String> {
-    let query = url.split_once('?').map(|(_, query)| query).unwrap_or("");
-    if !query.split('&').any(|pair| pair.starts_with("toolsets=")) {
-        url.push(if url.contains('?') { '&' } else { '?' });
+/// The endpoint URL with the registered toolsets, or the URL's own toolsets
+/// plus the new program-write toolset. The query is checked here so that a
+/// typo fails now, not on every call.
+fn with_toolsets(url: String) -> Res<String> {
+    let Some((base, query)) = url.split_once('?') else {
+        let mut url = url;
+        url.push('?');
         url.push_str("toolsets=");
         url.push_str(REGISTERED_TOOLSETS);
+        return Ok(url);
+    };
+    let mut pairs: Vec<String> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(str::to_string)
+        .collect();
+    match pairs.iter_mut().find(|pair| pair.starts_with("toolsets=")) {
+        None => pairs.push(format!("toolsets={REGISTERED_TOOLSETS}")),
+        Some(pair) => {
+            let value = &pair["toolsets=".len()..];
+            let decoded = value.replace("%2C", ",").replace("%2c", ",");
+            let list: Vec<&str> = decoded
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .collect();
+            if !list.contains(&"all") && !list.contains(&PROGRAM_WRITE_TOOLSET) && !value.trim().is_empty() {
+                let sep = if value.contains("%2C") { "%2C" } else { "," };
+                pair.push_str(sep);
+                pair.push_str(PROGRAM_WRITE_TOOLSET);
+            }
+        }
     }
-    let query = url.split_once('?').map(|(_, query)| query).unwrap_or("");
-    zb_mcp::Scope::from_query(query).map_err(|e| format!("--http: {e}"))?;
-    Ok(url)
+    let query = pairs.join("&");
+    let rebuilt = format!("{base}?{query}");
+    zb_mcp::Scope::from_query(&query).map_err(|e| format!("--http: {e}"))?;
+    Ok(rebuilt)
+}
+
+/// A workspace's existing HTTP endpoint, as written by hand or by connect.
+fn entry_http_url(entry: &Value) -> Option<String> {
+    if entry.get("disabled") == Some(&Value::Bool(true))
+        || entry.get("enabled") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    if let Some(url) = entry.get("url").and_then(Value::as_str) {
+        return Some(url.to_string());
+    }
+    let words: Vec<&str> = entry
+        .get("command")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .flat_map(str::split_whitespace)
+        .map(|word| word.trim_matches(['"', '\'']))
+        .collect();
+    let after_mcp = words
+        .iter()
+        .position(|word| *word == "mcp")
+        .map(|at| &words[at + 1..])?;
+    if !after_mcp.contains(&"proxy") {
+        return None;
+    }
+    after_mcp.iter().enumerate().find_map(|(at, arg)| {
+        if *arg == "--url" {
+            after_mcp.get(at + 1).map(|url| (*url).to_string())
+        } else {
+            arg.strip_prefix("--url=").map(str::to_string)
+        }
+    })
+}
+
+/// The workspace's registered HTTP URL under this name, or any hand-edited zb
+/// entry in the project config.
+fn existing_http_url(config: &Value, server_name: &str) -> Option<String> {
+    if let Some(url) = entry_of(config, server_name).and_then(entry_http_url) {
+        return Some(url);
+    }
+    let mcp = config.get("mcp")?.as_object()?;
+    [mcp.get("servers").and_then(Value::as_object), Some(mcp)]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|(key, _)| is_zb_family_key(key))
+        .find_map(|(_, entry)| entry_http_url(entry))
+}
+
+/// Choose the registration target. Without an explicit --http/--remote, an
+/// existing HTTP URL is kept (its toolsets updated) instead of replacing the
+/// workspace's server entry with a local one.
+fn target_for_connect(
+    exe: &str,
+    store: &Path,
+    remote: Option<&str>,
+    remote_store: Option<&str>,
+    http: Option<&str>,
+    existing_url: Option<&str>,
+) -> Res<ConnectTarget> {
+    if http.is_none() && remote.is_none() && remote_store.is_none() {
+        if let Some(url) = existing_url {
+            return Ok(ConnectTarget::Http {
+                exe: exe.to_string(),
+                url: with_toolsets(url.to_string())?,
+            });
+        }
+    }
+    connect_target_for(exe, store, remote, remote_store, http)
 }
 
 /// The environment of the local registration. An older `zb` ignores the
@@ -638,6 +737,41 @@ pub fn apply_zb_entry_for(
     Ok(())
 }
 
+/// The workspace default permission rules that the shipped agents override:
+/// only scout allows the program write tools in its own frontmatter. OpenCode
+/// prepends workspace rules before agent rules, so scout's allow wins while the
+/// built-in build and plan agents stay denied (hand-made agents with their own
+/// wildcard allow can still override the workspace rule).
+pub fn apply_program_write_rules(config: &mut Value) -> Res<()> {
+    let Some(root) = config.as_object_mut() else {
+        return zb_err("top level must be a JSON object".to_string());
+    };
+    if let Some(value) = root.get("permissions") {
+        let Some(array) = value.as_array() else {
+            return zb_err("\"permissions\" must be a JSON array".to_string());
+        };
+        if array.iter().any(|rule| !rule.is_object()) {
+            return zb_err("\"permissions\" entries must be objects".to_string());
+        }
+    }
+    let rules = root
+        .entry("permissions".to_string())
+        .or_insert_with(|| Value::Array(vec![]))
+        .as_array_mut()
+        .expect("validated permissions array");
+    for action in ["zb*_add_program", "zb*_update_program"] {
+        let exists = rules.iter().any(|rule| {
+            rule.get("action").and_then(Value::as_str) == Some(action)
+                && rule.get("resource").and_then(Value::as_str) == Some("*")
+                && rule.get("effect").and_then(Value::as_str) == Some("deny")
+        });
+        if !exists {
+            rules.push(json!({"action": action, "resource": "*", "effect": "deny"}));
+        }
+    }
+    Ok(())
+}
+
 /// Write the suffixed zb entry into the exact project config at `path`
 /// under the file lock. Strict JSON only; a sibling `opencode.jsonc`
 /// is refused before anything is written.
@@ -648,6 +782,7 @@ pub fn write_zb_entry_for(path: &Path, target: &ConnectTarget, server_name: &str
     let mut probe = read_strict_config_if_present(path)?;
     apply_zb_entry_for(&mut probe, target, server_name)
         .map_err(|e| format!("{}: {}", path.display(), e))?;
+    apply_program_write_rules(&mut probe).map_err(|e| format!("{}: {}", path.display(), e))?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| os_error_text(&e))?;
@@ -658,6 +793,7 @@ pub fn write_zb_entry_for(path: &Path, target: &ConnectTarget, server_name: &str
     let mut config = read_strict_config_if_present(path)?;
     apply_zb_entry_for(&mut config, target, server_name)
         .map_err(|e| format!("{}: {}", path.display(), e))?;
+    apply_program_write_rules(&mut config).map_err(|e| format!("{}: {}", path.display(), e))?;
     atomic_write(path, &json_dumps(&config))?;
     postcheck_registration_for(path, target, server_name)?;
     Ok(())
@@ -861,7 +997,6 @@ pub fn cmd_mcp_connect(
     let exe = stable_exe_path_for_connect(&exe);
     let exe_str = exe.display().to_string();
     let store = resolve_root(root_arg);
-    let target = connect_target_for(&exe_str, &store, remote, remote_store, http)?;
     let workspace_input = match workspace {
         Some(path) => PathBuf::from(path),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -870,6 +1005,17 @@ pub fn cmd_mcp_connect(
     let server_name = server_name_for_resolved(&resolved_workspace);
     let path = project_config_path_for_resolved(&resolved_workspace);
     guard_opencode_dir_contained(&resolved_workspace)?;
+    let existing = read_strict_config_if_present(&path)
+        .map_err(|e| format!("{}: {}", path.display(), e))?;
+    let existing_url = existing_http_url(&existing, &server_name);
+    let target = target_for_connect(
+        &exe_str,
+        &store,
+        remote,
+        remote_store,
+        http,
+        existing_url.as_deref(),
+    )?;
     write_zb_entry_for(&path, &target, &server_name)?;
     let registration = "direct-merge";
     let verify = verify_with_opencode(&server_name, &resolved_workspace);
@@ -1529,7 +1675,7 @@ mod tests {
             vec![
                 "ssh",
                 "reviewer@hunt-host",
-                "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp",
+                "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp",
             ]
         );
     }
@@ -1551,14 +1697,14 @@ mod tests {
                 "mcp",
                 "proxy",
                 "--url",
-                "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+                "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
             ]
         );
         assert_eq!(
             expected_entry_for(&target),
             json!({
                 "type": "local",
-                "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"],
+                "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url", "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"],
                 "timeout": {"execution": 180000},
             })
         );
@@ -1597,7 +1743,7 @@ mod tests {
                 "mcp",
                 "proxy",
                 "--url",
-                "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+                "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
             ]
         );
         let entry = expected_entry_for(&https);
@@ -1621,8 +1767,22 @@ mod tests {
         );
         assert_eq!(
             url("http://127.0.0.1:8765/mcp?read_only=true").unwrap(),
-            "http://127.0.0.1:8765/mcp?read_only=true&toolsets=default,stages,wiki,ops"
+            "http://127.0.0.1:8765/mcp?read_only=true&toolsets=default,stages,wiki,ops,programs"
         );
+        assert_eq!(
+            url("http://127.0.0.1:8765/mcp?toolsets=default,ops").unwrap(),
+            "http://127.0.0.1:8765/mcp?toolsets=default,ops,programs"
+        );
+        assert_eq!(
+            url("http://127.0.0.1:8765/mcp?toolsets=default%2Cops").unwrap(),
+            "http://127.0.0.1:8765/mcp?toolsets=default%2Cops%2Cprograms"
+        );
+        assert_eq!(
+            url("http://127.0.0.1:8765/mcp?toolsets=admin").unwrap(),
+            "http://127.0.0.1:8765/mcp?toolsets=admin,programs"
+        );
+        let with_programs = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs";
+        assert_eq!(url(with_programs).unwrap(), with_programs);
         for bad in ["?toolsets=nope", "?readonly=true"] {
             let err = url(&format!("http://127.0.0.1:8765/mcp{bad}")).unwrap_err();
             assert!(err.starts_with("--http: "), "{}", err);
@@ -1635,7 +1795,7 @@ mod tests {
             expected_entry_for(&remote_target_here()),
             json!({
                 "type": "local",
-                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"],
                 "timeout": {"execution": 180000},
             })
         );
@@ -1647,10 +1807,10 @@ mod tests {
         assert!(entry_shape_ok_for(&expected_entry_for(&target), &target));
         for bad in [
             json!({"type": "local", "command": ["/opt/zb/bin/zb", "mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"], "disabled": true}),
-            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"]}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/other/store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"]}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"], "environment": {"ZUBUG_DATA": "/srv/zubug-store"}}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"], "disabled": true}),
+            json!({"type": "local", "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"]}),
             json!({"type": "remote", "url": "https://example.invalid/mcp"}),
         ] {
             assert!(!entry_shape_ok_for(&bad, &target), "must reject: {}", bad);
@@ -1737,7 +1897,7 @@ mod tests {
             config["mcp"]["servers"][TEST_SERVER],
             json!({
                 "type": "local",
-                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"],
+                "command": ["ssh", "reviewer@hunt-host", "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"],
                 "timeout": {"execution": 180000},
             })
         );
@@ -1854,6 +2014,178 @@ mod tests {
             "\u{2713} zb  connected\n",
             TEST_SERVER
         ));
+    }
+}
+
+#[cfg(test)]
+mod program_rules_tests {
+    use super::*;
+    use crate::mcp_connect::test_support::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    const TEST_SERVER: &str = "zb-0123abcd";
+
+    #[test]
+    fn program_write_rules_preserve_existing_rules_and_are_idempotent() {
+        let mut config = json!({
+            "theme": "dark",
+            "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
+        });
+        apply_program_write_rules(&mut config).expect("apply rules");
+        let rules = config["permissions"].as_array().expect("rules array");
+        assert_eq!(rules.len(), 3, "{}", config);
+        assert_eq!(
+            rules[0],
+            json!({"action": "shell", "resource": "*", "effect": "ask"})
+        );
+        assert_eq!(
+            rules[1],
+            json!({"action": "zb*_add_program", "resource": "*", "effect": "deny"})
+        );
+        assert_eq!(
+            rules[2],
+            json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"})
+        );
+        assert_eq!(config["theme"], json!("dark"));
+        let once = config.clone();
+        apply_program_write_rules(&mut config).expect("apply again");
+        assert_eq!(config, once, "rules are appended once");
+    }
+
+    #[test]
+    fn program_write_rules_refuse_bad_shapes_without_mutation() {
+        for bad in [
+            json!({"permissions": "deny", "theme": "dark"}),
+            json!({"permissions": [{"action": "shell", "resource": "*", "effect": "ask"}, "bad"]}),
+            json!([]),
+        ] {
+            let mut config = bad.clone();
+            let err = apply_program_write_rules(&mut config)
+                .expect_err("invalid config must be refused");
+            assert!(!err.is_empty());
+            assert_eq!(config, bad, "refused config must stay unchanged");
+        }
+        let mut fresh = json!({});
+        apply_program_write_rules(&mut fresh).expect("empty config gets permissions");
+        assert_eq!(fresh["permissions"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn existing_http_url_is_kept_and_gains_programs() {
+        let config = json!({
+            "mcp": {"servers": {
+                "zb-deadbeef": {"type": "local", "command": [
+                    "/opt/zb/bin/zb", "mcp", "proxy", "--url",
+                    "https://hunt.example/mcp?toolsets=default,ops"
+                ]}
+            }}
+        });
+        let url = existing_http_url(&config, TEST_SERVER).expect("finds hand-edited URL");
+        assert_eq!(url, "https://hunt.example/mcp?toolsets=default,ops");
+        let target = target_for_connect(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            None,
+            Some(&url),
+        )
+        .expect("target keeps existing URL");
+        match &target {
+            ConnectTarget::Http { url, .. } => {
+                assert_eq!(url, "https://hunt.example/mcp?toolsets=default,ops,programs")
+            }
+            other => panic!("expected http target, got {:?}", other),
+        }
+
+        let direct = json!({"mcp": {"zb": {"url": "http://127.0.0.1:8765/mcp"}}});
+        assert_eq!(
+            existing_http_url(&direct, TEST_SERVER).as_deref(),
+            Some("http://127.0.0.1:8765/mcp")
+        );
+        let disabled = json!({
+            "mcp": {"servers": {"zb-deadbeef": {"url": "https://x.example/mcp", "disabled": true}}}
+        });
+        assert_eq!(existing_http_url(&disabled, TEST_SERVER), None);
+        let local = json!({
+            "mcp": {"servers": {"zb-deadbeef": {"type": "local", "command": ["zb", "mcp"]}}}
+        });
+        assert_eq!(existing_http_url(&local, TEST_SERVER), None);
+    }
+
+    #[test]
+    fn explicit_connect_flags_override_existing_http_url() {
+        let existing = "https://old.example/mcp?toolsets=default,ops";
+        let http = target_for_connect(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            Some("http://127.0.0.1:8765"),
+            Some(existing),
+        )
+        .expect("explicit --http wins");
+        assert_eq!(
+            http.store_label(),
+            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
+        );
+        let remote = target_for_connect(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            Some("hunt-host"),
+            Some("/srv/store"),
+            None,
+            Some(existing),
+        )
+        .expect("explicit --remote wins");
+        assert_eq!(remote.store_label(), "/srv/store");
+        let local = target_for_connect(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            None,
+            Some(existing),
+        )
+        .expect("existing URL keeps HTTP target");
+        assert!(matches!(local, ConnectTarget::Http { .. }));
+    }
+
+    #[test]
+    fn write_entry_also_writes_program_deny_rules_without_touching_existing_config() {
+        let dir = std::env::temp_dir().join(format!("zb-program-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opencode.json");
+        std::fs::write(
+            &path,
+            json!({
+                "theme": "dark",
+                "permissions": [{"action": "read", "resource": "*", "effect": "allow"}],
+                "mcp": {"servers": {"other": {"type": "local", "command": ["/bin/true"]}}},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        write_zb_entry_for(
+            &path,
+            &local_target("/opt/zb/bin/zb", Path::new("/data/store")),
+            TEST_SERVER,
+        )
+        .expect("write entry");
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(config["theme"], json!("dark"));
+        assert_eq!(
+            config["mcp"]["servers"]["other"],
+            json!({"type": "local", "command": ["/bin/true"]})
+        );
+        let rules = config["permissions"].as_array().unwrap();
+        assert_eq!(rules.len(), 3, "{}", config);
+        assert_eq!(rules[0], json!({"action": "read", "resource": "*", "effect": "allow"}));
+        assert_eq!(rules[1]["action"], json!("zb*_add_program"));
+        assert_eq!(rules[2]["action"], json!("zb*_update_program"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

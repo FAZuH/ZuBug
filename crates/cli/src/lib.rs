@@ -571,7 +571,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 return Err(ParseErr::Help(help_text(
                     "mcp [-h] [--root PATH] [--toolsets LIST] [--read-only] [connect] [proxy]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP or HTTPS endpoint using the saved client credential.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, programs, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP or HTTPS endpoint using the saved client credential.\n",
                 )));
             }
             if rest.first().map(|s| s == "proxy").unwrap_or(false) {

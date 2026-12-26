@@ -941,7 +941,7 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
             "mcp",
             "proxy",
             "--url",
-            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
         ])
     );
     assert!(entry.get("environment").is_none());
@@ -956,7 +956,7 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["url"],
-        json!("http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+        json!("http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs")
     );
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
@@ -991,19 +991,112 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
             "mcp",
             "proxy",
             "--url",
-            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
         ])
     );
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["url"],
-        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs")
     );
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
     assert!(report["url"].as_str().unwrap().starts_with("https://"));
     let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
+}
+
+#[test]
+fn mcp_connect_keeps_hand_edited_http_url_and_writes_program_write_deny_rules() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let resolved = fs::canonicalize(&ws).unwrap();
+    let server = format!(
+        "zb-{}",
+        &sha256_hex(resolved.display().to_string().as_bytes())[..8]
+    );
+    let project = ws.join(".opencode/opencode.json");
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        "zb-backup".to_string(),
+        json!({"type": "local", "command": ["/bin/backup"]}),
+    );
+    servers.insert(
+        server.clone(),
+        json!({
+            "type": "local",
+            "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url",
+                "https://hunt.example/mcp?toolsets=default,ops"]
+        }),
+    );
+    t.write_json(
+        &project,
+        &json!({
+            "theme": "dark",
+            "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
+            "mcp": {"servers": servers},
+        }),
+    );
+    let empty_path = t.tmp.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let (code, out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty_path.display().to_string())],
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    let config = t.read_json(&project);
+    assert_eq!(config["theme"], json!("dark"));
+    let servers = config["mcp"]["servers"].as_object().unwrap();
+    assert_eq!(servers.len(), 2, "{}", config);
+    assert_eq!(
+        servers["zb-backup"],
+        json!({"type": "local", "command": ["/bin/backup"]})
+    );
+    let urls: Vec<&str> = servers
+        .values()
+        .filter_map(|entry| entry["command"].as_array())
+        .filter_map(|command| {
+            command
+                .iter()
+                .filter_map(|part| part.as_str())
+                .position(|part| part == "--url")
+                .and_then(|at| command[at + 1].as_str())
+        })
+        .collect();
+    assert_eq!(
+        urls,
+        vec!["https://hunt.example/mcp?toolsets=default,ops,programs"],
+        "the hand-edited URL is kept and gains programs: {}",
+        config
+    );
+    let rules = config["permissions"].as_array().expect("permissions array");
+    assert_eq!(rules.len(), 3, "{}", config);
+    assert_eq!(
+        rules[0],
+        json!({"action": "shell", "resource": "*", "effect": "ask"})
+    );
+    assert_eq!(
+        rules[1],
+        json!({"action": "zb*_add_program", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[2],
+        json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"})
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["server"], json!(server));
+    assert_eq!(
+        report["url"],
+        json!("https://hunt.example/mcp?toolsets=default,ops,programs")
+    );
 }
 
 #[test]

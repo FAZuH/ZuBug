@@ -17,6 +17,12 @@ permissions:
   - action: zboard_inbox
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
   - action: shell
     resource: "zb file *"
     effect: allow
