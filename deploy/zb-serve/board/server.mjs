@@ -257,8 +257,9 @@ const clearBlockLabels = (id) => updateLabels(id, { unset: ["block-until", "bloc
 async function taskMessage(id) {
   const response = await call(`/messages/${id}`, { internal: true })
   const body = await response.json().catch(() => null)
-  if (!response.ok) return null
-  return body?.message?.task ? body.message : null
+  if (!response.ok) return { message: null, missing: response.status === 404 }
+  const message = body?.message?.task ? body.message : null
+  return { message, missing: message === null }
 }
 
 async function listBlocked() {
@@ -319,11 +320,18 @@ async function endBlock(blocks, id, message) {
 // so each check tries again.
 async function finishEnd(blocks, id) {
   const entry = blocks[id]
-  const message = await taskMessage(id)
-  if (!message) return
+  const { message, missing } = await taskMessage(id)
+  if (!message) {
+    if (!missing) return
+    console.error("board: block end dropped, message missing:", id)
+    delete blocks[id]
+    return saveBlocks(blocks)
+  }
   entry.lifted = true
   const { task } = message
-  if (task.state !== "canceled") {
+  if (task.state === "canceled") {
+    if (!(await clearBlockLabels(id))) return saveBlocks(blocks)
+  } else {
     // A claim since the unblock takes the mark off, and claimed-by is then the new holder's.
     const marked = await updateLabels(
       id,
@@ -502,20 +510,22 @@ const withHeaders = (response, set) => {
 }
 
 // An agent may set a block's end where it may change the task: its own, or with manage in the
-// channel. The board itself checks that, on a request that changes nothing in this state: a reopen
-// writes only to a failed task, and an unblock only to a blocked one.
-async function mayActOnTask(request, id, state) {
+// channel. The board itself checks that on a write that changes nothing: assigning the task to the
+// actor it is already assigned to.
+async function mayActOnTask(request, id, task) {
   if (request.headers.get("x-zubug-role") !== "agent") return null
   const headers = new Headers()
   headers.set("x-zubug-role", "agent")
+  headers.set("content-type", "application/json")
   for (const name of ["x-board-profile", "x-board-can"]) {
     const value = request.headers.get(name)
     if (value) headers.set(name, value)
   }
   const response = await serve(
-    new Request(`${OWN}${API}/tasks/${id}/${state === "failed" ? "unblock" : "reopen"}`, {
+    new Request(`${OWN}${API}/tasks/${id}/assign`, {
       method: "POST",
       headers,
+      body: JSON.stringify({ for: task.for }),
       signal: request.signal,
     }),
     { internal: true },
@@ -540,9 +550,9 @@ async function blockUntil(request, id) {
   }
   // One turn with the checks: the task read here is still so when its end is written.
   return withBlocks(async () => {
-    const message = await taskMessage(id)
+    const { message } = await taskMessage(id)
     if (!message) return fail(404, "task_not_found", `#${id} isn't a task`)
-    const denied = await mayActOnTask(request, id, message.task.state)
+    const denied = await mayActOnTask(request, id, message.task)
     if (denied) return denied
     if (message.task.state !== "blocked") return fail(409, "task_not_blocked", `#${id} is ${message.task.state}, not blocked`)
     if (message.task.blocked?.kind === "edited") {

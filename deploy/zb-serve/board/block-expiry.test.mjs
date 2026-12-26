@@ -30,12 +30,12 @@ async function until(what, check, ms = 15000) {
   }
 }
 
-async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, settings, blocks, every = "0.05" } = {}) {
+async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, settings, blocks, every = "0.05", preload } = {}) {
   if (settings !== undefined) writeFileSync(join(dir, SETTINGS), JSON.stringify(settings))
   if (blocks !== undefined) writeFileSync(join(dir, BLOCKS), blocks)
   const clockFile = join(dir, "clock")
   writeFileSync(clockFile, iso(clock))
-  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SERVER], {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", ...(preload ? ["--import", preload] : []), SERVER], {
     cwd: dir,
     env: {
       PATH: process.env.PATH,
@@ -599,4 +599,56 @@ test("block-until on a failed task does not reopen it", async (t) => {
   const refused = await blockUntil(board, id, {}, "agent-a")
   assert.equal(refused.status, 409, refused.raw)
   assert.equal(await stateOf(board, id), "failed")
+})
+
+test("block-until does not reopen a claimed task that its holder fails while block-until reads it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bb-"))
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    import { writeFileSync } from "node:fs"
+    import { join } from "node:path"
+    const json = Response.prototype.json
+    Response.prototype.json = async function (...args) {
+      const value = await json.apply(this, args)
+      if (value?.message?.task) {
+        writeFileSync(join(process.env.BOARD_DATA, "read-signal"), "1")
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+      return value
+    }
+  `)}`
+  const board = await start(t, { dir, preload })
+  const id = await newTask(board)
+  const claimed = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })
+  assert.equal(claimed.status, 200, claimed.raw)
+  const { epoch, token } = claimed.body.claim
+  const pending = blockUntil(board, id, { hours: 1 }, "agent-b")
+  await until("block-until reads the task", () => existsSync(join(dir, "read-signal")), 5000)
+  const failed = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/fail`, { epoch, token, reason: "could not" })
+  assert.equal(failed.status, 200, failed.raw)
+  const refused = await pending
+  assert.equal(refused.status, 409, refused.raw)
+  assert.equal(await stateOf(board, id), "failed")
+})
+
+test("a pending end on a canceled task clears the block labels", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failMark(board)
+  board.setClock(T0 + HOUR)
+  await until("the end is pending", () => readBlocks(board)[id]?.ending)
+  const canceled = await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/cancel`, { reason: "dropped" })
+  assert.equal(canceled.status, 200, canceled.raw)
+  await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
+  const labels = await labelsOf(board, id)
+  assert.equal(labels["block-until"], undefined)
+  assert.equal(labels["blocked-at"], undefined)
+  mend()
+})
+
+test("a pending end whose task is missing is logged and dropped", async (t) => {
+  const blocks = JSON.stringify({
+    999: { until: iso(T0), blockedAt: iso(T0), blockedBy: "agent-a", ending: "zubug-block-ended:missing", epoch: 0, lifted: true },
+  })
+  const board = await start(t, { blocks })
+  await until("the entry is dropped", () => readBlocks(board)[999] === undefined, 2000)
+  assert.match(board.output.join(""), /block end dropped/)
 })
