@@ -15,6 +15,8 @@ export const CAMPAIGN = {
   programs: ["example-platform/example-program"],
   instruction: "Look at the export features.",
   targets: ["app.example.com"],
+  // Healthy machine with no session roles assigned; tests that create sessions set the roles.
+  assignment: { coordinator: false, orchestrator: false },
   task_label: "campaign=c-3",
   joined_at: "2026-01-05T10:00:00Z",
 }
