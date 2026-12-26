@@ -1102,6 +1102,7 @@ fn git_at(t: &T, cwd: &Path, args: &[&str], token: Option<&str>) -> std::process
         .env("HOME", &t.home)
         .env("XDG_CONFIG_HOME", t.home.join(".config"))
         .current_dir(cwd);
+    quiet_git(&mut cmd);
     if let Some(token) = token {
         cmd.arg("-c")
             .arg(format!("http.extraHeader=Authorization: Bearer {}", token));

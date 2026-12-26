@@ -24,7 +24,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -51,6 +51,19 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL);
          CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id);",
     ),
+    (
+        5,
+        "CREATE TABLE IF NOT EXISTS campaign_budget_settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS campaigns (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS campaigns_status ON campaigns (status);
+         CREATE TABLE IF NOT EXISTS campaign_machine_joins (campaign TEXT NOT NULL, machine TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (campaign, machine));
+         CREATE TABLE IF NOT EXISTS campaign_machines (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS campaign_sessions (campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, session));
+         CREATE TABLE IF NOT EXISTS campaign_reported_findings (campaign TEXT NOT NULL, machine TEXT NOT NULL, ref TEXT NOT NULL, first_reported_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, ref));
+         CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause));
+         CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine);",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -71,6 +84,16 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id)",
+    "CREATE TABLE IF NOT EXISTS campaign_budget_settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS campaigns (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaigns_status ON campaigns (status)",
+    "CREATE TABLE IF NOT EXISTS campaign_machine_joins (campaign TEXT NOT NULL, machine TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (campaign, machine))",
+    "CREATE TABLE IF NOT EXISTS campaign_machines (name TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS campaign_sessions (campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, session))",
+    "CREATE TABLE IF NOT EXISTS campaign_reported_findings (campaign TEXT NOT NULL, machine TEXT NOT NULL, ref TEXT NOT NULL, first_reported_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, ref))",
+    "CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause))",
+    "CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
@@ -2055,7 +2078,7 @@ impl Store {
     /// Open the store database read-write. Missing databases are an error:
     /// only `zb init` creates one, so a command never silently starts an
     /// empty store.
-    fn open_db(&self) -> Res<Connection> {
+    pub(crate) fn open_db(&self) -> Res<Connection> {
         let (path, flags) = match &self.read_db {
             Some(db) => (db.clone(), OpenFlags::SQLITE_OPEN_READ_ONLY),
             None => (self.db_path(), OpenFlags::SQLITE_OPEN_READ_WRITE),
@@ -2464,9 +2487,10 @@ impl Store {
         let target = self
             .record_target(path)
             .ok_or_else(|| format!("not a store record path: {}", path.display()))?;
-        let conn = self.open_db()?;
+        let mut conn = self.open_db()?;
         let text = json_dumps(data);
         let context = path.display().to_string();
+        let mut created_event: Option<(String, Value)> = None;
         match &target {
             RecordTarget::Platform(id) => conn
                 .execute(
@@ -2500,15 +2524,38 @@ impl Store {
                 platform,
                 handle,
                 slug,
-            } => conn
-                .execute(
+            } => {
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| sql_err(&context, e))?;
+                let existed: i64 = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3)",
+                        params![platform, handle, slug],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| sql_err(&context, e))?;
+                tx.execute(
                     "INSERT INTO findings (platform, handle, slug, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(platform, handle, slug) DO UPDATE SET data = excluded.data",
                     params![platform, handle, slug, text],
                 )
                 .map(|_| ())
-                .map_err(|e| sql_err(&context, e))?,
+                .map_err(|e| sql_err(&context, e))?;
+                if existed == 0 {
+                    if let Some((program, event)) = finding_creation_event(data, slug)? {
+                        insert_event_row(&tx, &program, &event)?;
+                        created_event = Some((program, event));
+                    }
+                }
+                tx.commit().map_err(|e| sql_err(&context, e))?;
+            }
             RecordTarget::ProgramEvents { .. } | RecordTarget::Ledger => {
                 return zb_err(format!("{}: not a single-record path", path.display()))
+            }
+        }
+        if let Some((program, event)) = created_event {
+            if let Some(hook) = EVENT_DISPATCH_HOOK.get() {
+                hook(self, &program, &event);
             }
         }
         Ok(())
@@ -2663,12 +2710,7 @@ impl Store {
 
     pub fn append_event_record(&self, program: &str, record: &Value) -> Res<()> {
         let conn = self.open_db()?;
-        conn.execute(
-            "INSERT INTO events (program, data) VALUES (?1, ?2)",
-            params![program, compact_json(record)],
-        )
-        .map(|_| ())
-        .map_err(|e| sql_err("events", e))
+        insert_event_row(&conn, program, record)
     }
 
     pub fn read_events(&self, program: &str) -> Res<Vec<Value>> {
@@ -3510,6 +3552,43 @@ pub fn hunt_slug_of(dir_name: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn insert_event_row(conn: &Connection, program: &str, record: &Value) -> Res<()> {
+    conn.execute(
+        "INSERT INTO events (program, data) VALUES (?1, ?2)",
+        params![program, compact_json(record)],
+    )
+    .map(|_| ())
+    .map_err(|e| sql_err("events", e))
+}
+
+fn finding_creation_event(data: &Value, slug: &str) -> Res<Option<(String, Value)>> {
+    let Some(program_ref) = get_str(data, "program").filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    if split_program_ref(&program_ref).is_err() {
+        return Ok(None);
+    }
+    let finding = get_str(data, "id")
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| slug.to_string());
+    let state = data.get("state").cloned().unwrap_or(Value::Null);
+    let event = make_obj(vec![
+        ("ts", Value::String(utc_now())),
+        ("event", Value::String("finding_set".to_string())),
+        ("actor", Value::String(actor_name())),
+        ("finding", Value::String(finding)),
+        (
+            "data",
+            make_obj(vec![
+                ("state_from", Value::Null),
+                ("state_to", state),
+            ]),
+        ),
+    ]);
+    refuse_secrets(&event)?;
+    Ok(Some((program_ref, event)))
 }
 
 pub fn actor_name() -> String {

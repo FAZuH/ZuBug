@@ -1,3 +1,4 @@
+pub mod campaigns;
 pub mod confined;
 pub mod cvss;
 pub mod dirs;

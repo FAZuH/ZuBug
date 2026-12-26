@@ -1,10 +1,15 @@
 mod common;
-use common::*;
-use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::{symlink, MetadataExt};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::os::unix::fs::symlink;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::SystemTime;
+
+use common::*;
+use serde_json::json;
+use serde_json::Value;
 
 fn make_src(t: &T) -> PathBuf {
     let src = t.tmp.join("src");
@@ -90,7 +95,7 @@ fn test_import_records_happy_path_every_kind_with_files() {
     assert_eq!(code, 0, "{}", err);
     assert!(out.contains("program: 1 created"), "{}", out);
     assert!(out.contains("files: 5 copied"), "{}", out);
-    assert!(out.contains("events: 1 appended"), "{}", out);
+    assert!(out.contains("events: 2 appended"), "{}", out);
     assert!(t.record_exists(&t.root.join("platforms/hackerone.json")));
     assert!(t.record_exists(&t.root.join("vendors/acme.json")));
     let program_dir = t.root.join("programs/hackerone/acme");
@@ -105,7 +110,21 @@ fn test_import_records_happy_path_every_kind_with_files() {
                 .to_string()
         })
         .collect();
-    assert_eq!(names, vec!["import".to_string()]);
+    assert_eq!(
+        names,
+        vec!["import".to_string(), "finding_set".to_string()],
+        "import creates a finding_set creation event for the imported finding"
+    );
+    let creation: Value = serde_json::from_str(
+        events_text
+            .lines()
+            .find(|line| line.contains("\"finding_set\""))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(creation["finding"], json!("cache-poison"));
+    assert_eq!(creation["data"]["state_from"], Value::Null);
+    assert_eq!(creation["data"]["state_to"], json!("verified"));
     let hunt = t.read_json(&t.root.join("hunts/2025-01-02-lane1/hunt.json"));
     assert_eq!(hunt["findings"], json!(["hackerone/acme/cache-poison"]));
     let finding_dir = t.root.join("findings/hackerone/acme/cache-poison");
