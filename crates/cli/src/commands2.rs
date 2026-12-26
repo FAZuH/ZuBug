@@ -419,7 +419,7 @@ fn normalize_git_origin(raw: &str) -> Res<String> {
             "invalid git endpoint URL: value is empty (expected an http:// or https:// origin)",
         );
     }
-    let origin = crate::client::parse_origin(trimmed).map_err(|e| {
+    let origin = zb_http::parse_origin(trimmed).map_err(|e| {
         format!(
             "invalid git endpoint URL: {} (expected an http:// or https:// origin)",
             e
@@ -435,7 +435,7 @@ fn default_git_origin(store: &Store) -> Res<String> {
         let raw = origin.as_str().ok_or_else(|| {
             "config.json: server.origin must be an http:// or https:// origin string".to_string()
         })?;
-        return crate::client::parse_origin(raw)
+        return zb_http::parse_origin(raw)
             .map(|origin| origin.normalized())
             .map_err(|e| format!("config.json: server.origin: {}", e));
     }
@@ -617,7 +617,7 @@ pub fn cmd_finding_sync_setup(
         Some(url) => normalize_git_origin(&url)?,
         None => default_git_origin(store)?,
     };
-    let key = crate::client::parse_origin(&origin)?.key();
+    let key = zb_http::parse_origin(&origin)?.key();
     match crate::auth::saved_token(&key)? {
         Some(token) if token.is_empty() || token.chars().any(|c| c.is_control()) => {
             return zb_err(format!(

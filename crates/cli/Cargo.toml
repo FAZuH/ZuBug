@@ -9,17 +9,17 @@ path = "src/main.rs"
 
 [dependencies]
 zb-core = { path = "../core" }
+zb-http = { path = "../http" }
 zb-mcp = { path = "../mcp" }
 zb-server = { path = "../server" }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.8"
 
 [dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0261c0888f33ab2eee27bf56910f56ae65d57de7" }
 rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 libc = "0.2"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup", "serde_json"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
