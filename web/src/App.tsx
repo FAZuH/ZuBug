@@ -1767,14 +1767,11 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
       <div className="w-full max-w-sm space-y-4 rounded-lg border bg-card p-6 shadow-sm">
-        <Brand />
+        <Brand tagline={needsSetup} />
         {needsSetup && (
-          <div>
-            <h1 className={PAGE_TITLE_CLASS}>Set the web password</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              First run: set the password for the admin account. It must be at least 8 characters.
-            </p>
-          </div>
+          <p id="login-password-rule" className="text-sm text-muted-foreground">
+            At least 8 characters.
+          </p>
         )}
         <form
           onSubmit={submit}
@@ -1792,7 +1789,6 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
                 autoComplete="username"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="name"
                 className="font-mono text-sm"
               />
             </div>
@@ -1805,6 +1801,7 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
               id="login-password"
               type="password"
               autoComplete={needsSetup ? "new-password" : "current-password"}
+              aria-describedby={needsSetup ? "login-password-rule" : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -1900,11 +1897,11 @@ function SettingsView({ session, onLoggedOut }: { session: Session; onLoggedOut:
       {showsMcpToken(role) && (
       <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">MCP bearer token</h2>
-        <p className="text-sm text-muted-foreground">
-          MCP and git clients authenticate with the token from the serve token file. Resetting
-          generates a new token, writes it to that file, and the old token stops working
-          immediately. Update your clients with the new token right away.
-        </p>
+        {!confirming && (
+          <p className="text-sm text-muted-foreground">
+            Resetting stops the old token immediately; clients need the new token.
+          </p>
+        )}
         {newToken ? (
           <div className="space-y-2">
             <p role="alert" className="text-sm font-medium text-destructive">
@@ -1970,9 +1967,6 @@ function SettingsView({ session, onLoggedOut }: { session: Session; onLoggedOut:
       )}
       <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">Session</h2>
-        <p className="text-sm text-muted-foreground">
-          Log out ends this browser session. Your password is unchanged.
-        </p>
         <Button type="button" variant="outline" onClick={logout}>
           Log out
         </Button>
@@ -2001,13 +1995,15 @@ function navMatches(id: RouteName, route: RouteName): boolean {
   return id === route;
 }
 
-function Brand() {
+function Brand({ tagline = true }: { tagline?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
       <img src={zubugMark} alt="ZuBug" className="size-8 rounded-md" />
       <div className="flex flex-col leading-tight">
         <span className="text-[15px] font-semibold tracking-tight">zb web</span>
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">ops console</span>
+        {tagline && (
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">ops console</span>
+        )}
       </div>
     </div>
   );
