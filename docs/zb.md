@@ -1746,8 +1746,8 @@ holds, and empty `open_requests` and `decisions` lists until the permissions
 step. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
 `task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine gets no
 campaign; its slots are freed and listed in `gone_slots`. An unsupported `api`
-is `409` and records the machine's `version` problem; every session needs
-`counts`. The required fields are `api`, `machine`, each session's `session`
+is `409`, records the machine's `version` problem and frees its slots; every
+session needs `counts`. The required fields are `api`, `machine`, each session's `session`
 and `counts`; every other top-level field is optional and accepts `null` as
 absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
@@ -2528,7 +2528,9 @@ reports the outcome without writing.
 
 The summary has one line per kind with `created`, `updated`, `unchanged` and
 `conflict` counts, then files (`copied`, `unchanged`, `conflict`) and events
-(`appended`, `unchanged`). `--json` prints it as an object.
+(`appended`, `unchanged`). A newly created finding also appends its
+`finding_set` creation event, counted in `appended`. `--json` prints it as an
+object.
 
 ## Config and status
 
