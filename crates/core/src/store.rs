@@ -24,7 +24,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -51,6 +51,19 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL);
          CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id);",
     ),
+    (
+        5,
+        "CREATE TABLE IF NOT EXISTS campaign_budget_settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS campaigns (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS campaigns_status ON campaigns (status);
+         CREATE TABLE IF NOT EXISTS campaign_machine_joins (campaign TEXT NOT NULL, machine TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (campaign, machine));
+         CREATE TABLE IF NOT EXISTS campaign_machines (name TEXT PRIMARY KEY, data TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS campaign_sessions (campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, session));
+         CREATE TABLE IF NOT EXISTS campaign_reported_findings (campaign TEXT NOT NULL, machine TEXT NOT NULL, ref TEXT NOT NULL, first_reported_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, ref));
+         CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause));
+         CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine);",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -71,6 +84,16 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id)",
+    "CREATE TABLE IF NOT EXISTS campaign_budget_settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS campaigns (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaigns_status ON campaigns (status)",
+    "CREATE TABLE IF NOT EXISTS campaign_machine_joins (campaign TEXT NOT NULL, machine TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (campaign, machine))",
+    "CREATE TABLE IF NOT EXISTS campaign_machines (name TEXT PRIMARY KEY, data TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS campaign_sessions (campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, session))",
+    "CREATE TABLE IF NOT EXISTS campaign_reported_findings (campaign TEXT NOT NULL, machine TEXT NOT NULL, ref TEXT NOT NULL, first_reported_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, ref))",
+    "CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause))",
+    "CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the
