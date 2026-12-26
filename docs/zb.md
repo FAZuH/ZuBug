@@ -396,7 +396,12 @@ Every route also saves the fetched policy as the program snapshot
 `kind=rules, name=policy` (text plus raw HTML; the HackerOne and Bugcrowd API
 routes store empty HTML). That snapshot counts as the program `rules` kind
 only; every program needs the full snapshot set and platform rules at the
-gate (see Snapshots), with no legacy policy-only exemption.
+gate (see Snapshots), with no legacy policy-only exemption. When the derived
+policy text and raw HTML are both empty or whitespace-only, the fetch fails
+without writing or overwriting `policy.md`, its metadata or the snapshot;
+check the page and save it as not stated with `save_snapshot` (`zb snapshot
+save --not-stated`) if it truly states nothing. An automatic fetch never
+marks a snapshot not stated.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -421,8 +426,9 @@ exist.
   `excluded`, `safe_harbor`, `testing` and platform `code_of_conduct`,
   `disclosure`, `severity`, `excluded`.
 - `text` is the visible page text and `html` is the page HTML. Each field is
-  limited to 8 MiB; at least one must be non-empty unless the snapshot is
-  checked, not stated (below). A public page that needs no login or JavaScript
+  limited to 8 MiB; at least one must be non-empty (whitespace-only counts as
+  empty) unless the snapshot is checked, not stated (below). A public page
+  that needs no login or JavaScript
   is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
   raw HTML, and never logs in. Any
@@ -459,8 +465,9 @@ exist.
   not stated with `notStated: true` (CLI `--not-stated`): it stores no text or
   HTML, requires `source`, hashes with a `not_stated\0` prefix, and appears in
   list output as `not_stated: true`. Never mark a kind `notStated` because
-  capture failed (missing or disabled browser, fetch failure, path outside the
-  file roots). Normal saves refuse both fields empty.
+  capture or fetch failed (missing or disabled browser, fetch failure, path
+  outside the file roots); an automatic fetch never creates one. Normal saves
+  refuse both fields empty or whitespace-only.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a

@@ -3239,6 +3239,11 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let previous = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
         let changed = previous.get("sha256").and_then(|v| v.as_str()) != Some(sha.as_str());
         let html = raw_html.as_deref().unwrap_or("");
+        if policy_text.trim().is_empty() && html.trim().is_empty() {
+            return zb_err(
+                "fetched policy text and html are both empty; check the page and save it as not stated with save_snapshot/--not-stated if it truly states nothing",
+            );
+        }
         crate::snapshots::save_snapshot(
             store,
             &crate::snapshots::SnapshotSave {
@@ -3249,7 +3254,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 source: &source,
                 text: &policy_text,
                 html,
-                not_stated: policy_text.is_empty() && html.is_empty(),
+                not_stated: false,
                 keep_versions: crate::misc::snapshot_versions(store)?,
             },
         )?;

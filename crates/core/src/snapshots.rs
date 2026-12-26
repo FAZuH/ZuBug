@@ -202,7 +202,7 @@ fn validate_snapshot(
                 "a checked, not stated snapshot carries no text or html; omit them instead",
             );
         }
-    } else if text.is_empty() && html.is_empty() {
+    } else if text.trim().is_empty() && html.trim().is_empty() {
         return zb_err(
             "snapshot text and html are both empty; if the page was checked and does not state this kind, save it as not stated",
         );

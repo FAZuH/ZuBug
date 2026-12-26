@@ -565,6 +565,7 @@ fn snapshots_version_prune_validate_and_enforce_limits() {
         json!({"text": "a".repeat(MAX_SNAPSHOT_BYTES + 1), "html": "h"}).to_string(),
         json!({"text": "t", "html": "b".repeat(MAX_SNAPSHOT_BYTES + 1)}).to_string(),
         json!({"text": "", "html": ""}).to_string(),
+        json!({"text": " \n\t", "html": " \t"}).to_string(),
     ] {
         let (code, _out, err) = run_with_stdin(
             &t,
@@ -608,6 +609,70 @@ fn snapshots_version_prune_validate_and_enforce_limits() {
         "refused snapshots must not be stored: {}",
         after
     );
+}
+
+#[test]
+fn checked_not_stated_snapshot_satisfies_its_kind() {
+    let t = T::new();
+    open_program(&t);
+    for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+        if *kind == "testing" {
+            let outcome = snapshot_save_not_stated(
+                &t,
+                &["--program", "hackerone/acme"],
+                kind,
+                "page",
+            );
+            assert_eq!(outcome["version"], json!(1));
+            continue;
+        }
+        let text = format!("{} text", kind);
+        let html = format!("<p>{} text</p>", kind);
+        snapshot_save(
+            &t,
+            &["--program", "hackerone/acme"],
+            kind,
+            "page",
+            "https://hackerone.test/page",
+            &text,
+            &html,
+        );
+    }
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        let text = format!("{} rules", kind);
+        let html = format!("<p>{} rules</p>", kind);
+        snapshot_save(
+            &t,
+            &["--platform", "hackerone"],
+            kind,
+            "page",
+            "https://hackerone.test/platform",
+            &text,
+            &html,
+        );
+    }
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let entry = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("testing") && e["name"] == json!("page"))
+        .expect("checked not-stated snapshot listed");
+    assert_eq!(entry["not_stated"], json!(true));
+    assert_eq!(entry["text_bytes"], json!(0));
+    assert_eq!(entry["html_bytes"], json!(0));
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+    assert_eq!(payload["result"], json!("PASS"), "{}", payload);
+    assert_eq!(payload["reasons"], json!([]), "{}", payload);
+    assert_eq!(snapshot_gaps(&t), json!([]));
 }
 
 #[test]
