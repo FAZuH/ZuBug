@@ -1,5 +1,7 @@
-// The routes a reviewer's browser may call, from api.md "What a reviewer gets".
-// Everything else is refused by the server with 403, so the web must not ask.
+// The routes a reviewer's browser may call. The server refuses everything
+// else with 403, so the web must not ask.
+import { findingsParams } from "./filters";
+import { fileUrl, filesUrl, queueUrl, recordUrl } from "./review-api";
 
 const PUBLIC_GET = new Set(["/api/auth/me", "/api/health", "/api/version"]);
 
@@ -62,29 +64,29 @@ export interface PlannedRequest {
 export function reviewerPageRequests(input: {
   route: "findings" | "findingDetail" | "findingReview" | "settings";
   finding?: { platform: string; handle: string; slug: string };
-  search?: string;
+  filters?: { state?: string; severity?: string; program?: string };
 }): PlannedRequest[] {
   const finding = input.finding ?? { platform: "example", handle: "acme", slug: "export-idor" };
-  const enc = encodeURIComponent;
-  const findingPart = `${enc(finding.platform)}/${enc(finding.handle)}/${enc(finding.slug)}`;
   const out: PlannedRequest[] = [];
   if (input.route === "findings") {
-    out.push({ method: "GET", url: "/api/findings?state=reportable&sort=severity&dir=desc&limit=1" });
-    out.push({
-      method: "GET",
-      url: "/api/findings?limit=50&offset=0" + (input.search ? "&" + input.search : ""),
-    });
+    out.push({ method: "GET", url: queueUrl(1) });
+    const filters = {
+      state: input.filters?.state ?? "reportable",
+      severity: input.filters?.severity ?? "",
+      program: input.filters?.program ?? "",
+    };
+    out.push({ method: "GET", url: "/api/findings?" + findingsParams(filters, 1).toString() });
   }
   if (input.route === "findingDetail") {
-    out.push({ method: "GET", url: "/api/findings/" + findingPart });
+    out.push({ method: "GET", url: recordUrl(finding) });
   }
   if (input.route === "findingReview") {
-    out.push({ method: "GET", url: "/api/findings/" + findingPart });
-    out.push({ method: "GET", url: "/api/findings/" + findingPart + "/review" });
-    out.push({ method: "GET", url: "/api/files/finding/" + findingPart });
-    out.push({ method: "GET", url: "/api/files/finding/" + findingPart + "?path=FORM.md" });
-    out.push({ method: "GET", url: "/api/files/finding/" + findingPart + "?path=NOTES.md" });
-    out.push({ method: "GET", url: "/api/findings?state=reportable&sort=severity&dir=desc&limit=5000&offset=0" });
+    out.push({ method: "GET", url: recordUrl(finding) });
+    out.push({ method: "GET", url: recordUrl(finding) + "/review" });
+    out.push({ method: "GET", url: filesUrl(finding) });
+    out.push({ method: "GET", url: fileUrl(finding, "FORM.md") });
+    out.push({ method: "GET", url: fileUrl(finding, "NOTES.md") });
+    out.push({ method: "GET", url: queueUrl(5000) });
   }
   return out;
 }

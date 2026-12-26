@@ -72,6 +72,19 @@ test("reads the account list and its fields", async () => {
   ]);
 });
 
+test("an account with a missing or unknown role fails closed as a reviewer", async () => {
+  answer(
+    JSON.stringify({
+      accounts: [
+        { name: "len", disabled: false },
+        { name: "max", role: "operator", disabled: false },
+      ],
+    }),
+    200,
+  );
+  expect((await loadAccounts())?.map((a) => a.role)).toEqual(["reviewer", "reviewer"]);
+});
+
 test("a server error on the account list is an error, not an old server", async () => {
   answer("{}", 500);
   await expect(loadAccounts()).rejects.toThrow("500");

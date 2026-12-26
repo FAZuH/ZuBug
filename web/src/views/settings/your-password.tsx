@@ -4,11 +4,13 @@ import { useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { passwordChangeError } from "@/lib/accounts";
 import { changeOwnPassword } from "@/lib/accounts-api";
 
 export function YourPasswordSection() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [missing, setMissing] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -18,8 +20,9 @@ export function YourPasswordSection() {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setNotice(null);
-    if (!current || !next) {
-      setNotice({ ok: false, text: "Enter your current password and a new password." });
+    const error = passwordChangeError(current, next, confirm);
+    if (error) {
+      setNotice({ ok: false, text: error });
       return;
     }
     setBusy(true);
@@ -28,6 +31,7 @@ export function YourPasswordSection() {
       if (result.kind === "ok") {
         setCurrent("");
         setNext("");
+        setConfirm("");
         setNotice({ ok: true, text: "Password changed." });
         return;
       }
@@ -74,6 +78,19 @@ export function YourPasswordSection() {
             autoComplete="new-password"
             value={next}
             onChange={(e) => setNext(e.target.value)}
+            required
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="pw-confirm" className="text-sm font-medium">
+            Confirm new password
+          </label>
+          <Input
+            id="pw-confirm"
+            type="password"
+            autoComplete="new-password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
             required
           />
         </div>

@@ -1,6 +1,6 @@
 // Accounts, assignments and the account's own password, as the server API
-// answers them (api.md). A server without those routes answers 404 or the web
-// app's own page: that is null, so the sections hide quietly.
+// answers them. A server without those routes answers 404 or the web app's
+// own page: that is null, so the sections hide quietly.
 import { enc, notifyUnauthenticated, postJSON, type AnyObj } from "./api";
 import type { Role } from "./accounts";
 import type { FindingRef } from "./review";
@@ -28,7 +28,8 @@ export function parseAccount(value: unknown): Account | null {
   if (typeof raw.name !== "string" || !raw.name) return null;
   return {
     name: raw.name,
-    role: raw.role === "reviewer" ? "reviewer" : "admin",
+    // Missing or unknown roles fail closed as reviewers; only admin is admin.
+    role: raw.role === "admin" ? "admin" : "reviewer",
     disabled: raw.disabled === true,
     createdAt: str(raw.created_at),
   };

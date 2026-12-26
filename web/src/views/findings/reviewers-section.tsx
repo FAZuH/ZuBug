@@ -158,6 +158,7 @@ export function ReviewersSection({ finding }: { finding: FindingRef }) {
                 variant="outline"
                 size="sm"
                 disabled={busy}
+                aria-label={"Take back " + a.name}
                 onClick={() => void takeBack(a.name)}
                 className="w-fit"
               >

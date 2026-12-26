@@ -60,7 +60,7 @@ test.each(REFUSED)("reviewer is refused %s %s", (method, url) => {
 });
 
 const pages: PlannedRequest[][] = [
-  reviewerPageRequests({ route: "findings", search: "state=reportable" }),
+  reviewerPageRequests({ route: "findings", filters: { state: "reportable" } }),
   reviewerPageRequests({ route: "findingDetail", finding }),
   reviewerPageRequests({ route: "findingReview", finding }),
   reviewerPageRequests({ route: "settings" }),
@@ -76,9 +76,4 @@ test("the reviewer review page asks for no board, agents, values or evidence zip
   const urls = reviewerPageRequests({ route: "findingReview", finding }).map((r) => r.url);
   const refusedWords = ["/board/", "/api/agents", "/api/values", "/evidence-zip", "/api/programs", "/api/hunts", "/by-id/"];
   expect(urls.filter((url) => refusedWords.some((word) => url.includes(word)))).toEqual([]);
-});
-
-test("a listed refused route is caught even if a page adds it", () => {
-  const offPlan: PlannedRequest = { method: "GET", url: "/api/agents" };
-  expect(reviewerMayRequest(offPlan.method, offPlan.url)).toBe(false);
 });

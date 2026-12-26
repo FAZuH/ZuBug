@@ -14,9 +14,18 @@ export interface Session {
 }
 
 export function parseMe(me: AnyObj): Session {
-  const role: Role = me.role === "reviewer" ? "reviewer" : "admin";
-  const name = typeof me.name === "string" ? me.name : "";
-  return { role, name, accounts: typeof me.name === "string" };
+  const hasName = typeof me.name === "string";
+  const name = hasName ? (me.name as string) : "";
+  // Only the old server's answer (no name) is the admin; a named account
+  // without an explicit admin role fails closed as a reviewer.
+  const role: Role = hasName && me.role !== "admin" ? "reviewer" : "admin";
+  return { role, name, accounts: hasName };
+}
+
+export function passwordChangeError(current: string, next: string, confirm: string): string | null {
+  if (!current || !next) return "Enter your current password and a new password.";
+  if (next !== confirm) return "The new passwords do not match.";
+  return null;
 }
 
 export function loginBody(name: string, password: string): AnyObj {

@@ -8,6 +8,7 @@ import {
   loginBody,
   navLabel,
   parseMe,
+  passwordChangeError,
   redirectFor,
   showsAccounts,
   showsAsk,
@@ -25,7 +26,6 @@ import {
   showsVideoFeedback,
   showsYourPassword,
   visibleNavIds,
-  type Role,
   type Session,
 } from "./accounts";
 import type { RouteName } from "./router";
@@ -43,9 +43,11 @@ test("a server with accounts sends name and role", () => {
   expect(parseMe({ authenticated: true, name: "dana", role: "reviewer" })).toEqual(reviewer);
 });
 
-test("a missing or unknown role is treated as admin", () => {
-  expect(parseMe({ authenticated: true, name: "dana" }).role).toBe("admin");
-  expect(parseMe({ authenticated: true, name: "dana", role: "operator" }).role).toBe("admin");
+test("a named account with a missing or unknown role fails closed as a reviewer", () => {
+  const expected: Session = { role: "reviewer", name: "dana", accounts: true };
+  expect(parseMe({ authenticated: true, name: "dana" })).toEqual(expected);
+  expect(parseMe({ authenticated: true, name: "dana", role: "operator" })).toEqual(expected);
+  expect(parseMe({ authenticated: true, name: "dana", role: "reviewer" })).toEqual(expected);
 });
 
 test("login omits an empty name so scripts keep logging in as admin", () => {
@@ -196,10 +198,15 @@ test.each([
   expect(accountNameError(name)).toBe(error);
 });
 
-const roles: [Role, boolean][] = [
-  ["reviewer", true],
-  ["admin", false],
-];
-test.each(roles)("role %s has no plain-word regressions in its gating functions", (role, reviewerOnly) => {
-  expect(showsAsk(role)).toBe(!reviewerOnly);
-});
+test.each([
+  ["old-secret", "new-secret", "new-secret", null],
+  ["old-secret", "new-secret", "other-secret", "The new passwords do not match."],
+  ["old-secret", "new-secret", "", "The new passwords do not match."],
+  ["", "new-secret", "new-secret", "Enter your current password and a new password."],
+  ["old-secret", "", "", "Enter your current password and a new password."],
+] as [string, string, string, string | null][])(
+  "password change check for %p + %p / %p is %s",
+  (current, next, confirm, error) => {
+    expect(passwordChangeError(current, next, confirm)).toBe(error);
+  },
+);

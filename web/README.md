@@ -22,11 +22,13 @@ store (zb init once), and a zb serve token file (mode 0600).
     # One process: web UI + API + MCP + git
     zb serve --bind 127.0.0.1 --port 7700 --token-file ~/.config/zubug/serve-token
 
-Open http://127.0.0.1:7700/ (Overview is the home view). First run asks you to
-set the single-operator web password (stored as an argon2id credential in
-auth.db under the web state dir, default <store-root> and relocatable with
-ZUBUG_WEB_DATA_DIR); later visits ask for that password. Data endpoints
-require the session cookie; /api/health and the static shell are public.
+Open http://127.0.0.1:7700/ (Overview is the home view; reviewers land on My
+findings). First run asks you to set the admin password (stored as an argon2id
+account in auth.db under the web state dir, default <store-root> and
+relocatable with ZUBUG_WEB_DATA_DIR); later visits ask for a name and password,
+where an empty name means `admin`. Reviewers sign in with their own name. Data
+endpoints require the session cookie; /api/health and the static shell are
+public.
 
 To develop the frontend with Vite hot reload instead, run zb serve as
 above and start the dev server: it proxies /api to zb serve (loopback 7700
@@ -70,13 +72,18 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
   live_ro, snapshot (plus snapshot_mtime), or unavailable. Web reads never
   write the live store; only control commands do, and they write to the
   live store even in snapshot mode, where the panel read may lag.
-- Auth. Web login uses a separate auth.db in the web state dir (default <root>, relocatable via ZUBUG_WEB_DATA_DIR): one argon2id credential
-  and SHA-256-hashed session tokens (7-day zb_session cookie, HttpOnly,
-  SameSite=Lax). Setup runs exactly once. State-changing API posts require
-  a present Origin to match Host. The MCP bearer token is separate and
-  unchanged in transport; the Settings page can reset it (the serve
-  process rewrites the token file atomically and swaps the accepted hash
-  in memory, so the old token fails immediately).
+- Auth and accounts. Web login uses a separate auth.db in the web state dir (default <root>, relocatable via ZUBUG_WEB_DATA_DIR): account rows with
+  argon2id password hashes, SHA-256-hashed session tokens (7-day zb_session
+  cookie, HttpOnly, SameSite=Lax), and finding assignments. Setup runs
+  exactly once and creates the single `admin` account. Login takes a name and
+  password (an empty name is `admin`). Reviewers see only "My findings", the
+  finding and review pages of assigned findings, and Settings (own password
+  and logout). The admin manages reviewers in Settings → Accounts and assigns
+  them on a finding's page. State-changing API posts require a present Origin
+  to match the Host. The MCP bearer token is separate and unchanged in
+  transport; the Settings page can reset it (the serve process rewrites the
+  token file atomically and swaps the accepted hash in memory, so the old
+  token fails immediately).
 - Projections, normalized severity. List endpoints return projections, not
   raw store blobs. Finding severity also carries severity_normalized
   {label, bucket} from a tolerant reader-side parser: buckets are
@@ -97,10 +104,18 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | Route | Auth | Notes |
 |---|---|---|
 | GET /api/health | public | Per-request store probe: ok and store_mode only (no store path), plus snapshot_mtime in snapshot mode; 503 when the probe fails |
-| GET /api/auth/me | public | {authenticated, credential_exists, needs_setup} for the SPA gate |
-| POST /api/auth/setup | only when no credential exists, else 409 | First-run password creation; sets the session cookie |
-| POST /api/auth/login | password | Sets the session cookie; generic 401 on failure |
+| GET /api/auth/me | public | {authenticated, credential_exists, needs_setup} for the SPA gate, plus name and role when an accounts server answers an authenticated session |
+| POST /api/auth/setup | only when no credential exists, else 409 | First-run password creation for the admin account; sets the session cookie |
+| POST /api/auth/login | name (empty is admin) + password | Sets the session cookie; generic 401 on failure |
 | POST /api/auth/logout | session | Deletes the session row and clears the cookie |
+| POST /api/auth/password | session | Change own password {current_password, new_password}; wrong current is 403, short is 400; other sessions end |
+| GET /api/accounts | admin | Account list {accounts[{name, role, disabled, created_at}]} |
+| POST /api/accounts | admin | Create a reviewer {name, password}; 400 bad name or short password, 409 taken |
+| POST /api/accounts/{name} | admin | Disable or enable {disabled: true\|false}; admin 400, unknown 404 |
+| POST /api/accounts/{name}/password | admin | Set a reviewer's new password {password}; ends their sessions |
+| GET /api/findings/{platform}/{handle}/{slug}/assignments | admin | Assignment history {assignments[{name, assigned_by, assigned_at, removed_by, removed_at}]} |
+| POST /api/findings/{platform}/{handle}/{slug}/assignments | admin | Assign {name}; 404 unknown account, 409 disabled, 400 admin |
+| POST /api/findings/{platform}/{handle}/{slug}/assignments/{name}/remove | admin | Take back an assignment; 404 when not assigned |
 | GET /api/stats | session | Row counts per table (findings, programs, hunts, events, ledger, platforms) |
 | GET /api/programs?state=&platform=&bounties=&tag=&q=&limit=&offset= | session | Projected list with total matching count; without limit all matches are returned |
 | GET /api/programs/{platform}/{handle} | session | Full detail |

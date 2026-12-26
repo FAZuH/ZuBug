@@ -76,7 +76,14 @@ function AccountRow({ account, onChanged }: { account: Account; onChanged: (acco
         {!isAdmin && (
           <div className="mt-2 flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void toggle()}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                aria-label={(account.disabled ? "Enable " : "Disable ") + account.name}
+                onClick={() => void toggle()}
+              >
                 {account.disabled ? "Enable" : "Disable"}
               </Button>
               <Button
@@ -85,6 +92,7 @@ function AccountRow({ account, onChanged }: { account: Account; onChanged: (acco
                 size="sm"
                 disabled={busy}
                 aria-expanded={editing}
+                aria-label={"Set a new password for " + account.name}
                 onClick={() => {
                   setEditing((v) => !v);
                   setPassword("");

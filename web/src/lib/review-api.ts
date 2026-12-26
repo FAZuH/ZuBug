@@ -189,10 +189,13 @@ export async function getReview(f: FindingRef, signal?: AbortSignal): Promise<Ma
 /** The largest page the server gives. */
 const QUEUE_PAGE = 5000;
 
+export const queueUrl = (limit: number, offset = 0) =>
+  `/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc&limit=${limit}&offset=${offset}`;
+
 export async function getQueue(signal?: AbortSignal): Promise<Maybe<FindingRef[]>> {
   const rows: AnyObj[] = [];
   for (;;) {
-    const url = `/api/findings?state=${QUEUE_STATE}&sort=severity&dir=desc&limit=${QUEUE_PAGE}&offset=${rows.length}`;
+    const url = queueUrl(QUEUE_PAGE, rows.length);
     const body = await getObject(url, signal);
     if (!body) return null;
     const page = objects(body.findings);
