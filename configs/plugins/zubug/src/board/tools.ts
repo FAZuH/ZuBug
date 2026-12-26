@@ -138,7 +138,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
         : undefined
     const answer =
       action === "create"
-        ? await create(context, entry, input)
+        ? await create(context, entry, input, await context.campaignLabel?.(sessionID))
         : action === "claim"
           ? await claim(context, session, entry, input, await context.campaignLabel?.(sessionID))
           : await act(context, sessionID, session, entry, action, input)

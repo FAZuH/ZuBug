@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import { cleanupAll, flush } from "../harness.ts"
 import { HUNT, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
-import { fakeCampaignServer, forgetProcess } from "./fake.ts"
+import { CAMPAIGN, fakeCampaignServer, forgetProcess } from "./fake.ts"
 
 afterEach(cleanupAll)
 afterEach(forgetProcess)
@@ -47,6 +47,26 @@ async function campaign() {
 }
 
 describe("claims", () => {
+  test("a task a campaign session creates carries the campaign label, and one from another session does not", async () => {
+    const { board, plugin } = await campaign()
+
+    const mine = await plugin.create("ses_hunter", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
+    const own = await plugin.create("ses_mine", { text: "Own work\n\nDetails.", focus: "own-work" })
+
+    expect((await taskOf(board, mine)).message.labels.campaign).toBe("c-3")
+    expect((await taskOf(board, own)).message.labels.campaign).toBeUndefined()
+  })
+
+  test("without a campaign task label, the created task carries no campaign label", async () => {
+    const { board, plugin, server, tick } = await campaign()
+    server.mode.campaign = { ...CAMPAIGN, task_label: undefined }
+    await tick()
+
+    const id = await plugin.create("ses_hunter", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
+
+    expect((await taskOf(board, id)).message.labels.campaign).toBeUndefined()
+  })
+
   test("a campaign session claims its campaign's task by number, and no other", async () => {
     const { plugin, taskFor } = await campaign()
     const mine = await taskFor("c-3", "Labelled")

@@ -3,7 +3,7 @@
 import { asRecord } from "../json.js"
 import type { CampaignClient } from "./client.js"
 import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
-import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
+import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
@@ -44,6 +44,7 @@ export interface ControllerDeps {
   ready: () => Promise<Ready>
   zbVersion: () => Promise<string>
   releaseClaims: (sessionID: string, note: string) => Promise<void>
+  sessions: { ensure(campaign: Campaign): Promise<void> }
   log: (error: unknown) => void
 }
 
@@ -484,6 +485,13 @@ export function createController(deps: ControllerDeps) {
       } else fail()
     } catch (error) {
       fail(error)
+    }
+    if (ok && state.campaign) {
+      try {
+        await deps.sessions.ensure(state.campaign)
+      } catch (error) {
+        deps.log(new Error(`campaign sessions: ${error instanceof Error ? error.message : String(error)}`))
+      }
     }
     await enforce()
     await retake(gone)

@@ -35,6 +35,9 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   the foreman give instructions.
 - **Board.** Who does what goes on the board (@zubug-data "Work board"),
   what was found in `zb`.
+- **Finding refs.** When `update_finding` changes a finding's state (`set`
+  includes `state=...`), pass the full `<platform>/<handle>/<slug>` ref, never
+  a bare slug; campaign budgets count a state change by that ref.
 - **Evidence captures.** Limit socket listings in logs and evidence to the
   port or process under test, filtering by port: `ss -ltunp 'sport = :<port>'`.
   Never save an unfiltered `ss` listing: it records every listening service on
@@ -89,6 +92,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, triage-findings, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
 | review-assistant *(primary)* | Answers the review page's `review-ask` questions about one finding from the saved store copy and returns suggested edits as one `zb-suggest` block; read-only, no shell, files, web or zb write tools; never submits. | — |
 | foreman *(primary)* | The main hunting session: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
+| coordinator | Campaign work: for requested programs runs scout then creates hunts and labelled board tasks; does not hunt. | zubug-workflow, zubug-data, zubug-scope |
 | scout | Discovery, scope and novelty before a hunt; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
 | hunter | Finds and packages a candidate; owns `FORM.md` and `NOTES.md`. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |

@@ -470,10 +470,39 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-26 (524 entries, 12 agents). This snapshot encodes
+// captured from the tree on 2026-12-26 (552 entries, 13 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
-const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
+const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
+* | * | ask
+read | * | allow
+glob | * | allow
+grep | * | allow
+question | * | allow
+skill | zubug-workflow | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+subagent | * | deny
+shell | * | deny
+write | * | deny
+edit | * | deny
+webfetch | * | deny
+websearch | * | deny
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_get_status | * | allow
+zb*_add_hunt | * | allow
+zb*_update_hunt | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
+# critic.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow

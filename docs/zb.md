@@ -3185,6 +3185,7 @@ The folder and the archive belong to uid 10001, so read them with `sudo`.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
+./install.sh --boot-service # also write and enable the campaign boot user unit (opt-in, Linux)
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
 zb init --rollback         # repoint current to the previous release
@@ -3223,6 +3224,24 @@ with the same id already exists, `install.sh` refuses before changing
 anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
+
+`--boot-service` is the opt-in campaign boot step (never run without the
+flag). It needs `opencode` and `python3` on PATH and systemd on Linux. It
+turns `experimental.location_idle_timeout` off in
+`${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
+missing; it refuses when a sibling `opencode.jsonc` exists), writes the user
+unit `${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and
+when `systemctl` is present runs `systemctl --user daemon-reload` and
+`systemctl --user enable --now zubug-campaign.service`. The unit runs
+`<opencode> serve --service` and its `ExecStartPost` calls the installed
+helper `<store>/configs/current/systemd/zubug-campaign-location.py` to make one
+authenticated `GET /api/location?location[directory]=<workspace>` with the
+service password in `${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`.
+The unit carries the same resolved HOME and XDG directories as the install, so
+it starts in the workspace and loads the plugin. Without `systemctl` the
+install warns and leaves the unit for the user to enable. Roll back with
+`systemctl --user disable --now zubug-campaign.service` and remove the unit
+file; the OpenCode config setting can stay off.
 
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a

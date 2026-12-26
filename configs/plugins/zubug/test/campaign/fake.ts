@@ -15,7 +15,6 @@ export const CAMPAIGN = {
   programs: ["example-platform/example-program"],
   instruction: "Look at the export features.",
   targets: ["app.example.com"],
-  assignment: { coordinator: true, orchestrator: true },
   task_label: "campaign=c-3",
   joined_at: "2026-01-05T10:00:00Z",
 }

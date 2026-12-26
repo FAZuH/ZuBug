@@ -130,6 +130,8 @@ export interface SessionLike {
   // Used by campaigns only.
   interrupt?(input: { sessionID: string }): Promise<unknown>
   list?(input: { parentID: string }): Promise<unknown>
+  create?(input: { title?: string; agent?: string }): Promise<unknown>
+  prompt?(input: { sessionID: string; text: string }): Promise<unknown>
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,

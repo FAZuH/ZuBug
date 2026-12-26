@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install a ZuBug release into the store, then set up the workspace with zb init.
-# Usage: ./install.sh [DIR] [--allow-dirty]
+# Usage: ./install.sh [DIR] [--allow-dirty] [--boot-service]
 set -euo pipefail
 
 err() { printf 'error: %s\n' "$*" >&2; }
@@ -26,12 +26,14 @@ PYRENAME
 
 DIR_ARG=""
 ALLOW_DIRTY=0
+BOOT_SERVICE=0
 while [ $# -gt 0 ]; do
   arg="$1"
   shift
   case "$arg" in
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty]\n'; exit 0 ;;
+    --boot-service) BOOT_SERVICE=1 ;;
+    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty] [--boot-service]\n'; exit 0 ;;
     --*) err "unknown option: $arg"; exit 2 ;;
     *)
       if [ -n "$DIR_ARG" ]; then err "unexpected extra argument: $arg"; exit 2; fi
@@ -469,4 +471,125 @@ fi
 # swap it drops the plugin without logging until it restarts.
 if [ -n "$PREV_CURRENT" ]; then
   printf '\nupgraded: restart OpenCode to load the new plugin (background service: opencode service restart; restart any other OpenCode server yourself)\n'
+fi
+
+# 9. Opt-in campaign boot service: write a systemd user unit that runs
+# `opencode serve --service` and loads the workspace once it listens, and turn
+# idle unloading off in OpenCode's config. Never run without --boot-service.
+if [ "$BOOT_SERVICE" -eq 1 ]; then
+  if [ "$(uname -s)" != "Linux" ]; then
+    err "--boot-service needs systemd on Linux"
+    exit 1
+  fi
+  OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
+  if [ -z "$OPENCODE_BIN" ]; then
+    err "--boot-service needs opencode on PATH"
+    exit 1
+  fi
+  PYTHON_BIN=$(command -v python3 2>/dev/null || true)
+  if [ -z "$PYTHON_BIN" ]; then
+    err "--boot-service needs python3 on PATH"
+    exit 1
+  fi
+  BOOT_SCRIPT="$CURRENT/systemd/zubug-campaign-location.py"
+  if [ ! -f "$BOOT_SCRIPT" ]; then
+    err "the release has no campaign location helper at $BOOT_SCRIPT"
+    exit 1
+  fi
+  BOOT_OUT=$(env OPENCODE_BIN="$OPENCODE_BIN" PYTHON_BIN="$PYTHON_BIN" BOOT_SCRIPT="$BOOT_SCRIPT" WORKSPACE="$WORKSPACE" STORE="$STORE" python3 - <<'PYBOOT'
+import json, os, sys
+from pathlib import Path
+
+home = Path(os.environ.get("HOME") or "~").expanduser()
+def xdg(name, fallback):
+    value = os.environ.get(name)
+    return Path(value).expanduser() if value else home / fallback
+config_home = xdg("XDG_CONFIG_HOME", ".config")
+state_home = xdg("XDG_STATE_HOME", ".local/state")
+data_home = xdg("XDG_DATA_HOME", ".local/share")
+cache_home = xdg("XDG_CACHE_HOME", ".cache")
+workspace = Path(os.environ["WORKSPACE"])
+opencode_bin = os.environ["OPENCODE_BIN"]
+python_bin = os.environ["PYTHON_BIN"]
+boot_script = Path(os.environ["BOOT_SCRIPT"])
+
+config_dir = config_home / "opencode"
+config_path = config_dir / "opencode.json"
+jsonc = config_dir / "opencode.jsonc"
+if jsonc.exists():
+    print(f"{jsonc} exists; set experimental.location_idle_timeout to false there instead", file=sys.stderr)
+    sys.exit(1)
+data = {}
+if config_path.is_file():
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"{config_path}: invalid JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        print(f"{config_path}: config must be a JSON object", file=sys.stderr)
+        sys.exit(1)
+experimental = data.get("experimental")
+if experimental is None:
+    experimental = {}
+elif not isinstance(experimental, dict):
+    print(f"{config_path}: experimental must be a JSON object", file=sys.stderr)
+    sys.exit(1)
+experimental["location_idle_timeout"] = False
+data["experimental"] = experimental
+config_dir.mkdir(parents=True, exist_ok=True)
+mode = config_path.stat().st_mode & 0o777 if config_path.is_file() else 0o600
+tmp = config_path.with_name(f".opencode.json.tmp-{os.getpid()}")
+tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+os.chmod(tmp, mode)
+os.replace(tmp, config_path)
+
+def esc(value):
+    return '"' + str(value).replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+unit_dir = config_home / "systemd" / "user"
+unit_dir.mkdir(parents=True, exist_ok=True)
+unit_path = unit_dir / "zubug-campaign.service"
+service_file = state_home / "opencode" / "service.json"
+lines = [
+    "[Unit]",
+    "Description=ZuBug campaign work: OpenCode service",
+    "Wants=network-online.target",
+    "After=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    f"WorkingDirectory={esc(workspace)}",
+    f"Environment=\"HOME={str(home).replace('%', '%%')}\"",
+    f"Environment=\"XDG_CONFIG_HOME={str(config_home).replace('%', '%%')}\"",
+    f"Environment=\"XDG_STATE_HOME={str(state_home).replace('%', '%%')}\"",
+    f"Environment=\"XDG_DATA_HOME={str(data_home).replace('%', '%%')}\"",
+    f"Environment=\"XDG_CACHE_HOME={str(cache_home).replace('%', '%%')}\"",
+    f"ExecStart={esc(opencode_bin)} serve --service",
+    f"ExecStartPost={esc(python_bin)} {esc(boot_script)} {esc(service_file)} {esc(workspace)}",
+    "TimeoutStartSec=90",
+    "Restart=on-failure",
+    "RestartSec=5",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+]
+unit_path.write_text("\n".join(lines), encoding="utf-8")
+print(unit_path)
+print(config_path)
+PYBOOT
+  ) || { err "campaign boot service setup failed"; exit 1; }
+  printf 'boot:      %s (idle unload off in %s)\n' "$(printf '%s\n' "$BOOT_OUT" | sed -n 1p)" "$(printf '%s\n' "$BOOT_OUT" | sed -n 2p)"
+  if command -v systemctl >/dev/null 2>&1; then
+    if ! systemctl --user daemon-reload; then
+      printf 'warning: systemctl --user daemon-reload failed; enable the unit yourself: systemctl --user enable --now zubug-campaign.service\n' >&2
+    elif ! systemctl --user enable --now zubug-campaign.service; then
+      printf 'warning: systemctl --user enable --now zubug-campaign.service failed; enable it yourself\n' >&2
+    else
+      printf 'boot:      enabled and started zubug-campaign.service\n'
+    fi
+  else
+    printf 'warning: systemctl not found; enable the unit yourself: systemctl --user daemon-reload && systemctl --user enable --now zubug-campaign.service\n' >&2
+  fi
 fi

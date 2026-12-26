@@ -163,6 +163,12 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   // injections reject (a session that refuses to wake).
   const syntheticCalls: Array<Record<string, unknown>> = []
   let syntheticFailures = 0
+  // Sessions created and user prompts sent by the plugin, with failure switches.
+  const createdSessions: Array<{ id: string; input: Record<string, unknown> }> = []
+  const userPrompts: Array<Record<string, unknown>> = []
+  let createFailures = 0
+  let promptFailures = 0
+  let createdCount = 0
   const ctx = {
     ...options.context,
     options: { _events: options.events ?? false, ...options.options },
@@ -187,7 +193,28 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         }
         syntheticCalls.push(input)
       },
-      prompt: async () => void sessionCalls.push("prompt"),
+      create: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("create")
+        if (createFailures > 0) {
+          createFailures -= 1
+          throw new Error("create rejected")
+        }
+        const args = input ?? {}
+        const id = `ses_created_${++createdCount}`
+        const agent = typeof args.agent === "string" ? args.agent : "build"
+        options.sessions?.set(id, { agent })
+        createdSessions.push({ id, input: args })
+        return { id }
+      },
+      prompt: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("prompt")
+        if (promptFailures > 0) {
+          promptFailures -= 1
+          throw new Error("prompt rejected")
+        }
+        userPrompts.push(input ?? {})
+        return { id: "msg_created" }
+      },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
         interrupts.push(input?.sessionID ?? "")
@@ -241,6 +268,14 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     syntheticCalls,
     failSynthetic: (times = 1) => {
       syntheticFailures = times
+    },
+    createdSessions,
+    userPrompts,
+    failCreate: (times = 1) => {
+      createFailures = times
+    },
+    failPrompt: (times = 1) => {
+      promptFailures = times
     },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),

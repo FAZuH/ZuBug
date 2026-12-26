@@ -9,6 +9,7 @@ import { createController, type Controller } from "./controller.js"
 import { CHECK_IN_MS } from "./limits.js"
 import { enrolled, isWorkspace, readiness, zbVersion } from "./machine.js"
 import { createRegistry } from "./registry.js"
+import { createSessionStarter } from "./sessions.js"
 import { campaignRuntime } from "./runtime.js"
 import { emptyState, parseCampaignState, type CampaignState, type RootRole } from "./state.js"
 
@@ -96,6 +97,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
   const runtime = campaignRuntime()
   // A new descendant is saved at once: a restart must still know whose it is.
   const registry = createRegistry(() => state, ctx.session, () => void persist())
+  const starter = createSessionStarter({ state, registry, session: ctx.session, persist, log: options.log })
   let version: Promise<string> | undefined
   let release: (sessionID: string, note: string) => Promise<void> = async () => {}
   const controller: Controller = createController({
@@ -115,6 +117,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
         return found
       })),
     releaseClaims: (sessionID, note) => release(sessionID, note),
+    sessions: starter,
     log: options.log,
   })
 

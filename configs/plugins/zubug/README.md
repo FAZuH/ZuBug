@@ -203,12 +203,19 @@ the workspace location (`<project>/.zubug` with `"role": "workspace"`) checks in
 only with a server URL configured; every other location and every unenrolled machine
 behaves as above, with no `/plugin/*` request and no campaign hooks.
 
-Sessions become campaign sessions when the campaign code registers a root
-(`coordinator` or `orchestrator`, stored in `zubug.campaign.v1:<origin>` in
-`ctx.storage`); their descendants follow through `session.get`, `session.list`,
-`session.created` and the `subagent` result. Counted sessions are the descendants of
-the foreman session (the `orchestrator` role), except `review-desk` and `review-assistant`. Every other session is
-left alone and never reported.
+On a check-in where a running campaign assigns this machine a
+`coordinator` or `orchestrator` role, the plugin creates that session once per
+campaign and persists it (`roots` in `zubug.campaign.v1:<origin>` in
+`ctx.storage`), so a restart creates and briefs none twice. The coordinator uses
+the shipped `coordinator` agent; the hunting session (the `orchestrator` role)
+uses the shipped `foreman` agent. The first prompt gives each the campaign's
+programs, targets, instruction and `task_label`; a prompt that fails is tried
+again on later rounds while the campaign runs. A campaign session's descendants
+follow through `session.get`, `session.list`, `session.created` and the
+`subagent` result. Counted sessions are the descendants of the foreman session
+(the `orchestrator` role) and a scout run by the coordinator, except
+`review-desk` and `review-assistant`. Every other session is left alone and
+never reported.
 
 - `POST /plugin/check-in` every 5 s at first, backing off to 60 s (to 30 s while
   slots are held, capped there until one succeeds), with `api: 1`, machine name,
@@ -241,8 +248,8 @@ left alone and never reported.
   foreman is told to continue (`resume: true`). Board notices do not resume a
   latched session.
 - Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
-  woken for those only). Leaving the label off a task a campaign needs makes it
-  unclaimable by campaign sessions.
+  woken for those only); a task a campaign session creates gets the label added by
+  the plugin, and hand-made or old tasks without it are not taken.
 - Offline: the last `limits` are kept and time and tokens are checked locally from
   the last successful check-in (a `warn` interrupt follows its grace time);
   `auto_accept` is treated as off. A stop or campaign from the last answer still
