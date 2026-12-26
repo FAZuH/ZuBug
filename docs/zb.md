@@ -1820,7 +1820,7 @@ optional board `task`. The server strips secrets using `secrets.rs` and redacts 
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
 `campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
-(questions, options and answers) at 4096 items; over-limit input answers `400`
+(64 questions, 256 options and 256 answers); over-limit input answers `400`
 and is not truncated. Question answers are checked only for one list per
 question, non-empty strings, and exactly one for a single-select; option labels
 are not matched. A `needs_you` request's `detail` must not be blank. A permission that

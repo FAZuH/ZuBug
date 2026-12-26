@@ -26,9 +26,9 @@ const TARGET_LIMIT: usize = TEXT_LIMIT;
 const DETAIL_LIMIT: usize = 4 * 1024;
 pub(super) const ID_LIMIT: usize = 1024;
 pub(super) const MAX_LIST_ITEMS: usize = 4096;
-pub(super) const MAX_QUESTIONS: usize = MAX_LIST_ITEMS;
-pub(super) const MAX_OPTIONS: usize = MAX_LIST_ITEMS;
-pub(super) const MAX_ANSWERS: usize = MAX_LIST_ITEMS;
+pub(super) const MAX_QUESTIONS: usize = 64;
+pub(super) const MAX_OPTIONS: usize = 256;
+pub(super) const MAX_ANSWERS: usize = 256;
 pub const REQUEST_STATUSES: &[&str] = &["pending", "decided", "expired", "withdrawn", "stale"];
 pub const REQUEST_KINDS: &[&str] = &["permission", "question", "needs_you"];
 
