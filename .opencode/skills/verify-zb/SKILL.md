@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, or running the board server tests and socket API on Node 22. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, or verifying the budgets, campaigns, machines and plugin HTTP routes. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -9,8 +9,9 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose task tools run CLI leaves (19 in the `default` toolset, more behind
 `--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
-`zb serve`, an HTTP MCP server that `serve-probe` starts and stops inside a
-run. Separately, `board-probe` starts the repo-local Agent Board server
+`zb serve`, the HTTP MCP and web server that `serve-probe` and
+`campaigns-probe` start and stop inside a run. Separately, `board-probe`
+starts the repo-local Agent Board server
 (`deploy/zb-serve/board/server.mjs`, Node 22) on a run-local Unix socket.
 Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
@@ -96,7 +97,8 @@ overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
 `DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
 `ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
-does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`, `board-probe`), so parallel
+does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `campaigns-probe`, `gc-probe`,
+`board-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
 `cleanup` does for a run; the run model above is unchanged.
@@ -214,6 +216,11 @@ Everything the helper drives lands in `<run>/evidence/`:
   `serve-http-*.json` responses from `serve-probe`. The server token and the
   curl auth-header file live at `instance/server-token` and
   `instance/auth-header` (both 0600, removed with `cleanup`).
+- `campaigns-assertions.txt`, `campaigns-detail.log`, `campaigns-seed.log`,
+  `campaigns-serve.log`, `campaigns-serve.out` and the
+  `campaigns-http-*.json`/`.headers` responses from `campaigns-probe`. Its
+  token, auth-header and cookie jars live under `instance/` (0600, removed
+  with `cleanup`).
 - `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
@@ -238,7 +245,7 @@ since an installed release under it is read-only) and keeps
 `<run>/evidence/` untouched; it refuses a run dir outside
 `target/verify-runs/` or a direct child of
 `target/verify-ws/`. There is no process to kill: `zb serve` is
-stopped by `serve-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
+stopped by `serve-probe` and `campaigns-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
 EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
 name. After cleanup, confirm `evidence/` still
 exists; a cleanup that eats the proof fails the run.
@@ -266,6 +273,13 @@ throughout). `--help` prints the same list.
   a run-local 0600 token, assert 401s, initialize, 19 tools, a `get_path`
   call, one SSE program event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
+- `scripts/control-zb campaigns-probe <run>`: start `zb serve` on loopback with
+  a run-local 0600 token and cover the admin-only `/api/budgets`,
+  `/api/campaigns*` and `/api/machines*` routes, the bearer
+  `/plugin/check-in` and `/plugin/slots/{slot}` routes, and the
+  `/api/auth/check` role contract the proxy uses for `/board/*`; evidence
+  lands in `<run>/evidence/campaigns-*`; exit nonzero on any failed
+  assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -297,18 +311,18 @@ throughout). `--help` prints the same list.
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
 Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
-transcript and board JSON responses (the probes fail loudly if
-`python3` is missing rather than guessing at the JSON), `curl` for
-`serve-probe` and `board-probe`, and Node 22 with `npm` for `board-probe`
-(`BOARD_NODE` names the binary; otherwise `node` on `PATH` or a
-`mise`-installed `22.x`).
+transcript, board JSON responses and the campaigns probe (the probes fail
+loudly if `python3` is missing rather than guessing at the JSON), `curl`
+for `serve-probe`, `board-probe` and `campaigns-probe`, and Node 22 with
+`npm` for `board-probe` (`BOARD_NODE` names the binary; otherwise `node`
+on `PATH` or a `mise`-installed `22.x`).
 
 ## Gotchas
 
 - No TUI and no daemon. `zb mcp` speaks one compact JSON-RPC message per
   line on stdio and exits 0 on EOF; `zb serve` is the one long-lived
-  process, and only `serve-probe` starts it (loopback, ephemeral port,
-  run-local token) and stops it with SIGTERM.
+  process, and only `serve-probe` and `campaigns-probe` start it (loopback,
+  ephemeral port, run-local token) and stop it with SIGTERM.
 - `--root` pins the store only. Without also scrubbing inherited
   `XDG_*`/`ZUBUG_*` overrides, pinning `HOME` and emptying
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution can pick a host XDG or ZUBUG path
@@ -350,6 +364,12 @@ transcript and board JSON responses (the probes fail loudly if
 - This skill is repo-local dev tooling. `install.sh` ships `configs/` plus
   the `zb` binary as `bin/zb` only, so nothing under `.opencode/skills/verify-zb/` is ever installed
   into a store or workspace.
+- The SPA shell at `GET /` is embedded from the gitignored
+  `crates/cli/web-dist/` build, so a fresh worktree without
+  `cd web && npm ci && npm run build` answers `404` on `GET /` while the
+  API and MCP routes work normally. Record that as a missing `web-dist`
+  precondition and skip the static-shell check; do not attribute it to a
+  server change (feature 07).
 - `board-probe` runs `npm ci` in the worktree's `deploy/zb-serve/board`
   (leaving untracked `node_modules` there, ignored by the repo
   `.gitignore`) and needs Node 22, the CI `setup-node` version; the board
