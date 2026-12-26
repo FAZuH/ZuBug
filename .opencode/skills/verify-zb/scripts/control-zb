@@ -38,6 +38,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 19 tools, path, one SSE event), SIGTERM exit 0
   campaigns-probe <run>  start zb serve on loopback, cover budgets, campaigns, machines, plugin check-in/slots and /api/auth/check admin/reviewer/bearer gates
   campaign-requests-probe <run>  cover requests, decisions, grants, excluded machines and Discord on a schema 6 build
+  web-probe <run>        build web and server from this tree, seed a run store, and drive the campaigns, budgets, machines and permissions pages in headless Chromium at desktop and phone width
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   board-probe <run>      npm ci and node --test the board server on Node 22, then start it on a run-local socket and check health/settings/task
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
@@ -1032,6 +1033,238 @@ campaigns_setup_auth() { # <assertions> <admin-cookie> <reviewer-cookie> <out-pr
   else
     campaigns_assert "$assertions" reviewer_login fail
   fi
+}
+
+web_probe_skip() { # <run> <reason>
+  local run=$1 reason=$2
+  : >"$run/evidence/web-assertions.txt"
+  : >"$run/evidence/web-detail.log"
+  {
+    printf 'web-probe: run=%s\n' "$run"
+    printf 'skip: %s\n' "$reason"
+    printf 'exit_code=0\n'
+  } >"$run/evidence/web-probe.log"
+  printf 'SKIP web: %s; no assertions run\n' "$reason"
+  return 0
+}
+
+web_probe_pages_present() { # sets WEB_PROBE_MISSING_PAGE
+  local rel
+  WEB_PROBE_MISSING_PAGE=""
+  for rel in \
+    web/src/views/campaigns/campaigns-view.tsx \
+    web/src/views/campaigns/budgets-view.tsx \
+    web/src/views/machines/machines-view.tsx \
+    web/src/views/permissions/permissions-view.tsx; do
+    if [ ! -f "$REPO_ROOT/$rel" ]; then
+      WEB_PROBE_MISSING_PAGE=$rel
+      return 1
+    fi
+  done
+  return 0
+}
+
+web_probe_precheck() { # <run>
+  local run=$1 missing="" tool
+  for tool in node npm cargo; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing="$missing $tool"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    {
+      printf 'web-probe: run=%s\n' "$run"
+      printf 'missing_tools:%s\n' "$missing"
+      printf 'exit_code=1\n'
+    } >"$run/evidence/web-probe.log"
+    printf 'FAIL web: required tool(s) missing:%s (see evidence/web-probe.log)\n' "$missing" >&2
+    return 1
+  fi
+  return 0
+}
+
+web_probe_browser() { # sets WEB_PROBE_BROWSER or WEB_PROBE_BROWSER_REASON
+  local cand name
+  WEB_PROBE_BROWSER=""
+  WEB_PROBE_BROWSER_REASON=""
+  if [ -n "${WEB_PROBE_CHROMIUM:-}" ]; then
+    cand=$WEB_PROBE_CHROMIUM
+    case "$cand" in
+      */*) ;;
+      *) cand=$(command -v "$cand" 2>/dev/null || true) ;;
+    esac
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      WEB_PROBE_BROWSER=$cand
+      return 0
+    fi
+    WEB_PROBE_BROWSER_REASON="WEB_PROBE_CHROMIUM=$WEB_PROBE_CHROMIUM is not an executable browser"
+    return 1
+  fi
+  for name in chromium chromium-browser google-chrome google-chrome-stable; do
+    cand=$(command -v "$name" 2>/dev/null || true)
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      WEB_PROBE_BROWSER=$cand
+      return 0
+    fi
+  done
+  WEB_PROBE_BROWSER_REASON="no chromium, chromium-browser, google-chrome or google-chrome-stable on PATH (set WEB_PROBE_CHROMIUM)"
+  return 1
+}
+
+cmd_web_probe() {
+  local run store home token base assertions detail probe_log seed serve_log serve_out
+  local browser node node_dir npm npm_cache bcheck_log check_rc reason
+  local web_build server_build seed_ok driver_log driver_rc cleanup_rc
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  store="$run/instance/store"
+  home="$run/instance/home"
+  assertions="$run/evidence/web-assertions.txt"
+  detail="$run/evidence/web-detail.log"
+  probe_log="$run/evidence/web-probe.log"
+  : >"$assertions"
+  : >"$detail"
+  if ! web_probe_pages_present; then
+    web_probe_skip "$run" "web pages absent: $WEB_PROBE_MISSING_PAGE (this head predates the campaigns, budgets, machines and permissions views)"
+    return 0
+  fi
+  web_probe_precheck "$run" || return 1
+  if ! web_probe_browser; then
+    web_probe_skip "$run" "$WEB_PROBE_BROWSER_REASON"
+    return 0
+  fi
+  browser="$WEB_PROBE_BROWSER"
+  node=$(command -v node)
+  node_dir=$(dirname -- "$node")
+  npm=$(command -v npm)
+  npm_cache="$REPO_ROOT/target/web-probe-npm-cache"
+  mkdir -p "$run/instance/chrome-preflight" "$npm_cache" || return 1
+  bcheck_log="$run/evidence/web-browser-check.log"
+  check_rc=0
+  (
+    CDPATH= cd -- "$run" &&
+      env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" \
+        "$node" "$SCRIPT_DIR/web-probe.mjs" --check-browser "$browser" "$run/instance/chrome-preflight"
+  ) >"$bcheck_log" 2>&1 || check_rc=$?
+  if [ "$check_rc" -ne 0 ]; then
+    reason=$(tr '\n' ' ' <"$bcheck_log" 2>/dev/null | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-300)
+    web_probe_skip "$run" "no usable browser at $browser: ${reason:-preflight exited $check_rc}"
+    return 0
+  fi
+
+  web_build=fail
+  {
+    printf 'web_dir=%s\n' "$REPO_ROOT/web"
+    printf 'node=%s\n' "$node"
+    printf 'npm=%s\n' "$npm"
+    printf 'npm_cache=%s\n' "$npm_cache"
+  } >"$run/evidence/web-build.log"
+  if (
+      CDPATH= cd -- "$REPO_ROOT/web" &&
+        env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" npm_config_cache="$npm_cache" \
+          "$npm" ci --prefer-offline --no-audit --no-fund
+    ) >>"$run/evidence/web-build.log" 2>&1; then
+    if (
+        CDPATH= cd -- "$REPO_ROOT/web" &&
+          env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" npm_config_cache="$npm_cache" \
+            "$npm" run build
+      ) >>"$run/evidence/web-build.log" 2>&1; then
+      web_build=ok
+    fi
+  fi
+  campaigns_assert "$assertions" web_build "$web_build"
+  if [ "$web_build" != ok ]; then
+    cat "$assertions"
+    printf 'FAIL web: web build failed (see evidence/web-build.log)\n' >&2
+    return 1
+  fi
+
+  server_build=fail
+  {
+    printf 'manifest=%s\n' "$REPO_ROOT/Cargo.toml"
+    printf 'target_dir=%s\n' "$REPO_ROOT/target"
+  } >"$run/evidence/server-build.log"
+  if touch "$REPO_ROOT/crates/server/src/web.rs" >>"$run/evidence/server-build.log" 2>&1 && (
+      CDPATH= cd -- "$REPO_ROOT" &&
+        env "${ENV_SCRUB_ARGS[@]}" CARGO_TARGET_DIR="$REPO_ROOT/target" \
+          cargo build --locked --manifest-path "$REPO_ROOT/Cargo.toml" --bin zb
+    ) >>"$run/evidence/server-build.log" 2>&1; then
+    if [ -x "$REPO_ROOT/target/debug/zb" ]; then
+      server_build=ok
+    fi
+  fi
+  campaigns_assert "$assertions" server_build "$server_build"
+  if [ "$server_build" != ok ]; then
+    cat "$assertions"
+    printf 'FAIL web: server build failed (see evidence/server-build.log)\n' >&2
+    return 1
+  fi
+  BIN="$REPO_ROOT/target/debug/zb"
+
+  seed="$run/evidence/web-seed.log"
+  : >"$seed"
+  seed_ok=ok
+  if ! run_pinned "$run" init >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  if [ "$seed_ok" = ok ] && ! run_pinned "$run" program add verify-platform/verify-program --name "Verify Program" --state open >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  campaigns_assert "$assertions" seed "$seed_ok"
+  if [ "$seed_ok" != ok ]; then
+    cat "$assertions"
+    printf 'FAIL web: seed failed (see evidence/web-seed.log)\n' >&2
+    return 1
+  fi
+
+  token="$run/instance/server-token"
+  printf 'verify-serve-token-%s\n' "$$" >"$token"
+  chmod 600 "$token" || return 1
+  serve_log="$run/evidence/web-serve.log"
+  serve_out="$run/evidence/web-serve.out"
+  if ! campaigns_start_serve "$run" "$store" "$home" "$token" "$serve_log" "$serve_out"; then
+    campaigns_assert "$assertions" server_start fail
+    printf 'server_start: no listening address in %s\n' "$serve_log" >>"$probe_log"
+    cat "$assertions"
+    printf 'FAIL web: server did not start (see evidence/web-serve.log)\n' >&2
+    return 1
+  fi
+  campaigns_assert "$assertions" server_start ok
+  base="http://127.0.0.1:$CAMPAIGNS_PORT"
+
+  driver_log="$run/evidence/web-driver.log"
+  driver_rc=0
+  (
+    CDPATH= cd -- "$run" &&
+      env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" \
+        "$node" "$SCRIPT_DIR/web-probe.mjs" --probe "$base" "$token" "$run" "$browser"
+  ) >"$driver_log" 2>&1 || driver_rc=$?
+  if [ "$driver_rc" -ne 0 ] && campaigns_assertions_ok "$assertions"; then
+    campaigns_assert "$assertions" web_driver fail
+  fi
+  if [ "$driver_rc" -ne 0 ]; then
+    printf 'web_driver: exit=%s (see web-driver.log and web-detail.log)\n' "$driver_rc" >>"$detail"
+  fi
+
+  cleanup_rc=0
+  campaigns_cleanup_all || cleanup_rc=$?
+  if [ "$cleanup_rc" -eq 0 ]; then
+    campaigns_assert "$assertions" shutdown ok
+  else
+    campaigns_assert "$assertions" shutdown fail
+    printf 'shutdown: exit=%s\n' "$cleanup_rc" >>"$detail"
+  fi
+  cat "$assertions"
+  if [ "$driver_rc" -eq 0 ] && campaigns_assertions_ok "$assertions"; then
+    printf 'PASS web: campaign, budgets, machines and permissions pages at desktop and phone width\n'
+    printf 'evidence: %s\n' "$assertions"
+    return 0
+  fi
+  printf 'FAIL web: probe assertions failed (see evidence/web-assertions.txt and web-detail.log)\n' >&2
+  return 1
 }
 
 cmd_campaigns_probe() {
@@ -2796,6 +3029,7 @@ main() {
     mcp-probe) shift; cmd_mcp_probe "$@" ;;
     serve-probe) shift; cmd_serve_probe "$@" ;;
     campaigns-probe) shift; cmd_campaigns_probe "$@" ;;
+    web-probe) shift; cmd_web_probe "$@" ;;
     campaign-requests-probe) shift; cmd_campaign_requests_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
     board-probe) shift; cmd_board_probe "$@" ;;
