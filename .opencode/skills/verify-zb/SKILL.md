@@ -97,7 +97,8 @@ overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
 `DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
 `ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
-does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`, `board-probe`), so parallel
+does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `campaigns-probe`, `gc-probe`,
+`board-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
 `cleanup` does for a run; the run model above is unchanged.
@@ -215,6 +216,11 @@ Everything the helper drives lands in `<run>/evidence/`:
   `serve-http-*.json` responses from `serve-probe`. The server token and the
   curl auth-header file live at `instance/server-token` and
   `instance/auth-header` (both 0600, removed with `cleanup`).
+- `campaigns-assertions.txt`, `campaigns-detail.log`, `campaigns-seed.log`,
+  `campaigns-serve.log`, `campaigns-serve.out` and the
+  `campaigns-http-*.json`/`.headers` responses from `campaigns-probe`. Its
+  token, auth-header and cookie jars live under `instance/` (0600, removed
+  with `cleanup`).
 - `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
@@ -239,7 +245,7 @@ since an installed release under it is read-only) and keeps
 `<run>/evidence/` untouched; it refuses a run dir outside
 `target/verify-runs/` or a direct child of
 `target/verify-ws/`. There is no process to kill: `zb serve` is
-stopped by `serve-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
+stopped by `serve-probe` and `campaigns-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
 EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
 name. After cleanup, confirm `evidence/` still
 exists; a cleanup that eats the proof fails the run.

@@ -382,6 +382,143 @@ fn verify_zb_ws_env_pins_and_unsets_overrides() {
     assert_eq!(actual_unset, expected_unset, "ws-env unset line: {}", unset);
 }
 
+#[test]
+fn verify_zb_campaigns_assertion_guard_rejects_empty_or_bogus() {
+    let t = T::new();
+    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let ok = t.tmp.join("ok.txt");
+    let empty = t.tmp.join("empty.txt");
+    let bogus = t.tmp.join("bogus.txt");
+    let failed = t.tmp.join("failed.txt");
+    let body = t.tmp.join("body.json");
+    let assertions = t.tmp.join("assertions.txt");
+    let detail = t.tmp.join("detail.log");
+    fs::write(&ok, "one=ok\ntwo=ok\n").unwrap();
+    fs::write(&empty, "").unwrap();
+    fs::write(&bogus, "one=ok\ntwo=\nthree=bogus\n").unwrap();
+    fs::write(&failed, "one=ok\ntwo=fail\n").unwrap();
+    fs::write(&body, "{\"value\": 1}\n").unwrap();
+
+    let script = r#"
+. "$1"
+campaigns_assertions_ok "$2" && echo guard_ok=ok || echo guard_ok=fail
+campaigns_assertions_ok "$3" && echo guard_empty=fail || echo guard_empty=ok
+campaigns_assertions_ok "$4" && echo guard_bogus=fail || echo guard_bogus=ok
+campaigns_assertions_ok "$5" && echo guard_fail=fail || echo guard_fail=ok
+CAMPAIGNS_DETAIL="$8"
+python3() { :; }
+campaigns_expect "$7" stub_empty 200 200 "$6" "isinstance(d, dict)"
+python3() { printf 'ok\n'; }
+campaigns_expect "$7" stub_okish 200 200 "$6" "isinstance(d, dict)"
+python3() { exit 127; }
+campaigns_expect "$7" stub_broken 200 200 "$6" "isinstance(d, dict)"
+unset -f python3
+campaigns_expect "$7" real_ok 200 200 "$6" "isinstance(d, dict)"
+campaigns_assert "$7" direct_bogus bogus
+cat "$7"
+"#;
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .arg("bash")
+        .arg(&control)
+        .arg(&ok)
+        .arg(&empty)
+        .arg(&bogus)
+        .arg(&failed)
+        .arg(&body)
+        .arg(&assertions)
+        .arg(&detail)
+        .output()
+        .expect("spawn bash guard test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "guard helper shell failed: {stderr}");
+    for line in [
+        "guard_ok=ok",
+        "guard_empty=ok",
+        "guard_bogus=ok",
+        "guard_fail=ok",
+        "stub_empty=fail",
+        "stub_okish=ok",
+        "stub_broken=fail",
+        "real_ok=ok",
+        "direct_bogus=fail",
+    ] {
+        assert!(
+            stdout.lines().any(|l| l == line),
+            "missing {line} in:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_zb_campaigns_probe_reaps_server_on_sigterm() {
+    let t = T::new();
+    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let (code, out, err) = run_control_zb(&control, &[], &["new-run"]);
+    assert_eq!(code, 0, "new-run failed: {err}");
+    let run = PathBuf::from(out.trim());
+    assert!(run.is_dir(), "new-run printed {}: {}", out, err);
+    t.own_cleanup(run.clone());
+
+    let fake = t.tmp.join("fake-zb");
+    let pidfile = t.tmp.join("fake-zb.pid");
+    fs::write(
+        &fake,
+        "#!/usr/bin/env bash\nif [ \"${1:-}\" = \"--root\" ] && [ \"${3:-}\" = \"serve\" ]; then\n  printf '%s\\n' \"$$\" > \"$FAKE_ZB_PIDFILE\"\n  trap 'exit 0' TERM INT\n  while :; do sleep 0.1; done\nfi\nexit 0\n",
+    )
+    .unwrap();
+    set_mode(&fake, 0o755);
+
+    let mut child = Command::new("bash")
+        .arg(&control)
+        .args(["campaigns-probe", run.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("ZB_BINARY_PATH", &fake)
+        .env("FAKE_ZB_PIDFILE", &pidfile)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn campaigns-probe");
+    let mut server_pid = None;
+    for _ in 0..300 {
+        if let Ok(text) = fs::read_to_string(&pidfile) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                server_pid = Some(pid);
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pid = server_pid.expect("fake zb serve should have started");
+    let proc_path = PathBuf::from(format!("/proc/{pid}"));
+    assert!(proc_path.exists(), "fake server {pid} should be alive before SIGTERM");
+
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM to campaigns-probe");
+    assert!(sent.success(), "kill -TERM failed");
+    let exit = child.wait().expect("wait campaigns-probe");
+    assert!(!exit.success(), "interrupted campaigns-probe should exit nonzero");
+    let mut gone = false;
+    for _ in 0..300 {
+        if !proc_path.exists() {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !gone {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    assert!(gone, "fake server pid {pid} survived SIGTERM to campaigns-probe");
+}
+
 fn shell_quote(value: &str) -> String {
     if value.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         value.to_string()

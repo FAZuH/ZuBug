@@ -736,8 +736,17 @@ PYEOF
   printf 'FAIL serve: probe assertions failed (see evidence/serve-assertions.txt)\n' >&2
   return 1
 }
-campaigns_assert() { # <assertions-file> <name> <ok|fail>
-  printf '%s=%s\n' "$2" "$3" >>"$1"
+campaigns_assert() { # <assertions-file> <name> <ok|anything-else>
+  if [ "$3" = ok ]; then
+    printf '%s=ok\n' "$2" >>"$1"
+  else
+    printf '%s=fail\n' "$2" >>"$1"
+  fi
+}
+
+campaigns_assertions_ok() { # <assertions-file>
+  local file=$1
+  [ -s "$file" ] && ! grep -qvE '^[a-z0-9_]+=ok$' "$file"
 }
 
 campaigns_json() { # <file> <python-expression using d> -> ok/fail
@@ -752,6 +761,31 @@ print("ok" if ok else "fail")
 PY
 }
 
+campaigns_field() { # <file> <field> -> string value or empty
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    value = d.get(sys.argv[2]) if isinstance(d, dict) else None
+    print(value if isinstance(value, str) else "")
+except Exception:
+    pass
+PY
+}
+
+campaigns_stop_server() {
+  local p="${CAMPAIGNS_SERVER_PID:-}" rc=0
+  CAMPAIGNS_SERVER_PID=""
+  if [ -n "$p" ]; then
+    if kill -0 "$p" 2>/dev/null; then
+      kill -TERM "$p" 2>/dev/null || true
+    fi
+    wait "$p" 2>/dev/null
+    rc=$?
+  fi
+  return "$rc"
+}
+
 campaigns_expect() { # <assertions> <name> <want-status> <got-status> <file> <expr|->
   local assertions=$1 name=$2 want=$3 got=$4 file=$5 expr=${6:-}
   if [ "$got" != "$want" ]; then
@@ -764,10 +798,14 @@ campaigns_expect() { # <assertions> <name> <want-status> <got-status> <file> <ex
     return 0
   fi
   local res
-  res=$(campaigns_json "$file" "$expr")
+  res=$(campaigns_json "$file" "$expr") || true
+  case "$res" in
+    ok) ;;
+    *) res=fail ;;
+  esac
   campaigns_assert "$assertions" "$name" "$res"
   if [ "$res" != ok ]; then
-    printf '%s: body expression failed: %s file=%s\n' "$name" "$expr" "$file" >>"$CAMPAIGNS_DETAIL"
+    printf '%s: body expression failed: %s file=%s result=%s\n' "$name" "$expr" "$file" "$res" >>"$CAMPAIGNS_DETAIL"
   fi
 }
 
@@ -787,7 +825,7 @@ campaigns_header() { # <headers-file> <header-name> -> value
 campaigns_http() { # <method> <path> <out> <cookie|-> <auth-header-file|-> <body|-> [curl args...]
   local method=$1 path=$2 out=$3 cookie=$4 auth=$5 body=$6
   shift 6
-  local -a args=(-s -o "$out" -w '%{http_code}' -X "$method")
+  local -a args=(-s --max-time 20 -o "$out" -w '%{http_code}' -X "$method")
   if [ "$body" != "-" ]; then
     args+=(-H 'Content-Type: application/json' --data-binary "$body")
   fi
@@ -809,6 +847,15 @@ cmd_campaigns_probe() {
     return 2
   fi
   run=$(require_run "$1") || return 1
+  if ! command -v python3 >/dev/null 2>&1; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'python3_missing: python3 is required for campaigns-probe assertion checks\n'
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/campaigns-probe.log"
+    printf 'FAIL campaigns: python3 is required (see evidence/campaigns-probe.log)\n' >&2
+    return 1
+  fi
   BIN=$(resolve_binary || true)
   if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
     local reason
@@ -842,11 +889,19 @@ cmd_campaigns_probe() {
   chmod 600 "$admin_cookie" || return 1
   : >"$reviewer_cookie"
   chmod 600 "$reviewer_cookie" || return 1
+  local seed_ok=ok
   if [ ! -f "$store/.zubug" ]; then
-    run_pinned "$run" init >>"$seed" 2>&1 || true
+    if ! run_pinned "$run" init >>"$seed" 2>&1; then
+      seed_ok=fail
+    fi
   fi
-  run_pinned "$run" program add hackerone/acme --name Acme --state open >>"$seed" 2>&1 || true
-  run_pinned "$run" finding new hackerone/acme/cache-poison --title "Cache poisoning" >>"$seed" 2>&1 || true
+  if ! run_pinned "$run" program add hackerone/acme --name Acme --state open >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  if ! run_pinned "$run" finding new hackerone/acme/cache-poison --title "Cache poisoning" >>"$seed" 2>&1; then
+    seed_ok=fail
+  fi
+  campaigns_assert "$assertions" seed "$seed_ok"
 
   serve_log="$run/evidence/campaigns-serve.log"
   serve_out="$run/evidence/campaigns-serve.out"
@@ -865,6 +920,10 @@ cmd_campaigns_probe() {
       "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
   ) >"$serve_out" 2>"$serve_log" &
   pid=$!
+  CAMPAIGNS_SERVER_PID=$pid
+  trap 'campaigns_stop_server' EXIT
+  trap 'campaigns_stop_server; exit 130' INT
+  trap 'campaigns_stop_server; exit 143' TERM
   port=""
   for _ in $(seq 1 100); do
     port=$(sed -n 's/.*http:\/\/127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' "$serve_log" | head -1)
@@ -875,8 +934,7 @@ cmd_campaigns_probe() {
     sleep 0.1
   done
   if [ -z "$port" ]; then
-    kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
+    campaigns_stop_server
     campaigns_assert "$assertions" server_start fail
     printf 'server_start: no listening address in %s\n' "$serve_log" >>"$detail"
     cat "$assertions"
@@ -1018,9 +1076,20 @@ PY
     -H 'Origin: http://elsewhere.example')
   campaigns_expect "$assertions" plugin_foreign_origin 403 "$status" "$out-plugin-origin.json" \
     'isinstance(d.get("error"), str) and len(d["error"]) > 0'
-  status=$(campaigns_http PUT /plugin/slots/s-noauth "$out-plugin-slot-noauth.json" - - \
-    '{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}')
+  slot_auth_body='{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}'
+  status=$(campaigns_http PUT /plugin/slots/s-noauth "$out-plugin-slot-noauth.json" - - "$slot_auth_body")
   campaigns_expect "$assertions" plugin_slot_no_token 401 "$status" "$out-plugin-slot-noauth.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-cookie "$out-plugin-slot-cookie.json" "$admin_cookie" - "$slot_auth_body")
+  campaigns_expect "$assertions" plugin_slot_cookie_rejected 401 "$status" "$out-plugin-slot-cookie.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-wrong "$out-plugin-slot-wrong.json" - - "$slot_auth_body" \
+    -H 'Authorization: Bearer wrong-token')
+  campaigns_expect "$assertions" plugin_slot_wrong_token 401 "$status" "$out-plugin-slot-wrong.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/slots/s-origin "$out-plugin-slot-origin.json" - "$auth_header" "$slot_auth_body" \
+    -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" plugin_slot_foreign_origin 403 "$status" "$out-plugin-slot-origin.json" \
     'isinstance(d.get("error"), str) and len(d["error"]) > 0'
 
   # Healthy idle check-in, machine list, auto_accept and an unhealthy machine's problems.
@@ -1029,7 +1098,7 @@ PY
     'd.get("campaign") is None and d.get("stop") is None and d.get("auto_accept") is False and d.get("gone_slots") == [] and d.get("open_requests") == [] and d.get("decisions") == [] and d.get("warn_grace") == {"percent": 120, "seconds": 300}'
   status=$(campaigns_http GET /api/machines "$out-machines-list.json" "$admin_cookie" - -)
   campaigns_expect "$assertions" machines_list 200 "$status" "$out-machines-list.json" \
-    'any(m.get("name") == "hunt-box-1" and m.get("healthy") is True and m.get("problems") == [] and m.get("auto_accept") is False and m.get("assignment") == {"coordinator": False, "orchestrator": False} for m in d["machines"])'
+    'any(m.get("name") == "hunt-box-1" and m.get("healthy") is True and m.get("problems") == [] and isinstance(m.get("last_check_in"), str) and len(m.get("last_check_in")) > 0 and m.get("zb_version") == "'"$api_version"'" and m.get("auto_accept") is False and m.get("assignment") == {"coordinator": False, "orchestrator": False} for m in d["machines"])'
   status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-machine-auto.json" "$admin_cookie" - \
     '{"auto_accept":true}')
   campaigns_expect "$assertions" machine_auto_accept 200 "$status" "$out-machine-auto.json" \
@@ -1146,8 +1215,15 @@ PY
   campaigns_expect "$assertions" slots_grant 200 "$status" "$out-slot-grant.json" \
     'd.get("granted") is True and isinstance(d.get("expires_at"), str)'
   status=$(campaigns_http PUT /plugin/slots/s-ses_b2-call_1 "$out-slot-repeat.json" - "$auth_header" "$slot_body")
-  campaigns_expect "$assertions" slots_idempotent 200 "$status" "$out-slot-repeat.json" \
-    'd.get("granted") is True and isinstance(d.get("expires_at"), str)'
+  repeat_ok=$(campaigns_json "$out-slot-repeat.json" 'd.get("granted") is True and isinstance(d.get("expires_at"), str)')
+  grant_exp=$(campaigns_field "$out-slot-grant.json" expires_at)
+  repeat_exp=$(campaigns_field "$out-slot-repeat.json" expires_at)
+  if [ "$status" = 200 ] && [ "$repeat_ok" = ok ] && [ -n "$grant_exp" ] && [ "$grant_exp" = "$repeat_exp" ]; then
+    campaigns_assert "$assertions" slots_idempotent ok
+  else
+    campaigns_assert "$assertions" slots_idempotent fail
+    printf 'slots_idempotent: status=%s repeat_ok=%s grant_exp=%s repeat_exp=%s\n' "$status" "$repeat_ok" "$grant_exp" "$repeat_exp" >>"$detail"
+  fi
   status=$(campaigns_http PUT /plugin/slots/s-ses_b2-call_2 "$out-slot-machine-cap.json" - "$auth_header" "$slot_body")
   campaigns_expect "$assertions" slots_machine_cap 200 "$status" "$out-slot-machine-cap.json" \
     'd.get("granted") is False and d.get("reason") == "machine_cap"'
@@ -1251,8 +1327,7 @@ PY
   campaigns_expect "$assertions" budgets_cleared 200 "$status" "$out-budgets-cleared-get.json" \
     'd.get("fleet") == {} and d.get("machines") == {} and d.get("warn_grace") == {"percent": 120, "seconds": 300}'
 
-  kill -TERM "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null
+  campaigns_stop_server
   rc=$?
   if [ "$rc" -eq 0 ]; then
     campaigns_assert "$assertions" shutdown ok
@@ -1261,7 +1336,7 @@ PY
     printf 'shutdown: exit=%s\n' "$rc" >>"$detail"
   fi
   cat "$assertions"
-  if ! grep -q '=fail' "$assertions" && [ -s "$assertions" ]; then
+  if campaigns_assertions_ok "$assertions"; then
     printf 'PASS campaigns: budgets, campaigns lifecycle, machines, plugin check-in/slots and /api/auth/check gates\n'
     printf 'evidence: %s\n' "$assertions"
     return 0
@@ -1887,5 +1962,7 @@ main() {
   esac
 }
 
-main "$@"
-exit $?
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+  exit $?
+fi
