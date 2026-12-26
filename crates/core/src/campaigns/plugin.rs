@@ -15,6 +15,7 @@ use super::load_join;
 use super::load_machine;
 use super::load_settings;
 use super::machine_healthy;
+use super::machine_gets_work;
 use super::model::*;
 use super::now_text;
 use super::save_machine;
@@ -55,7 +56,7 @@ struct CheckIn {
 
 struct WrittenCheckIn {
     auto_accept: bool,
-    healthy: bool,
+    gets_work: bool,
     resolved: Option<(String, String)>,
     gone_slots: Vec<String>,
 }
@@ -488,6 +489,7 @@ fn apply_check_in_writes(
             .or_insert_with(|| json!(false));
     }
     let healthy = machine_healthy(&data, now);
+    let excluded = super::machine_excluded(&data);
     if !healthy {
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
@@ -495,12 +497,18 @@ fn apply_check_in_writes(
         )
         .map_err(|e| db_err("free slots for unhealthy machine", e))?;
     }
-    let resolved = if healthy {
+    let gets_work = machine_gets_work(&data, now);
+    let resolved = if gets_work {
         resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
     } else {
         resolve_joined_work(tx, &machine)?
     };
     let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
+    let keep_slot_for = if excluded {
+        active_campaign(tx)?.map(|row| row.id)
+    } else {
+        resolved_id.clone()
+    };
     if let Some(map) = data.as_object_mut() {
         map.insert(
             "campaign".to_string(),
@@ -560,7 +568,7 @@ fn apply_check_in_writes(
             gone_slots.push(slot.clone());
             continue;
         }
-        if resolved_id.as_deref() != Some(slot_campaign.as_str()) {
+        if keep_slot_for.as_deref() != Some(slot_campaign.as_str()) {
             tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
                 .map_err(|e| db_err("free stale slot", e))?;
             gone_slots.push(slot.clone());
@@ -576,7 +584,7 @@ fn apply_check_in_writes(
 
     Ok(WrittenCheckIn {
         auto_accept,
-        healthy,
+        gets_work,
         resolved: resolved.map(|(row, joined_at)| (row.id, joined_at)),
         gone_slots,
     })
@@ -617,7 +625,7 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
                 "programs": row.data.get("programs").cloned().unwrap_or_else(|| json!([])),
                 "instruction": row.data.get("instruction").cloned().unwrap_or(Value::Null),
                 "targets": row.data.get("targets").cloned().unwrap_or_else(|| json!([])),
-                "assignment": if written.healthy {
+                "assignment": if written.gets_work {
                     json!({
                         "coordinator": coordinator,
                         "orchestrator": true,
@@ -709,6 +717,9 @@ pub fn plugin_slot_put(
             if !healthy {
                 return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
             }
+            let excluded = machine_data
+                .as_ref()
+                .is_some_and(super::machine_excluded);
             let settings = &state.snapshot.settings;
             tx.execute(
                 "DELETE FROM campaign_slots WHERE expires_at <= ?1",
@@ -738,6 +749,9 @@ pub fn plugin_slot_put(
                     tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
                         .map_err(|e| db_err("expire slot", e))?;
                 }
+            }
+            if excluded && existing_grant.is_none() {
+                return Ok(Some(json!({"granted": false, "reason": "excluded"})));
             }
             let own = if existing_grant.is_some() { 1 } else { 0 };
             if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {

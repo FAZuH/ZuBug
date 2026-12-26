@@ -1638,8 +1638,52 @@ fn pure_reads_do_not_need_the_write_lock() {
     assert_eq!(machines["count"], json!(1));
     let detail = get_campaign(store, &id, t0).unwrap();
     assert_eq!(detail["campaign"]["status"], json!("running"));
+    let campaigns = list_campaigns(store, 10, 0, t0).unwrap();
+    assert_eq!(campaigns["count"], json!(1));
+    let requests = list_requests(store, Some("pending"), 10, 0, t0).unwrap();
+    assert_eq!(requests["total"], json!(0));
     drop(tx);
     drop(conn);
+
+    // Planning a stop is also a pure read; only applying the plan takes the
+    // write lock.
+    set_budget(
+        store,
+        &settings(json!({"tokens": {"limit": 1000, "mode": "warn"}}), json!({})),
+        t0,
+    );
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "INSERT INTO campaign_sessions (campaign, machine, session, data, updated_at)
+             VALUES (?1, 'hunt-box-1', 'ses_a1', ?2, ?3)",
+            params![
+                id,
+                crate::util::compact_json(&json!({
+                    "session": "ses_a1",
+                    "counts": true,
+                    "tokens": tokens(2000, 0, 0, 0, 0),
+                })),
+                stamp(t0)
+            ],
+        )
+        .unwrap();
+    let mut conn = store.open_db().unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let state =
+        budget::read_budget_state_db(store, &id, t0, &std::collections::BTreeSet::new()).unwrap();
+    assert!(
+        !state.plan.is_empty(),
+        "a non-empty plan is still computed under a read"
+    );
+    drop(tx);
+    drop(conn);
+    let evaluated =
+        budget::evaluate_campaign(store, &id, t0, &std::collections::BTreeSet::new()).unwrap();
+    assert_eq!(evaluated.campaign.status, "stopped");
 }
 
 #[test]
@@ -2927,4 +2971,210 @@ fn unhealthy_joined_machine_still_receives_its_decisions() {
         response["decisions"],
         json!([{"id": "r-hunt-box-1-per_1", "outcome": "approved_once"}])
     );
+}
+
+#[test]
+fn excluded_machine_never_joined_gets_no_work_and_keeps_the_setting() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let machine = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": true}), t0).unwrap();
+    assert_eq!(machine["excluded"], json!(true));
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-9"))
+        .unwrap();
+    assert_eq!(row["excluded"], json!(true));
+
+    let mut body = checkin("hunt-box-9", Some(&id), vec![], vec![]);
+    body["ready"]["workspace"] = json!(true);
+    let response = plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["limits"], json!([]));
+    let joined: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_machine_joins WHERE machine = 'hunt-box-9'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(joined, 0, "an excluded machine never joins");
+
+    let updated = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": false}), t0).unwrap();
+    assert_eq!(updated["excluded"], json!(false));
+    assert_eq!(updated["auto_accept"], json!(false));
+    let both = set_machine_auto_accept(
+        store,
+        "hunt-box-9",
+        &json!({"auto_accept": true, "excluded": true}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(both["excluded"], json!(true));
+    assert_eq!(both["auto_accept"], json!(true));
+    assert!(matches!(
+        set_machine_auto_accept(store, "hunt-box-9", &json!({}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": "yes"}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+}
+
+#[test]
+fn excluded_joined_machine_keeps_slots_gets_no_assignment_refuses_new_and_gets_stops() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({"subagents": {"limit": 5}, "tokens": {"limit": 1000, "mode": "force"}}),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let granted = plugin_slot_put(store, "s-1", &slot_body, t0).unwrap();
+    assert_eq!(granted["granted"], json!(true));
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+
+    let t1 = t0 + chrono::Duration::seconds(10);
+    let mut excluded = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    excluded["slots"] = json!(["s-1"]);
+    let response = plugin_check_in(store, &excluded, t1).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t1 + chrono::Duration::seconds(90)));
+
+    let fresh = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t1,
+    )
+    .unwrap();
+    assert_eq!(fresh, json!({"granted": false, "reason": "excluded"}));
+    let repeated = plugin_slot_put(store, "s-1", &slot_body, t1).unwrap();
+    assert_eq!(repeated["granted"], json!(true));
+
+    let tokens = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session(
+            "ses_a1",
+            "hunter",
+            true,
+            tokens(2000, 0, 0, 0, 0),
+        )],
+        vec![],
+    );
+    let response = plugin_check_in(store, &tokens, t1 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["budget"], json!("tokens"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["limits"][0]["used"], json!(2000));
+
+    stop_campaign(
+        store,
+        &id,
+        &json!({"mode": "force"}),
+        t1 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    let mut stopped = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    stopped["slots"] = json!(["s-1"]);
+    let response =
+        plugin_check_in(store, &stopped, t1 + chrono::Duration::seconds(3)).unwrap();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["gone_slots"], json!([]));
+    let new_slot = plugin_slot_put(
+        store,
+        "s-3",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a3"}),
+        t1 + chrono::Duration::seconds(4),
+    )
+    .unwrap();
+    assert_eq!(
+        new_slot,
+        json!({"granted": false, "reason": "stopped"}),
+        "stopped wins over excluded"
+    );
+}
+
+#[test]
+fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    healthy_checkin(store, "hunt-box-1", t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+    let created = create_campaign(store, &campaign_body(Value::Null), t0).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let started = start_campaign(store, id, t0).unwrap();
+    assert_eq!(started["coordinator_machine"], json!("hunt-box-2"));
+
+    stop_campaign(store, id, &json!({}), t0).unwrap();
+    let next = create_campaign(store, &campaign_body(json!("hunt-box-1")), t0).unwrap();
+    let next_id = next["id"].as_str().unwrap();
+    assert!(matches!(
+        start_campaign(store, next_id, t0),
+        Err(CampaignError::Conflict(msg)) if msg.contains("excluded")
+    ));
+    let updated = update_campaign(store, next_id, &json!({"coordinator_machine": null}))
+        .unwrap();
+    assert_eq!(updated["coordinator_machine"], Value::Null);
+    let next_start = start_campaign(store, next_id, t0).unwrap();
+    assert_eq!(next_start["coordinator_machine"], json!("hunt-box-2"));
+
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(next_id), vec![], vec![]),
+        t0 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(row["excluded"], json!(true));
+    assert_eq!(row["assignment"], json!({"coordinator": false, "orchestrator": false}));
+    let fresh = plugin_slot_put(
+        store,
+        "s-1",
+        &json!({"campaign": next_id, "machine": "hunt-box-1", "session": "ses_a1"}),
+        t0 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    assert_eq!(fresh, json!({"granted": false, "reason": "excluded"}));
 }

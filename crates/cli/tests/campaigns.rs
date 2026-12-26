@@ -1588,3 +1588,186 @@ fn new_pending_request_notifies_discord_in_the_background_without_leaking_the_we
     );
     assert!(!log.contains(&secret_url), "webhook leaked: {log}");
 }
+
+#[test]
+fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
+    let t = T::new();
+    let web = Web::start(&t);
+    assert_eq!(
+        web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)))
+            .status,
+        200
+    );
+    assert_eq!(
+        web.plugin(
+            "POST",
+            "/plugin/check-in",
+            Some(&checkin_for("hunt-box-2", None)),
+        )
+        .status,
+        200
+    );
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Exclude a machine.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        web.admin("POST", &format!("/api/campaigns/{id}/start"), None)
+            .status,
+        200
+    );
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let slot = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
+    assert_eq!(slot.json()["granted"], json!(true));
+
+    let no_auth = web.request(
+        "POST",
+        "/api/machines/hunt-box-1",
+        None,
+        Some(&json!({"excluded": true})),
+        &[],
+    );
+    assert_eq!(no_auth.status, 401);
+    let reviewer = web.reviewer(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"excluded": true})),
+    );
+    assert_eq!(reviewer.status, 403);
+    let excluded = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"excluded": true})),
+    );
+    assert_eq!(excluded.status, 200, "{}", excluded.text());
+    assert_eq!(excluded.json()["excluded"], json!(true));
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["excluded"], json!(true));
+
+    let mut joined = checkin_body(Some(&id));
+    joined["slots"] = json!(["s-1"]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&joined));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    assert!(response["limits"].is_array());
+    let slots: i64 = t
+        .db()
+        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(slots, 1, "an excluded machine keeps its held slot");
+
+    let fresh = web.plugin(
+        "PUT",
+        "/plugin/slots/s-2",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"})),
+    );
+    assert_eq!(fresh.status, 200, "{}", fresh.text());
+    assert_eq!(fresh.json(), json!({"granted": false, "reason": "excluded"}));
+
+    let stopped = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped.status, 200, "{}", stopped.text());
+    let response = web.plugin("POST", "/plugin/check-in", Some(&joined));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["gone_slots"], json!([]));
+    let after_stop = web.plugin(
+        "PUT",
+        "/plugin/slots/s-3",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a3"})),
+    );
+    assert_eq!(
+        after_stop.json(),
+        json!({"granted": false, "reason": "stopped"}),
+        "stopped wins over excluded"
+    );
+
+    let next = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Another campaign.",
+            "coordinator_machine": null
+        })),
+    );
+    assert_eq!(next.status, 201, "{}", next.text());
+    let next_id = next.json()["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{next_id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+    assert_eq!(
+        started.json()["coordinator_machine"],
+        json!("hunt-box-2"),
+        "an excluded machine is never picked"
+    );
+    let response = web.plugin(
+        "POST",
+        "/plugin/check-in",
+        Some(&checkin_body(Some(&next_id))),
+    );
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["campaign"], Value::Null);
+    let still_excluded = web.admin("GET", "/api/machines", None).json();
+    let machine = still_excluded["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["excluded"], json!(true), "setting survives campaigns");
+    let fresh_next = web.plugin(
+        "PUT",
+        "/plugin/slots/s-4",
+        Some(&json!({"campaign": next_id, "machine": "hunt-box-1", "session": "ses_a4"})),
+    );
+    assert_eq!(fresh_next.json(), json!({"granted": false, "reason": "excluded"}));
+
+    let stopped_next = web.admin(
+        "POST",
+        &format!("/api/campaigns/{next_id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped_next.status, 200, "{}", stopped_next.text());
+    let named = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Named excluded coordinator.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(named.status, 201, "{}", named.text());
+    let named_id = named.json()["id"].as_str().unwrap().to_string();
+    let refused = web.admin("POST", &format!("/api/campaigns/{named_id}/start"), None);
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    assert!(refused.text().contains("excluded"), "{}", refused.text());
+}

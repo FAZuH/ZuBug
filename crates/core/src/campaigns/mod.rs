@@ -408,6 +408,18 @@ pub(super) fn machine_healthy(data: &Value, now: DateTime<Utc>) -> bool {
     machine_problems(data, now).is_empty()
 }
 
+pub(super) fn machine_excluded(data: &Value) -> bool {
+    data.get("excluded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The one place that decides whether a machine gets new work: it must be
+/// healthy and not excluded from campaigns.
+pub(super) fn machine_gets_work(data: &Value, now: DateTime<Utc>) -> bool {
+    machine_healthy(data, now) && !machine_excluded(data)
+}
+
 pub(super) fn machine_assignment(conn: &Connection, name: &str) -> CampaignResult<(bool, bool)> {
     let Some(active) = active_campaign(conn)? else {
         return Ok((false, false));
@@ -440,6 +452,7 @@ fn machine_value(
         "last_check_in": data.get("last_check_in").cloned().unwrap_or(Value::Null),
         "zb_version": data.get("zb_version").cloned().unwrap_or(Value::Null),
         "auto_accept": data.get("auto_accept").and_then(Value::as_bool).unwrap_or(false),
+        "excluded": machine_excluded(data),
         "assignment": {"coordinator": coordinator, "orchestrator": orchestrator},
         "warnings": warnings,
     }))
@@ -773,6 +786,9 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
             Some(name) => {
                 let data = load_machine(tx, &name)?
                     .ok_or_else(|| conflict("coordinator machine is not healthy"))?;
+                if machine_excluded(&data) {
+                    return Err(conflict("coordinator machine is excluded"));
+                }
                 if !machine_healthy(&data, now) {
                     return Err(conflict("coordinator machine is not healthy"));
                 }
@@ -791,7 +807,7 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 for candidate in rows {
                     let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
                     let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    if machine_problems(&data, now).is_empty() {
+                    if machine_gets_work(&data, now) {
                         picked = Some(name);
                         break;
                     }
@@ -1032,20 +1048,40 @@ pub fn set_machine_auto_accept(
     let Some(obj) = body.as_object() else {
         return Err(invalid("machine body must be a JSON object"));
     };
-    let auto_accept = obj
-        .get("auto_accept")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| invalid("auto_accept must be true or false"))?;
+    let bool_field = |key: &str| -> CampaignResult<Option<bool>> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(flag)) => Ok(Some(*flag)),
+            Some(_) => Err(invalid(format!("{key} must be true or false"))),
+        }
+    };
+    let auto_accept = bool_field("auto_accept")?;
+    let excluded = bool_field("excluded")?;
+    if auto_accept.is_none() && excluded.is_none() {
+        return Err(invalid("auto_accept or excluded must be true or false"));
+    }
     with_tx(store, |tx| {
         let mut data = load_machine(tx, name)?.unwrap_or_else(|| {
             let mut map = Map::new();
             map.insert("name".to_string(), json!(name));
             map.insert("auto_accept".to_string(), json!(false));
+            map.insert("excluded".to_string(), json!(false));
             Value::Object(map)
         });
         if let Some(map) = data.as_object_mut() {
             map.insert("name".to_string(), json!(name));
-            map.insert("auto_accept".to_string(), json!(auto_accept));
+            if let Some(auto_accept) = auto_accept {
+                map.insert("auto_accept".to_string(), json!(auto_accept));
+            } else {
+                map.entry("auto_accept".to_string())
+                    .or_insert_with(|| json!(false));
+            }
+            if let Some(excluded) = excluded {
+                map.insert("excluded".to_string(), json!(excluded));
+            } else {
+                map.entry("excluded".to_string())
+                    .or_insert_with(|| json!(false));
+            }
         }
         save_machine(tx, name, &data)?;
         machine_value(tx, name, &data, now)
