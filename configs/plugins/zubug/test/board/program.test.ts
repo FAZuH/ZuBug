@@ -81,6 +81,29 @@ describe("program channel", () => {
     expect(await posts(board)).toContain("yes, on /beta")
   })
 
+  test("a reply posted while a new thread's arrival is handled still arrives", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    plugin.emit("session.execution.started", "ses_b")
+    const b = await plugin.nameOf("ses_b")
+    await rounds(plugin, proxy, "ses_b")
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    proxy.mode.before = (method, path, profile) =>
+      profile === b && method === "POST" && path === "/me/inbox/read" ? gate : Promise.resolve()
+    const reads = () =>
+      proxy.requests.filter((one) => one.profile === b && one.method === "POST" && one.path === "/me/inbox/read").length
+    const before = reads()
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await until("ses_b marking the new thread read", () => reads() > before)
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "did your surface return 429s?" })
+    release()
+
+    expect((await got(plugin, "ses_b", /return 429s/)).resume).toBe(false)
+  }, 10_000)
+
   test("reaches a holder on another machine", async () => {
     const board = await startBoard()
     const first = await startPlugin(startProxy(board))

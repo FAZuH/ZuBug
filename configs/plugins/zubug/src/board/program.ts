@@ -134,6 +134,23 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
     return fresh.length > 0
   }
 
+  /** Marks the item read. Reading a thread's root reads the whole thread, so a reply added since the item was told is returned. */
+  const markRead = async (name: string, item: ProgramItem): Promise<Message | undefined> => {
+    // Left unread, these would crowd real news out of lib's catch-up.
+    await client()
+      .post(name, "/me/inbox/read", { id: item.last.id })
+      .catch(() => undefined)
+    if (item.last.id !== item.thread) return undefined
+    const { replies } = await client()
+      .get<{ replies: Message[] }>(name, `/messages/${item.thread}`, { limit: 1 })
+      .catch((error: unknown) => {
+        log(new Error(`program channel: ${errorMessage(error)}`))
+        return { replies: [] }
+      })
+    const last = replies.at(-1)
+    return last && Number(last.id) > Number(item.last.id) ? last : undefined
+  }
+
   /** True when lib must not see the item: it is queued here instead. */
   const take = async (name: string, item: ProgramItem): Promise<boolean> => {
     if (!item.first.channel.startsWith(PROGRAMS) || item.unreadTask || item.unread === 0) return false
@@ -145,10 +162,11 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
       remember(session.seen, item.last.id)
       queue(session, postOf({ ...item.last, channel: item.first.channel }, item.unread))
     }
-    // Left unread, these would crowd real news out of lib's catch-up.
-    await client()
-      .post(name, "/me/inbox/read", { id: item.last.id })
-      .catch(() => undefined)
+    const missed = await markRead(name, item)
+    if (missed && !session.seen.includes(missed.id)) {
+      remember(session.seen, missed.id)
+      queue(session, postOf({ ...missed, channel: item.first.channel }, 1))
+    }
     return true
   }
 
