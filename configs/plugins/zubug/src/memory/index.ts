@@ -213,7 +213,7 @@ async function resolveAccess(
     seen.add(current)
     const left = remaining()
     if (left <= 0) break
-    const info = await within(left, facts(ctx, current))
+    const info: SessionFact | undefined = await within(left, facts(ctx, current))
     if (!info) break
     if (current === sessionID) agent = info.agent
     if (isReviewing(info.agent)) reviewing = true
@@ -426,7 +426,10 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
   const idleHook = async (event: { sessionID: string }): Promise<void> => {
     try {
       clearSummarySession(event.sessionID)
-      const access = await resolveAccess(ctx, options.board, event.sessionID)
+      const budget = seams.contextTimeoutMs ?? CONTEXT_TIMEOUT_MS
+      const deadline = Date.now() + budget
+      const remaining = (): number => Math.max(0, deadline - Date.now())
+      const access = await resolveAccess(ctx, options.board, event.sessionID, remaining)
       if (access.reviewing || access.agent === COORDINATOR_AGENT_ID || access.agent === MEMORY_AGENT_ID) return
       if (access.programs.length !== 1) return
       const program = access.programs[0]!
@@ -479,7 +482,10 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
     run: (access: Access, sessionID: string) => Promise<{ content: string; title: string }>,
   ): Promise<{ content: string; title: string }> => {
     try {
-      const access = await resolveAccess(ctx, options.board, sessionID)
+      const budget = seams.toolTimeoutMs ?? TOOL_TIMEOUT_MS
+      const deadline = Date.now() + budget
+      const remaining = (): number => Math.max(0, deadline - Date.now())
+      const access = await resolveAccess(ctx, options.board, sessionID, remaining)
       if (access.reviewing) throw new Error("Memory is not available to reviewing agents.")
       if (access.agent === COORDINATOR_AGENT_ID) throw new Error("Memory is not available to the campaign coordinator.")
       return await run(access, sessionID)

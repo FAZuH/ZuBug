@@ -199,6 +199,7 @@ export interface SessionLike {
 }
 
 export interface AgentDomainLike {
+  get?(input: { agentID: string }): Promise<unknown>
   list?(input?: { location?: { directory?: string } }): Promise<unknown>
 }
 
@@ -209,11 +210,9 @@ export interface PluginContextLike {
   event: EventDomainLike
   session: SessionLike
   tool: ToolDomainLike
-  // The memory subagent's model configured in OpenCode, when present.
-  agent?: { get?(input: { agentID: string }): Promise<unknown> }
-  permission?: PermissionDomainLike
-  // What campaigns report about the machine.
+  // The memory subagent's model and what campaigns report about the machine.
   agent?: AgentDomainLike
+  permission?: PermissionDomainLike
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
 }
