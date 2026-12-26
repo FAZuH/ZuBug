@@ -486,18 +486,26 @@ if [ "$BOOT_SERVICE" -eq 1 ]; then
     err "--boot-service needs opencode on PATH"
     exit 1
   fi
+  case "$OPENCODE_BIN" in
+    /*) ;;
+    *) OPENCODE_BIN="$PWD/$OPENCODE_BIN" ;;
+  esac
   PYTHON_BIN=$(command -v python3 2>/dev/null || true)
   if [ -z "$PYTHON_BIN" ]; then
     err "--boot-service needs python3 on PATH"
     exit 1
   fi
+  case "$PYTHON_BIN" in
+    /*) ;;
+    *) PYTHON_BIN="$PWD/$PYTHON_BIN" ;;
+  esac
   BOOT_SCRIPT="$CURRENT/systemd/zubug-campaign-location.py"
   if [ ! -f "$BOOT_SCRIPT" ]; then
     err "the release has no campaign location helper at $BOOT_SCRIPT"
     exit 1
   fi
-  BOOT_OUT=$(env OPENCODE_BIN="$OPENCODE_BIN" PYTHON_BIN="$PYTHON_BIN" BOOT_SCRIPT="$BOOT_SCRIPT" WORKSPACE="$WORKSPACE" STORE="$STORE" python3 - <<'PYBOOT'
-import json, os, sys
+  BOOT_OUT=$(env OPENCODE_BIN="$OPENCODE_BIN" PYTHON_BIN="$PYTHON_BIN" BOOT_SCRIPT="$BOOT_SCRIPT" WORKSPACE="$WORKSPACE" STORE="$STORE" CACHE="$CACHE" python3 - <<'PYBOOT'
+import json, os, subprocess, sys
 from pathlib import Path
 
 home = Path(os.environ.get("HOME") or "~").expanduser()
@@ -509,9 +517,82 @@ state_home = xdg("XDG_STATE_HOME", ".local/state")
 data_home = xdg("XDG_DATA_HOME", ".local/share")
 cache_home = xdg("XDG_CACHE_HOME", ".cache")
 workspace = Path(os.environ["WORKSPACE"])
+store = Path(os.environ["STORE"])
+cache = Path(os.environ["CACHE"])
 opencode_bin = os.environ["OPENCODE_BIN"]
 python_bin = os.environ["PYTHON_BIN"]
 boot_script = Path(os.environ["BOOT_SCRIPT"])
+
+def canonical_project(directory):
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--git-common-dir"],
+            check=True, capture_output=True, text=True, timeout=2,
+        ).stdout.strip()
+    except Exception:
+        return directory
+    if not common:
+        return directory
+    git_dir = Path(common) if Path(common).is_absolute() else directory / common
+    git_dir = Path(os.path.normpath(str(git_dir)))
+    return git_dir.parent if git_dir.name == ".git" else git_dir
+
+def install_bin_dir():
+    for name in ("ZUBUG_BIN_DIR", "XDG_BIN_HOME"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value).expanduser()
+    return home / ".local" / "bin"
+
+project = canonical_project(workspace)
+plugin_dir = project / ".opencode" / "zubug"
+plugin_path = plugin_dir / "plugin.json"
+plugin = {}
+if plugin_path.is_file():
+    try:
+        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"{plugin_path}: invalid JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(plugin, dict):
+        print(f"{plugin_path}: plugin.json must be a JSON object", file=sys.stderr)
+        sys.exit(1)
+plugin["campaigns"] = True
+plugin_dir.mkdir(parents=True, exist_ok=True)
+plugin_mode = plugin_path.stat().st_mode & 0o777 if plugin_path.is_file() else 0o600
+plugin_tmp = plugin_path.with_name(f".plugin.json.tmp-{os.getpid()}")
+plugin_tmp.write_text(json.dumps(plugin, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+os.chmod(plugin_tmp, plugin_mode)
+os.replace(plugin_tmp, plugin_path)
+
+path_dirs = []
+for entry in [
+    install_bin_dir(),
+    store / "configs" / "current" / "bin",
+    Path(opencode_bin).parent,
+    Path(python_bin).parent,
+    Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"),
+]:
+    text = str(entry)
+    if text and text not in path_dirs:
+        path_dirs.append(text)
+unit_env = {
+    "HOME": str(home),
+    "XDG_CONFIG_HOME": str(config_home),
+    "XDG_STATE_HOME": str(state_home),
+    "XDG_DATA_HOME": str(data_home),
+    "XDG_CACHE_HOME": str(cache_home),
+    "PATH": ":".join(path_dirs),
+    "ZUBUG_DATA": str(store),
+    "ZUBUG_CACHE": str(cache),
+    "ZUBUG_WORKSPACE": str(workspace),
+}
+config_dir_override = os.environ.get("ZUBUG_CONFIG_DIR", "").strip()
+if config_dir_override:
+    override = Path(config_dir_override).expanduser()
+    if not override.is_absolute():
+        override = workspace / override
+    unit_env["ZUBUG_CONFIG_DIR"] = str(Path(os.path.normpath(str(override))))
 
 config_dir = config_home / "opencode"
 config_path = config_dir / "opencode.json"
@@ -560,11 +641,10 @@ lines = [
     "[Service]",
     "Type=simple",
     f"WorkingDirectory={esc(workspace)}",
-    f"Environment=\"HOME={str(home).replace('%', '%%')}\"",
-    f"Environment=\"XDG_CONFIG_HOME={str(config_home).replace('%', '%%')}\"",
-    f"Environment=\"XDG_STATE_HOME={str(state_home).replace('%', '%%')}\"",
-    f"Environment=\"XDG_DATA_HOME={str(data_home).replace('%', '%%')}\"",
-    f"Environment=\"XDG_CACHE_HOME={str(cache_home).replace('%', '%%')}\"",
+    *[
+        f"Environment=\"{key}={str(value).replace('%', '%%').replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}\""
+        for key, value in unit_env.items()
+    ],
     f"ExecStart={esc(opencode_bin)} serve --service",
     f"ExecStartPost={esc(python_bin)} {esc(boot_script)} {esc(service_file)} {esc(workspace)}",
     "TimeoutStartSec=90",
@@ -578,9 +658,10 @@ lines = [
 unit_path.write_text("\n".join(lines), encoding="utf-8")
 print(unit_path)
 print(config_path)
+print(plugin_path)
 PYBOOT
   ) || { err "campaign boot service setup failed"; exit 1; }
-  printf 'boot:      %s (idle unload off in %s)\n' "$(printf '%s\n' "$BOOT_OUT" | sed -n 1p)" "$(printf '%s\n' "$BOOT_OUT" | sed -n 2p)"
+  printf 'boot:      %s (idle unload off in %s; enrolled in %s)\n' "$(printf '%s\n' "$BOOT_OUT" | sed -n 1p)" "$(printf '%s\n' "$BOOT_OUT" | sed -n 2p)" "$(printf '%s\n' "$BOOT_OUT" | sed -n 3p)"
   if command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user daemon-reload; then
       printf 'warning: systemctl --user daemon-reload failed; enable the unit yourself: systemctl --user enable --now zubug-campaign.service\n' >&2

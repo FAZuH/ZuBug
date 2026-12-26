@@ -3225,23 +3225,35 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
-`--boot-service` is the opt-in campaign boot step (never run without the
-flag). It needs `opencode` and `python3` on PATH and systemd on Linux. It
-turns `experimental.location_idle_timeout` off in
+`--boot-service` is the opt-in campaign enrolment and boot step (never run
+without the flag). It needs `opencode` and `python3` on PATH and systemd on
+Linux. It writes `campaigns: true` into the plugin project config
+`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
+common dir, as the plugin resolves it; existing keys such as `url`, `token`
+and `tokenFile` are preserved; a new file is mode 0600), turns
+`experimental.location_idle_timeout` off in
 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
 missing; it refuses when a sibling `opencode.jsonc` exists), writes the user
 unit `${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and
 when `systemctl` is present runs `systemctl --user daemon-reload` and
-`systemctl --user enable --now zubug-campaign.service`. The unit runs
-`<opencode> serve --service` and its `ExecStartPost` calls the installed
-helper `<store>/configs/current/systemd/zubug-campaign-location.py` to make one
-authenticated `GET /api/location?location[directory]=<workspace>` with the
-service password in `${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`.
-The unit carries the same resolved HOME and XDG directories as the install, so
-it starts in the workspace and loads the plugin. Without `systemctl` the
-install warns and leaves the unit for the user to enable. Roll back with
-`systemctl --user disable --now zubug-campaign.service` and remove the unit
-file; the OpenCode config setting can stay off.
+`systemctl --user enable --now zubug-campaign.service`.
+
+The unit runs `<opencode> serve --service` and its `ExecStartPost` calls the
+installed helper `<store>/configs/current/systemd/zubug-campaign-location.py`
+to make one authenticated `GET /api/location?location[directory]=<workspace>`
+with the service password in
+`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`. Its environment
+carries the install's resolved HOME and XDG directories, a PATH starting with
+the install bin dir (`zb`), the store's current `bin` and the resolved
+`opencode` directory, then `/usr/local/bin:/usr/bin:/bin`; `ZUBUG_DATA`,
+`ZUBUG_CACHE` and `ZUBUG_WORKSPACE` for this store/workspace; and
+`ZUBUG_CONFIG_DIR` when the install ran with one, so the service finds the
+saved `zb` login under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`
+(or that override). The unit's working directory is the workspace. Without
+`systemctl` the install warns and leaves the unit for the user to enable. Roll
+back with `systemctl --user disable --now zubug-campaign.service` and remove
+the unit file and the `campaigns` key; the OpenCode config setting can stay
+off.
 
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a
