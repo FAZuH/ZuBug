@@ -25,9 +25,11 @@ installed copies.
 
 An agent reaches zb through its MCP tools, not the shell. Each tool does one
 task, and `tools/list` carries every schema. `zb mcp connect` registers the
-`default`, `stages`, `wiki` and `ops` toolsets under a server named `zb-<id>`:
-in Code Mode call `tools["zb-<id>"].<tool>`. A permission rule's action is
-`zb-<id>_<tool>`, so rules are written `zb*_<tool>`.
+`default`, `stages`, `wiki`, `ops` and `programs` toolsets under a server named
+`zb-<id>`: in Code Mode call `tools["zb-<id>"].<tool>`. The `programs` toolset
+holds only `add_program` and `update_program` (also in `admin`), and only scout
+may call them; every other shipped agent denies them. A permission rule's
+action is `zb-<id>_<tool>`, so rules are written `zb*_<tool>`.
 
 Keep the CLI only for:
 
@@ -40,7 +42,7 @@ Keep the CLI only for:
 - `gc register` in a server workspace, where the cache registry is on this
   machine and `register_gc` would write the server's;
 - admin operations, which `connect` does not register: adding or setting a
-  program, vendor or platform, `config`, `doctor`, `workspace show`/`check`,
+  vendor or platform, `config`, `doctor`, `workspace show`/`check`,
   `auth status`, `wiki init`/`pull`/`note remove`;
 - a shell pipeline whose point is the pipe: `| jq`, `| rg`, redirects,
   `$(...)` capture.
@@ -95,16 +97,25 @@ These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc`,
 and `wiki` except notes. `config show`/`set` reads and writes the local store's
 `config.json`, not the server's, which is `get_config`/`set_config`.
 
-Adding or setting a platform, vendor or program on the server takes the admin
-toolset, which the operator registers:
+Adding or setting a platform or vendor on the server takes the admin toolset,
+which the operator registers:
 
 ```bash
-zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,programs,admin'
 ```
 
-The connection serves the whole workspace. The shipped subagents have no admin
-tool, but `review-desk` and other primary agents do, so the operator connects again without the query
-when done.
+The `programs` toolset holds only `add_program` and `update_program` (also in
+`admin`) and `zb mcp connect` registers it by default, so a hunting machine gets
+them without the admin toolset. Only scout is allowed those two tools; every
+other shipped agent denies them. Connect also appends workspace default deny
+rules for `zb*_add_program` and `zb*_update_program` to the project
+`opencode.json` `permissions` array, preserving existing rules and any
+hand-edited HTTP URL (that URL keeps its query and gains `programs`); built-in
+agents are denied, while an agent whose own frontmatter allows the tools can
+override the workspace rule. The connection serves the whole workspace.
+Apart from the program tools, the shipped subagents have no admin tool, but
+`review-desk` and other primary agents do, so the operator connects again
+without the query when done.
 
 ## Resume and overview
 

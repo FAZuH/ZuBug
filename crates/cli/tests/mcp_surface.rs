@@ -21,9 +21,9 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const SETS: [&str; 6] = ["default", "stages", "wiki", "ops", "admin", "presence"];
+const SETS: [&str; 7] = ["default", "stages", "wiki", "ops", "admin", "programs", "presence"];
 /// What `zb mcp connect` registers, so what an agent can be allowed to call.
-const REGISTERED: &str = "default,stages,wiki,ops";
+const REGISTERED: &str = "default,stages,wiki,ops,programs";
 
 /// One `zb mcp` child, spoken to a request at a time.
 struct Mcp {
@@ -647,7 +647,10 @@ fn toolsets_and_read_only_narrow_what_is_listed_and_callable() {
         let listed = mcp.tools();
         assert!(!listed.is_empty(), "{}", set);
         for name in listed.keys() {
-            assert!(union.insert(name.clone()), "{} is in two toolsets", name);
+            let shared = matches!(name.as_str(), "add_program" | "update_program")
+                && (set == "admin" || set == "programs");
+            let fresh = union.insert(name.clone());
+            assert!(fresh || shared, "{} is in two toolsets", name);
         }
         let env = Mcp::start(&t, &[], &[("ZB_MCP_TOOLSETS", set)]).tools();
         assert_eq!(env, listed, "ZB_MCP_TOOLSETS={}", set);
@@ -890,16 +893,88 @@ fn no_shipped_subagent_is_given_an_admin_tool() {
         .iter()
         .filter(|(_, text)| {
             !text.contains("- action: zb*_*\n    resource: \"*\"\n    effect: deny\n")
-                || admin.keys().any(|tool| {
-                    rule_effects(text, &format!("zb*_{tool}"))
-                        .iter()
-                        .any(|effect| *effect != "ask")
-                })
+                || admin
+                    .keys()
+                    .filter(|tool| {
+                        *tool != "add_program" && *tool != "update_program"
+                    })
+                    .any(|tool| {
+                        rule_effects(text, &format!("zb*_{tool}"))
+                            .iter()
+                            .any(|effect| *effect != "ask")
+                    })
         })
         .map(|(path, _)| path.as_str())
         .collect();
 
     assert_eq!(exposed, Vec::<&str>::new());
+}
+
+#[test]
+fn only_scout_may_allow_program_writes() {
+    let t = T::new();
+    t.init();
+    let programs = Mcp::start(&t, &["--toolsets", "programs"], &[]).tools();
+    let mut names: Vec<&String> = programs.keys().collect();
+    names.sort();
+    assert_eq!(names, ["add_program", "update_program"]);
+
+    let mut files = vec![];
+    markdown_files(&repo_root().join("configs/agents"), &mut files);
+    let mut allows = vec![];
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let agent = path.file_name().unwrap().to_string_lossy().to_string();
+        for tool in ["add_program", "update_program"] {
+            let effects = rule_effects(&text, &format!("zb*_{}", tool));
+            if effects.iter().any(|effect| *effect == "allow") {
+                allows.push(format!("{}:{}", agent, tool));
+            }
+        }
+    }
+    assert_eq!(
+        allows,
+        ["scout.md:add_program", "scout.md:update_program"],
+        "only scout may allow program writes"
+    );
+}
+
+#[test]
+fn scout_allows_program_writes_without_an_approval_rule() {
+    let text = std::fs::read_to_string(repo_root().join("configs/agents/scout.md")).unwrap();
+    for tool in ["add_program", "update_program"] {
+        assert_eq!(
+            rule_effects(&text, &format!("zb*_{}", tool)),
+            ["allow"],
+            "scout must allow {} with no ask rule",
+            tool
+        );
+    }
+}
+
+#[test]
+fn every_other_shipped_agent_denies_program_writes() {
+    let mut files = vec![];
+    markdown_files(&repo_root().join("configs/agents"), &mut files);
+    let mut missing = vec![];
+    for path in files {
+        let agent = path.file_name().unwrap().to_string_lossy().to_string();
+        if agent == "scout.md" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for tool in ["add_program", "update_program"] {
+            let effects = rule_effects(&text, &format!("zb*_{}", tool));
+            if !effects.iter().any(|effect| *effect == "deny") {
+                missing.push(format!("{}:{}", agent, tool));
+            }
+        }
+    }
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "every shipped agent except scout must deny program writes in its frontmatter"
+    );
 }
 
 #[test]
