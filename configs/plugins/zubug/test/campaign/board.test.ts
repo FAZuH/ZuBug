@@ -23,6 +23,7 @@ async function campaign() {
   let api: CampaignApi | undefined
   const sessions = new Map<string, { agent?: string; parentID?: string }>([
     ["ses_orc", { agent: "foreman" }],
+    ["ses_coord", { agent: "coordinator" }],
     ["ses_hunter", { agent: "hunter", parentID: "ses_orc" }],
     ["ses_mine", { agent: "build" }],
   ])
@@ -37,6 +38,7 @@ async function campaign() {
   }
   await tick()
   api!.register("ses_orc", "orchestrator")
+  api!.register("ses_coord", "coordinator")
   /** A task, with the campaign's label or without. */
   const taskFor = async (label: string | undefined, text: string): Promise<string> => {
     const id = await plugin.create("ses_mine", { text, focus: text.toLowerCase().replaceAll(" ", "-") })
@@ -92,6 +94,19 @@ describe("claims", () => {
     const hand = await taskFor(undefined, "Hand made")
 
     expect(await plugin.task("ses_mine", { action: "claim", id: hand })).toContain(`You hold task #${hand}`)
+  })
+
+  test("the coordinator may only create tasks, not claim or manage them", async () => {
+    const { board, plugin, taskFor } = await campaign()
+    const mine = await taskFor("c-3", "Labelled")
+
+    for (const action of ["claim", "renew", "release", "complete", "fail", "block", "unblock", "assign"]) {
+      await expect(plugin.task("ses_coord", { action, id: mine, note: "no", text: "no" })).rejects.toThrow(
+        "coordinator may only create tasks",
+      )
+    }
+    const created = await plugin.create("ses_coord", { text: "Coordinator work\n\nDetails.", focus: "coordinator-work" })
+    expect((await taskOf(board, created)).message.labels.campaign).toBe("c-3")
   })
 
   test("a waiting campaign session is woken for the campaign's tasks only", async () => {

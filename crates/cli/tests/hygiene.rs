@@ -470,12 +470,15 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-26 (555 entries, 13 agents). This snapshot encodes
+// captured from the tree on 2026-12-26 (558 entries, 13 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
 * | * | ask
 read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
 glob | * | allow
 grep | * | allow
 question | * | allow

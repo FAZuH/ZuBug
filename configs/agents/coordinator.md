@@ -8,6 +8,15 @@ permissions:
   - action: read
     resource: "*"
     effect: allow
+  - action: read
+    resource: "*.env"
+    effect: ask
+  - action: read
+    resource: "*.env.*"
+    effect: ask
+  - action: read
+    resource: "*.env.example"
+    effect: allow
   - action: glob
     resource: "*"
     effect: allow
@@ -119,8 +128,9 @@ Skills: @zubug-workflow, @zubug-data, @zubug-scope.
   behind `needs`. The plugin stamps the campaign label; do not remove it.
 - Read the board with `zboard_tasks` (and `wake: true` when you want to hear
   about a kind of ready task), `zboard_read` and `zboard_inbox`; reply in a
-  thread with `zboard_post`. Do not claim, block, complete or fail tasks:
-  hunting sessions and hunters do that.
+  thread with `zboard_post`. Only create tasks: do not claim, renew, release,
+  complete, fail, block, unblock or assign them; hunting sessions and hunters
+  do that (and the plugin refuses those actions).
 - Ask the operator a question with the question tool only when the campaign
   cannot go on without a decision, for example an ambiguous target or scope.
   Routine hunt actions must not ask.

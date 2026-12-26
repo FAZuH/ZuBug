@@ -166,6 +166,28 @@ describe("assignment", () => {
     ])
     expect(harness.errors.filter((error) => error.includes("coordinator session not created"))).toHaveLength(1)
   })
+
+  test.each([
+    ["coordinator", 0, "coordinator"],
+    ["foreman", 1, "foreman"],
+  ])("a deleted %s root session is created and briefed again", async (_name, index, agent) => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const old = harness.createdSessions[index]!.id
+
+    await harness.event("session.deleted", { sessionID: old })
+    await harness.tick()
+    await harness.tick()
+
+    expect(harness.createdSessions).toHaveLength(3)
+    const recreated = harness.createdSessions[2]!
+    expect(recreated.input.agent).toBe(agent)
+    expect(recreated.input.title).toContain("c-3")
+    expect(harness.userPrompts.at(-1)?.sessionID).toBe(recreated.id)
+    expect(harness.server.last().sessions.map((one) => one.session)).toContain(recreated.id)
+  })
 })
 
 describe("the foreman agent", () => {
@@ -194,6 +216,42 @@ describe("the foreman agent", () => {
 
     expect(harness.createdSessions.map((one) => one.input.agent)).toEqual(["coordinator"])
     expect(harness.server.last().ready.workspace).toBe(false)
+  })
+
+  test("a workspace without the coordinator agent is reported not ready and gets no coordinator", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    harness.readiness.coordinator = false
+
+    await harness.tick()
+
+    expect(harness.createdSessions.map((one) => one.input.agent)).not.toContain("coordinator")
+    expect(harness.server.last().ready.workspace).toBe(false)
+    expect(harness.errors.some((error) => error.includes("coordinator agent is not available"))).toBe(true)
+  })
+
+  test("a failed session.get refuses the hunting turn instead of failing open", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server, { sessionGetFails: true })
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+
+    await expect(harness.context(foreman)).rejects.toThrow("could not read the hunting session")
+    await expect(harness.prompt(foreman)).rejects.toThrow("could not read the hunting session")
+  })
+
+  test("an unreadable agent field refuses the hunting turn instead of failing open", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    harness.sessions.set(foreman, {})
+
+    await expect(harness.context(foreman)).rejects.toThrow("agent could not be read")
+    await expect(harness.prompt(foreman)).rejects.toThrow("agent could not be read")
   })
 
   test("a hunting session found on another agent is switched back before its next turn", async () => {

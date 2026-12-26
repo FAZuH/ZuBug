@@ -128,6 +128,7 @@ export interface PluginOptions {
   env?: Record<string, string | undefined>
   settings?: Record<string, unknown>
   onInterrupt?: (sessionID: string) => Promise<void>
+  sessionGetFails?: boolean
   seams?: Record<string, unknown>
 }
 
@@ -148,6 +149,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     sessionDirectory: project,
     storage,
     sessions,
+    ...(options.sessionGetFails ? { sessionGetFails: options.sessionGetFails } : {}),
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {

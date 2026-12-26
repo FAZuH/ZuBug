@@ -76,16 +76,18 @@ export async function readiness(ctx: ReadySource, directory: string): Promise<Re
       return undefined
     }
   }
-  const [model, plugins, foreman] = await Promise.all([
+  const [model, plugins, foreman, coordinator] = await Promise.all([
     data(ctx.model?.default && (() => ctx.model!.default!())),
     data(ctx.plugin?.list && (() => ctx.plugin!.list!())),
     hasAgent(ctx, directory, "foreman"),
+    hasAgent(ctx, directory, "coordinator"),
   ])
   return {
     workspace:
       isWorkspace(directory) &&
       ["AGENTS.md", ".opencode/agents", ".opencode/plugins"].every((path) => existsSync(join(directory, path))) &&
-      foreman,
+      foreman &&
+      coordinator,
     model: asRecord(model) !== undefined,
     context_watch:
       Array.isArray(plugins) &&

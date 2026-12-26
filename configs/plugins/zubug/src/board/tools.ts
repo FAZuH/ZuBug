@@ -17,7 +17,7 @@ import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
+import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 
 export interface ToolContext {
@@ -41,6 +41,7 @@ export interface ToolContext {
 
 const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "block", "unblock", "reopen", "assign", "cancel"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
+const COORDINATOR_ACTIONS = ["create"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
 const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
@@ -127,6 +128,8 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const assistant = isReviewAssistant(session)
     if (assistant && !ASSISTANT_ACTIONS.includes(action))
       throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
+    if (isCoordinator(session) && !COORDINATOR_ACTIONS.includes(action))
+      throw new Error("The campaign coordinator may only create tasks; hunting sessions claim and run them.")
     if (assistant && action !== "claim") {
       const id = messageID(input.id)
       if (!entry.claims.some((claim) => claim.task === id))

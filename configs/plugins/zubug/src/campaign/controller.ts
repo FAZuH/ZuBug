@@ -220,16 +220,25 @@ export function createController(deps: ControllerDeps) {
 
   /** The hunting root must run as foreman: switch it back if something set another agent. */
   const ensureForeman = async (sessionID: string): Promise<void> => {
-    if (!session.get) return
+    if (!session.get)
+      throw new Error(
+        "ZuBug campaign: this OpenCode cannot read the hunting session's agent, so the turn is refused until it can be verified as foreman.",
+      )
     let facts: Record<string, unknown> | undefined
     try {
       const answer = await session.get({ sessionID })
       facts = asRecord(asRecord(answer)?.data ?? answer)
-    } catch {
-      return
+    } catch (error) {
+      throw new Error(
+        `ZuBug campaign: could not read the hunting session to verify it is foreman; the turn is refused (${words(error)}).`,
+      )
     }
     const agent = typeof facts?.agent === "string" ? facts.agent : ""
-    if (!agent || agent === "foreman") return
+    if (!agent)
+      throw new Error(
+        "ZuBug campaign: the hunting session's agent could not be read, so the turn is refused until it is verified as foreman.",
+      )
+    if (agent === "foreman") return
     if (!session.switchAgent)
       throw new Error(
         `ZuBug campaign: this hunting session is set to ${agent}, not foreman, and this OpenCode cannot switch its agent.`,
@@ -288,7 +297,13 @@ export function createController(deps: ControllerDeps) {
       return
     }
     if (type === "session.deleted") {
-      releaseSlots((slot) => slot.child === sessionID)
+      releaseSlots((slot) => slot.child === sessionID || slot.session === sessionID)
+      for (const [campaign, roots] of Object.entries(state.roots)) {
+        for (const role of ["coordinator", "orchestrator"] as const) {
+          if (roots[role]?.id === sessionID) delete roots[role]
+        }
+        if (Object.keys(roots).length === 0) delete state.roots[campaign]
+      }
       delete state.sessions[sessionID]
       runtime.runs.delete(sessionID)
       return persist()

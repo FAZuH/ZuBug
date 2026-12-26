@@ -8,6 +8,7 @@ import type { CampaignState, RootRole } from "./state.js"
 export interface SessionCreator {
   create?(input: { title: string; agent?: string }): Promise<unknown>
   prompt?(input: { sessionID: string; text: string }): Promise<unknown>
+  get?(input: { sessionID: string }): Promise<unknown>
 }
 
 export interface SessionStarterDeps {
@@ -62,6 +63,31 @@ export function createSessionStarter(deps: SessionStarterDeps) {
         if (!wanted) continue
         const key = `${campaign.id}:${role}`
         let root = deps.state.roots[campaign.id]?.[role]
+        if (root) {
+          // A persisted root whose session vanished (deleted, restored away, or
+          // a stale record from before deletion cleared roots) is not current.
+          let missing = !deps.state.sessions[root.id]
+          if (!missing && deps.session.get) {
+            try {
+              const answer = await deps.session.get({ sessionID: root.id })
+              const info = asRecord(asRecord(answer)?.data ?? answer)
+              if (!info) missing = true
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error)
+              if (/not found|no such session|unknown session/i.test(message)) missing = true
+            }
+          }
+          if (missing) {
+            delete deps.state.sessions[root.id]
+            const roots = deps.state.roots[campaign.id]
+            if (roots) {
+              delete roots[role]
+              if (Object.keys(roots).length === 0) delete deps.state.roots[campaign.id]
+            }
+            await deps.persist()
+            root = undefined
+          }
+        }
         if (!root) {
           if (!deps.session.create) {
             fail(`${key}:create`, `campaign ${name} session not created`, new Error("the host has no session.create"))
