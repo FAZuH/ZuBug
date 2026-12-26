@@ -206,17 +206,21 @@ behaves as above, with no `/plugin/*` request and no campaign hooks.
 On a check-in where a running campaign assigns this machine a
 `coordinator` or `orchestrator` role, the plugin creates that session once per
 campaign and persists it (`roots` in `zubug.campaign.v1:<origin>` in
-`ctx.storage`), so a restart creates and briefs none twice. The coordinator uses
-the shipped `coordinator` agent; the hunting session (the `orchestrator` role)
-uses the shipped `foreman` agent. If the workspace lacks the `foreman` agent
-(an old install), no hunting session is created under another agent and the
-check-in reports `ready.workspace` false. A hunting session later found on a
-different agent is switched back to `foreman` with `session.switchAgent`: the
-`prompt` hook does it before a user prompt starts a turn, campaign notices do
-it before they send a synthetic message, and the `context` hook catches any
-other resumed turn (its running request already chose the old agent, so that
-switch takes effect on the following turn). Sessions opened by hand are never
-switched. The first prompt gives each the campaign's
+`ctx.storage`), so a restart creates and briefs none twice. A deleted root
+session is cleared from `roots` and a missing persisted root is verified with
+`session.get` before the next check-in creates and briefs it again. The
+coordinator uses the shipped `coordinator` agent; the hunting session (the
+`orchestrator` role) uses the shipped `foreman` agent. If the workspace lacks
+either the `foreman` or the `coordinator` agent (an old install), the missing
+session is not created under another agent and the check-in reports
+`ready.workspace` false. A hunting session later found on a different agent is
+switched back to `foreman` with `session.switchAgent`: the `prompt` hook does
+it before a user prompt starts a turn, campaign notices do it before they send
+a synthetic message, and the `context` hook catches any other resumed turn
+(its running request already chose the old agent, so that switch takes effect
+on the following turn). If the agent cannot be read or switched, the turn is
+refused rather than running under another agent. Sessions opened by hand are
+never switched. The first prompt gives each the campaign's
 programs, targets, instruction and `task_label`; a prompt that fails is tried
 again on later rounds while the campaign runs. A campaign session's descendants
 follow through `session.get`, `session.list`, `session.created` and the
@@ -257,7 +261,9 @@ never reported.
   latched session.
 - Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
   woken for those only); a task a campaign session creates gets the label added by
-  the plugin, and hand-made or old tasks without it are not taken.
+  the plugin, and hand-made or old tasks without it are not taken. A coordinator
+  session may only create tasks: the plugin refuses claim, renew, release,
+  complete, fail, block, unblock, reopen, assign and cancel from it.
 - Offline: the last `limits` are kept and time and tokens are checked locally from
   the last successful check-in (a `warn` interrupt follows its grace time);
   `auto_accept` is treated as off. A stop or campaign from the last answer still
