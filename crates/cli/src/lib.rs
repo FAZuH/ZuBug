@@ -18,7 +18,9 @@ mod net;
 mod server_guard;
 mod wiki;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 use check::*;
 use commands::*;
@@ -28,20 +30,32 @@ use gc::*;
 use import_records::*;
 use install_init::*;
 use misc::*;
-use zb_core::evidence::*;
-use zb_core::files::RecordKind;
-use zb_core::stages::*;
-use zb_core::store::*;
-
+pub use zb_core::confined;
+pub use zb_core::cvss;
 // zb-core modules (moved in phases B/C) stay reachable as crate::<mod>::
 // for cli callers; the globs preserve the flat root namespace below.
 use zb_core::cvss::*;
+pub use zb_core::dirs;
+pub use zb_core::evidence;
+use zb_core::evidence::*;
+pub use zb_core::files;
+use zb_core::files::RecordKind;
+pub use zb_core::git;
+pub use zb_core::github;
+pub use zb_core::history;
+pub use zb_core::price;
+pub use zb_core::record_files;
+pub use zb_core::scope;
+pub use zb_core::secrets;
 use zb_core::secrets::redact;
+pub use zb_core::severity;
+pub use zb_core::stages;
+use zb_core::stages::*;
+pub use zb_core::store;
+use zb_core::store::*;
+pub use zb_core::util;
 use zb_core::util::*;
-pub use zb_core::{
-    confined, cvss, dirs, evidence, files, git, github, history, price, record_files, scope,
-    secrets, severity, stages, store, util, video,
-};
+pub use zb_core::video;
 pub use zb_mcp::CLI_LEAVES;
 
 #[derive(Debug)]
@@ -2669,10 +2683,41 @@ fn resolve_serve_config(
                 })?,
         },
     };
+    let webhook_file = match server
+        .and_then(|s| s.get("webhook_file"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("ZUBUG_SERVE_WEBHOOK_FILE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("DISCORD_NOTIFY_SECRETS_FILE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        }) {
+        Some(path) => Some(expanduser_str(&path)),
+        None => {
+            let default = zb_core::dirs::config_dir()
+                .join("secrets")
+                .join("discord")
+                .join("notify.key");
+            default.is_file().then_some(default)
+        }
+    };
+    let public_url = server
+        .and_then(|s| s.get("origin"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_string);
     Ok(zb_server::serve::ServeConfig {
         bind_addr,
         port: port_value as u16,
         token_path: expanduser_str(&token_path),
+        webhook_file,
+        public_url,
     })
 }
 

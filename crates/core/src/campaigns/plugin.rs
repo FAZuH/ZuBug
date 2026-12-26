@@ -15,6 +15,7 @@ use super::load_join;
 use super::load_machine;
 use super::load_settings;
 use super::machine_healthy;
+use super::machine_gets_work;
 use super::model::*;
 use super::now_text;
 use super::save_machine;
@@ -50,29 +51,43 @@ struct CheckIn {
     findings: Vec<String>,
     quota_wait_until: Option<String>,
     warnings: Vec<Value>,
+    applied: Vec<String>,
 }
 
 struct WrittenCheckIn {
     auto_accept: bool,
-    healthy: bool,
+    gets_work: bool,
     resolved: Option<(String, String)>,
     gone_slots: Vec<String>,
 }
 
 fn required_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| invalid(format!("{key} is required")))
+    let Some(text) = obj.get(key).and_then(Value::as_str) else {
+        return Err(invalid(format!("{key} is required")));
+    };
+    if text.len() > super::requests::ID_LIMIT {
+        return Err(invalid(format!("{key} is too long")));
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(invalid(format!("{key} is required")));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn optional_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<Option<String>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        Some(Value::String(_)) => Ok(None),
+        Some(Value::String(text)) => {
+            if text.len() > super::requests::ID_LIMIT {
+                return Err(invalid(format!("{key} is too long")));
+            }
+            if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text.clone()))
+            }
+        }
         Some(_) => Err(invalid(format!("{key} must be a string or null"))),
     }
 }
@@ -238,6 +253,7 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
         findings,
         quota_wait_until,
         warnings: parse_warnings(obj)?,
+        applied: parse_string_array(obj, "applied")?,
     })
 }
 
@@ -438,7 +454,12 @@ fn apply_check_in_writes(
             params![machine],
         )
         .map_err(|e| db_err("free slots on boot", e))?;
+        if let Some(new_boot) = &check_in.boot_id {
+            super::requests::stale_old_requests_tx(tx, &machine, new_boot)?;
+        }
     }
+    super::requests::expire_due_tx(tx, &now_string)?;
+    super::requests::mark_applied_tx(tx, &machine, &check_in.applied)?;
 
     if let Some(map) = data.as_object_mut() {
         map.insert("name".to_string(), json!(machine));
@@ -481,19 +502,26 @@ fn apply_check_in_writes(
             .or_insert_with(|| json!(false));
     }
     let healthy = machine_healthy(&data, now);
-    if !healthy {
+    let excluded = super::machine_excluded(&data);
+    if !healthy && !excluded {
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
             params![machine],
         )
         .map_err(|e| db_err("free slots for unhealthy machine", e))?;
     }
-    let resolved = if healthy {
+    let gets_work = machine_gets_work(&data, now);
+    let resolved = if gets_work {
         resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
     } else {
         resolve_joined_work(tx, &machine)?
     };
     let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
+    let keep_slot_for = if excluded {
+        active_campaign(tx)?.map(|row| row.id)
+    } else {
+        resolved_id.clone()
+    };
     if let Some(map) = data.as_object_mut() {
         map.insert(
             "campaign".to_string(),
@@ -553,7 +581,7 @@ fn apply_check_in_writes(
             gone_slots.push(slot.clone());
             continue;
         }
-        if resolved_id.as_deref() != Some(slot_campaign.as_str()) {
+        if keep_slot_for.as_deref() != Some(slot_campaign.as_str()) {
             tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
                 .map_err(|e| db_err("free stale slot", e))?;
             gone_slots.push(slot.clone());
@@ -569,7 +597,7 @@ fn apply_check_in_writes(
 
     Ok(WrittenCheckIn {
         auto_accept,
-        healthy,
+        gets_work,
         resolved: resolved.map(|(row, joined_at)| (row.id, joined_at)),
         gone_slots,
     })
@@ -610,7 +638,7 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
                 "programs": row.data.get("programs").cloned().unwrap_or_else(|| json!([])),
                 "instruction": row.data.get("instruction").cloned().unwrap_or(Value::Null),
                 "targets": row.data.get("targets").cloned().unwrap_or_else(|| json!([])),
-                "assignment": if written.healthy {
+                "assignment": if written.gets_work {
                     json!({
                         "coordinator": coordinator,
                         "orchestrator": true,
@@ -637,6 +665,12 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         }
         None => Vec::new(),
     };
+    let (open_requests, decisions) = with_conn(store, |conn| {
+        Ok((
+            super::requests::open_requests_for_machine(conn, &machine)?,
+            super::requests::decisions_for_machine(conn, &machine)?,
+        ))
+    })?;
     Ok(json!({
         "campaign": campaign_value,
         "stop": stop,
@@ -647,8 +681,8 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         },
         "auto_accept": written.auto_accept,
         "gone_slots": written.gone_slots,
-        "open_requests": [],
-        "decisions": [],
+        "open_requests": open_requests,
+        "decisions": decisions,
     }))
 }
 
@@ -661,6 +695,9 @@ pub fn plugin_slot_put(
     if slot.trim().is_empty() {
         return Err(invalid("slot id must not be empty"));
     }
+    if slot.len() > super::requests::ID_LIMIT {
+        return Err(invalid("slot id is too long"));
+    }
     let Some(obj) = body.as_object() else {
         return Err(invalid("slot body must be a JSON object"));
     };
@@ -669,10 +706,10 @@ pub fn plugin_slot_put(
     let session = required_string(obj, "session")?;
     let now_string = now_text(now);
     let changed = std::collections::BTreeSet::new();
-    loop {
+    for _ in 0..super::MAX_RETRY_ROUNDS {
         let state = budget::read_budget_state_db(store, &campaign_id, now, &changed)?;
         let outcome = with_tx(store, |tx| {
-            let Some(applied) = budget::validate_and_apply_plan_tx(
+            let Some(applied) = budget::validate_and_apply_plan_tx_without_fingerprint(
                 tx,
                 &campaign_id,
                 &state.snapshot,
@@ -693,7 +730,10 @@ pub fn plugin_slot_put(
             let healthy = machine_data
                 .as_ref()
                 .is_some_and(|data| machine_healthy(data, now));
-            if !healthy {
+            let excluded = machine_data
+                .as_ref()
+                .is_some_and(super::machine_excluded);
+            if !healthy && !excluded {
                 return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
             }
             let settings = &state.snapshot.settings;
@@ -725,6 +765,9 @@ pub fn plugin_slot_put(
                     tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
                         .map_err(|e| db_err("expire slot", e))?;
                 }
+            }
+            if excluded && existing_grant.is_none() {
+                return Ok(Some(json!({"granted": false, "reason": "excluded"})));
             }
             let own = if existing_grant.is_some() { 1 } else { 0 };
             if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
@@ -760,11 +803,15 @@ pub fn plugin_slot_put(
             return Ok(response);
         }
     }
+    Err(conflict("campaign state changed concurrently; retry"))
 }
 
 pub fn plugin_slot_delete(store: &Store, slot: &str) -> CampaignResult<()> {
     if slot.trim().is_empty() {
         return Err(invalid("slot id must not be empty"));
+    }
+    if slot.len() > super::requests::ID_LIMIT {
+        return Err(invalid("slot id is too long"));
     }
     with_tx(store, |tx| {
         tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
