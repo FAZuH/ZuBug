@@ -75,7 +75,9 @@ Discord notifications use `server.origin` as the public link origin and a
 `0600` webhook file (`server.webhook_file`, `ZUBUG_SERVE_WEBHOOK_FILE`,
 `DISCORD_NOTIFY_SECRETS_FILE`, or the default
 `<config dir>/secrets/discord/notify.key` when present); Compose does not
-forward a host variable for the webhook file. Unset means no message.
+forward a host variable for the webhook file. Delivery is best effort, with at
+most four sends in flight and drops logged without the URL. Unset means no
+message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
 `zb-serve:<tag>`, `zb-board:<tag>` and `zb-proxy:<tag>` and is not passed into
