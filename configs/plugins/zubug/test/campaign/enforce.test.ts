@@ -56,17 +56,17 @@ const shellCreated = (id: string, pid: number, sessionID: string) => ({ info: { 
 
 async function hunting(options: Parameters<typeof startCampaign>[1] = {}) {
   const harness = await startCampaign(fakeCampaignServer(), options)
-  const orchestrator = await harness.orchestrator()
-  await harness.spawn(orchestrator, "ses_hunter")
+  const foreman = await harness.foreman()
+  await harness.spawn(foreman, "ses_hunter")
   return harness
 }
 
 describe("subagent slots", () => {
   test("a counted subagent takes a slot named after the call, and renews it by check-in", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
 
-    await harness.spawn(orchestrator, "ses_hunter", "hunter", "call_9")
+    await harness.spawn(foreman, "ses_hunter", "hunter", "call_9")
     await harness.tick()
 
     expect(harness.server.slotPuts).toEqual([
@@ -77,10 +77,10 @@ describe("subagent slots", () => {
 
   test.each(["fleet_cap", "machine_cap", "stopped", "unhealthy"])("a slot refused with %s refuses the subagent with the reason", async (reason) => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
     harness.server.mode.slot = { granted: false, reason }
 
-    const call = harness.before(orchestrator, "subagent", { agent: "hunter" })
+    const call = harness.before(foreman, "subagent", { agent: "hunter" })
 
     await expect(call).rejects.toThrow(reason)
     await harness.tick()
@@ -89,19 +89,19 @@ describe("subagent slots", () => {
 
   test("with the server gone nothing new starts", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
     harness.server.mode.status = "down"
 
-    await expect(harness.before(orchestrator, "subagent", { agent: "hunter" })).rejects.toThrow("ZuBug campaign")
+    await expect(harness.before(foreman, "subagent", { agent: "hunter" })).rejects.toThrow("ZuBug campaign")
     await harness.tick()
-    await expect(harness.before(orchestrator, "subagent", { agent: "review-desk" })).rejects.toThrow("unreachable")
+    await expect(harness.before(foreman, "subagent", { agent: "review-desk" })).rejects.toThrow("unreachable")
   })
 
   test("the review desk takes no slot", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
 
-    await harness.spawn(orchestrator, "ses_desk", "review-desk")
+    await harness.spawn(foreman, "ses_desk", "review-desk")
 
     expect(harness.server.slotPuts).toEqual([])
   })
@@ -141,10 +141,10 @@ describe("subagent slots", () => {
 
   test("a subagent call that fails frees its slot", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
-    await harness.before(orchestrator, "subagent", { agent: "nobody" }, "call_9")
+    const foreman = await harness.foreman()
+    await harness.before(foreman, "subagent", { agent: "nobody" }, "call_9")
 
-    await harness.executeAfter({ sessionID: orchestrator, tool: "subagent", id: "call_9", status: "error", input: {} })
+    await harness.executeAfter({ sessionID: foreman, tool: "subagent", id: "call_9", status: "error", input: {} })
     await flush()
 
     expect(harness.server.slotDeletes).toEqual(["s-ses_orc-call_9"])
@@ -283,7 +283,7 @@ describe("while a stop applies", () => {
     await expect(again.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("tokens")
   })
 
-  test("lifted: the latch goes and the orchestrator is told to continue", async () => {
+  test("lifted: the latch goes and the foreman is told to continue", async () => {
     const harness = await hunting()
     harness.server.stop({ mode: "force", interrupt: true })
     await harness.tick()
@@ -303,7 +303,7 @@ describe("campaign over", () => {
   test.each([
     ["ended", null],
     ["been replaced", { ...CAMPAIGN, id: "c-4", task_label: "campaign=c-4" }],
-  ])("when the campaign has %s, its counted sessions stay stopped and its orchestrator starts nothing", async (_name, next) => {
+  ])("when the campaign has %s, its counted sessions stay stopped and its foreman starts nothing", async (_name, next) => {
     const harness = await hunting()
     harness.server.mode.campaign = next
 
@@ -318,14 +318,14 @@ describe("campaign over", () => {
     expect(harness.told("ses_orc")).toEqual([])
   })
 
-  test("an orchestrator of a campaign that is not running starts nothing", async () => {
+  test("a foreman of a campaign that is not running starts nothing", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
     harness.server.mode.campaign = { ...CAMPAIGN, status: "stopped" }
 
     await harness.tick()
 
-    await expect(harness.before(orchestrator, "subagent", { agent: "hunter" })).rejects.toThrow("not running")
+    await expect(harness.before(foreman, "subagent", { agent: "hunter" })).rejects.toThrow("not running")
   })
 })
 
@@ -348,8 +348,8 @@ describe("restart", () => {
     const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
     server.mode.limits = [{ scope: "fleet", budget: "time_seconds", limit: 100, used: 10, mode: "force" }]
     const first = await startCampaign(server, { storage, seams: { now: () => clock.now } })
-    const orchestrator = await first.orchestrator()
-    await first.spawn(orchestrator, "ses_hunter")
+    const foreman = await first.foreman()
+    await first.spawn(foreman, "ses_hunter")
     await first.stop()
     server.mode.status = "down"
     clock.now += 200_000
@@ -363,7 +363,7 @@ describe("restart", () => {
     const server = fakeCampaignServer()
     const storage = memoryStorage()
     const first = await startCampaign(server, { storage })
-    await first.orchestrator()
+    await first.foreman()
     await first.stop()
 
     const again = await startCampaign(server, { storage, project: first.project, sessions: first.sessions })

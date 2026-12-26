@@ -1,6 +1,6 @@
 # Approval packet: <hunt>
 
-One packet per gate. The orchestrator forwards these together.
+One packet per gate. The foreman forwards these together.
 
 - Action requested:
 - Exact scope: hosts / paths / accounts

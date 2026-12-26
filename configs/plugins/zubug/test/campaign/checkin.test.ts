@@ -88,13 +88,13 @@ describe("check-in", () => {
     expect(harness.server.last().ready).toEqual({ workspace: true, model: true, context_watch: false })
   })
 
-  test("lists campaign sessions only, and counts those under the orchestrator but not the review desk", async () => {
+  test("lists campaign sessions only, and counts those under the foreman but not the review desk", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
+    const foreman = await harness.foreman()
     harness.api()!.register("ses_coord", "coordinator")
-    await harness.spawn(orchestrator, "ses_hunter", "hunter")
+    await harness.spawn(foreman, "ses_hunter", "hunter")
     await harness.spawn("ses_hunter", "ses_poc", "poc")
-    await harness.spawn(orchestrator, "ses_desk", "review-desk")
+    await harness.spawn(foreman, "ses_desk", "review-desk")
     await harness.spawn("ses_coord", "ses_look", "explore")
     harness.sessions.set("ses_mine", {})
     await harness.run("ses_mine")
@@ -115,8 +115,8 @@ describe("check-in", () => {
 
   test("a descendant only the hooks have seen is found through its parents", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
-    harness.sessions.set("ses_hunter", { parentID: orchestrator, agent: "hunter" })
+    const foreman = await harness.foreman()
+    harness.sessions.set("ses_hunter", { parentID: foreman, agent: "hunter" })
     harness.sessions.set("ses_poc", { parentID: "ses_hunter", agent: "poc" })
 
     await harness.context("ses_poc")
@@ -127,8 +127,8 @@ describe("check-in", () => {
 
   test("tokens are the running totals in the server's names, and never go down", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
-    await harness.spawn(orchestrator, "ses_hunter")
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
     const hunter = harness.sessions.get("ses_hunter")!
     hunter.tokens = { input: 400, output: 40, reasoning: 10, cache: { read: 600, write: 5 } }
 
@@ -143,8 +143,8 @@ describe("check-in", () => {
 
   test("an ended session and its findings are listed until a check-in succeeds, then no more", async () => {
     const harness = await startCampaign()
-    const orchestrator = await harness.orchestrator()
-    await harness.spawn(orchestrator, "ses_hunter")
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
     await harness.executeAfter({ sessionID: "ses_hunter", tool: "zb-1a_create_finding", status: "completed", input: { path: "example-platform/example-program/idor-export" } })
     await harness.end("ses_hunter")
     harness.server.mode.status = "down"
@@ -188,8 +188,8 @@ describe("check-in", () => {
   for (const c of findingCases)
     test(`reports ${c.name}`, async () => {
       const harness = await startCampaign()
-      const orchestrator = await harness.orchestrator()
-      await harness.spawn(orchestrator, "ses_hunter")
+      const foreman = await harness.foreman()
+      await harness.spawn(foreman, "ses_hunter")
 
       await harness.executeAfter({
         sessionID: c.session,
@@ -239,8 +239,8 @@ describe("check-in", () => {
     const server = fakeCampaignServer()
     const storage = memoryStorage()
     const first = await startCampaign(server, { storage })
-    const orchestrator = await first.orchestrator()
-    await first.spawn(orchestrator, "ses_hunter")
+    const foreman = await first.foreman()
+    await first.spawn(foreman, "ses_hunter")
     await first.tick()
     await first.stop()
 

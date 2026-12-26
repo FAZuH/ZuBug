@@ -22,7 +22,7 @@ async function campaign() {
   }
   let api: CampaignApi | undefined
   const sessions = new Map<string, { agent?: string; parentID?: string }>([
-    ["ses_orc", { agent: "orchestrator" }],
+    ["ses_orc", { agent: "foreman" }],
     ["ses_hunter", { agent: "hunter", parentID: "ses_orc" }],
     ["ses_mine", { agent: "build" }],
   ])

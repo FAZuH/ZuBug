@@ -103,7 +103,7 @@ Record the evidence, not a memory of it:
   submits.
 - The drafter records the receipt with `set_receipt` (generated view
   at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and returns it; the packet
-  path and form hash go back to the orchestrator.
+  path and form hash go back to the foreman.
 
 ## 4. Compliance re-check (separate pass)
 
