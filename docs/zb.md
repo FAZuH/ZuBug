@@ -1578,7 +1578,8 @@ Limits:
 Campaigns, budgets and machine state are durable in `store.db` (schema v5).
 The `/api/campaigns`, `/api/budgets` and `/api/machines` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
-`401`), and a present `Origin` on `POST` must match `Host`. They use the usual
+`401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
+match `Host`. They use the usual
 `{"error":"..."}` errors, UTC `YYYY-MM-DDTHH:MM:SSZ` timestamps and list shape
 `{"count","total","<items>"}` with `limit`/`offset`. The `/plugin/*` routes use
 the bearer token only, as described under HTTP endpoint above, and refuse an
@@ -1634,7 +1635,9 @@ A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
 the status alone. A `null` coordinator makes the server pick a healthy machine
-at start and store it; no healthy machine is `409`. The campaign object is:
+at start and store it; no healthy machine is `409`. A named coordinator must
+be an existing machine (`400` at create or update if unknown) and must be
+healthy at start (`409` otherwise). The campaign object is:
 
 ```json
 {
@@ -1678,7 +1681,10 @@ the web:
   reported the ref, when the finding first reached `counts_from` no earlier than
   the start (machine: join) according to the store's `finding_set` events, and
   when it passes the budget filter: current `min_severity`, or a resolved price
-  whose `band.low` is at least `min_price_usd`. A finding with no resolved price
+  whose `band.low` is at least `min_price_usd`. Creating a finding emits
+  `finding_set` with `state_from: null` and `state_to` the initial state (on
+  every creation path, including import), so a finding created at or above
+  `counts_from` during the campaign counts. A finding with no resolved price
   does not count towards a price filter. Once counted, a later state change does
   not remove it; a later severity or price change does move the count.
 - A budget function stores a budget stop the first time it sees a limit reached,
@@ -1703,7 +1709,9 @@ the web:
 (`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
 or `gave_up`). A machine is healthy when it checked in within 120 s, its
 `zb_version` has the server's major/minor version, and its readiness reports
-`workspace`, `model` and `context_watch` all true. `POST /api/machines/<name>`
+`workspace`, `model` and `context_watch` all true. An unhealthy machine gets no
+campaign (check-in answers `campaign: null`) and its slots in `check-in.slots`
+are freed; `POST /api/machines/<name>`
 takes `{"auto_accept": true|false}` and stores the switch; it defaults off.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
@@ -1736,18 +1744,30 @@ It answers the campaign this machine has work for (or `null`), the strictest
 `warn_grace`, `auto_accept`, `gone_slots` for listed slots the server no longer
 holds, and empty `open_requests` and `decisions` lists until the permissions
 step. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
-`task_label` (`campaign=<id>`) and `joined_at`. An unsupported `api` is `409`
-and records the machine's `version` problem; every session needs `counts`.
-A new `boot_id` frees that machine's slots. Every write is safe to repeat:
+`task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine gets no
+campaign; its slots are freed and listed in `gone_slots`. An unsupported `api`
+is `409` and records the machine's `version` problem; every session needs
+`counts`. The required fields are `api`, `machine`, each session's `session`
+and `counts`; every other top-level field is optional and accepts `null` as
+absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
+`boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
+`role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
+stored value after the first report; `tokens` stay at zero). `applied` is
+accepted and ignored until the decisions step.
+A new `boot_id` (including the first one) frees that machine's slots. Sessions
+reported when the machine has no campaign are stored outside any campaign and
+replaced on its next check-in. Every write is safe to repeat:
 sessions merge by maximum token fields and the latest `counts`/role/state,
 findings dedupe by ref, and listing slots renews them.
 
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"}`. The plugin
-chooses the slot id, so repeating the same id returns the same grant without
-taking another slot. A stopped campaign, an applicable stop or a reached cap
+`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"|"unhealthy"}`.
+The plugin chooses the slot id, so repeating the same id returns the same
+grant without taking another slot; the refusal checks (stopped campaign,
+applicable stop, machine health, reached cap) run before a repeat is granted.
+A stopped campaign, an applicable stop, an unhealthy machine or a reached cap
 refuses. `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 ### Web accounts and reviewers
@@ -1827,7 +1847,7 @@ The compose file in `deploy/zb-serve/` runs such a proxy, with the Agent Board
 at `/board/`. See `deploy/zb-serve/README.md`. A TLS proxy in front of it must
 keep the original `Host`.
 
-State-changing `/api/*` posts additionally require
+State-changing `/api/*` methods (`POST`, `PUT`, `DELETE`) additionally require
 a present `Origin` header to match `Host` (`403` otherwise); no CORS
 headers are emitted. `POST /api/settings/mcp-token` (admin session required;
 a reviewer gets `403`) generates a new MCP bearer token, writes it atomically

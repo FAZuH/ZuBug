@@ -467,7 +467,8 @@ binary ignores.
 
 - Listener defaults to port 7700 (`ZUBUG_SERVE_PORT`) and bind `0.0.0.0`
   (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/files/*`
-  record files, `/plugin/*` plugin routes (bearer token), `/git/*` git routes.
+  record files, `/plugin/*` plugin routes (bearer token; unhealthy machines get
+  no work or slots; a slot refusal names `unhealthy`), `/git/*` git routes.
   The proxy passes `/plugin/*` and its bearer token through unchanged.
 - Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; accounts,
