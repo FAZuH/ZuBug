@@ -134,6 +134,12 @@ permissions:
   - action: zb*_check_finding
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You gate the video before the human sees it. You do not re-record, edit the

@@ -177,8 +177,8 @@ encode and final verify pass. No agent hand-deletes store paths.
 - `add_hunt(slug: "hunt2", program: "example", batch: "batch-a", date: "2000-01-01")`
 - `update_hunt(ref: "hunt1", set: ["state=blocked", "summary=waiting on account"])`
 - `create_finding(path: "hackerone/example/cache-poison", title: "Cache poisoning", hunt: "hunt1")`
-- `update_finding(ref: "cache-poison", set: ["state=poc"])`
-- `update_hunt(ref: "hunt1", finding: "cache-poison")`
+- `update_finding(ref: "hackerone/example/cache-poison", set: ["state=poc"])`
+- `update_hunt(ref: "hunt1", finding: "hackerone/example/cache-poison")`
 - `add_ledger_entry(target: "example/api", verdict: "rejected", reason: "duplicate")`
 - `fetch_policy(program: "example")`
 - `zb doctor`
@@ -190,7 +190,11 @@ When the platform later closes the finding with no pay, set `informative`
 (or `not_applicable` when out of scope); a duplicate close is `duplicate`.
 `zb` refuses a bad enum before any write.
 
-Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. `set`
+Hunt refs are `<YYYY-MM-DD>-<slug>` or a bare slug when it is unique. Finding
+refs in `update_finding` that change a finding's state (`set` includes
+`state=...`) are always the full `<platform>/<handle>/<slug>`; a bare slug
+still resolves locally but campaign budgets count a state change by that ref.
+Prefer the full ref for every finding call. `set`
 takes `key=value`; dotted keys set nested fields; values that are valid JSON
 are stored as JSON. Every program, finding and hunt `set` appends an event to
 the program's event log in `store.db`, which is append-only.

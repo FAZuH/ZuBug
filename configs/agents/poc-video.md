@@ -203,6 +203,12 @@ permissions:
   - action: zb*_attach_file
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You record the verified PoC. The `poc` verifier already returned `PASS`: you do

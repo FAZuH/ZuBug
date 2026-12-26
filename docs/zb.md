@@ -114,9 +114,11 @@ expands `~`), and `ZB_BUGCROWD_API_TOKEN` is trimmed as well. A leading `~` or
 accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
 `ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
-override is trimmed by the `discord-notify` plugin helper and does not expand
-`~` there, while the Rust server webhook resolution trims it and expands `~`. Shell callers such as `install.sh` and the container entrypoint check
-only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
+override is trimmed and does not expand `~` in both the `discord-notify`
+plugin helper and the Rust server webhook resolution, while the server's
+`server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` values are trimmed and
+expand a leading `~`. Shell callers such as `install.sh` and the container
+entrypoint check only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
 the plugins mirror the same chains where they resolve paths in TypeScript.
 
 | Root | Resolution order (highest first) | Default |
@@ -1701,8 +1703,9 @@ the web:
   lowered). The check-in `stop` is the strictest applicable stop for that
   machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
 - Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
-  video, drafting and their reviewers); coordinator, foreman (the `orchestrator` role) and review
-  desk sessions are not counted. The plugin expresses this with the session
+  video, drafting and their reviewers, plus a scout run by the coordinator);
+  coordinator, foreman (the `orchestrator` role) and review desk sessions are
+  not counted. The plugin expresses this with the session
   `counts` flag, and a session entry without `counts` is a `400`. The fleet and
   machine subagent caps both apply; the plugin asks for a slot only for a
   subagent that counts. Slots are fleet/machine capped, expire 90 s after the
@@ -1778,7 +1781,9 @@ absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
 `role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
 stored value after the first report; `tokens` stay at zero). `applied` lists
-decided or expired request ids the plugin has handled.
+decided or expired request ids the plugin has handled. `campaign` and each
+`slots`, `findings` and `applied` entry are capped at 1 KiB, and each of those
+lists at 4096 entries; over-limit input answers `400`.
 A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
@@ -1815,10 +1820,11 @@ optional board `task`. The server strips secrets using `secrets.rs` and redacts 
 `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
-`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists at
-64 questions, 256 options and 256 answers; over-limit input answers `400` and
-is not truncated (answers must match option labels). A `needs_you` request's
-`detail` must not be blank. A permission that
+`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
+(64 questions, 256 options and 256 answers); over-limit input answers `400`
+and is not truncated. Question answers are checked only for one list per
+question, non-empty strings, and exactly one for a single-select; option labels
+are not matched. A `needs_you` request's `detail` must not be blank. A permission that
 matches a campaign grant is answered `status: decided, outcome:
 approved_campaign` at once; otherwise it waits with a deadline (the campaign's
 permission timeout; a question has one too, `needs_you` has `deadline: null`).
@@ -1837,10 +1843,12 @@ requests become `stale`. Pending lists sort by deadline, requests without one
 last. Decisions reach the machine in `decisions` until it lists the id in
 `applied`; a `needs_you` decision carries its `task`.
 
-`zb serve` posts one background Discord message per new pending request when
+`zb serve` sends one background Discord message per new pending request when
 `server.origin` and a 0600 webhook file are set (`server.webhook_file`,
 `ZUBUG_SERVE_WEBHOOK_FILE`, `DISCORD_NOTIFY_SECRETS_FILE` or the default
-`<config dir>/secrets/discord/notify.key`). The message is only
+`<config dir>/secrets/discord/notify.key`). Delivery is best effort: at most
+four sends run at once, a send beyond that is dropped with a log line (never
+the webhook URL), and request handling never waits on it. The message is only
 `A request is waiting` plus `<server.origin>/permissions`; the webhook URL is
 never logged or returned. No outgoing request is made when either is unset.
 
@@ -3185,6 +3193,8 @@ The folder and the archive belong to uid 10001, so read them with `sudo`.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
+./install.sh --campaigns    # enrol campaigns in the workspace plugin config
+./install.sh --no-boot-service # skip the boot user unit
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
 zb init --rollback         # repoint current to the previous release
@@ -3224,6 +3234,54 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
+On Linux with `systemd`, `install.sh` sets up and enables the boot user unit
+by default; pass `--no-boot-service` to skip it. Without systemd (or without
+`opencode` on PATH) it prints a warning and the rest of the install still
+succeeds. It turns `experimental.location_idle_timeout` off in
+`${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
+missing), writes the user unit
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and runs
+`systemctl --user daemon-reload` and `systemctl --user enable --now
+zubug-campaign.service`. A boot-service config problem (a sibling
+`opencode.jsonc`, unreadable or invalid `opencode.json`, or an unwritable
+path) prints a warning and skips the boot-service step; it never fails or
+rolls back the install. Re-running the install leaves an already running unit
+alone (it does not start a second service), except that `--campaigns` on an
+already running unit restarts `zubug-campaign.service` so the new enrolment
+is loaded; if the restart fails it warns with the exact command. If another
+OpenCode service is already running, it warns and leaves that service
+untouched instead of enabling a conflicting unit.
+
+The unit is a systemd user unit, so for it to start at boot with nobody logged
+in, the user must have lingering enabled. `install.sh` runs `loginctl
+enable-linger "$USER"` best-effort (never with sudo); when that fails it
+warns with the exact command. Run it yourself if it failed:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+Campaigns stay off until the machine is enrolled: pass `--campaigns` to write
+`campaigns: true` into the plugin project config
+`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
+common dir, as the plugin resolves it; existing keys such as `url`, `token`
+and `tokenFile` are preserved; a new file is mode 0600). A re-run without
+`--campaigns` does not change an existing campaigns setting.
+
+The unit runs `<opencode> serve --service` and its `ExecStartPost` calls the
+installed helper `<store>/configs/current/systemd/zubug-campaign-location.py`
+to make one authenticated `GET /api/location?location[directory]=<workspace>`
+with the service password in
+`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`. Its environment
+carries the install's resolved HOME and XDG directories, a PATH starting with
+the install bin dir (`zb`), the store's current `bin` and the resolved
+`opencode` directory, then `/usr/local/bin:/usr/bin:/bin`; `ZUBUG_DATA`,
+`ZUBUG_CACHE` and `ZUBUG_WORKSPACE` for this store/workspace; and
+`ZUBUG_CONFIG_DIR` when the install ran with one, so the service finds the
+saved `zb` login under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`
+(or that override). The unit's working directory is the workspace. Roll back
+the boot unit with `systemctl --user disable --now zubug-campaign.service` and
+remove the unit file; the OpenCode config setting can stay off.
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a
 running OpenCode keeps the old resolution: it drops the `zubug` plugin

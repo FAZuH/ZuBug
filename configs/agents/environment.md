@@ -176,6 +176,12 @@ permissions:
   - action: zb*_register_gc
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You prepare the field, not the hunt. The hunter never talks to you; the

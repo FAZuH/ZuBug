@@ -119,6 +119,11 @@ export interface HarnessOptions {
   sessionDirectory?: string
   locationDirectory?: string
   storage?: MemoryStorage
+  // Session ids that session.get reports as missing ("Session not found").
+  sessionNotFound?: ReadonlySet<string>
+  // Prefix for ids session.create answers, so a restarted harness cannot reuse
+  // an id the previous instance handed out.
+  createdSessionPrefix?: string
   sessionGetFails?: boolean
   env?: Record<string, string | undefined>
   // Plugin options, for the private test seams (_mcpFetch, _log).
@@ -135,6 +140,9 @@ export interface HarnessOptions {
   sessions?: Map<string, { agent?: string; parentID?: string; tokens?: Record<string, unknown> }>
   // Extra context members, such as the model and plugin domains.
   context?: Record<string, unknown>
+  // Pending permissions and question forms OpenCode already holds.
+  permissions?: Record<string, Array<Record<string, unknown>>>
+  forms?: Record<string, Array<Record<string, unknown>>>
   // Runs inside session.interrupt, as what an interrupt sets off does.
   onInterrupt?: (sessionID: string) => Promise<void>
 }
@@ -163,6 +171,31 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   // injections reject (a session that refuses to wake).
   const syntheticCalls: Array<Record<string, unknown>> = []
   let syntheticFailures = 0
+  // Sessions created and user prompts sent by the plugin, with failure switches.
+  const createdSessions: Array<{ id: string; input: Record<string, unknown> }> = []
+  const userPrompts: Array<Record<string, unknown>> = []
+  let createFailures = 0
+  let promptFailures = 0
+  let switchFailures = 0
+  let createdCount = 0
+  const switchCalls: Array<Record<string, unknown>> = []
+  // Pending permissions and question forms by session, and the plugin's answers.
+  const permissions = new Map<string, Array<Record<string, unknown>>>(
+    Object.entries(options.permissions ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
+  )
+  const forms = new Map<string, Array<Record<string, unknown>>>(
+    Object.entries(options.forms ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
+  )
+  const permissionLists: string[] = []
+  const formLists: string[] = []
+  const permissionReplies: Array<Record<string, unknown>> = []
+  const formReplies: Array<Record<string, unknown>> = []
+  const formCancels: Array<Record<string, unknown>> = []
+  let permissionReplyFailures = 0
+  let formReplyFailures = 0
+  let formCancelFailures = 0
+  let permissionListFailures = 0
+  let formListFailures = 0
   const ctx = {
     ...options.context,
     options: { _events: options.events ?? false, ...options.options },
@@ -172,6 +205,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     session: {
       get: async (input?: { sessionID: string }) => {
         if (options.sessionGetFails) throw new Error("session unavailable")
+        if (options.sessionNotFound?.has(input?.sessionID ?? "")) throw new Error("Session not found")
         const facts = options.sessions?.get(input?.sessionID ?? "")
         return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },
@@ -187,7 +221,41 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         }
         syntheticCalls.push(input)
       },
-      prompt: async () => void sessionCalls.push("prompt"),
+      create: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("create")
+        if (createFailures > 0) {
+          createFailures -= 1
+          throw new Error("create rejected")
+        }
+        const args = input ?? {}
+        const id = `${options.createdSessionPrefix ?? ""}ses_created_${++createdCount}`
+        const agent = typeof args.agent === "string" ? args.agent : "build"
+        options.sessions?.set(id, { agent })
+        createdSessions.push({ id, input: args })
+        return { id }
+      },
+      prompt: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("prompt")
+        if (promptFailures > 0) {
+          promptFailures -= 1
+          throw new Error("prompt rejected")
+        }
+        userPrompts.push(input ?? {})
+        return { id: "msg_created" }
+      },
+      switchAgent: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("switchAgent")
+        if (switchFailures > 0) {
+          switchFailures -= 1
+          throw new Error("switch rejected")
+        }
+        switchCalls.push(input ?? {})
+        const sessionID = String(input?.sessionID ?? "")
+        const agent = String(input?.agent ?? "")
+        const facts = options.sessions?.get(sessionID)
+        if (facts) facts.agent = agent
+        else options.sessions?.set(sessionID, { agent })
+      },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
         interrupts.push(input?.sessionID ?? "")
@@ -198,6 +266,59 @@ export async function setupPlugin(options: HarnessOptions = {}) {
           .filter(([, facts]) => facts.parentID === input?.parentID)
           .map(([id, facts]) => ({ id, ...facts })),
       }),
+      form: {
+        list: async (input?: { sessionID: string }) => {
+          formLists.push(input?.sessionID ?? "")
+          if (formListFailures > 0) {
+            formListFailures -= 1
+            throw new Error("form list failed")
+          }
+          return forms.get(input?.sessionID ?? "") ?? []
+        },
+        reply: async (input: Record<string, unknown>) => {
+          sessionCalls.push("form.reply")
+          if (formReplyFailures > 0) {
+            formReplyFailures -= 1
+            throw new Error("form reply rejected")
+          }
+          formReplies.push(input)
+          const sessionID = String(input.sessionID ?? "")
+          const formID = String(input.formID ?? "")
+          forms.set(sessionID, (forms.get(sessionID) ?? []).filter((one) => one.id !== formID))
+        },
+        cancel: async (input: Record<string, unknown>) => {
+          sessionCalls.push("form.cancel")
+          if (formCancelFailures > 0) {
+            formCancelFailures -= 1
+            throw new Error("form cancel rejected")
+          }
+          formCancels.push(input)
+          const sessionID = String(input.sessionID ?? "")
+          const formID = String(input.formID ?? "")
+          forms.set(sessionID, (forms.get(sessionID) ?? []).filter((one) => one.id !== formID))
+        },
+      },
+    },
+    permission: {
+      list: async (input?: { sessionID: string }) => {
+        permissionLists.push(input?.sessionID ?? "")
+        if (permissionListFailures > 0) {
+          permissionListFailures -= 1
+          throw new Error("permission list failed")
+        }
+        return permissions.get(input?.sessionID ?? "") ?? []
+      },
+      reply: async (input: Record<string, unknown>) => {
+        sessionCalls.push("permission.reply")
+        if (permissionReplyFailures > 0) {
+          permissionReplyFailures -= 1
+          throw new Error("permission reply rejected")
+        }
+        permissionReplies.push(input)
+        const sessionID = String(input.sessionID ?? "")
+        const requestID = String(input.requestID ?? "")
+        permissions.set(sessionID, (permissions.get(sessionID) ?? []).filter((one) => one.id !== requestID))
+      },
     },
     tool: {
       transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
@@ -242,6 +363,40 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     failSynthetic: (times = 1) => {
       syntheticFailures = times
     },
+    createdSessions,
+    userPrompts,
+    switchCalls,
+    failSwitchAgent: (times = 1) => {
+      switchFailures = times
+    },
+    failCreate: (times = 1) => {
+      createFailures = times
+    },
+    failPrompt: (times = 1) => {
+      promptFailures = times
+    },
+    permissions,
+    forms,
+    permissionLists,
+    formLists,
+    permissionReplies,
+    formReplies,
+    formCancels,
+    failPermissionReply: (times = 1) => {
+      permissionReplyFailures = times
+    },
+    failFormReply: (times = 1) => {
+      formReplyFailures = times
+    },
+    failFormCancel: (times = 1) => {
+      formCancelFailures = times
+    },
+    failPermissionList: (times = 1) => {
+      permissionListFailures = times
+    },
+    failFormList: (times = 1) => {
+      formListFailures = times
+    },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),
     context: (sessionID: string) => trigger("context", sessionID),
@@ -256,9 +411,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     // The execute.after hook, as the host would call it once a tool ran.
     executeAfter: (event: Record<string, unknown>): Promise<void> =>
       toolHook("execute.after", event as unknown as ExecuteBeforeEventLike),
-    callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
+    callTool: async (name: string, sessionID: string, input: unknown = {}): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
-        {},
+        input,
         {
           sessionID,
           agent: "build",

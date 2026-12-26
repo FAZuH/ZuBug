@@ -137,6 +137,12 @@ permissions:
   - action: zb*_attach_file
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You build the submission packet. You do not decide what the finding is.

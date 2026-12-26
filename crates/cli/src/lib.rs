@@ -2683,30 +2683,35 @@ fn resolve_serve_config(
                 })?,
         },
     };
-    let webhook_file = match server
+    let trim_path = |value: String| -> Option<String> {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    let webhook_file = server
         .and_then(|s| s.get("webhook_file"))
         .and_then(|v| v.as_str())
-        .filter(|v| !v.trim().is_empty())
-        .map(str::to_string)
+        .map(|v| v.to_string())
+        .and_then(trim_path)
+        .map(|path| expanduser_str(&path))
         .or_else(|| {
             std::env::var("ZUBUG_SERVE_WEBHOOK_FILE")
                 .ok()
-                .filter(|v| !v.trim().is_empty())
+                .and_then(trim_path)
+                .map(|path| expanduser_str(&path))
         })
         .or_else(|| {
             std::env::var("DISCORD_NOTIFY_SECRETS_FILE")
                 .ok()
-                .filter(|v| !v.trim().is_empty())
-        }) {
-        Some(path) => Some(expanduser_str(&path)),
-        None => {
+                .and_then(trim_path)
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(|| {
             let default = zb_core::dirs::config_dir()
                 .join("secrets")
                 .join("discord")
                 .join("notify.key");
             default.is_file().then_some(default)
-        }
-    };
+        });
     let public_url = server
         .and_then(|s| s.get("origin"))
         .and_then(|v| v.as_str())
@@ -2812,6 +2817,142 @@ fn real_main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::is_broken_pipe_message;
+    use super::resolve_serve_config;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+    use zb_core::store::Store;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/zb-tests/cli-serve-config")
+                .join(format!(
+                    "{}-{}",
+                    std::process::id(),
+                    TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+                ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            TempRoot(path)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct EnvVars {
+        saved: Vec<(&'static str, Option<OsString>)>,
+    }
+
+    impl EnvVars {
+        fn new(keys: &[&'static str]) -> Self {
+            EnvVars {
+                saved: keys
+                    .iter()
+                    .map(|key| (*key, std::env::var_os(key)))
+                    .collect(),
+            }
+        }
+
+        fn set(&self, key: &str, value: Option<&str>) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+
+    impl Drop for EnvVars {
+        fn drop(&mut self) {
+            for (key, value) in &self.saved {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn serve_webhook_file_trims_sources_and_matches_the_plugins_tilde_rule() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let tmp = TempRoot::new();
+        let home = tmp.0.join("home");
+        let config_dir = tmp.0.join("config");
+        std::fs::create_dir_all(&home).unwrap();
+        let _env = EnvVars::new(&[
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "ZUBUG_CONFIG_DIR",
+            "ZUBUG_SERVE_WEBHOOK_FILE",
+            "DISCORD_NOTIFY_SECRETS_FILE",
+        ]);
+        _env.set("HOME", Some(&home.display().to_string()));
+        _env.set("XDG_CONFIG_HOME", Some(&config_dir.display().to_string()));
+        _env.set("ZUBUG_CONFIG_DIR", None);
+        _env.set("ZUBUG_SERVE_WEBHOOK_FILE", None);
+        _env.set("DISCORD_NOTIFY_SECRETS_FILE", None);
+        let root = tmp.0.join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::new(root.clone());
+
+        let resolve = || {
+            resolve_serve_config(
+                &store,
+                Some("127.0.0.1".to_string()),
+                Some(0),
+                Some("serve-token".to_string()),
+            )
+            .unwrap()
+        };
+
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"server":{"webhook_file":"  ~/from-config  "}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolve().webhook_file, Some(home.join("from-config")));
+
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"server":{"webhook_file":"   "}}"#,
+        )
+        .unwrap();
+        _env.set("ZUBUG_SERVE_WEBHOOK_FILE", Some("  ~/from-zubug  "));
+        assert_eq!(resolve().webhook_file, Some(home.join("from-zubug")));
+
+        std::fs::write(root.join("config.json"), "{}").unwrap();
+        _env.set("ZUBUG_SERVE_WEBHOOK_FILE", None);
+        _env.set("DISCORD_NOTIFY_SECRETS_FILE", Some("  ~/from-discord  "));
+        assert_eq!(
+            resolve().webhook_file,
+            Some(PathBuf::from("~/from-discord")),
+            "DISCORD_NOTIFY_SECRETS_FILE is trimmed but not tilde-expanded, like discord-notify"
+        );
+
+        _env.set("DISCORD_NOTIFY_SECRETS_FILE", Some("   "));
+        let default = config_dir
+            .join("zubug")
+            .join("secrets")
+            .join("discord")
+            .join("notify.key");
+        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+        std::fs::write(&default, "https://example.invalid/hook
+").unwrap();
+        assert_eq!(resolve().webhook_file, Some(default));
+    }
 
     #[test]
     fn broken_pipe_message_is_recognized_only_from_std_print_path() {

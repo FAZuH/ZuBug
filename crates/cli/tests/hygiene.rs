@@ -470,10 +470,44 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-26 (524 entries, 12 agents). This snapshot encodes
+// captured from the tree on 2026-12-26 (577 entries, 13 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
-const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
+const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
+* | * | ask
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+question | * | allow
+zubug_needs_you | * | allow
+skill | zubug-workflow | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+subagent | * | deny
+subagent | scout | allow
+shell | * | deny
+write | * | deny
+edit | * | deny
+webfetch | * | deny
+websearch | * | deny
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_get_status | * | allow
+zb*_add_hunt | * | allow
+zb*_update_hunt | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
+# critic.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
@@ -515,6 +549,8 @@ zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
 zb*_score_cvss | * | allow
 zb*_run_gate | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -561,6 +597,8 @@ zb*_set_receipt | * | allow
 zb*_render_stages | * | allow
 zb*_package_evidence | * | allow
 zb*_attach_file | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -620,6 +658,8 @@ zboard_post | * | allow
 zboard_read | * | allow
 zboard_inbox | * | allow
 zb*_register_gc | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # foreman.md
 * | * | allow
 # hunter.md
@@ -725,6 +765,8 @@ zb*_package_evidence | * | allow
 zb*_read_wiki | * | allow
 zb*_add_wiki_note | * | allow
 zb*_plan_gc | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -793,6 +835,8 @@ zboard_read | * | allow
 zboard_inbox | * | allow
 zb*_set_video | * | allow
 zb*_attach_file | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # poc.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -859,6 +903,8 @@ zb*_check_repo | * | allow
 zb*_run_gate | * | allow
 zb*_set_poc | * | allow
 zb*_render_stages | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # research-synthesis.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -899,6 +945,8 @@ shell | zb finding attach * | deny
 shell | zb ledger add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
+question | * | allow
+zubug_needs_you | * | allow
 # review-assistant.md
 * | * | deny
 zb*_get_record | * | allow
@@ -944,6 +992,8 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
+zb*_add_program | * | ask
+zb*_update_program | * | ask
 shell | zb file pull * | allow
 shell | zb file status | allow
 shell | zb file status * | allow
@@ -964,6 +1014,8 @@ shell | zb vendor set * | deny
 shell | zb program add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
+question | * | allow
+zubug_needs_you | * | allow
 # video-review.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -1009,6 +1061,8 @@ zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 "##;
 
 struct FixtureDir {

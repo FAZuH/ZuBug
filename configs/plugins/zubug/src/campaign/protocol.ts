@@ -29,6 +29,7 @@ export interface Campaign {
   targets: string[]
   joined_at?: string
   assignment?: { coordinator: boolean; orchestrator: boolean }
+  permission_timeout_minutes?: number
 }
 
 export interface WarnGrace {
@@ -76,6 +77,20 @@ export interface CheckIn {
   applied: string[]
 }
 
+export interface OpenRequest {
+  id: string
+  kind: string
+  task?: string
+}
+
+export interface Decision {
+  id: string
+  outcome: string
+  message?: string
+  task?: string
+  answers?: unknown
+}
+
 export interface Answer {
   campaign: Campaign | null
   stop: Stop | null
@@ -83,6 +98,8 @@ export interface Answer {
   warnGrace: WarnGrace
   autoAccept: boolean
   goneSlots: string[]
+  openRequests: OpenRequest[]
+  decisions: Decision[]
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined)
@@ -106,6 +123,9 @@ export function parseCampaign(raw: unknown): Campaign | undefined {
     targets: texts(record.targets),
     ...(text(record.instruction) ? { instruction: text(record.instruction)! } : {}),
     ...(text(record.joined_at) ? { joined_at: text(record.joined_at)! } : {}),
+    ...(number(record.permission_timeout_minutes) !== undefined
+      ? { permission_timeout_minutes: number(record.permission_timeout_minutes)! }
+      : {}),
     ...(assignment
       ? { assignment: { coordinator: assignment.coordinator === true, orchestrator: assignment.orchestrator === true } }
       : {}),
@@ -155,6 +175,42 @@ export function parseGrace(raw: unknown): WarnGrace {
   }
 }
 
+const optionalText = (value: unknown): string | undefined =>
+  typeof value === "string" && value !== "" ? value : undefined
+
+export function parseOpenRequests(raw: unknown): OpenRequest[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((value) => {
+    const record = asRecord(value)
+    const id = text(record?.id)
+    if (!record || !id) return []
+    const task = text(record.task)
+    return [{ id, kind: text(record.kind) ?? "", ...(task ? { task } : {}) }]
+  })
+}
+
+export function parseDecisions(raw: unknown): Decision[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((value) => {
+    const record = asRecord(value)
+    const id = text(record?.id)
+    const outcome = text(record?.outcome)
+    if (!record || !id || !outcome) return []
+    const message = optionalText(record.message)
+    const task = optionalText(record.task) ?? (typeof record.task === "number" ? String(record.task) : undefined)
+    const answers = record.answers !== undefined ? record.answers : record.answer
+    return [
+      {
+        id,
+        outcome,
+        ...(message ? { message } : {}),
+        ...(task ? { task } : {}),
+        ...(answers !== undefined ? { answers } : {}),
+      },
+    ]
+  })
+}
+
 /** `undefined` for anything that is not a check-in answer. */
 export function parseAnswer(raw: unknown): Answer | undefined {
   const record = asRecord(raw)
@@ -168,6 +224,8 @@ export function parseAnswer(raw: unknown): Answer | undefined {
     warnGrace: parseGrace(record.warn_grace),
     autoAccept: record.auto_accept === true,
     goneSlots: texts(record.gone_slots),
+    openRequests: parseOpenRequests(record.open_requests),
+    decisions: parseDecisions(record.decisions),
   }
 }
 
