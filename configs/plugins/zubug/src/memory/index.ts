@@ -131,26 +131,40 @@ function noteLines(notes: MemoryNote[]): string {
   return notes.map((note) => `#${note.id} ${note.date}: ${note.text}`).join("\n")
 }
 
+function parseModel(value: unknown): SessionFact["model"] {
+  const modelRaw = asRecord(value)
+  return modelRaw && typeof modelRaw.providerID === "string" && typeof modelRaw.id === "string"
+    ? {
+        providerID: modelRaw.providerID,
+        id: modelRaw.id,
+        ...(typeof modelRaw.variant === "string" ? { variant: modelRaw.variant } : {}),
+      }
+    : undefined
+}
+
 async function facts(ctx: PluginContextLike, sessionID: string): Promise<SessionFact | undefined> {
   try {
     const raw = await ctx.session.get({ sessionID })
     const data = asRecord(asRecord(raw)?.data ?? raw)
     if (!data) return undefined
-    const modelRaw = asRecord(data.model)
-    const model =
-      modelRaw && typeof modelRaw.providerID === "string" && typeof modelRaw.id === "string"
-        ? {
-            providerID: modelRaw.providerID,
-            id: modelRaw.id,
-            ...(typeof modelRaw.variant === "string" ? { variant: modelRaw.variant } : {}),
-          }
-        : undefined
+    const model = parseModel(data.model)
     return {
       ...(typeof data.agent === "string" ? { agent: data.agent } : {}),
       ...(typeof data.parentID === "string" && data.parentID ? { parentID: data.parentID } : {}),
       ...(asRecord(data.metadata) ? { metadata: asRecord(data.metadata) } : {}),
       ...(model ? { model } : {}),
     }
+  } catch {
+    return undefined
+  }
+}
+
+async function memoryAgentModel(ctx: PluginContextLike): Promise<SessionFact["model"]> {
+  try {
+    if (typeof ctx.agent?.get !== "function") return undefined
+    const raw = await ctx.agent.get({ agentID: MEMORY_AGENT_ID })
+    const data = asRecord(asRecord(raw)?.data ?? raw)
+    return data ? parseModel(data.model) : undefined
   } catch {
     return undefined
   }
@@ -277,12 +291,13 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
         ...(source.metadata ?? {}),
         [MEMORY_PROGRAM_METADATA]: program,
       }
+      const model = (await memoryAgentModel(ctx)) ?? source.model
       const created = await sessionHost.create({
         parentID: sourceSessionID,
         agent: MEMORY_AGENT_ID,
         title: `Memory summaries for ${program}`,
         metadata,
-        ...(source.model ? { model: source.model } : {}),
+        ...(model ? { model } : {}),
       })
       const record = asRecord(asRecord(created)?.data ?? created)
       const childID = typeof record?.id === "string" ? record.id : undefined

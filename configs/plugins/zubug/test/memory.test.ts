@@ -391,6 +391,20 @@ describe("memory subagent", () => {
     expect(plugin.createdSessions.length).toBe(countBefore)
   })
 
+  test("the memory agent's configured model overrides the source session's model", async () => {
+    const agentModel = { id: "cheap-model", providerID: "cheap-provider" }
+    const { board, plugin } = await world({
+      context: { agent: { get: async () => ({ data: { model: agentModel } }) } },
+    })
+    await holder(board, plugin, "ses_a")
+    await plugin.call("ses_a", "zmemory_note", { text: "First fact for a cheaper model" })
+    await plugin.call("ses_a", "zmemory_note", { text: "Second fact for a cheaper model" })
+    const created = await until("a memory subagent session", () =>
+      plugin.createdSessions.find((session) => session.agent === "memory"),
+    )
+    expect(created.model).toEqual(agentModel)
+  })
+
   test("without a summarizer token note and recall stay on and no summary session starts", async () => {
     const { board, plugin, optmem } = await world({ env: { ZUBUG_MEMORY_SUMMARIZER_TOKEN: undefined } })
     await holder(board, plugin, "ses_a")

@@ -1,4 +1,4 @@
-// A stand-in for the optmem v0.1.0 HTTP routes used by the ZuBug plugin:
+// A stand-in for the optmem v0.1.1 HTTP routes used by the ZuBug plugin:
 // bearer roles, one store per program, ETag/304 views, due jobs and summaries.
 import { createHash } from "node:crypto"
 

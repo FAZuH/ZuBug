@@ -2368,12 +2368,14 @@ holds. Tokens are never shown to a model or logged.
 
 A small `memory` subagent (`configs/agents/memory.md`) writes summaries through
 the optmem `/due` and `/summary` routes with the summarizer token. The plugin
-starts one child of the session (same program, same model when known, tagged in
-session metadata) when `/due` reports jobs: after a note, on session idle, and
-every 5 minutes. Only the memory subagent sees `zmemory_due` and
-`zmemory_summary`; hunters are never asked to summarize. Its tokens count in a
-campaign when its parent is counted. Note editing is admin/CLI only on optmem;
-the plugin has no edit tool.
+starts one child of the session (same program, the configured `memory` agent
+model or the source session's model when known, tagged in session metadata)
+when `/due` reports jobs: after a note, on session idle, and every 5 minutes.
+Only the memory subagent sees `zmemory_due` and `zmemory_summary`; hunters are
+never asked to summarize. Its tokens count in a campaign when its parent is
+counted. Note editing is admin/CLI only on optmem; the plugin has no edit
+tool. Set `agents.memory.model` in OpenCode's configuration for a cheaper
+summarizer model.
 
 ### Board task labels
 

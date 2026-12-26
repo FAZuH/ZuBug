@@ -1,4 +1,4 @@
-// Small HTTP client for the optmem v0.1.0 plain routes. Every request carries a
+// Small HTTP client for the optmem v0.1.1 plain routes. Every request carries a
 // role token and never logs or returns one; errors are cleared of both tokens.
 import type { ActiveMemory } from "./settings.js"
 

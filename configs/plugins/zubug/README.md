@@ -201,7 +201,7 @@ is kept watched until then. A task whose block ended is taken only by number.
 
 ## Memory
 
-Optional per-program memory backed by an optmem v0.1.0 HTTP server (see
+Optional per-program memory backed by an optmem v0.1.1 HTTP server (see
 `deploy/zb-serve/README.md`). Unset `ZUBUG_MEMORY_URL` or `ZUBUG_MEMORY_TOKEN`
 (or their `plugin.json` / `config.env` forms) means memory is off: no memory
 context, tools, requests or summary sessions. The summarizer token only enables
@@ -236,12 +236,29 @@ plugin; editing notes stays admin/CLI only.
   summaries. The plugin checks `/due/<program>` with the summarizer token when
   a note succeeds, when a working session goes idle, and every 5 minutes for
   programs seen in this process. When jobs are due and none is active for that
-  program it creates one child of the session with agent `memory`, inherits
-  that session's model (or the host default), tags its metadata with the
-  program, and prompts it to use `zmemory_due` and `zmemory_summary`. Only that
-  agent gets those tools; hunters are never asked to summarize. The child is a
-  normal descendant, so its tokens count in a campaign when its parent is
-  counted.
+  program it creates one child of the session with agent `memory`, uses the
+  `memory` agent's configured model when it has one, else that session's model
+  (else the host default), tags its metadata with the program, and prompts it
+  to use `zmemory_due` and `zmemory_summary`. Only that agent gets those tools;
+  hunters are never asked to summarize. The child is a normal descendant, so
+  its tokens count in a campaign when its parent is counted.
+
+The memory subagent stays on the source session's model until you give the
+`memory` agent its own. Set a cheaper one in OpenCode's configuration, in a
+project or global `opencode.jsonc` (for example `.opencode/opencode.jsonc` or
+`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+{
+  "agents": {
+    "memory": { "model": "provider/model" }
+  }
+}
+```
+
+The model is `provider/model` with an optional `#variant` suffix. The shipped
+`configs/agents/memory.md` merges under the same `memory` id, so this only
+adds `model` to it.
 
 ## Campaigns
 
@@ -303,7 +320,7 @@ left alone and never reported.
 `bun test` in this directory (CI runs it in the `web` job). `test/board/` and
 the memory tests' board fixture run the board server of
 `deploy/zb-serve/board/`: run `npm ci` there first. `test/memory/fake.ts` is a
-stand-in optmem v0.1.0 HTTP server (roles, named stores, ETag, due and summary)
+stand-in optmem v0.1.1 HTTP server (roles, named stores, ETag, due and summary)
 for the plugin memory tests.
 `test/harness.ts` is the fake OpenCode context plus the fake ZuBug MCP
 endpoint: hooks are callable, `synthetic` records injections, and the MCP

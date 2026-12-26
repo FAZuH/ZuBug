@@ -193,6 +193,8 @@ export interface AgentOptions {
   campaign?: Record<string, unknown>
   /** The plugin's `_memory` test seams. */
   memory?: Record<string, unknown>
+  /** Extra OpenCode context members, such as the agent domain. */
+  context?: Record<string, unknown>
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -217,6 +219,7 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     events: options.events,
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
+    context: options.context,
     env: { HOSTNAME: "box-a", ...options.env },
     ...(options.campaign ? { locationDirectory: project } : {}),
     options: {

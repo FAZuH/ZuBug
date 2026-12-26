@@ -185,6 +185,8 @@ export interface PluginContextLike {
   event: EventDomainLike
   session: SessionLike
   tool: ToolDomainLike
+  // The memory subagent's model configured in OpenCode, when present.
+  agent?: { get?(input: { agentID: string }): Promise<unknown> }
   // What campaigns report about the machine.
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
