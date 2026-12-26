@@ -319,69 +319,92 @@ fn timeout_error(total: Duration) -> String {
     format!("request timed out after {}s", total.as_secs_f64())
 }
 
-enum Transport {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+fn connect_phase_timeout(
+    authority: &str,
+    deadline: Deadline,
+    capped: bool,
+    budget: Duration,
+    handshake: bool,
+) -> String {
+    if !capped || deadline.remaining().is_err() {
+        timeout_error(deadline.total)
+    } else if handshake {
+        format!(
+            "TLS handshake with {} timed out after {}s",
+            authority,
+            budget.as_secs_f64()
+        )
+    } else {
+        format!(
+            "connect to {} timed out after {}s",
+            authority,
+            budget.as_secs_f64()
+        )
+    }
 }
 
-struct DeadlineStream {
-    transport: Transport,
+#[derive(Debug)]
+struct SocketIo {
+    tcp: TcpStream,
     deadline: Option<Deadline>,
+    streaming_read: Option<Duration>,
+    streaming_write: Option<Duration>,
+    active: Option<Deadline>,
 }
 
-impl DeadlineStream {
-    fn new(stream: TcpStream, deadline: Deadline) -> Self {
-        DeadlineStream {
-            transport: Transport::Plain(stream),
+impl SocketIo {
+    fn new(tcp: TcpStream, deadline: Deadline) -> Self {
+        SocketIo {
+            tcp,
             deadline: Some(deadline),
+            streaming_read: None,
+            streaming_write: None,
+            active: None,
         }
     }
 
-    fn new_tls(stream: StreamOwned<ClientConnection, TcpStream>, deadline: Deadline) -> Self {
-        DeadlineStream {
-            transport: Transport::Tls(Box::new(stream)),
-            deadline: Some(deadline),
-        }
-    }
-
-    fn tcp(&self) -> &TcpStream {
-        match &self.transport {
-            Transport::Plain(stream) => stream,
-            Transport::Tls(stream) => &stream.sock,
-        }
-    }
-
-    fn set_streaming_timeouts(&mut self, timeout: Duration) -> Res<()> {
-        self.set_streaming_read_timeout(timeout)?;
-        self.tcp()
-            .set_write_timeout(Some(timeout))
-            .map_err(|e| os_error_text(&e))
-    }
-
-    fn set_streaming_read_timeout(&mut self, timeout: Duration) -> Res<()> {
+    fn set_streaming_timeouts(&mut self, timeout: Duration) {
         self.deadline = None;
-        self.tcp()
-            .set_read_timeout(Some(timeout))
-            .map_err(|e| os_error_text(&e))
+        self.streaming_read = Some(timeout);
+        self.streaming_write = Some(timeout);
+        self.active = None;
+    }
+
+    fn set_streaming_read_timeout(&mut self, timeout: Duration) {
+        self.deadline = None;
+        self.streaming_read = Some(timeout);
+        self.active = None;
+    }
+
+    fn begin_read(&mut self) {
+        self.active = self.deadline.or_else(|| self.streaming_read.map(Deadline::new));
+    }
+
+    fn begin_write(&mut self) {
+        self.active = self.deadline.or_else(|| self.streaming_write.map(Deadline::new));
+    }
+
+    fn effective_deadline(&self) -> Option<Deadline> {
+        self.active.or(self.deadline)
     }
 
     fn arm_timeout(&self, write: bool) -> io::Result<()> {
-        let Some(deadline) = self.deadline else {
+        let Some(deadline) = self.effective_deadline() else {
             return Ok(());
         };
         let remaining = deadline
             .remaining()
             .map_err(|message| io::Error::new(io::ErrorKind::TimedOut, message))?;
         if write {
-            self.tcp().set_write_timeout(Some(remaining))
+            self.tcp.set_write_timeout(Some(remaining))
         } else {
-            self.tcp().set_read_timeout(Some(remaining))
+            self.tcp.set_read_timeout(Some(remaining))
         }
     }
 
     fn map_timeout(&self, e: io::Error) -> io::Error {
         if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock {
-            if let Some(deadline) = self.deadline {
+            if let Some(deadline) = self.effective_deadline() {
                 return io::Error::new(io::ErrorKind::TimedOut, timeout_error(deadline.total));
             }
         }
@@ -389,7 +412,7 @@ impl DeadlineStream {
     }
 
     fn check_deadline(&self) -> io::Result<()> {
-        let Some(deadline) = self.deadline else {
+        let Some(deadline) = self.effective_deadline() else {
             return Ok(());
         };
         deadline
@@ -397,32 +420,20 @@ impl DeadlineStream {
             .map(|_| ())
             .map_err(|message| io::Error::new(io::ErrorKind::TimedOut, message))
     }
-}
 
-impl Read for DeadlineStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read_raw(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.arm_timeout(false)?;
-        let read = match &mut self.transport {
-            Transport::Plain(stream) => stream.read(buf),
-            Transport::Tls(stream) => stream.read(buf),
-        };
-        let read = match read {
+        let read = match self.tcp.read(buf) {
             Ok(read) => read,
             Err(e) => return Err(self.map_timeout(e)),
         };
         self.check_deadline()?;
         Ok(read)
     }
-}
 
-impl Write for DeadlineStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    fn write_raw(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.arm_timeout(true)?;
-        let written = match &mut self.transport {
-            Transport::Plain(stream) => stream.write(buf),
-            Transport::Tls(stream) => stream.write(buf),
-        };
-        let written = match written {
+        let written = match self.tcp.write(buf) {
             Ok(written) => written,
             Err(e) => return Err(self.map_timeout(e)),
         };
@@ -430,15 +441,130 @@ impl Write for DeadlineStream {
         Ok(written)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    fn flush_raw(&mut self) -> io::Result<()> {
         self.arm_timeout(true)?;
-        let flushed = match &mut self.transport {
-            Transport::Plain(stream) => stream.flush(),
-            Transport::Tls(stream) => stream.flush(),
-        };
-        match flushed {
+        match self.tcp.flush() {
             Ok(()) => self.check_deadline(),
             Err(e) => Err(self.map_timeout(e)),
+        }
+    }
+}
+
+impl Read for SocketIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_raw(buf)
+    }
+}
+
+impl Write for SocketIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_raw(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_raw()
+    }
+}
+
+#[derive(Debug)]
+enum Transport {
+    Plain(SocketIo),
+    Tls(Box<StreamOwned<ClientConnection, SocketIo>>),
+}
+
+#[derive(Debug)]
+struct DeadlineStream {
+    transport: Transport,
+}
+
+impl DeadlineStream {
+    fn new(stream: TcpStream, deadline: Deadline) -> Self {
+        DeadlineStream {
+            transport: Transport::Plain(SocketIo::new(stream, deadline)),
+        }
+    }
+
+    fn new_tls(stream: StreamOwned<ClientConnection, SocketIo>) -> Self {
+        DeadlineStream {
+            transport: Transport::Tls(Box::new(stream)),
+        }
+    }
+
+    fn socket_mut(&mut self) -> &mut SocketIo {
+        match &mut self.transport {
+            Transport::Plain(socket) => socket,
+            Transport::Tls(stream) => &mut stream.sock,
+        }
+    }
+
+    fn set_streaming_timeouts(&mut self, timeout: Duration) -> Res<()> {
+        self.socket_mut().set_streaming_timeouts(timeout);
+        Ok(())
+    }
+
+    fn set_streaming_read_timeout(&mut self, timeout: Duration) -> Res<()> {
+        self.socket_mut().set_streaming_read_timeout(timeout);
+        Ok(())
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &mut self.transport {
+            Transport::Plain(socket) => {
+                socket.begin_read();
+                socket.read_raw(buf)
+            }
+            Transport::Tls(stream) => {
+                stream.sock.begin_read();
+                let read = stream.read(buf);
+                match read {
+                    Ok(read) => {
+                        stream.sock.check_deadline()?;
+                        Ok(read)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.transport {
+            Transport::Plain(socket) => {
+                socket.begin_write();
+                socket.write_raw(buf)
+            }
+            Transport::Tls(stream) => {
+                stream.sock.begin_write();
+                let written = stream.write(buf);
+                match written {
+                    Ok(written) => {
+                        stream.sock.check_deadline()?;
+                        Ok(written)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.transport {
+            Transport::Plain(socket) => {
+                socket.begin_write();
+                socket.flush_raw()
+            }
+            Transport::Tls(stream) => {
+                stream.sock.begin_write();
+                let flushed = stream.flush();
+                match flushed {
+                    Ok(()) => stream.sock.check_deadline(),
+                    Err(e) => Err(e),
+                }
+            }
         }
     }
 }
@@ -565,65 +691,114 @@ impl HttpClient {
 
     fn connect(&self, deadline: Deadline) -> Res<DeadlineStream> {
         let authority = self.url.authority();
+        let tls_config = if self.url.is_https() {
+            Some(self.tls_config()?)
+        } else {
+            None
+        };
         let addrs = resolve_addrs(&self.url.host, self.url.port, &authority, deadline)?;
-        let mut last: Option<io::Error> = None;
+        let connect_budget = deadline.remaining()?.min(CONNECT_TIMEOUT);
+        let capped = connect_budget >= CONNECT_TIMEOUT;
+        let phase = Deadline::new(connect_budget);
+        let mut last_error: Option<String> = None;
         for addr in addrs {
-            let timeout = deadline.remaining()?.min(CONNECT_TIMEOUT);
-            let tcp = match TcpStream::connect_timeout(&addr, timeout) {
+            let remaining = match phase.remaining() {
+                Ok(remaining) => remaining,
+                Err(_) => {
+                    return zb_err(connect_phase_timeout(
+                        &authority,
+                        deadline,
+                        capped,
+                        connect_budget,
+                        false,
+                    ));
+                }
+            };
+            let tcp = match TcpStream::connect_timeout(&addr, remaining) {
                 Ok(stream) => stream,
                 Err(e) => {
-                    last = Some(e);
+                    if phase.remaining().is_err() {
+                        return zb_err(connect_phase_timeout(
+                            &authority,
+                            deadline,
+                            capped,
+                            connect_budget,
+                            false,
+                        ));
+                    }
+                    last_error = Some(format!(
+                        "cannot connect to {}: {}",
+                        authority,
+                        os_error_text(&e)
+                    ));
                     continue;
                 }
             };
-            if self.url.is_https() {
-                return self.wrap_tls(tcp, deadline);
+            if let Some(config) = &tls_config {
+                match self.wrap_tls(tcp, config.clone(), deadline, phase) {
+                    Ok(stream) => return Ok(stream),
+                    Err(error) => {
+                        if phase.remaining().is_err() {
+                            return zb_err(connect_phase_timeout(
+                                &authority,
+                                deadline,
+                                capped,
+                                connect_budget,
+                                true,
+                            ));
+                        }
+                        last_error = Some(error);
+                        continue;
+                    }
+                }
             }
             return Ok(DeadlineStream::new(tcp, deadline));
+        }
+        if phase.remaining().is_err() {
+            return zb_err(connect_phase_timeout(
+                &authority,
+                deadline,
+                capped,
+                connect_budget,
+                false,
+            ));
         }
         if deadline.remaining().is_err() {
             return zb_err(timeout_error(deadline.total));
         }
-        zb_err(format!(
-            "cannot connect to {}: {}",
-            authority,
-            last.map(|e| os_error_text(&e))
-                .unwrap_or_else(|| "no address".to_string())
-        ))
+        match last_error {
+            Some(error) => zb_err(error),
+            None => zb_err(format!("cannot connect to {}: no address", authority)),
+        }
     }
 
-    fn wrap_tls(&self, tcp: TcpStream, deadline: Deadline) -> Res<DeadlineStream> {
+    fn wrap_tls(
+        &self,
+        tcp: TcpStream,
+        config: Arc<ClientConfig>,
+        deadline: Deadline,
+        phase: Deadline,
+    ) -> Res<DeadlineStream> {
         let authority = self.url.authority();
-        let config = self.tls_config()?;
         let server_name = ServerName::try_from(self.url.host.clone())
             .map_err(|_| format!("invalid TLS server name: {}", self.url.host))?;
         let mut connection = ClientConnection::new(config, server_name)
             .map_err(|e| format!("cannot start TLS for {}: {}", authority, e))?;
-        let handshake_deadline = Deadline::new(deadline.remaining()?.min(CONNECT_TIMEOUT));
-        let mut stream = DeadlineStream::new(tcp, handshake_deadline);
+        let mut socket = SocketIo::new(tcp, phase);
         while connection.is_handshaking() {
-            match connection.complete_io(&mut stream) {
+            match connection.complete_io(&mut socket) {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e)
-                    if e.kind() == io::ErrorKind::TimedOut
-                        || e.kind() == io::ErrorKind::WouldBlock =>
-                {
-                    return zb_err(timeout_error(handshake_deadline.total));
-                }
                 Err(e) => {
                     return zb_err(format!("TLS handshake with {} failed: {}", authority, e));
                 }
             }
         }
-        let tcp = match stream.transport {
-            Transport::Plain(tcp) => tcp,
-            Transport::Tls(_) => unreachable!("plain handshake stream"),
-        };
-        Ok(DeadlineStream::new_tls(
-            StreamOwned::new(connection, tcp),
-            deadline,
-        ))
+        socket.deadline = Some(deadline);
+        socket.active = None;
+        Ok(DeadlineStream::new_tls(StreamOwned::new(
+            connection, socket,
+        )))
     }
 
     fn write_request(
@@ -1239,8 +1414,9 @@ mod tests {
     use rustls::server::ServerConnection;
     use rustls::ServerConfig;
     use std::ffi::OsString;
-    use std::net::{TcpListener, TcpStream};
-    use std::path::Path;
+    use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::MutexGuard;
     use std::thread::JoinHandle;
 
@@ -1648,30 +1824,53 @@ mod tests {
     }
 
     static SSL_ENV_LOCK: Mutex<()> = Mutex::new(());
+    static SSL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     struct SslCertGuard {
         _lock: MutexGuard<'static, ()>,
         old_file: Option<OsString>,
         old_dir: Option<OsString>,
+        dir: PathBuf,
+    }
+
+    fn ssl_test_dir(label: &str) -> PathBuf {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let n = SSL_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
+        base.join("zb-tests")
+            .join("mcp-https")
+            .join(format!("{}-{}-{}", label, std::process::id(), n))
     }
 
     impl SslCertGuard {
         fn with_ca(pem: &str, label: &str) -> Self {
             let lock = SSL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/zb-tests/mcp-https")
-                .join(format!("{}-{}", label, std::process::id()));
+            let dir = ssl_test_dir(label);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("ca.pem");
             std::fs::write(&path, pem).unwrap();
+            Self::activate(lock, dir, &path)
+        }
+
+        fn with_missing(label: &str) -> Self {
+            let lock = SSL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = ssl_test_dir(label);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("missing.pem");
+            Self::activate(lock, dir, &path)
+        }
+
+        fn activate(lock: MutexGuard<'static, ()>, dir: PathBuf, path: &Path) -> Self {
             let old_file = std::env::var_os("SSL_CERT_FILE");
             let old_dir = std::env::var_os("SSL_CERT_DIR");
-            std::env::set_var("SSL_CERT_FILE", &path);
+            std::env::set_var("SSL_CERT_FILE", path);
             std::env::remove_var("SSL_CERT_DIR");
             SslCertGuard {
                 _lock: lock,
                 old_file,
                 old_dir,
+                dir,
             }
         }
     }
@@ -1686,14 +1885,14 @@ mod tests {
                 Some(value) => std::env::set_var("SSL_CERT_DIR", value),
                 None => std::env::remove_var("SSL_CERT_DIR"),
             }
+            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
-    fn accept_tls(
+    fn finish_tls_accept(
         config: &Arc<ServerConfig>,
-        listener: &TcpListener,
+        tcp: TcpStream,
     ) -> Option<(TlsServerStream, Option<String>)> {
-        let (tcp, _) = listener.accept().ok()?;
         tcp.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
         tcp.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
         let connection = ServerConnection::new(config.clone()).ok()?;
@@ -1705,6 +1904,14 @@ mod tests {
         }
         let sni = stream.conn.server_name().map(|name| name.to_string());
         Some((stream, sni))
+    }
+
+    fn accept_tls(
+        config: &Arc<ServerConfig>,
+        listener: &TcpListener,
+    ) -> Option<(TlsServerStream, Option<String>)> {
+        let (tcp, _) = listener.accept().ok()?;
+        finish_tls_accept(config, tcp)
     }
 
     fn read_http_request(stream: &mut impl Read) -> String {
@@ -1737,21 +1944,40 @@ mod tests {
         stream.flush().unwrap();
     }
 
+    fn write_tls_slowly(
+        stream: &mut TlsServerStream,
+        response: &str,
+        chunk: usize,
+        gap: Duration,
+    ) {
+        stream.conn.writer().write_all(response.as_bytes()).unwrap();
+        let mut wire = Vec::new();
+        while stream.conn.wants_write() {
+            stream.conn.write_tls(&mut wire).unwrap();
+        }
+        for part in wire.chunks(chunk) {
+            if stream.sock.write_all(part).is_err() {
+                return;
+            }
+            let _ = stream.sock.flush();
+            std::thread::sleep(gap);
+        }
+    }
+
     struct SeenRequest {
         request: String,
         sni: Option<String>,
     }
 
-    fn spawn_tls_server<F>(
+    fn spawn_tls_server_on<F>(
+        listener: TcpListener,
         config: Arc<ServerConfig>,
         connections: usize,
         mut handler: F,
-    ) -> (u16, Arc<Mutex<Vec<SeenRequest>>>, JoinHandle<()>)
+    ) -> (Arc<Mutex<Vec<SeenRequest>>>, JoinHandle<()>)
     where
         F: FnMut(usize, &mut TlsServerStream) + Send + 'static,
     {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let seen_thread = seen.clone();
         let handle = std::thread::spawn(move || {
@@ -1767,6 +1993,20 @@ mod tests {
                 handler(index, &mut stream);
             }
         });
+        (seen, handle)
+    }
+
+    fn spawn_tls_server<F>(
+        config: Arc<ServerConfig>,
+        connections: usize,
+        handler: F,
+    ) -> (u16, Arc<Mutex<Vec<SeenRequest>>>, JoinHandle<()>)
+    where
+        F: FnMut(usize, &mut TlsServerStream) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, handle) = spawn_tls_server_on(listener, config, connections, handler);
         (port, seen, handle)
     }
 
@@ -1964,18 +2204,161 @@ mod tests {
     }
 
     #[test]
+    fn https_refuses_empty_or_missing_trust_store() {
+        for missing in [false, true] {
+            let guard = if missing {
+                SslCertGuard::with_missing("https-missing-trust")
+            } else {
+                SslCertGuard::with_ca("", "https-empty-trust")
+            };
+            let client = HttpClient::new(
+                parse_url("https://127.0.0.1:9").unwrap(),
+                "test-token".to_string(),
+            );
+            let err = client
+                .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+                .unwrap_err();
+            assert!(err.contains("system trust store"), "{err}");
+            assert!(!err.contains("test-token"), "{err}");
+            drop(guard);
+        }
+    }
+
+    #[test]
+    fn https_handshake_times_out_at_the_connect_cap() {
+        let pki = TestTls::new();
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-handshake-timeout");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            loop {
+                match tcp.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let deadline = Deadline::new(Duration::from_secs(10));
+        let started = Instant::now();
+        let err = client
+            .post_jsonrpc_with_deadline(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                deadline,
+            )
+            .expect_err("a server that never answers the handshake must time out");
+        let elapsed = started.elapsed();
+        assert!(
+            err.contains(&format!("TLS handshake with 127.0.0.1:{port}")),
+            "{err}"
+        );
+        assert!(err.contains("timed out after 5s"), "{err}");
+        assert!(!err.contains("request timed out"), "{err}");
+        assert!(elapsed >= Duration::from_millis(4500), "took {:?}", elapsed);
+        assert!(elapsed < Duration::from_secs(7), "took {:?}", elapsed);
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_handshake_failure_tries_remaining_resolved_addresses() {
+        let pki = TestTls::new();
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-multi-address");
+        let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(v6) = TcpListener::bind(("::1", port)) else {
+            drop(guard);
+            return;
+        };
+        let addrs: Vec<std::net::SocketAddr> = ("localhost", port)
+            .to_socket_addrs()
+            .unwrap()
+            .collect();
+        if !addrs.iter().any(|addr| addr.is_ipv4()) || !addrs.iter().any(|addr| addr.is_ipv6()) {
+            drop(guard);
+            return;
+        }
+        let (bad_listener, good_listener) = if addrs[0].is_ipv4() {
+            (v4, v6)
+        } else {
+            (v6, v4)
+        };
+        let bad_config = pki.server_config(&["other.example.test"]);
+        let good_config = pki.server_config(&["localhost"]);
+        let bad_contacted = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let bad_flag = bad_contacted.clone();
+        let bad_stop = stop.clone();
+        bad_listener.set_nonblocking(true).unwrap();
+        let bad_handle = std::thread::spawn(move || loop {
+            match bad_listener.accept() {
+                Ok((tcp, _)) => {
+                    bad_flag.store(true, Ordering::SeqCst);
+                    let _ = tcp.set_nonblocking(false);
+                    if let Some((mut stream, _)) = finish_tls_accept(&bad_config, tcp) {
+                        let _ = read_http_request(&mut stream);
+                        let _ = stream.write_all(json_ok("{}").as_bytes());
+                        let _ = stream.conn.send_close_notify();
+                        let _ = stream.flush();
+                    }
+                    return;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if bad_stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return,
+            }
+        });
+        let (_, good_handle) =
+            spawn_tls_server_on(good_listener, good_config, 1, move |_, stream| {
+                write_tls_response(
+                    stream,
+                    &json_ok(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#),
+                );
+            });
+        let client = HttpClient::new(
+            parse_url(&format!("https://localhost:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let reply = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap()
+            .expect("json body");
+        assert!(String::from_utf8_lossy(&reply).contains("\"ok\":true"));
+        stop.store(true, Ordering::SeqCst);
+        assert!(
+            bad_contacted.load(Ordering::SeqCst),
+            "the first resolved address should have been tried and rejected"
+        );
+        bad_handle.join().unwrap();
+        good_handle.join().unwrap();
+        drop(guard);
+    }
+
+    #[test]
     fn https_request_times_out_when_server_stalls() {
         let pki = TestTls::new();
         let config = pki.server_config(&["127.0.0.1"]);
-        let (port, _seen, handle) = spawn_tls_server(config, 1, |_, _stream| {
-            std::thread::sleep(Duration::from_millis(600));
+        let reached = Arc::new(AtomicBool::new(false));
+        let reached_handler = reached.clone();
+        let (port, _seen, handle) = spawn_tls_server(config, 1, move |_, _stream| {
+            reached_handler.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(900));
         });
         let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-timeout");
         let client = HttpClient::new(
             parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
             "test-token".to_string(),
         );
-        let deadline = Deadline::new(Duration::from_millis(200));
+        let deadline = Deadline::new(Duration::from_millis(400));
         let started = Instant::now();
         let err = client
             .post_jsonrpc_with_deadline(
@@ -1985,7 +2368,11 @@ mod tests {
             .expect_err("stalled TLS server must time out");
         let elapsed = started.elapsed();
         assert!(err.contains("timed out"), "{err}");
-        assert!(elapsed < Duration::from_millis(1000), "took {:?}", elapsed);
+        assert!(
+            reached.load(Ordering::SeqCst),
+            "the handshake and request must finish before the response stall"
+        );
+        assert!(elapsed < Duration::from_millis(1200), "took {:?}", elapsed);
         drop(guard);
         handle.join().unwrap();
     }
@@ -1997,7 +2384,7 @@ mod tests {
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
         let other_port = other.local_addr().unwrap().port();
         other.set_nonblocking(true).unwrap();
-        let (port, seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+        let (port, seen, handle) = spawn_tls_server(config, 3, move |_, stream| {
             write_tls_response(
                 stream,
                 &format!(
@@ -2015,16 +2402,113 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("returned HTTP 302"), "{err}");
         assert!(!err.contains("test-token"), "{err}");
+        let err = client.open_event_stream(None).unwrap_err();
+        assert!(err.contains("HTTP 302"), "{err}");
+        assert!(!err.contains("test-token"), "{err}");
+        let mut transfer = client.start_transfer("GET", "/files/x", &[]).unwrap();
+        let (status, _headers) = transfer.head(Duration::from_secs(5)).unwrap();
+        assert_eq!(status, 302);
         handle.join().unwrap();
-        assert!(seen.lock().unwrap()[0]
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|entry| entry
             .request
-            .contains("Authorization: Bearer test-token"));
+            .contains("Authorization: Bearer test-token")));
         std::thread::sleep(Duration::from_millis(100));
         assert!(
             matches!(other.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock),
             "a redirect target must never be contacted"
         );
         drop(guard);
+    }
+
+    #[test]
+    fn https_slow_drip_record_fails_request_deadline() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let response = json_ok(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#);
+        let (port, _seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+            write_tls_slowly(stream, &response, 8, Duration::from_millis(40));
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-slow-request");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let deadline = Deadline::new(Duration::from_millis(200));
+        let started = Instant::now();
+        let err = client
+            .post_jsonrpc_with_deadline(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                deadline,
+            )
+            .expect_err("a slow-dripped TLS record must hit the request deadline");
+        let elapsed = started.elapsed();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(elapsed < Duration::from_millis(600), "took {:?}", elapsed);
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_slow_drip_record_fails_sse_read_timeout() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let (port, _seen, handle) = spawn_tls_server(config, 1, |_, stream| {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+            write_tls_slowly(stream, "data: {\"x\":1}\n\n", 1, Duration::from_millis(40));
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-slow-sse");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let mut reader = client.open_event_stream(None).unwrap();
+        let started = Instant::now();
+        let mut line = String::new();
+        let err = reader
+            .read_line(&mut line)
+            .expect_err("a slow-dripped TLS record must fail the SSE read timeout");
+        let elapsed = started.elapsed();
+        assert!(
+            err.kind() == io::ErrorKind::TimedOut || err.kind() == io::ErrorKind::WouldBlock,
+            "{:?}",
+            err
+        );
+        assert!(elapsed < Duration::from_millis(1400), "took {:?}", elapsed);
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_slow_drip_record_fails_transfer_head_timeout() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        let (port, _seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+            write_tls_slowly(stream, response, 4, Duration::from_millis(20));
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-slow-transfer");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let mut transfer = client.start_transfer("GET", "/files/x", &[]).unwrap();
+        let started = Instant::now();
+        let err = transfer
+            .head(Duration::from_millis(200))
+            .expect_err("a slow-dripped TLS record must fail the transfer head wait");
+        let elapsed = started.elapsed();
+        assert!(
+            err.contains("timed out") || err.contains("no answer"),
+            "{err}"
+        );
+        assert!(elapsed < Duration::from_millis(500), "took {:?}", elapsed);
+        drop(guard);
+        handle.join().unwrap();
     }
 
     #[test]

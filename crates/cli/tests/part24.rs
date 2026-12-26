@@ -896,7 +896,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
 }
 
 #[test]
-fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
+fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
     let t = T::new();
     t.init();
     let config_dir = t.tmp.join("opencode-config");
@@ -981,7 +981,9 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
     let servers = config["mcp"]["servers"]
         .as_object()
         .expect("servers object");
-    let (_, entry) = servers.iter().next().unwrap();
+    assert_eq!(servers.len(), 1, "exactly one zb entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
     assert_eq!(
         entry["command"],
         json!([
@@ -992,6 +994,14 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
             "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
         ])
     );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["url"],
+        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+    );
+    assert_eq!(report["registration"], json!("direct-merge"));
+    assert_eq!(report["server"].as_str(), Some(name.as_str()));
+    assert!(report["url"].as_str().unwrap().starts_with("https://"));
     let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
 }

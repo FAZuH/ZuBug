@@ -1976,7 +1976,8 @@ Without these settings, `zb`'s own setup counts, so a machine that already
 runs `zb mcp proxy` needs no extra file:
 
 - **Server:** the `zb mcp proxy --url ...` entry that `zb mcp connect --http`
-  writes to `<project>/.opencode/opencode.json` (`mcp.servers.zb-<hash>`). It
+  writes to `<project>/.opencode/opencode.json` (`mcp.servers.zb-<hash>`). An
+  `http://` or `https://` entry counts on the same rules. It
   counts only if no token or token file is set and a login is saved for it.
   Entries that name two servers, or a disabled entry, count for nothing.
 - **Token:** the login of `zb auth login` for exactly the server's scheme, host

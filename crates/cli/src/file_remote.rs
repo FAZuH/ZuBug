@@ -72,7 +72,8 @@ impl Answer {
 }
 
 impl Remote {
-    /// The server a workspace's zb entry names, such as `http://host:port/mcp`.
+    /// The server a workspace's zb entry names, such as `http://host:port/mcp`
+    /// or `https://host/mcp`.
     pub fn new(server: &str) -> Res<Remote> {
         let url = parse_url(server)?;
         let path = url.path.trim_end_matches('/');
