@@ -54,6 +54,7 @@ struct CheckIn {
 
 struct WrittenCheckIn {
     auto_accept: bool,
+    healthy: bool,
     resolved: Option<(String, String)>,
     gone_slots: Vec<String>,
 }
@@ -392,6 +393,19 @@ fn resolve_work(
     }
 }
 
+fn resolve_joined_work(
+    conn: &rusqlite::Connection,
+    machine: &str,
+) -> CampaignResult<Option<(CampaignRow, String)>> {
+    let Some(campaign) = active_campaign(conn)? else {
+        return Ok(None);
+    };
+    let Some(joined_at) = load_join(conn, &campaign.id, machine)? else {
+        return Ok(None);
+    };
+    Ok(Some((campaign, joined_at)))
+}
+
 fn apply_check_in_writes(
     tx: &rusqlite::Transaction<'_>,
     check_in: &CheckIn,
@@ -477,7 +491,7 @@ fn apply_check_in_writes(
     let resolved = if healthy {
         resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
     } else {
-        None
+        resolve_joined_work(tx, &machine)?
     };
     let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
     if let Some(map) = data.as_object_mut() {
@@ -555,6 +569,7 @@ fn apply_check_in_writes(
 
     Ok(WrittenCheckIn {
         auto_accept,
+        healthy,
         resolved: resolved.map(|(row, joined_at)| (row.id, joined_at)),
         gone_slots,
     })
@@ -595,9 +610,13 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
                 "programs": row.data.get("programs").cloned().unwrap_or_else(|| json!([])),
                 "instruction": row.data.get("instruction").cloned().unwrap_or(Value::Null),
                 "targets": row.data.get("targets").cloned().unwrap_or_else(|| json!([])),
-                "assignment": {
-                    "coordinator": coordinator,
-                    "orchestrator": true,
+                "assignment": if written.healthy {
+                    json!({
+                        "coordinator": coordinator,
+                        "orchestrator": true,
+                    })
+                } else {
+                    Value::Null
                 },
                 "task_label": format!("campaign={}", row.id),
                 "joined_at": joined_at,

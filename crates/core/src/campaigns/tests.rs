@@ -1756,9 +1756,14 @@ fn unhealthy_machine_gets_no_campaign_no_slots_and_unhealthy_slot_reason() {
     unhealthy["ready"]["workspace"] = json!(false);
     unhealthy["slots"] = json!(["s-1"]);
     let response = plugin_check_in(store, &unhealthy, at("2026-01-05T10:00:01Z")).unwrap();
-    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
     assert_eq!(response["stop"], Value::Null);
-    assert_eq!(response["limits"], json!([]));
+    assert_eq!(
+        response["limits"],
+        json!([{"scope": "fleet", "budget": "subagents", "limit": 5, "used": 0}])
+    );
     assert_eq!(response["gone_slots"], json!(["s-1"]));
     let left: i64 = store
         .open_db()
@@ -1772,6 +1777,10 @@ fn unhealthy_machine_gets_no_campaign_no_slots_and_unhealthy_slot_reason() {
     let healthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
     let response = plugin_check_in(store, &healthy, at("2026-01-05T10:00:03Z")).unwrap();
     assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(
+        response["campaign"]["assignment"],
+        json!({"coordinator": true, "orchestrator": true})
+    );
     let slot = plugin_slot_put(store, "s-2", &slot_body, at("2026-01-05T10:00:03Z")).unwrap();
     assert_eq!(slot["granted"], json!(true));
 }
@@ -2000,4 +2009,108 @@ fn unsupported_api_frees_the_machines_slots() {
         .query_row("SELECT COUNT(*) FROM campaign_slots", [], |row| row.get(0))
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[test]
+fn unhealthy_joined_machine_receives_operator_force_stop_and_limits() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({"time_seconds": {"limit": 100000, "mode": "warn"}}),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    stop_campaign(
+        store,
+        &id,
+        &json!({"mode": "force"}),
+        t0 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    let mut unhealthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["workspace"] = json!(false);
+    let response = plugin_check_in(store, &unhealthy, t0 + chrono::Duration::seconds(2)).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["scope"], json!("fleet"));
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["limits"][0]["budget"], json!("time_seconds"));
+    assert_eq!(response["limits"][0]["limit"], json!(100000));
+}
+
+#[test]
+fn unhealthy_joined_machine_receives_machine_budget_stop() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"tokens": {"limit": 1000, "mode": "force"}}}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let healthy = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session("ses_a1", "hunter", true, tokens(1500, 0, 0, 0, 0))],
+        vec![],
+    );
+    plugin_check_in(store, &healthy, t0 + chrono::Duration::seconds(1)).unwrap();
+    let mut unhealthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["model"] = json!(false);
+    let response = plugin_check_in(store, &unhealthy, t0 + chrono::Duration::seconds(2)).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["scope"], json!("machine"));
+    assert_eq!(response["stop"]["machine"], json!("hunt-box-1"));
+    assert_eq!(response["stop"]["budget"], json!("tokens"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(
+        response["limits"][0],
+        json!({"scope": "machine", "machine": "hunt-box-1", "budget": "tokens", "limit": 1000, "used": 1500, "mode": "force"})
+    );
+}
+
+#[test]
+fn unhealthy_never_joined_machine_gets_null_and_does_not_join() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let mut unhealthy = checkin("hunt-box-9", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["context_watch"] = json!(false);
+    let response = plugin_check_in(store, &unhealthy, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["limits"], json!([]));
+    let joined: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_machine_joins WHERE campaign = ?1 AND machine = 'hunt-box-9'",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(joined, 0, "unhealthy machine must not join");
+    let healthy = checkin("hunt-box-9", Some(&id), vec![], vec![]);
+    let response = plugin_check_in(store, &healthy, t0 + chrono::Duration::seconds(2)).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(
+        response["campaign"]["assignment"],
+        json!({"coordinator": false, "orchestrator": true})
+    );
 }
