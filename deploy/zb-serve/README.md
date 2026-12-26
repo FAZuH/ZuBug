@@ -222,8 +222,10 @@ a token file into the volume before first start:
    (`docker compose ps`). Later token rotation is done from the web
    Settings page; it rewrites the token file in place (`/data/serve-token`
    by default, or `ZUBUG_SERVE_TOKEN_FILE`). Reviewer accounts and finding
-   assignments are available through the HTTP API now; the web client lands in
-   a later step. `POST /api/accounts` creates a reviewer, `POST
+   assignments are managed in the web UI: **Settings → Accounts** and the
+   **Reviewers** box on a finding's page (see
+   [Web accounts and reviewers in docs/zb.md](../../docs/zb.md#web-accounts-and-reviewers)).
+   The same actions are these HTTP routes: `POST /api/accounts` creates a reviewer, `POST
    /api/accounts/<name>` disables or enables one, `POST
    /api/accounts/<name>/password` resets a reviewer and ends their sessions,
    `POST /api/auth/password` changes the caller's own password (new session
@@ -237,6 +239,21 @@ a token file into the volume before first start:
 The volume persists across container recreation: store.db, auth.db (accounts,
 password hashes, sessions and assignments, in `ZUBUG_WEB_DATA_DIR` or the store
 root), the web snapshot (if taken), and a rotated serve-token all survive.
+
+## Web accounts
+
+Open the web UI after first start and sign in. On the first visit the page
+shows **Set the web password**; after that **Log in to zb web** takes **Name**
+and **Password**, and an empty **Name** signs in as `admin`, the only admin
+account. The admin creates reviewers, disables or enables them and sets their
+passwords in **Settings → Accounts**. On a finding's page, the **Reviewers**
+box assigns an enabled reviewer and takes the finding back with **Take back**.
+Each account changes its own password under **Settings → Your password**. A
+reviewer's browser has only **My findings** and **Settings**, shows only
+assigned findings, and allows editing only `FORM.md` and `NOTES.md`.
+
+The full walk-through, with each screen's labels, is
+[Web accounts and reviewers in docs/zb.md](../../docs/zb.md#web-accounts-and-reviewers).
 
 ## Add a platform or program
 
