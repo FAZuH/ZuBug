@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { enc, getJSON, s, type AnyObj } from "@/lib/api";
+import { showsAsk, showsEvidenceZip, showsVideoFeedback, type Role } from "@/lib/accounts";
 import { attachmentNote, zipNote } from "@/lib/attachments";
 import { copyText } from "@/lib/clipboard";
 import {
@@ -335,7 +336,17 @@ function FileList({ files, onOpen, openPath }: { files: ReviewFile[]; onOpen: (f
   );
 }
 
-function Videos({ finding, files, onSaved }: { finding: FindingRef; files: ReviewFile[]; onSaved: () => void }) {
+function Videos({
+  finding,
+  files,
+  onSaved,
+  allowFeedback,
+}: {
+  finding: FindingRef;
+  files: ReviewFile[];
+  onSaved: () => void;
+  allowFeedback: boolean;
+}) {
   const videos = videoFiles(files);
   const [chosen, setChosen] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -366,7 +377,9 @@ function Videos({ finding, files, onSaved }: { finding: FindingRef; files: Revie
         </div>
       )}
       <Video key={file.path} finding={finding} file={file} videoRef={videoRef} onTime={setCurrentTime} />
-      <VideoComments key={key} finding={finding} videoRef={videoRef} currentTime={currentTime} onSaved={onSaved} />
+      {allowFeedback && (
+        <VideoComments key={key} finding={finding} videoRef={videoRef} currentTime={currentTime} onSaved={onSaved} />
+      )}
     </div>
   );
 }
@@ -456,8 +469,9 @@ function EditNotices({ editor, finding, files, copy }: { editor: Editor; finding
 
 // ------- the page -------
 
-export function ReviewView({ platform, handle, slug }: FindingRef) {
+export function ReviewView({ platform, handle, slug, role }: FindingRef & { role: Role }) {
   const finding = { platform, handle, slug };
+  const parts = PARTS.filter((p) => showsAsk(role) || p.id !== "ask");
   const wide = useMedia("(min-width: 1024px)");
   const [doc, setDoc] = useState<Doc>("form");
   const [part, setPart] = useState<Part>("form");
@@ -663,16 +677,23 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
             <Panel label="Video">
               <Eyebrow>PoC video</Eyebrow>
               {filesGate((all) => (
-                <Videos finding={finding} files={all} onSaved={retryFiles} />
+                <Videos
+                  finding={finding}
+                  files={all}
+                  onSaved={retryFiles}
+                  allowFeedback={showsVideoFeedback(role)}
+                />
               ))}
             </Panel>
           </div>
           <aside className="flex min-w-0 flex-col gap-4">
-            <Panel label="Ask">
-              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
-            </Panel>
+            {showsAsk(role) && (
+              <Panel label="Ask">
+                <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
+              </Panel>
+            )}
             <Panel label="Files and attachments">
-              {listing?.evidenceZip && (
+              {listing?.evidenceZip && showsEvidenceZip(role) && (
                 <EvidenceZipPanel finding={finding} zip={listing.evidenceZip} onRebuilt={retryFiles} />
               )}
               {filesGate((all) => (
@@ -685,13 +706,20 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
         <>
           <Panel label={PARTS.find((p) => p.id === part)!.label}>
             {showsMarkdown(part) && <ModeToggle mode={mode} onMode={setMode} />}
-            {part === "files" && listing?.evidenceZip && (
+            {part === "files" && listing?.evidenceZip && showsEvidenceZip(role) && (
               <EvidenceZipPanel finding={finding} zip={listing.evidenceZip} onRebuilt={retryFiles} />
             )}
             {part === "form" && formBody()}
             {part === "notes" && notesBody()}
             {part === "video" &&
-              filesGate((all) => <Videos finding={finding} files={all} onSaved={retryFiles} />)}
+              filesGate((all) => (
+                <Videos
+                  finding={finding}
+                  files={all}
+                  onSaved={retryFiles}
+                  allowFeedback={showsVideoFeedback(role)}
+                />
+              ))}
             {part === "files" &&
               (opened ? (
                 <>
@@ -706,7 +734,9 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               ) : (
                 filesGate((all) => <FileList files={all} onOpen={open} />)
               ))}
-            {part === "ask" && <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />}
+            {part === "ask" && showsAsk(role) && (
+              <AskPanel finding={finding} openPath={askOpenPath} unsaved={unsavedAsk} files={list} editor={editor} />
+            )}
           </Panel>
           <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background pb-[env(safe-area-inset-bottom)]">
             {((part === "form" && form) || (part === "notes" && editable(list, "NOTES.md"))) && (
@@ -716,7 +746,7 @@ export function ReviewView({ platform, handle, slug }: FindingRef) {
               </div>
             )}
             <nav aria-label="Parts" className="flex">
-              {PARTS.map((p) => (
+              {parts.map((p) => (
                 <button
                   key={p.id}
                   type="button"
