@@ -1684,6 +1684,38 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
     assert_eq!(fresh.status, 200, "{}", fresh.text());
     assert_eq!(fresh.json(), json!({"granted": false, "reason": "excluded"}));
 
+    // Excluded wins over unhealthy for held slots and for the new-slot reason.
+    let mut excluded_unhealthy = checkin_body(Some(&id));
+    excluded_unhealthy["ready"]["workspace"] = json!(false);
+    excluded_unhealthy["slots"] = json!(["s-1"]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&excluded_unhealthy));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let held: i64 = t
+        .db()
+        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(held, 1, "excluded keeps a held slot even when unhealthy");
+    let repeated = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
+    assert_eq!(repeated.status, 200, "{}", repeated.text());
+    assert_eq!(repeated.json()["granted"], json!(true));
+    let excluded_new = web.plugin(
+        "PUT",
+        "/plugin/slots/s-excluded-new",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a5"})),
+    );
+    assert_eq!(excluded_new.status, 200, "{}", excluded_new.text());
+    assert_eq!(
+        excluded_new.json(),
+        json!({"granted": false, "reason": "excluded"}),
+        "excluded wins over unhealthy for a new slot"
+    );
+
     let stopped = web.admin(
         "POST",
         &format!("/api/campaigns/{id}/stop"),

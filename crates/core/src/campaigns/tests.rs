@@ -3180,3 +3180,270 @@ fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
     .unwrap();
     assert_eq!(fresh, json!({"granted": false, "reason": "excluded"}));
 }
+
+#[test]
+fn excluded_unhealthy_machine_keeps_held_slots_and_new_slots_answer_excluded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-1", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+
+    let t1 = t0 + chrono::Duration::seconds(10);
+    let mut unhealthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["workspace"] = json!(false);
+    unhealthy["slots"] = json!(["s-1"]);
+    let response = plugin_check_in(store, &unhealthy, t1).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t1 + chrono::Duration::seconds(90)));
+
+    let repeated = plugin_slot_put(store, "s-1", &slot_body, t1).unwrap();
+    assert_eq!(
+        repeated,
+        json!({"granted": true, "expires_at": stamp(t1 + chrono::Duration::seconds(90))})
+    );
+    let fresh = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t1,
+    )
+    .unwrap();
+    assert_eq!(
+        fresh,
+        json!({"granted": false, "reason": "excluded"}),
+        "excluded wins over unhealthy for a new slot"
+    );
+}
+
+#[test]
+fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let text_limit = super::requests::TEXT_LIMIT;
+    let id_limit = super::requests::ID_LIMIT;
+    let max_questions = super::requests::MAX_QUESTIONS;
+    let max_options = super::requests::MAX_OPTIONS;
+    let max_answers = super::requests::MAX_ANSWERS;
+    let big = |n: usize| "x".repeat(n);
+    let permission = |fields: Value| {
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-per_cap",
+            &request_body(&id, "hunt-box-1", "ses_a1", "permission", fields),
+            t0,
+        )
+    };
+    for bad in [
+        permission(permission_fields(&big(text_limit + 1), "echo hi", "")),
+        plugin_request_put(
+            store,
+            &big(id_limit + 1),
+            &request_body(
+                &id,
+                "hunt-box-1",
+                "ses_a1",
+                "permission",
+                permission_fields("shell", "echo hi", ""),
+            ),
+            t0,
+        ),
+    ] {
+        assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
+    }
+    for body in [
+        request_body(&big(id_limit + 1), "hunt-box-1", "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
+        request_body(&id, &big(id_limit + 1), "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
+        request_body(&id, "hunt-box-1", &big(id_limit + 1), "permission", permission_fields("shell", "echo hi", "")),
+    ] {
+        let mut value = body;
+        value["boot_id"] = json!("b-1");
+        assert!(matches!(
+            plugin_request_put(store, "r-hunt-box-1-per_cap2", &value, t0),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+    let secret = "sk-abcdefghijklmnop";
+    let redacted = permission(permission_fields(
+        &format!("shell {secret}"),
+        "echo secret",
+        "",
+    ))
+    .unwrap();
+    assert!(!redacted.to_string().contains(secret));
+    assert_eq!(redacted["target_redacted"], json!(false));
+
+    let needs = |detail: &str, task: Option<String>| {
+        let mut fields = json!({"detail": detail});
+        if let Some(task) = task {
+            fields["task"] = json!(task);
+        }
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-neu_cap",
+            &request_body(&id, "hunt-box-1", "ses_a1", "needs_you", fields),
+            t0,
+        )
+    };
+    assert!(matches!(needs("", None), Err(CampaignError::Invalid(_))));
+    assert!(matches!(needs("   \t", None), Err(CampaignError::Invalid(_))));
+    assert!(matches!(
+        needs("Needs an account.", Some(big(text_limit + 1))),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(needs("Needs an account.", None).is_ok());
+
+    let question = |questions: Value| {
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-que_cap",
+            &request_body(
+                &id,
+                "hunt-box-1",
+                "ses_a1",
+                "question",
+                json!({"questions": questions}),
+            ),
+            t0,
+        )
+    };
+    let one_question = |header: &str, text: &str, options: Value| {
+        json!([{
+            "header": header,
+            "question": text,
+            "options": options,
+            "multiple": false,
+            "custom": true,
+        }])
+    };
+    for bad in [
+        question(one_question(&big(text_limit + 1), "Which?", json!([]))),
+        question(one_question("Account", &big(text_limit + 1), json!([]))),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!([{"label": big(text_limit + 1), "description": ""}]),
+        )),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!([{"label": "a", "description": big(text_limit + 1)}]),
+        )),
+        question(json!(vec![json!({
+            "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
+        }); max_questions + 1])),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!(vec![json!({"label": "a", "description": ""}); max_options + 1]),
+        )),
+    ] {
+        assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
+    }
+
+    let valid_question = question(one_question(
+        "Account",
+        "Which?",
+        json!([
+            {"label": "account A", "description": ""},
+            {"label": "account B", "description": ""}
+        ]),
+    ))
+    .unwrap();
+    assert_eq!(valid_question["status"], json!("pending"));
+    let question_request = plugin_request_put(
+        store,
+        "r-hunt-box-1-que_answer",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "question",
+            json!({"questions": one_question(
+                "Pick",
+                "Which?",
+                json!([{"label": "account A", "description": ""}])
+            )}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(question_request["status"], json!("pending"));
+    for bad in [
+        json!({"decision": "answer", "answers": [vec![big(text_limit + 1)]]}),
+        json!({"decision": "answer", "answers": [vec!["account A".to_string(); max_answers + 1]]}),
+        json!({"decision": "answer", "answers": vec![vec!["account A".to_string()]; max_answers + 1]}),
+        json!({"decision": "refuse", "message": big(text_limit + 1)}),
+    ] {
+        // The first question is single-select, so oversized answer lists are
+        // rejected by a cap before the single-select rule matters.
+        assert!(matches!(
+            decide_request(store, "r-hunt-box-1-que_answer", &bad, t0),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+    let done = plugin_request_put(
+        store,
+        "r-hunt-box-1-neu_message",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "needs_you",
+            json!({"detail": "Needs an account."}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(done["status"], json!("pending"));
+    assert!(matches!(
+        decide_request(
+            store,
+            "r-hunt-box-1-neu_message",
+            &json!({"decision": "done", "message": big(text_limit + 1)}),
+            t0
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        plugin_slot_put(
+            store,
+            &big(id_limit + 1),
+            &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"}),
+            t0
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        plugin_request_delete(store, &big(id_limit + 1)),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        decide_request(store, &big(id_limit + 1), &json!({"decision": "refuse"}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+}

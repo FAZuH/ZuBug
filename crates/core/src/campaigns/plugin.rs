@@ -62,19 +62,32 @@ struct WrittenCheckIn {
 }
 
 fn required_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| invalid(format!("{key} is required")))
+    let Some(text) = obj.get(key).and_then(Value::as_str) else {
+        return Err(invalid(format!("{key} is required")));
+    };
+    if text.len() > super::requests::ID_LIMIT {
+        return Err(invalid(format!("{key} is too long")));
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(invalid(format!("{key} is required")));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn optional_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<Option<String>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        Some(Value::String(_)) => Ok(None),
+        Some(Value::String(text)) => {
+            if text.len() > super::requests::ID_LIMIT {
+                return Err(invalid(format!("{key} is too long")));
+            }
+            if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text.clone()))
+            }
+        }
         Some(_) => Err(invalid(format!("{key} must be a string or null"))),
     }
 }
@@ -490,7 +503,7 @@ fn apply_check_in_writes(
     }
     let healthy = machine_healthy(&data, now);
     let excluded = super::machine_excluded(&data);
-    if !healthy {
+    if !healthy && !excluded {
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
             params![machine],
@@ -682,6 +695,9 @@ pub fn plugin_slot_put(
     if slot.trim().is_empty() {
         return Err(invalid("slot id must not be empty"));
     }
+    if slot.len() > super::requests::ID_LIMIT {
+        return Err(invalid("slot id is too long"));
+    }
     let Some(obj) = body.as_object() else {
         return Err(invalid("slot body must be a JSON object"));
     };
@@ -714,12 +730,12 @@ pub fn plugin_slot_put(
             let healthy = machine_data
                 .as_ref()
                 .is_some_and(|data| machine_healthy(data, now));
-            if !healthy {
-                return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
-            }
             let excluded = machine_data
                 .as_ref()
                 .is_some_and(super::machine_excluded);
+            if !healthy && !excluded {
+                return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
+            }
             let settings = &state.snapshot.settings;
             tx.execute(
                 "DELETE FROM campaign_slots WHERE expires_at <= ?1",
@@ -793,6 +809,9 @@ pub fn plugin_slot_put(
 pub fn plugin_slot_delete(store: &Store, slot: &str) -> CampaignResult<()> {
     if slot.trim().is_empty() {
         return Err(invalid("slot id must not be empty"));
+    }
+    if slot.len() > super::requests::ID_LIMIT {
+        return Err(invalid("slot id is too long"));
     }
     with_tx(store, |tx| {
         tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])

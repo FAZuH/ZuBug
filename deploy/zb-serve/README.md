@@ -35,6 +35,7 @@ The image entrypoint is equivalent to:
 | Web auth database | `<web state dir>/auth.db` (accounts, sessions, assignments); web state dir is `ZUBUG_WEB_DATA_DIR` > store root | `/data/auth.db` |
 | Web snapshot fallback | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `/data/web-snapshot.db` |
 | MCP serve token file | `--token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `server.token_file` | `/data/serve-token` (entrypoint passes `--token-file`) |
+| Server Discord webhook file | `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none when absent (`/data/.config/zubug/secrets/discord/notify.key` when present) |
 | Install bin dir (not used by this image) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | n/a |
 
 `ZUBUG_SERVE_BIND` (default `0.0.0.0`) and `ZUBUG_SERVE_PORT` (default `7700`)
@@ -69,6 +70,12 @@ regardless of the host shell:
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
+
+Discord notifications use `server.origin` as the public link origin and a
+`0600` webhook file (`server.webhook_file`, `ZUBUG_SERVE_WEBHOOK_FILE`,
+`DISCORD_NOTIFY_SECRETS_FILE`, or the default
+`<config dir>/secrets/discord/notify.key` when present); Compose does not
+forward a host variable for the webhook file. Unset means no message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
 `zb-serve:<tag>`, `zb-board:<tag>` and `zb-proxy:<tag>` and is not passed into

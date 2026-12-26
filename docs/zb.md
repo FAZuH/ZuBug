@@ -30,7 +30,8 @@ separate.
 │   ├── events                   seq, program, data (one row per event)
 │   ├── ledger                   seq, data (one row per ledger entry)
 │   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
-│   └── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
+│   ├── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
+│   └── campaign_requests / campaign_grants
 ├── configs/
 │   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
@@ -114,7 +115,7 @@ accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
 `ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
 override is trimmed by the `discord-notify` plugin helper and does not expand
-`~`. Shell callers such as `install.sh` and the container entrypoint check
+`~` there, while the Rust server webhook resolution trims it and expands `~`. Shell callers such as `install.sh` and the container entrypoint check
 only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
 the plugins mirror the same chains where they resolve paths in TypeScript.
 
@@ -1728,7 +1729,10 @@ It gets no new work like an unhealthy machine (`campaign: null` until it has
 joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
 an unhealthy machine its held slots stay and keep renewing; a new slot request
 answers `{"granted": false, "reason": "excluded"}` (`stopped` wins if a stop
-applies).
+applies). An excluded machine that also checks in unhealthy still keeps and
+renews its held slots, a repeated PUT for a held slot is still granted, and a
+new slot answers `excluded` rather than `unhealthy` because exclusion is the
+standing setting.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
 like `/files/`, not the web session, and refuse any `Origin` header with `403`.
@@ -1805,10 +1809,16 @@ stopped campaign or applicable stop applies). `DELETE /plugin/slots/<slot>` free
 
 The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
-optional board `task`. The server strips secrets using `secrets.rs` (a grant
-matches the exact `tool` and the SHA-256 of the raw target), truncates
+optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
+(a grant matches the exact `tool` and the SHA-256 of the raw target), truncates
 `target` to 16 KiB and `detail` to 4 KiB, and lists `target_truncated`,
-`target_redacted`, `detail_truncated` and `detail_redacted`. A permission that
+`target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
+text (`question` fields, option labels and descriptions, decision `message`,
+each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
+`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists at
+64 questions, 256 options and 256 answers; over-limit input answers `400` and
+is not truncated (answers must match option labels). A `needs_you` request's
+`detail` must not be blank. A permission that
 matches a campaign grant is answered `status: decided, outcome:
 approved_campaign` at once; otherwise it waits with a deadline (the campaign's
 permission timeout; a question has one too, `needs_you` has `deadline: null`).

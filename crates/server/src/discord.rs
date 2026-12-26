@@ -3,6 +3,8 @@
 
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,10 +21,12 @@ use zb_http::HttpClient;
 use zb_http::HttpUrl;
 
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_IN_FLIGHT: usize = 4;
 
 pub struct DiscordNotifier {
     webhook: HttpUrl,
     link: String,
+    in_flight: AtomicUsize,
 }
 
 fn read_webhook(path: &Path) -> Res<HttpUrl> {
@@ -65,10 +69,32 @@ pub fn load_notifier(
         }
     };
     let link = format!("{}/permissions", origin.normalized());
-    Some(Arc::new(DiscordNotifier { webhook, link }))
+    Some(Arc::new(DiscordNotifier {
+        webhook,
+        link,
+        in_flight: AtomicUsize::new(0),
+    }))
 }
 
 impl DiscordNotifier {
+    fn reserve_send(&self) -> bool {
+        let mut current = self.in_flight.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_IN_FLIGHT {
+                return false;
+            }
+            match self.in_flight.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(next) => current = next,
+            }
+        }
+    }
+
     pub fn notify_request_waiting(&self) -> Res<()> {
         let client = HttpClient::new(self.webhook.clone());
         let deadline = Deadline::new(NOTIFY_TIMEOUT);
@@ -92,16 +118,39 @@ impl DiscordNotifier {
     }
 }
 
+struct InFlightGuard {
+    notifier: Arc<DiscordNotifier>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.notifier.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Fires and forgets: a check-in or request response never waits on Discord.
+/// At most `MAX_IN_FLIGHT` sends run at once; excess notifications are dropped
+/// with a log line carrying no webhook URL.
 pub fn notify_in_background(notifier: Option<Arc<DiscordNotifier>>) {
     let Some(notifier) = notifier else {
         return;
     };
-    let _ = std::thread::Builder::new()
+    if !notifier.reserve_send() {
+        eprintln!("zb serve: warning: discord notification dropped: too many sends in flight");
+        return;
+    }
+    let sender = notifier.clone();
+    let guard = InFlightGuard { notifier };
+    if std::thread::Builder::new()
         .name("zb-discord".to_string())
         .spawn(move || {
-            if notifier.notify_request_waiting().is_err() {
+            let _guard = guard;
+            if sender.notify_request_waiting().is_err() {
                 eprintln!("zb serve: warning: discord notification failed");
             }
-        });
+        })
+        .is_err()
+    {
+        eprintln!("zb serve: warning: discord notification dropped: worker thread could not start");
+    }
 }

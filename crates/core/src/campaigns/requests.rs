@@ -21,10 +21,29 @@ use crate::store::Store;
 use crate::util::compact_json;
 use crate::util::sha256_hex;
 
-const TARGET_LIMIT: usize = 16 * 1024;
+pub(super) const TEXT_LIMIT: usize = 16 * 1024;
+const TARGET_LIMIT: usize = TEXT_LIMIT;
 const DETAIL_LIMIT: usize = 4 * 1024;
+pub(super) const ID_LIMIT: usize = 1024;
+pub(super) const MAX_QUESTIONS: usize = 64;
+pub(super) const MAX_OPTIONS: usize = 256;
+pub(super) const MAX_ANSWERS: usize = 256;
 pub const REQUEST_STATUSES: &[&str] = &["pending", "decided", "expired", "withdrawn", "stale"];
 pub const REQUEST_KINDS: &[&str] = &["permission", "question", "needs_you"];
+
+fn check_len(label: &str, text: &str, limit: usize) -> CampaignResult<()> {
+    if text.len() > limit {
+        return Err(invalid(format!("{label} is too long")));
+    }
+    Ok(())
+}
+
+fn check_count(plural: &str, count: usize, limit: usize) -> CampaignResult<()> {
+    if count > limit {
+        return Err(invalid(format!("too many {plural}")));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 struct RequestRow {
@@ -209,21 +228,40 @@ fn decision_json(row: &RequestRow) -> Value {
     value
 }
 
-fn required_text(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
+fn required_text(
+    obj: &Map<String, Value>,
+    key: &str,
+    limit: usize,
+) -> CampaignResult<String> {
     match obj.get(key) {
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
-        Some(Value::String(_)) | None | Some(Value::Null) => {
-            Err(invalid(format!("{key} is required")))
+        Some(Value::String(text)) => {
+            check_len(key, text, limit)?;
+            if text.trim().is_empty() {
+                Err(invalid(format!("{key} is required")))
+            } else {
+                Ok(text.trim().to_string())
+            }
         }
+        None | Some(Value::Null) => Err(invalid(format!("{key} is required"))),
         Some(_) => Err(invalid(format!("{key} must be a string"))),
     }
 }
 
-fn optional_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<Option<String>> {
+fn optional_string(
+    obj: &Map<String, Value>,
+    key: &str,
+    limit: usize,
+) -> CampaignResult<Option<String>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        Some(Value::String(_)) => Ok(None),
+        Some(Value::String(text)) => {
+            check_len(key, text, limit)?;
+            if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text.clone()))
+            }
+        }
         Some(_) => Err(invalid(format!("{key} must be a string or null"))),
     }
 }
@@ -249,14 +287,21 @@ fn parse_question_fields(value: &Value) -> CampaignResult<Value> {
     };
     let header = match obj.get("header") {
         None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => redact(text),
+        Some(Value::String(text)) => {
+            check_len("question header", text, TEXT_LIMIT)?;
+            redact(text)
+        }
         Some(_) => return Err(invalid("questions[].header must be a string")),
     };
     let question = match obj.get("question") {
-        Some(Value::String(text)) if !text.trim().is_empty() => redact(text),
-        Some(Value::String(_)) | None | Some(Value::Null) => {
-            return Err(invalid("questions[].question is required"))
+        Some(Value::String(text)) => {
+            check_len("question", text, TEXT_LIMIT)?;
+            if text.trim().is_empty() {
+                return Err(invalid("questions[].question is required"));
+            }
+            redact(text)
         }
+        None | Some(Value::Null) => return Err(invalid("questions[].question is required")),
         Some(_) => return Err(invalid("questions[].question must be a string")),
     };
     let option_values = match obj.get("options") {
@@ -264,21 +309,31 @@ fn parse_question_fields(value: &Value) -> CampaignResult<Value> {
         Some(Value::Array(items)) => items.clone(),
         Some(_) => return Err(invalid("questions[].options must be a list")),
     };
+    check_count("options", option_values.len(), MAX_OPTIONS)?;
     let mut options = Vec::with_capacity(option_values.len());
     for item in option_values {
         let Some(option) = item.as_object() else {
             return Err(invalid("questions[].options entries must be objects"));
         };
         let label = match option.get("label") {
-            Some(Value::String(text)) if !text.trim().is_empty() => redact(text),
-            Some(Value::String(_)) | None | Some(Value::Null) => {
+            Some(Value::String(text)) => {
+                check_len("option label", text, TEXT_LIMIT)?;
+                if text.trim().is_empty() {
+                    return Err(invalid("questions[].options[].label is required"));
+                }
+                redact(text)
+            }
+            None | Some(Value::Null) => {
                 return Err(invalid("questions[].options[].label is required"))
             }
             Some(_) => return Err(invalid("questions[].options[].label must be a string")),
         };
         let description = match option.get("description") {
             None | Some(Value::Null) => String::new(),
-            Some(Value::String(text)) => redact(text),
+            Some(Value::String(text)) => {
+                check_len("option description", text, TEXT_LIMIT)?;
+                redact(text)
+            }
             Some(_) => {
                 return Err(invalid(
                     "questions[].options[].description must be a string",
@@ -313,6 +368,7 @@ fn parse_questions(value: &Value) -> CampaignResult<Vec<Value>> {
     if items.is_empty() {
         return Err(invalid("questions must not be empty"));
     }
+    check_count("questions", items.len(), MAX_QUESTIONS)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         out.push(parse_question_fields(item)?);
@@ -335,20 +391,21 @@ fn parse_request(id: &str, body: &Value) -> CampaignResult<RequestInput> {
     if id.trim().is_empty() {
         return Err(invalid("request id must not be empty"));
     }
+    check_len("request id", id, ID_LIMIT)?;
     let Some(obj) = body.as_object() else {
         return Err(invalid("request body must be a JSON object"));
     };
-    let campaign = required_text(obj, "campaign")?;
-    let machine = required_text(obj, "machine")?;
-    let boot_id = required_text(obj, "boot_id")?;
-    let session = required_text(obj, "session")?;
-    let kind = required_text(obj, "kind")?;
+    let campaign = required_text(obj, "campaign", ID_LIMIT)?;
+    let machine = required_text(obj, "machine", ID_LIMIT)?;
+    let boot_id = required_text(obj, "boot_id", ID_LIMIT)?;
+    let session = required_text(obj, "session", ID_LIMIT)?;
+    let kind = required_text(obj, "kind", ID_LIMIT)?;
     if !REQUEST_KINDS.contains(&kind.as_str()) {
         return Err(invalid(format!("unknown request kind: {kind}")));
     }
     let (tool, target_hash, target, target_truncated, target_redacted) = match kind.as_str() {
         "permission" => {
-            let tool = required_text(obj, "tool")?;
+            let tool = redact(&required_text(obj, "tool", TEXT_LIMIT)?);
             let raw_target = match obj.get("target") {
                 Some(Value::String(text)) if !text.trim().is_empty() => text,
                 Some(Value::String(_)) | None | Some(Value::Null) => {
@@ -370,7 +427,12 @@ fn parse_request(id: &str, body: &Value) -> CampaignResult<RequestInput> {
             }
             ""
         }
-        Some(Value::String(text)) => text.as_str(),
+        Some(Value::String(text)) => {
+            if kind.as_str() == "needs_you" && text.trim().is_empty() {
+                return Err(invalid("detail must not be empty"));
+            }
+            text.as_str()
+        }
         Some(_) => return Err(invalid("detail must be a string")),
     };
     let (detail, detail_truncated, detail_redacted) = prepare_text(detail_raw, DETAIL_LIMIT);
@@ -382,7 +444,8 @@ fn parse_request(id: &str, body: &Value) -> CampaignResult<RequestInput> {
         _ => Vec::new(),
     };
     let task = match kind.as_str() {
-        "needs_you" => optional_string(obj, "task")?.map(|text| text.trim().to_string()),
+        "needs_you" => optional_string(obj, "task", TEXT_LIMIT)?
+            .map(|text| text.trim().to_string()),
         _ => None,
     };
     Ok(RequestInput {
@@ -733,6 +796,7 @@ pub fn plugin_request_delete(store: &Store, id: &str) -> CampaignResult<()> {
     if id.trim().is_empty() {
         return Err(invalid("request id must not be empty"));
     }
+    check_len("request id", id, ID_LIMIT)?;
     with_tx(store, |tx| {
         if let Some(mut row) = load_request(tx, id)? {
             if row.status == "pending" {
@@ -757,11 +821,12 @@ fn parse_decision(body: &Value) -> CampaignResult<DecisionInput> {
     let Some(obj) = body.as_object() else {
         return Err(invalid("decision body must be a JSON object"));
     };
-    let decision = required_text(obj, "decision")?;
+    let decision = required_text(obj, "decision", ID_LIMIT)?;
     let message = |required_for: &str| {
         CampaignResult::<Option<String>>::Ok(match obj.get(required_for) {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) => {
+                check_len("message", text, TEXT_LIMIT)?;
                 if text.trim().is_empty() {
                     None
                 } else {
@@ -796,16 +861,19 @@ fn parse_decision(body: &Value) -> CampaignResult<DecisionInput> {
                 Some(Value::Array(items)) => items,
                 _ => return Err(invalid("answers must be a list of answer lists")),
             };
+            check_count("answers", values.len(), MAX_ANSWERS)?;
             let mut answers = Vec::with_capacity(values.len());
             for value in values {
                 let Some(items) = value.as_array() else {
                     return Err(invalid("answers must be a list of answer lists"));
                 };
+                check_count("answers", items.len(), MAX_ANSWERS)?;
                 let mut answer = Vec::with_capacity(items.len());
                 for item in items {
                     let Some(text) = item.as_str() else {
                         return Err(invalid("answers entries must be strings"));
                     };
+                    check_len("answer", text, TEXT_LIMIT)?;
                     if text.trim().is_empty() {
                         return Err(invalid("every question needs a non-empty answer"));
                     }
@@ -906,6 +974,7 @@ pub fn decide_request(
     if id.trim().is_empty() {
         return Err(invalid("request id must not be empty"));
     }
+    check_len("request id", id, ID_LIMIT)?;
     let input = parse_decision(body)?;
     let now_string = now_text(now);
     with_tx(store, |tx| {
