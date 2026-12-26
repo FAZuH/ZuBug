@@ -134,41 +134,106 @@ fn read_token_file(path: &Path) -> Res<String> {
     Ok(token)
 }
 
-fn read_token_stdin() -> Res<String> {
+fn read_secret_stdin(
+    prompt: &str,
+    trim: bool,
+    empty_piped: &str,
+    empty_tty: &str,
+    stty_hint: &str,
+) -> Res<String> {
     let stdin = std::io::stdin();
+    let clean_line = |line: &str| -> String {
+        if trim {
+            line.trim().to_string()
+        } else {
+            line.trim_end_matches(['\n', '\r']).to_string()
+        }
+    };
     if !stdin.is_terminal() {
         let mut text = String::new();
         stdin
             .lock()
             .read_to_string(&mut text)
             .map_err(|e| os_error_text(&e))?;
-        let token = text.lines().next().unwrap_or("").trim().to_string();
-        if token.is_empty() {
-            return zb_err("no token on stdin");
+        let value = clean_line(text.lines().next().unwrap_or(""));
+        if value.is_empty() {
+            return zb_err(empty_piped);
         }
-        return Ok(token);
+        return Ok(value);
     }
-    eprint!("token: ");
+    eprint!("{prompt}");
     std::io::stderr().flush().map_err(|e| os_error_text(&e))?;
     let echo_off = std::process::Command::new("stty").arg("-echo").status();
     match echo_off {
         Ok(status) if status.success() => {}
-        _ => {
-            return zb_err(
-                "cannot disable terminal echo (stty failed); pipe the token on stdin or use --token-file",
-            )
-        }
+        _ => return zb_err(stty_hint),
     }
     let mut line = String::new();
     let read = stdin.lock().read_line(&mut line);
     let _ = std::process::Command::new("stty").arg("echo").status();
     eprintln!();
     read.map_err(|e| os_error_text(&e))?;
-    let token = line.trim().to_string();
-    if token.is_empty() {
-        return zb_err("no token entered");
+    let value = clean_line(&line);
+    if value.is_empty() {
+        return zb_err(empty_tty);
     }
-    Ok(token)
+    Ok(value)
+}
+
+fn read_token_stdin() -> Res<String> {
+    read_secret_stdin(
+        "token: ",
+        true,
+        "no token on stdin",
+        "no token entered",
+        "cannot disable terminal echo (stty failed); pipe the token on stdin or use --token-file",
+    )
+}
+
+/// The new password for `zb account reset-password`: read from a prompt or
+/// stdin, never from argv.
+pub fn read_password_stdin() -> Res<String> {
+    read_secret_stdin(
+        "new password: ",
+        false,
+        "no password on stdin",
+        "no password entered",
+        "cannot disable terminal echo (stty failed); pipe the password on stdin",
+    )
+}
+
+/// Set an account's password in the server's auth.db, end its sessions, and
+/// for `admin` update the rollback credential copy.
+pub fn cmd_account_reset_password(
+    store: &crate::store::Store,
+    name: &str,
+    password: &str,
+) -> Res<i32> {
+    let (web_dir, _) = crate::dirs::web_data_dir(&store.root);
+    let db = zb_server::webauth::AuthDb::open(&web_dir)
+        .map_err(|e| format!("cannot open auth database: {e}"))?;
+    use zb_server::webauth::AuthErr;
+    match db.reset_password(name, password) {
+        Ok(()) => {
+            println!("password reset for {}", name);
+            Ok(0)
+        }
+        Err(AuthErr::TooShort) => zb_err(format!(
+            "password must be at least {} characters",
+            zb_server::webauth::MIN_PASSWORD_LEN
+        )),
+        Err(AuthErr::NotFound) => zb_err(format!("account not found: {}", name_text_str(name))),
+        Err(AuthErr::InvalidName) => zb_err("invalid account name"),
+        Err(
+            AuthErr::InvalidCredentials
+            | AuthErr::AlreadyExists
+            | AuthErr::NotAllowed
+            | AuthErr::Disabled,
+        ) => {
+            zb_err("account cannot be reset")
+        }
+        Err(AuthErr::Internal(msg)) => zb_err(msg),
+    }
 }
 
 pub fn cmd_login(url: &str, token_file: Option<&str>) -> Res<i32> {

@@ -864,6 +864,7 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
         "auth login",
         "auth logout",
         "auth git-credential",
+        "account reset-password",
         "serve",
         "mcp proxy",
         "video record",

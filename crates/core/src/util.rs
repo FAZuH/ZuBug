@@ -70,6 +70,13 @@ pub fn fmt_ts(dt: &chrono::DateTime<chrono::Utc>) -> String {
     dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// A Unix timestamp as RFC3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn fmt_unix_secs(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|dt| fmt_ts(&dt))
+        .unwrap_or_default()
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {

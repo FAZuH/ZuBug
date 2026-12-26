@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +14,9 @@ use serde_json::json;
 use serde_json::Value;
 
 use crate::httpd;
+use crate::webauth::Account;
+use crate::webauth::AuthDb;
+use crate::webauth::Role;
 
 /// Parsed query string that keeps every occurrence of a key, in order.
 /// `get` keeps the historical last-wins single-value behavior; `get_all`
@@ -1953,7 +1957,12 @@ fn finding_sort_text(row: &FindingRow, column: &str) -> String {
     }
 }
 
-fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
+fn list_findings(
+    st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
+    query: &QueryMap,
+) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
     let limit = clamp_limit(q_i64(query, "limit")?) as usize;
     let offset = q_i64(query, "offset")?.unwrap_or(0).max(0) as usize;
@@ -2020,7 +2029,9 @@ fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> 
     let items: Vec<Value>;
     let total: i64;
     let needs_severity_pass = !severity_buckets.is_empty() || sort_col == "severity";
-    if !needs_severity_pass {
+    // A reviewer sees only findings `may_see` allows; filter before counting
+    // or paging, so neither the total nor a page counts hidden rows.
+    if account.role == Role::Admin && !needs_severity_pass {
         // Whitelisted column -> fixed SQL expression; never user text.
         let order_sql = match (sort_col, sort_desc) {
             ("program", false) => "json_extract(data, '$.program'), slug".to_string(),
@@ -2055,8 +2066,27 @@ fn list_findings(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> 
             format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}")
         };
         let all = fetch(&candidate_where, "1", None).map_err(db_err)?;
+        // Load the reviewer's active assignment refs once, not per row.
+        let active = if account.role == Role::Reviewer {
+            match auth.active_assignments(account.id) {
+                Ok(active) => active,
+                Err(e) => {
+                    eprintln!("zb serve: assignments lookup: {e:?}");
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
         let mut decorated: Vec<(FindingRow, String, f64)> = all
             .into_iter()
+            .filter(|row| {
+                AuthDb::may_see_among(
+                    account,
+                    &format!("{}/{}/{}", row.platform, row.handle, row.slug),
+                    &active,
+                )
+            })
             .filter_map(|row| {
                 let normalized = normalize_record_severity(&parse_data(&row.data));
                 let bucket = normalized
@@ -2127,6 +2157,24 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
     v
 }
 
+/// Whether a finding row exists in the database the web app reads.
+pub(crate) fn finding_exists(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> ApiResult<bool> {
+    let conn = open_conn(st)?;
+    let found: i64 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3)",
+            params![platform, handle, slug],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(found != 0)
+}
+
 /// The stored record of one finding, from the database the web app reads.
 pub(crate) fn finding_data(
     st: &WebState,
@@ -2147,10 +2195,15 @@ pub(crate) fn finding_data(
 
 fn finding_detail(
     st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
     platform: &str,
     handle: &str,
     slug: &str,
 ) -> ApiResult<httpd::Response> {
+    if !auth.may_see(account, &format!("{platform}/{handle}/{slug}")) {
+        return Err(api_err(404, "finding not found"));
+    }
     let data = finding_data(st, platform, handle, slug)?;
     Ok(ok_json(
         200,
@@ -2838,6 +2891,8 @@ fn agent_control(st: &WebState, agent: &str, body: &[u8]) -> ApiResult<httpd::Re
 
 pub fn dispatch_api(
     st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
     method: &str,
     segments: &[String],
     query: &QueryMap,
@@ -2864,7 +2919,7 @@ pub fn dispatch_api(
     );
     if let Some((platform, handle, slug)) = evidence_zip_route(&seg) {
         if method == "POST" {
-            return crate::review::evidence_zip(st, platform, handle, slug);
+            return crate::review::evidence_zip(st, auth, account, platform, handle, slug);
         }
         return err_response(405, "method not allowed").with_header("Allow", "POST");
     }
@@ -2874,13 +2929,13 @@ pub fn dispatch_api(
         ["api", "programs", platform, handle] if method == "GET" => {
             program_detail(st, platform, handle)
         }
-        ["api", "findings"] if method == "GET" => list_findings(st, query),
+        ["api", "findings"] if method == "GET" => list_findings(st, auth, account, query),
         ["api", "findings", "by-id", id] if method == "GET" => finding_by_id(st, id),
         ["api", "findings", platform, handle, slug] if method == "GET" => {
-            finding_detail(st, platform, handle, slug)
+            finding_detail(st, auth, account, platform, handle, slug)
         }
         ["api", "findings", platform, handle, slug, "review"] if method == "GET" => {
-            return crate::review::review(st, platform, handle, slug)
+            return crate::review::review(st, auth, account, platform, handle, slug)
         }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
         ["api", "agents"] if method == "GET" => list_agents(st),

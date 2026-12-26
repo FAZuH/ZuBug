@@ -12,6 +12,7 @@ use crate::committer::{self, Written};
 use zb_core::git::Repo;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
+use crate::access;
 use crate::auth;
 use crate::httpd;
 use crate::util::*;
@@ -438,8 +439,18 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     if early_realm.is_transfer() {
         let refusal = |status, message: &str| crate::web::err_response(status, message);
         let web = early_realm == RouteRealm::SessionFiles;
-        let denied = if web && !session_valid(&state, &request) {
+        let account = if web {
+            session_account(&state, &request)
+        } else {
+            None
+        };
+        let gate_refusal = account
+            .as_ref()
+            .and_then(|account| access::gate(account, &request.method, request.path()).err());
+        let denied = if web && account.is_none() {
             Some(refusal(401, "unauthorized"))
+        } else if let Some(response) = gate_refusal {
+            Some(response)
         } else if web && !matches!(request.method.as_str(), "GET" | "PUT") {
             Some(refusal(405, "method not allowed").with_header("Allow", "GET, PUT"))
         } else if web
@@ -482,7 +493,14 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         let root = state.root.as_deref();
         if web {
             // A save from the page commits itself.
-            crate::review::files(&mut writer, &mut reader, &request, &state.web);
+            crate::review::files(
+                &mut writer,
+                &mut reader,
+                &request,
+                &state.web,
+                &state.auth,
+                account.as_ref().expect("web session was checked"),
+            );
         } else {
             crate::files::handle(&mut writer, &mut reader, &request, root);
             if request.method == "PUT" {
@@ -669,15 +687,18 @@ fn log_auth_err(context: &str, e: &crate::webauth::AuthErr) {
     }
 }
 
-fn session_valid(state: &ServerState, request: &httpd::Request) -> bool {
+fn session_account(
+    state: &ServerState,
+    request: &httpd::Request,
+) -> Option<crate::webauth::Account> {
     match state
         .auth
         .validate_session(request.cookie(crate::webauth::SESSION_COOKIE))
     {
-        Ok(valid) => valid,
+        Ok(account) => account,
         Err(e) => {
             log_auth_err("auth database error", &e);
-            false
+            None
         }
     }
 }
@@ -688,17 +709,21 @@ fn auth_check(state: &ServerState, request: &httpd::Request) -> httpd::Response 
     if !origin_matches_host(request) {
         return crate::web::err_response(403, "forbidden");
     }
-    let role = match request.bearer_token() {
-        Some(token) => {
-            let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
-            auth::token_matches(&token_hash, Some(token)).then_some("agent")
-        }
-        None => session_valid(state, request).then_some("operator"),
-    };
-    match role {
-        Some(role) => httpd::Response::empty(200).with_header("X-ZuBug-Role", role),
-        None => crate::web::err_response(401, "unauthorized"),
+    if let Some(token) = request.bearer_token() {
+        let token_hash = *state.token_hash.read().unwrap_or_else(|p| p.into_inner());
+        return if auth::token_matches(&token_hash, Some(token)) {
+            httpd::Response::empty(200).with_header("X-ZuBug-Role", "agent")
+        } else {
+            crate::web::err_response(401, "unauthorized")
+        };
     }
+    let Some(account) = session_account(state, request) else {
+        return crate::web::err_response(401, "unauthorized");
+    };
+    if let Err(response) = access::gate(&account, request.method.as_str(), request.path()) {
+        return response;
+    }
+    httpd::Response::empty(200).with_header("X-ZuBug-Role", "operator")
 }
 
 fn json_body_password(request: &httpd::Request) -> Option<String> {
@@ -706,30 +731,253 @@ fn json_body_password(request: &httpd::Request) -> Option<String> {
     value.get("password")?.as_str().map(|s| s.to_string())
 }
 
-fn password_login_response(
-    stream: &mut TcpStream,
-    result: Result<String, crate::webauth::AuthErr>,
+fn json_body_login(request: &httpd::Request) -> Option<(Option<String>, String)> {
+    let value: Value = serde_json::from_slice(&request.body).ok()?;
+    let password = value.get("password")?.as_str()?.to_string();
+    let name = match value.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => return None,
+    };
+    Some((name, password))
+}
+
+fn auth_error_response(
+    e: crate::webauth::AuthErr,
     context: &str,
-) {
+    already_exists: &str,
+) -> httpd::Response {
     use crate::webauth::AuthErr;
-    let response = match result {
-        Ok(token) => httpd::Response::json(200, &json!({"ok": true, "authenticated": true}))
-            .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
-        Err(AuthErr::AlreadyExists) => crate::web::err_response(409, "credential already exists"),
-        Err(AuthErr::TooShort) => crate::web::err_response(
+    match e {
+        AuthErr::AlreadyExists => crate::web::err_response(409, already_exists),
+        AuthErr::TooShort => crate::web::err_response(
             400,
             format!(
                 "password must be at least {} characters",
                 crate::webauth::MIN_PASSWORD_LEN
             ),
         ),
-        Err(AuthErr::InvalidCredentials) => crate::web::err_response(401, "invalid credentials"),
-        Err(e @ AuthErr::Internal(_)) => {
+        AuthErr::InvalidCredentials => crate::web::err_response(401, "invalid credentials"),
+        AuthErr::InvalidName => crate::web::err_response(400, "invalid account name"),
+        AuthErr::NotFound => crate::web::err_response(404, "account not found"),
+        AuthErr::NotAllowed => crate::web::err_response(400, "not allowed"),
+        AuthErr::Disabled => crate::web::err_response(409, "account is disabled"),
+        e @ AuthErr::Internal(_) => {
             log_auth_err(context, &e);
             crate::web::err_response(500, "server error")
         }
+    }
+}
+
+fn password_login_response(
+    stream: &mut TcpStream,
+    result: Result<String, crate::webauth::AuthErr>,
+    context: &str,
+) {
+    let response = match result {
+        Ok(token) => httpd::Response::json(200, &json!({"ok": true, "authenticated": true}))
+            .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
+        Err(e) => auth_error_response(e, context, "credential already exists"),
     };
     let _ = httpd::write_response(stream, &response);
+}
+
+fn json_body_own_password(request: &httpd::Request) -> Option<(String, String)> {
+    let value: Value = serde_json::from_slice(&request.body).ok()?;
+    let current = value.get("current_password")?.as_str()?.to_string();
+    let new = value.get("new_password")?.as_str()?.to_string();
+    Some((current, new))
+}
+
+fn account_json(account: &crate::webauth::Account) -> Value {
+    json!({
+        "name": account.name,
+        "role": account.role.as_str(),
+        "disabled": account.disabled,
+        "created_at": crate::util::fmt_unix_secs(account.created_at),
+    })
+}
+
+fn assignments_json(list: Vec<crate::webauth::Assignment>) -> Value {
+    let items: Vec<Value> = list
+        .into_iter()
+        .map(|a| {
+            json!({
+                "name": a.name,
+                "assigned_by": a.assigned_by,
+                "assigned_at": crate::util::fmt_unix_secs(a.assigned_at),
+                "removed_by": a.removed_by,
+                "removed_at": a.removed_at.map(crate::util::fmt_unix_secs),
+            })
+        })
+        .collect();
+    json!({"assignments": items})
+}
+
+fn json_body_name(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    Some(value.get("name")?.as_str()?.to_string())
+}
+
+/// Account and assignment routes, admin only through the gate. `None` means
+/// the path belongs to another handler.
+fn accounts_and_assignments(
+    state: &ServerState,
+    account: &crate::webauth::Account,
+    method: &str,
+    seg: &[&str],
+    body: &[u8],
+) -> Option<httpd::Response> {
+    use crate::webauth::Role;
+    let accounts = matches!(
+        seg,
+        ["api", "accounts"] | ["api", "accounts", _] | ["api", "accounts", _, "password"]
+    );
+    let assignments = matches!(
+        seg,
+        ["api", "findings", _, _, _, "assignments"]
+            | ["api", "findings", _, _, _, "assignments", _, "remove"]
+    );
+    if !accounts && !assignments {
+        // A percent-encoded slash inside a finding ref merges path segments;
+        // an intended assignment route that decodes to the wrong shape is a
+        // malformed ref (404), not a method error on the finding route.
+        let mentions_assignments = seg.iter().any(|part| {
+            *part == "assignments"
+                || part.contains("/assignments")
+                || part.contains("assignments/")
+        });
+        if seg.len() >= 2
+            && seg[0] == "api"
+            && seg[1] == "findings"
+            && mentions_assignments
+            && seg[2..].iter().any(|part| part.contains('/'))
+        {
+            return Some(crate::web::err_response(404, "finding not found"));
+        }
+        return None;
+    }
+    let allowed = |allow: &str| {
+        crate::web::err_response(405, "method not allowed").with_header("Allow", allow)
+    };
+    let auth_fail = |e, context| auth_error_response(e, context, "account already exists");
+    let response = match (method, seg) {
+        ("GET", ["api", "accounts"]) => match state.auth.list_accounts() {
+            Ok(list) => httpd::Response::json(
+                200,
+                &json!({"accounts": list.iter().map(account_json).collect::<Vec<_>>()}),
+            ),
+            Err(e) => auth_fail(e, "account list failed"),
+        },
+        ("POST", ["api", "accounts"]) => {
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let name = parsed
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let password = parsed
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match state.auth.create_reviewer(name, password) {
+                Ok(created) => httpd::Response::json(201, &json!({"account": account_json(&created)})),
+                Err(e) => auth_fail(e, "account create failed"),
+            }
+        }
+        ("POST", ["api", "accounts", name]) => {
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let Some(disabled) = parsed.get("disabled").and_then(Value::as_bool) else {
+                return Some(crate::web::err_response(
+                    400,
+                    "disabled must be true or false",
+                ));
+            };
+            match state.auth.set_disabled(name, disabled) {
+                Ok(updated) => httpd::Response::json(200, &json!({"account": account_json(&updated)})),
+                Err(e) => auth_fail(e, "account disable failed"),
+            }
+        }
+        ("POST", ["api", "accounts", name, "password"]) => {
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let password = parsed
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match state.auth.account_by_name(name) {
+                Ok(Some(existing)) if existing.role == Role::Admin => crate::web::err_response(
+                    400,
+                    "the admin password is changed from the admin's own account",
+                ),
+                Ok(Some(_)) => match state.auth.reset_password(name, password) {
+                    Ok(()) => httpd::Response::json(200, &json!({"ok": true})),
+                    Err(e) => auth_fail(e, "account password reset failed"),
+                },
+                Ok(None) => crate::web::err_response(404, "account not found"),
+                Err(e) => auth_fail(e, "account lookup failed"),
+            }
+        }
+        _ if accounts => allowed(if matches!(seg, ["api", "accounts"]) {
+            "GET, POST"
+        } else {
+            "POST"
+        }),
+        ("GET", ["api", "findings", platform, handle, slug, "assignments"]) => {
+            if !access::three_part_ref(&[platform, handle, slug]) {
+                return Some(crate::web::err_response(404, "finding not found"));
+            }
+            let reference = format!("{platform}/{handle}/{slug}");
+            match state.auth.assignments(&reference) {
+                Ok(list) => httpd::Response::json(200, &assignments_json(list)),
+                Err(e) => auth_fail(e, "assignment list failed"),
+            }
+        }
+        ("POST", ["api", "findings", platform, handle, slug, "assignments"]) => {
+            if !access::three_part_ref(&[platform, handle, slug]) {
+                return Some(crate::web::err_response(404, "finding not found"));
+            }
+            match crate::web::finding_exists(&state.web, platform, handle, slug) {
+                Ok(true) => {}
+                Ok(false) => return Some(crate::web::err_response(404, "finding not found")),
+                Err(e) => return Some(crate::web::err_response(e.status, e.msg)),
+            }
+            let Some(name) = json_body_name(body) else {
+                return Some(crate::web::err_response(400, "name is required"));
+            };
+            let reference = format!("{platform}/{handle}/{slug}");
+            match state.auth.assign(&reference, &name, &account.name) {
+                Ok(list) => httpd::Response::json(200, &assignments_json(list)),
+                Err(crate::webauth::AuthErr::NotFound) => {
+                    crate::web::err_response(404, "account not found")
+                }
+                Err(crate::webauth::AuthErr::NotAllowed) => {
+                    crate::web::err_response(400, "the admin account cannot be assigned")
+                }
+                Err(crate::webauth::AuthErr::Disabled) => {
+                    crate::web::err_response(409, "account is disabled")
+                }
+                Err(e) => auth_fail(e, "assignment failed"),
+            }
+        }
+        ("POST", ["api", "findings", platform, handle, slug, "assignments", name, "remove"]) => {
+            if !access::three_part_ref(&[platform, handle, slug]) {
+                return Some(crate::web::err_response(404, "finding not found"));
+            }
+            let reference = format!("{platform}/{handle}/{slug}");
+            match state.auth.remove_assignment(&reference, name, &account.name) {
+                Ok(list) => httpd::Response::json(200, &assignments_json(list)),
+                Err(crate::webauth::AuthErr::NotFound) => {
+                    crate::web::err_response(404, "not assigned")
+                }
+                Err(e) => auth_fail(e, "assignment removal failed"),
+            }
+        }
+        _ => allowed(if matches!(seg, ["api", "findings", _, _, _, "assignments"]) {
+            "GET, POST"
+        } else {
+            "POST"
+        }),
+    };
+    Some(response)
 }
 
 fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerState) {
@@ -746,15 +994,20 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         return;
     }
     if method == "GET" && path == "/api/auth/me" {
+        let account = session_account(state, request);
         let response = match state.auth.has_credential() {
-            Ok(exists) => httpd::Response::json(
-                200,
-                &json!({
-                    "authenticated": session_valid(state, request),
+            Ok(exists) => {
+                let mut body = json!({
+                    "authenticated": account.is_some(),
                     "credential_exists": exists,
                     "needs_setup": !exists,
-                }),
-            ),
+                });
+                if let Some(account) = &account {
+                    body["name"] = json!(account.name);
+                    body["role"] = json!(account.role.as_str());
+                }
+                httpd::Response::json(200, &body)
+            }
             Err(e) => {
                 log_auth_err("auth database error", &e);
                 crate::web::err_response(500, "server error")
@@ -783,22 +1036,51 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     if method == "POST" && path == "/api/auth/setup" {
         let result = match json_body_password(request) {
-            Some(password) => state.auth.create_credential(&password),
+            Some(password) => state.auth.setup_admin(&password),
             None => Err(crate::webauth::AuthErr::TooShort),
         };
         password_login_response(stream, result, "auth setup failed");
         return;
     }
     if method == "POST" && path == "/api/auth/login" {
-        let result = match json_body_password(request) {
-            Some(password) => state.auth.verify_password(&password),
+        let result = match json_body_login(request) {
+            Some((name, password)) => state
+                .auth
+                .login(name.as_deref(), &password)
+                .map(|(token, _account)| token),
             None => Err(crate::webauth::AuthErr::InvalidCredentials),
         };
         password_login_response(stream, result, "auth login failed");
         return;
     }
-    if !session_valid(state, request) {
+    let Some(account) = session_account(state, request) else {
         let response = crate::web::err_response(401, "unauthorized");
+        let _ = httpd::write_response(stream, &response);
+        return;
+    };
+    if let Err(response) = access::gate(&account, method, path) {
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
+    if method == "POST" && path == "/api/auth/password" {
+        let response = match json_body_own_password(request) {
+            Some((current, new)) => match state.auth.change_own_password(&account, &current, &new) {
+                Ok(token) => httpd::Response::json(200, &json!({"ok": true}))
+                    .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
+                Err(crate::webauth::AuthErr::InvalidCredentials) => {
+                    crate::web::err_response(403, "wrong current password")
+                }
+                Err(crate::webauth::AuthErr::TooShort) => crate::web::err_response(
+                    400,
+                    format!(
+                        "password must be at least {} characters",
+                        crate::webauth::MIN_PASSWORD_LEN
+                    ),
+                ),
+                Err(e) => auth_error_response(e, "password change failed", "account already exists"),
+            },
+            None => crate::web::err_response(400, "current_password and new_password are required"),
+        };
         let _ = httpd::write_response(stream, &response);
         return;
     }
@@ -822,11 +1104,23 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         return;
     }
     let segments = crate::web::path_segments(path);
+    let seg: Vec<&str> = segments.iter().map(String::as_str).collect();
+    if let Some(response) = accounts_and_assignments(state, &account, method, &seg, &request.body) {
+        let _ = httpd::write_response(stream, &response);
+        return;
+    }
     let query = crate::web::parse_query(&request.target);
-    let response = crate::web::dispatch_api(&state.web, method, &segments, &query, &request.body);
+    let response = crate::web::dispatch_api(
+        &state.web,
+        &state.auth,
+        &account,
+        method,
+        &segments,
+        &query,
+        &request.body,
+    );
     let _ = httpd::write_response(stream, &response);
 }
-
 
 /// Tear pass 3 forced-interleaving seam (cfg(test) only, compiled out of
 /// production binaries): when armed, the first reset caller pauses between

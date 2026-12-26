@@ -49,6 +49,9 @@ use crate::store::Store;
 use crate::web::err_response;
 use crate::web::finding_data;
 use crate::web::WebState;
+use crate::webauth::Account;
+use crate::webauth::AuthDb;
+use crate::webauth::Role;
 
 /// The largest file shown and edited as text.
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
@@ -239,6 +242,8 @@ struct FindingAccess<'a> {
     record: Option<RecordFiles<'a>>,
     /// The finding record from the database, for checks that read it.
     data: Value,
+    /// The account that asked.
+    account: Account,
 }
 
 /// The finding is looked up in the database the other web routes read, so that
@@ -246,6 +251,8 @@ struct FindingAccess<'a> {
 fn finding_access<'a>(
     st: &WebState,
     store: &'a Store,
+    auth: &AuthDb,
+    account: &Account,
     reference: &str,
 ) -> Result<FindingAccess<'a>, httpd::Response> {
     let unknown = || err_response(404, "finding not found");
@@ -253,6 +260,9 @@ fn finding_access<'a>(
     let [platform, handle, slug] = parts[..] else {
         return Err(unknown());
     };
+    if !auth.may_see(account, reference) {
+        return Err(unknown());
+    }
     let raw =
         finding_data(st, platform, handle, slug).map_err(|e| err_response(e.status, e.msg))?;
     let data = serde_json::from_str(&raw).unwrap_or(Value::Null);
@@ -276,6 +286,7 @@ fn finding_access<'a>(
         reference: reference.to_string(),
         record,
         data,
+        account: account.clone(),
     })
 }
 
@@ -301,8 +312,8 @@ fn may_read(dir: &Path, segments: &[&str]) -> bool {
 /// Whether a save may make this file: the next brief of the user's comments on
 /// the video. Nothing else is new from the page, and a brief that is there
 /// stays read only.
-fn may_create(path: &str) -> bool {
-    zb_core::review::brief_round(path).is_some()
+fn may_create(account: &Account, path: &str) -> bool {
+    account.role == Role::Admin && zb_core::review::brief_round(path).is_some()
 }
 
 /// Logs, zips and checksums of the finding, whatever their extension's case.
@@ -378,9 +389,25 @@ fn may_write_attached(dir: &Path, path: &str, kind: &str, direct: &BTreeSet<Stri
             .is_some_and(|segments| !nested_repo(dir, &segments))
 }
 
+/// A reviewer may change only the two finding documents, never a script or
+/// another text file.
+fn may_write_reviewer(path: &str, kind: &str) -> bool {
+    kind == "text" && matches!(path, "FORM.md" | "NOTES.md")
+}
+
 /// Whether the page may replace `path`: a top-level text file, or a
 /// non-top-level attachment target while the history keeps documents.
-fn may_write(dir: &Path, path: &str, kind: &str, targets: &Targets, documents: bool) -> bool {
+fn may_write(
+    account: &Account,
+    dir: &Path,
+    path: &str,
+    kind: &str,
+    targets: &Targets,
+    documents: bool,
+) -> bool {
+    if account.role == Role::Reviewer {
+        return may_write_reviewer(path, kind);
+    }
     if is_top_level_text_path(path) {
         return may_write_top(path, kind);
     }
@@ -553,7 +580,12 @@ fn entry(path: &str, size: u64, kind: &str, target: Option<&str>, outside: bool)
            "target": target, "outside": outside})
 }
 
-fn listing(store: &Store, record: &RecordFiles, dir: &Path) -> Result<Vec<Value>, FileError> {
+fn listing(
+    store: &Store,
+    record: &RecordFiles,
+    dir: &Path,
+    account: &Account,
+) -> Result<Vec<Value>, FileError> {
     let read = |segments: &[&str]| may_read(dir, segments);
     let mut entries = vec![];
     let mut targets = Targets::default();
@@ -588,6 +620,7 @@ fn listing(store: &Store, record: &RecordFiles, dir: &Path) -> Result<Vec<Value>
         let writable = value["target"].is_null()
             && value["kind"].as_str().is_some_and(|kind| {
                 may_write(
+                    account,
                     dir,
                     value["path"].as_str().unwrap_or(""),
                     kind,
@@ -607,8 +640,10 @@ pub(crate) fn files(
     reader: &mut Reader,
     request: &httpd::Request,
     st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
 ) {
-    if let Err(response) = respond(stream, reader, request, st) {
+    if let Err(response) = respond(stream, reader, request, st, auth, account) {
         crate::files::refuse(stream, reader, request, response);
     }
 }
@@ -618,6 +653,8 @@ fn respond(
     reader: &mut Reader,
     request: &httpd::Request,
     st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
 ) -> Result<(), httpd::Response> {
     let target = request.target.strip_prefix("/api").unwrap_or_default();
     let route = FileRoute::parse(target).map_err(|reason| err_response(400, reason))?;
@@ -625,7 +662,7 @@ fn respond(
         return Err(err_response(404, "not found"));
     }
     let store = Store::new(st.root.clone());
-    let access = finding_access(st, &store, &route.reference)?;
+    let access = finding_access(st, &store, auth, account, &route.reference)?;
     if request.method == "PUT" {
         let Some(path) = route.path else {
             return Err(err_response(400, "a save needs `path`"));
@@ -649,7 +686,8 @@ fn respond(
             let reference = access.reference.clone();
             let (entries, evidence_zip) = match record {
                 Some(record) => {
-                    let entries = listing(&store, &record, record.dir()).map_err(file_error)?;
+                    let entries = listing(&store, &record, record.dir(), &access.account)
+                        .map_err(file_error)?;
                     let evidence_zip = st
                         .evidence_zip_cache
                         .status(&reference, record.dir())
@@ -805,8 +843,8 @@ fn save(
     let targets = linked(record, dir).map_err(file_error)?;
     let documents = attachment_history(store, dir);
     let allowed = match expected {
-        Precondition::Absent => may_create(path),
-        Precondition::Sha256(_) => may_write(dir, path, kind, &targets, documents),
+        Precondition::Absent => may_create(&access.account, path),
+        Precondition::Sha256(_) => may_write(&access.account, dir, path, kind, &targets, documents),
     };
     let attached_save = allowed && !is_top_level_text_path(path) && targets.all.contains(path);
     let mut upload = record
@@ -836,11 +874,27 @@ fn save(
         &sha256_hex(&content),
         || -> Result<(), httpd::Response> {
             if attached_save {
-                keep_original(store, &repo, dir, &access.reference, path)?;
+                keep_original(
+                    store,
+                    &repo,
+                    dir,
+                    &access.reference,
+                    path,
+                    &access.account.name,
+                )?;
             }
             Ok(())
         },
-        || commit(store, &repo, dir, &access.reference, path),
+        || {
+            commit(
+                store,
+                &repo,
+                dir,
+                &access.reference,
+                path,
+                &access.account.name,
+            )
+        },
     )?;
 
     let status = if written.created { 201 } else { 200 };
@@ -856,8 +910,12 @@ fn save(
 
 /// The body of a web commit: what file, what finding, the form pin when there
 /// is one, and that the page made it.
-fn web_commit_body(dir: &Path, reference: &str, kind: &str, path: &str) -> String {
-    let mut body = vec![format!("kind: {kind}"), format!("finding: {reference}")];
+fn web_commit_body(dir: &Path, reference: &str, kind: &str, path: &str, by: &str) -> String {
+    let mut body = vec![
+        format!("kind: {kind}"),
+        format!("finding: {reference}"),
+        format!("by: {by}"),
+    ];
     // The pin is read by name, and a link could lead anywhere.
     let form = dir.join("FORM.md");
     if form.is_file() && !form.is_symlink() {
@@ -889,12 +947,13 @@ fn commit(
     dir: &Path,
     reference: &str,
     path: &str,
+    by: &str,
 ) -> Result<(), String> {
     let (kind, subject) = match path {
         "FORM.md" => ("form", "form: update FORM.md".to_string()),
         _ => ("notes", format!("notes: update {path}")),
     };
-    let body = web_commit_body(dir, reference, kind, path);
+    let body = web_commit_body(dir, reference, kind, path, by);
     let repo = repo.as_ref().map_err(|why| {
         eprintln!("zb serve: saved but not committed: {why}");
         // Why it could not be locked names the server's folders.
@@ -914,6 +973,7 @@ fn keep_original(
     dir: &Path,
     reference: &str,
     path: &str,
+    by: &str,
 ) -> Result<(), httpd::Response> {
     let repo = repo.as_ref().map_err(|why| {
         eprintln!("zb serve: not saved: {why}");
@@ -933,7 +993,7 @@ fn keep_original(
     if !uncommitted_file(dir, path).map_err(not_kept)? {
         return Ok(());
     }
-    let body = web_commit_body(dir, reference, "history", path);
+    let body = web_commit_body(dir, reference, "history", path, by);
     commit_file(
         store,
         repo,
@@ -988,12 +1048,20 @@ fn byte_range(value: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
 /// committed.
 pub(crate) fn evidence_zip(
     st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
     platform: &str,
     handle: &str,
     slug: &str,
 ) -> httpd::Response {
     let store = Store::new(st.root.clone());
-    let access = match finding_access(st, &store, &format!("{platform}/{handle}/{slug}")) {
+    let access = match finding_access(
+        st,
+        &store,
+        auth,
+        account,
+        &format!("{platform}/{handle}/{slug}"),
+    ) {
         Ok(access) => access,
         Err(response) => return response,
     };
@@ -1028,9 +1096,22 @@ pub(crate) fn evidence_zip(
 }
 
 /// `GET /api/findings/<platform>/<handle>/<slug>/review`.
-pub(crate) fn review(st: &WebState, platform: &str, handle: &str, slug: &str) -> httpd::Response {
+pub(crate) fn review(
+    st: &WebState,
+    auth: &AuthDb,
+    account: &Account,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> httpd::Response {
     let store = Store::new(st.root.clone());
-    let access = match finding_access(st, &store, &format!("{platform}/{handle}/{slug}")) {
+    let access = match finding_access(
+        st,
+        &store,
+        auth,
+        account,
+        &format!("{platform}/{handle}/{slug}"),
+    ) {
         Ok(access) => access,
         Err(response) => return response,
     };
@@ -1232,6 +1313,42 @@ mod tests {
         .example((".scratch/critic".to_string(), "text"))
         .example((".scratch/video/feedback".to_string(), "text"))
         .check();
+    }
+
+    #[test]
+    fn reviewer_may_write_only_form_and_notes() {
+        let reviewer = Account {
+            id: 2,
+            name: "dana".to_string(),
+            role: Role::Reviewer,
+            disabled: false,
+            created_at: 1,
+        };
+        let admin = Account {
+            role: Role::Admin,
+            ..reviewer.clone()
+        };
+        let dir = Path::new(".");
+        let targets = Targets::default();
+        for (path, kind, expected) in [
+            ("FORM.md", "text", true),
+            ("NOTES.md", "text", true),
+            ("FORM.md", "other", false),
+            ("run.sh", "text", false),
+            (".scratch/evidence/run.sh", "text", false),
+            ("attachments/run.sh", "text", false),
+            ("POC.mp4", "video", false),
+        ] {
+            assert_eq!(
+                may_write(&reviewer, dir, path, kind, &targets, false),
+                expected,
+                "{path} {kind}"
+            );
+        }
+        assert!(!may_create(&reviewer, ".scratch/video/feedback/01.md"));
+        assert!(may_create(&admin, ".scratch/video/feedback/01.md"));
+        let body = web_commit_body(dir, "hackerone/acme/leak", "form", "FORM.md", "dana");
+        assert!(body.contains("\nby: dana\n"), "{body}");
     }
 
     fn test_stamp(bytes: &[u8], cacheable: bool) -> EvidenceZipStamp {

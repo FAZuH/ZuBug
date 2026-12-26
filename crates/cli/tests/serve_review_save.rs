@@ -209,7 +209,7 @@ fn a_save_writes_the_exact_bytes_and_commits_only_that_file() {
         message,
         format!(
             "zubug\nform: update FORM.md\n\nkind: form\nfinding: hackerone/acme/leak\n\
-             form-pin: sha256:{}\nfiles: FORM.md\nvia: web\n",
+             by: admin\nform-pin: sha256:{}\nfiles: FORM.md\nvia: web\n",
             sha256_hex(new)
         )
         .trim_end()
@@ -606,7 +606,7 @@ fn a_new_brief_is_committed_alone_when_the_history_keeps_documents() {
         web.git(&["log", "-1", "--format=%s%n%b"]),
         format!(
             "notes: update {BRIEF}\nkind: notes\nfinding: hackerone/acme/leak\n\
-             files: {BRIEF}\nvia: web"
+             by: admin\nfiles: {BRIEF}\nvia: web"
         )
     );
 }
@@ -862,7 +862,7 @@ fn an_attached_file_is_saved_after_its_original_is_committed() {
         web.git(&["log", "-1", "--skip=1", "--format=%s%n%b"]),
         format!(
             "history: keep {SCRIPT} before a web save\nkind: history\n\
-             finding: hackerone/acme/leak\nfiles: {SCRIPT}\nvia: web"
+             finding: hackerone/acme/leak\nby: admin\nfiles: {SCRIPT}\nvia: web"
         )
     );
     assert_eq!(web.git(&["show", "--name-only", "--format="]), SCRIPT);
@@ -870,7 +870,7 @@ fn an_attached_file_is_saved_after_its_original_is_committed() {
         web.git(&["log", "-1", "--format=%s%n%b"]),
         format!(
             "notes: update {SCRIPT}\nkind: notes\nfinding: hackerone/acme/leak\n\
-             files: {SCRIPT}\nvia: web"
+             by: admin\nfiles: {SCRIPT}\nvia: web"
         )
     );
 }
