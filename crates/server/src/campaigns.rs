@@ -106,6 +106,35 @@ pub(crate) fn dispatch(
             "POST" => respond(campaigns::resume_campaign(&store, id, now), 200),
             _ => allowed("POST"),
         },
+        ["api", "campaigns", id, "grants", grant, "revoke"] => match method {
+            "POST" => match campaigns::revoke_grant(&store, id, grant) {
+                Ok(()) => httpd::Response::empty(204),
+                Err(err) => error_response(err),
+            },
+            _ => allowed("POST"),
+        },
+        ["api", "requests"] => match method {
+            "GET" => {
+                let status = query.get("status");
+                pagination(query).map_or_else(
+                    |e| e,
+                    |(limit, offset)| {
+                        respond(
+                            campaigns::list_requests(&store, status, limit, offset, now),
+                            200,
+                        )
+                    },
+                )
+            }
+            _ => allowed("GET"),
+        },
+        ["api", "requests", id, "decision"] => match method {
+            "POST" => match parse_body(body) {
+                Ok(value) => respond(campaigns::decide_request(&store, id, &value, now), 200),
+                Err(response) => response,
+            },
+            _ => allowed("POST"),
+        },
         ["api", "machines"] => match method {
             "GET" => pagination(query).map_or_else(
                 |e| e,
@@ -154,6 +183,25 @@ pub(crate) fn plugin_dispatch(
                 Err(response) => response,
             },
             "DELETE" => match campaigns::plugin_slot_delete(&store, slot) {
+                Ok(()) => httpd::Response::empty(204),
+                Err(err) => error_response(err),
+            },
+            _ => allowed("PUT, DELETE"),
+        },
+        ["plugin", "requests", id] => match method {
+            "PUT" => match parse_body(body) {
+                Ok(value) => match campaigns::plugin_request_put_outcome(&store, id, &value, now) {
+                    Ok(outcome) => {
+                        if outcome.notify {
+                            crate::discord::notify_in_background(st.discord.clone());
+                        }
+                        httpd::Response::json(200, &outcome.value)
+                    }
+                    Err(err) => error_response(err),
+                },
+                Err(response) => response,
+            },
+            "DELETE" => match campaigns::plugin_request_delete(&store, id) {
                 Ok(()) => httpd::Response::empty(204),
                 Err(err) => error_response(err),
             },

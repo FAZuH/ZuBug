@@ -30,7 +30,8 @@ separate.
 │   ├── events                   seq, program, data (one row per event)
 │   ├── ledger                   seq, data (one row per ledger entry)
 │   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
-│   └── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
+│   ├── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
+│   └── campaign_requests / campaign_grants
 ├── configs/
 │   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
@@ -114,7 +115,7 @@ accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
 `ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
 override is trimmed by the `discord-notify` plugin helper and does not expand
-`~`. Shell callers such as `install.sh` and the container entrypoint check
+`~` there, while the Rust server webhook resolution trims it and expands `~`. Shell callers such as `install.sh` and the container entrypoint check
 only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
 the plugins mirror the same chains where they resolve paths in TypeScript.
 
@@ -126,6 +127,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 | Web state dir (`auth.db`: accounts, sessions, assignments, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
+| Server Discord webhook file | `config.json` `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none (no Discord message) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
 | Plugin project config dir (`plugin.json`, `config.env`, `token`) | `ZUBUG_PROJECT_CONFIG_DIR` > `<project>/.opencode/zubug` | `<project>/.opencode/zubug` |
 | Discord notify secrets file | `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` | `<config dir>/secrets/discord/notify.key` |
@@ -1218,6 +1220,7 @@ ZUBUG_SERVE_TOKEN_FILE=~/.config/zubug/server-token zb serve
 zb serve                      # server.bind / server.port / server.token_file from config.json
 zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token
 zb config set server.origin=https://hunt-host.example/zb   # public origin + optional path prefix
+zb config set server.webhook_file=~/.config/zubug/secrets/discord/notify.key
 ```
 
 Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
@@ -1575,8 +1578,8 @@ Limits:
 
 #### Campaigns, budgets, machines and plugin routes
 
-Campaigns, budgets and machine state are durable in `store.db` (schema v5).
-The `/api/campaigns`, `/api/budgets` and `/api/machines` routes are admin-only:
+Campaigns, budgets and machine state are durable in `store.db` (schema v6).
+The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
 `401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
 match `Host`. They use the usual
@@ -1625,11 +1628,14 @@ back to running by itself.
 | `GET /api/campaigns` | list, newest first; each item is the campaign object; `limit`/`offset` |
 | `POST /api/campaigns` | create a `prepared` campaign (`201`); a second prepared one is `409` |
 | `GET /api/campaigns/<id>` | campaign, usage, limits, stops, waiting, findings, grants |
+| `POST /api/campaigns/<id>/grants/<grant>/revoke` | revoke an allow-for-campaign grant (`204`) |
 | `POST /api/campaigns/<id>` | change `instruction`, `targets`, `permission_timeout_minutes`; while `prepared` also `programs` and `coordinator_machine` (`409` otherwise) |
 | `DELETE /api/campaigns/<id>` | discard a `prepared` campaign (`204`, `409` otherwise) |
 | `POST /api/campaigns/<id>/start` | start the prepared campaign; `409` while another is running |
 | `POST /api/campaigns/<id>/stop` | fleet admin stop; body `{"mode":"force"}` (default) |
 | `POST /api/campaigns/<id>/resume` | clear the admin stop and any budget stop whose usage is under its limit; a remaining fleet stop answers `409` with the reason |
+| `GET /api/requests?status=pending` | pending permissions, questions and needs-you requests with the Overview `total`; `limit`/`offset` |
+| `POST /api/requests/<id>/decision` | decide one (`approve_once`, `approve_campaign`, `answer`, `done`, `refuse` with an optional message); a repeat of the same decision answers `200` with `"deduplicated": true`, a different or late one is `409` |
 
 A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
@@ -1661,8 +1667,9 @@ healthy at start (`409` otherwise). The campaign object is:
 `waiting` (`{"reason":"quota","until":"..."}` or `null`, taken from the
 machine's check-in `quota_wait_until` while it is in the future), `findings`
 (the refs counted by the fleet findings budget, or by the default rule when no
-fleet findings budget exists) and `grants` (an empty list until the permissions
-step). A stop is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
+fleet findings budget exists) and `grants` (allow-for-campaign grants
+`{"id","tool","target","created_at"}`; a target is shown redacted, while
+matching uses the hash of the raw target). A stop is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
 `cause` is `budget` or `admin` (admin has no `budget`). `interrupt` is true for
 `force`, or for `warn` at `warn_grace.percent` of the budget or
 `warn_grace.seconds` after the stop's `since`.
@@ -1705,15 +1712,27 @@ the web:
 
 **Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
 `problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
-`last_check_in`, `zb_version`, `auto_accept`, `assignment`
+`last_check_in`, `zb_version`, `auto_accept`, `excluded`, `assignment`
 (`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
 or `gave_up`). A machine is healthy when it checked in within 120 s, its
 `zb_version` has the server's major/minor version, and its readiness reports
 `workspace`, `model` and `context_watch` all true. An unhealthy machine frees
 its slots in `check-in.slots` and gets no work (`campaign.assignment: null` if
 it has joined the live campaign, otherwise `campaign: null`); it does not join
-while unhealthy. `POST /api/machines/<name>`
-takes `{"auto_accept": true|false}` and stores the switch; it defaults off.
+while unhealthy. `POST /api/machines/<name>` takes `{"auto_accept": true|false}`
+and/or `{"excluded": true|false}` (either alone or both) and stores the
+switch(es); both default off.
+
+An excluded machine is a standing setting kept across campaigns. It is never
+picked as coordinator and a named excluded coordinator answers `409` at start.
+It gets no new work like an unhealthy machine (`campaign: null` until it has
+joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
+an unhealthy machine its held slots stay and keep renewing; a new slot request
+answers `{"granted": false, "reason": "excluded"}` (`stopped` wins if a stop
+applies). An excluded machine that also checks in unhealthy still keeps and
+renews its held slots, a repeated PUT for a held slot is still granted, and a
+new slot answers `excluded` rather than `unhealthy` because exclusion is the
+standing setting.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
 like `/files/`, not the web session, and refuse any `Origin` header with `403`.
@@ -1743,22 +1762,26 @@ like `/files/`, not the web session, and refuse any `Origin` header with `403`.
 It answers the campaign this machine has work for (or `null`), the strictest
 `stop` for the machine (or `null`), `limits` for the fleet and this machine,
 `warn_grace`, `auto_accept`, `gone_slots` for listed slots the server no longer
-holds, and empty `open_requests` and `decisions` lists until the permissions
-step. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
+holds, `open_requests` (this machine's pending `{"id","kind","task"}` items),
+and `decisions` (`{"id","outcome"}` plus `message`, `task` or `answers` where
+they apply), repeated until the plugin lists the id in `applied`. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
 `task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine frees its
 slots and lists them in `gone_slots`: if it has joined the live campaign it
 still gets `campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
-does not join while unhealthy. An unsupported `api`
+does not join while unhealthy. An excluded machine answers the same way but its
+held slots stay and keep renewing. An unsupported `api`
 is `409`, records the machine's `version` problem and frees its slots; every
 session needs `counts`. The required fields are `api`, `machine`, each session's `session`
 and `counts`; every other top-level field is optional and accepts `null` as
 absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
 `role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
-stored value after the first report; `tokens` stay at zero). `applied` is
-accepted and ignored until the decisions step.
-A new `boot_id` (including the first one) frees that machine's slots. Sessions
+stored value after the first report; `tokens` stay at zero). `applied` lists
+decided or expired request ids the plugin has handled.
+A new `boot_id` (including the first one) frees that machine's slots and marks
+its older pending permissions and questions `stale`; `needs_you` stays.
+Sessions
 reported when the machine has no campaign are stored outside any campaign and
 replaced on its next check-in. Every write is safe to repeat:
 sessions merge by maximum token fields and the latest `counts`/role/state,
@@ -1767,13 +1790,59 @@ findings dedupe by ref, and listing slots renews them.
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"|"unhealthy"}`.
+`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"|"unhealthy"|"excluded"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
 grant without taking another slot; the refusal checks (stopped campaign,
 applicable stop, machine health, reached cap) run before a repeat is granted.
-A stopped campaign, an applicable stop, an unhealthy machine or a reached cap
-refuses (`stopped` wins over `unhealthy` when a stopped campaign or applicable
-stop applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+A stopped campaign, an applicable stop, an unhealthy machine, an excluded
+machine (for a new slot) or a reached cap refuses (`stopped` wins when a
+stopped campaign or applicable stop applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+
+`PUT /plugin/requests/<id>` takes a permission, question or needs-you request
+(`id` is `r-<machine>-<OpenCode id>`):
+
+```json
+{"campaign":"c-3","machine":"hunt-box-1","boot_id":"b-7f3a","session":"ses_b2",
+ "kind":"permission","tool":"shell","target":"curl https://app.example.com/export",
+ "detail":"Fetch the export file to check who owns it."}
+```
+
+The question kind takes `questions` (`header`, `question`, `options` with
+`label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
+optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
+(a grant matches the exact `tool` and the SHA-256 of the raw target), truncates
+`target` to 16 KiB and `detail` to 4 KiB, and lists `target_truncated`,
+`target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
+text (`question` fields, option labels and descriptions, decision `message`,
+each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
+`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists at
+64 questions, 256 options and 256 answers; over-limit input answers `400` and
+is not truncated (answers must match option labels). A `needs_you` request's
+`detail` must not be blank. A permission that
+matches a campaign grant is answered `status: decided, outcome:
+approved_campaign` at once; otherwise it waits with a deadline (the campaign's
+permission timeout; a question has one too, `needs_you` has `deadline: null`).
+Repeating an id returns the stored request. `DELETE /plugin/requests/<id>`
+marks a waiting request `withdrawn`.
+
+`POST /api/requests/<id>/decision` accepts `approve_once`, `approve_campaign`,
+`refuse` (`message` optional), `answer` (`answers`, one non-empty list per
+question; single-select takes exactly one) and `done` (`message` optional).
+`approve_campaign` creates a campaign grant; revoking it stops future matches.
+A refusal or permission timeout closes every other pending permission of the
+same campaign, machine and session as `decided` / `refused_with_other`.
+Expiry is judged on check-in, web read and decision; a permission is `expired`
+(outcome `expired`) and a question too. When a campaign ends its pending
+requests become `stale`. Pending lists sort by deadline, requests without one
+last. Decisions reach the machine in `decisions` until it lists the id in
+`applied`; a `needs_you` decision carries its `task`.
+
+`zb serve` posts one background Discord message per new pending request when
+`server.origin` and a 0600 webhook file are set (`server.webhook_file`,
+`ZUBUG_SERVE_WEBHOOK_FILE`, `DISCORD_NOTIFY_SECRETS_FILE` or the default
+`<config dir>/secrets/discord/notify.key`). The message is only
+`A request is waiting` plus `<server.origin>/permissions`; the webhook URL is
+never logged or returned. No outgoing request is made when either is unset.
 
 ### Web accounts and reviewers
 

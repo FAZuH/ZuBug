@@ -1638,8 +1638,52 @@ fn pure_reads_do_not_need_the_write_lock() {
     assert_eq!(machines["count"], json!(1));
     let detail = get_campaign(store, &id, t0).unwrap();
     assert_eq!(detail["campaign"]["status"], json!("running"));
+    let campaigns = list_campaigns(store, 10, 0, t0).unwrap();
+    assert_eq!(campaigns["count"], json!(1));
+    let requests = list_requests(store, Some("pending"), 10, 0, t0).unwrap();
+    assert_eq!(requests["total"], json!(0));
     drop(tx);
     drop(conn);
+
+    // Planning a stop is also a pure read; only applying the plan takes the
+    // write lock.
+    set_budget(
+        store,
+        &settings(json!({"tokens": {"limit": 1000, "mode": "warn"}}), json!({})),
+        t0,
+    );
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "INSERT INTO campaign_sessions (campaign, machine, session, data, updated_at)
+             VALUES (?1, 'hunt-box-1', 'ses_a1', ?2, ?3)",
+            params![
+                id,
+                crate::util::compact_json(&json!({
+                    "session": "ses_a1",
+                    "counts": true,
+                    "tokens": tokens(2000, 0, 0, 0, 0),
+                })),
+                stamp(t0)
+            ],
+        )
+        .unwrap();
+    let mut conn = store.open_db().unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let state =
+        budget::read_budget_state_db(store, &id, t0, &std::collections::BTreeSet::new()).unwrap();
+    assert!(
+        !state.plan.is_empty(),
+        "a non-empty plan is still computed under a read"
+    );
+    drop(tx);
+    drop(conn);
+    let evaluated =
+        budget::evaluate_campaign(store, &id, t0, &std::collections::BTreeSet::new()).unwrap();
+    assert_eq!(evaluated.campaign.status, "stopped");
 }
 
 #[test]
@@ -2113,4 +2157,1293 @@ fn unhealthy_never_joined_machine_gets_null_and_does_not_join() {
         response["campaign"]["assignment"],
         json!({"coordinator": false, "orchestrator": true})
     );
+}
+
+fn request_body(campaign: &str, machine: &str, session: &str, kind: &str, fields: Value) -> Value {
+    let mut value = json!({
+        "campaign": campaign,
+        "machine": machine,
+        "boot_id": "b-1",
+        "session": session,
+        "kind": kind,
+    });
+    if let (Some(target), Some(extra)) = (value.as_object_mut(), fields.as_object()) {
+        for (key, item) in extra {
+            target.insert(key.clone(), item.clone());
+        }
+    }
+    value
+}
+
+fn permission_fields(tool: &str, target: &str, detail: &str) -> Value {
+    json!({"tool": tool, "target": target, "detail": detail})
+}
+
+fn checked_in(store: &Store, campaign: &str, now: DateTime<Utc>) {
+    let body = checkin(
+        "hunt-box-1",
+        Some(campaign),
+        vec![session("ses_a1", "hunter", true, tokens(0, 0, 0, 0, 0))],
+        vec![],
+    );
+    plugin_check_in(store, &body, now).unwrap();
+}
+
+#[test]
+fn permission_requests_decide_dedup_grants_and_revoke() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    checked_in(store, &id, t0);
+
+    let target = "curl https://app.example.com/export";
+    let first = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields(
+                "shell",
+                target,
+                "Fetch the export file to check who owns it.",
+            ),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(first["status"], json!("pending"));
+    assert_eq!(
+        first["deadline"],
+        json!(stamp(t0 + chrono::Duration::minutes(30)))
+    );
+    assert_eq!(first["role"], json!("hunter"));
+
+    let decided = decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "approve_once"}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(decided["status"], json!("decided"));
+    assert_eq!(decided["outcome"], json!("approved_once"));
+    let duplicate = decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "approve_once"}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(duplicate["deduplicated"], json!(true));
+    assert_eq!(duplicate["outcome"], json!("approved_once"));
+    assert!(matches!(
+        decide_request(
+            store,
+            "r-hunt-box-1-per_1",
+            &json!({"decision": "refuse"}),
+            t0
+        ),
+        Err(CampaignError::Conflict(_))
+    ));
+
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(&id), vec![], vec![]),
+        at("2026-01-05T10:00:01Z"),
+    )
+    .unwrap();
+    assert_eq!(
+        response["decisions"],
+        json!([{"id": "r-hunt-box-1-per_1", "outcome": "approved_once"}])
+    );
+    let mut applied = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    applied["applied"] = json!(["r-hunt-box-1-per_1"]);
+    let response = plugin_check_in(store, &applied, at("2026-01-05T10:00:02Z")).unwrap();
+    assert_eq!(response["decisions"], json!([]));
+
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_2",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", target, ""),
+        ),
+        at("2026-01-05T10:00:03Z"),
+    )
+    .unwrap();
+    let granted = decide_request(
+        store,
+        "r-hunt-box-1-per_2",
+        &json!({"decision": "approve_campaign"}),
+        at("2026-01-05T10:00:04Z"),
+    )
+    .unwrap();
+    assert_eq!(granted["outcome"], json!("approved_campaign"));
+    let detail = get_campaign(store, &id, at("2026-01-05T10:00:04Z")).unwrap();
+    assert_eq!(
+        detail["grants"],
+        json!([{
+            "id": "g-1",
+            "tool": "shell",
+            "target": target,
+            "created_at": stamp(at("2026-01-05T10:00:04Z")),
+        }])
+    );
+
+    let auto = plugin_request_put_outcome(
+        store,
+        "r-hunt-box-1-per_3",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", target, ""),
+        ),
+        at("2026-01-05T10:00:05Z"),
+    )
+    .unwrap();
+    assert_eq!(auto.value["status"], json!("decided"));
+    assert_eq!(auto.value["outcome"], json!("approved_campaign"));
+    assert!(!auto.notify, "an auto-approved request is never pending");
+
+    revoke_grant(store, &id, "g-1").unwrap();
+    let detail = get_campaign(store, &id, at("2026-01-05T10:00:06Z")).unwrap();
+    assert_eq!(detail["grants"], json!([]));
+    let pending = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_4",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", target, ""),
+        ),
+        at("2026-01-05T10:00:07Z"),
+    )
+    .unwrap();
+    assert_eq!(pending["status"], json!("pending"));
+    assert!(matches!(
+        revoke_grant(store, &id, "g-1"),
+        Err(CampaignError::NotFound(_))
+    ));
+}
+
+#[test]
+fn request_text_is_redacted_truncated_and_grant_matching_uses_the_raw_hash() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let secret = "sk-abcdefghijklmnop";
+    let raw_target = format!("curl https://app.example.com/a?token={secret}");
+    let raw_detail = format!(
+        "header Authorization: Bearer {secret}\n{}",
+        "x".repeat(5000)
+    );
+    let request = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", &raw_target, &raw_detail),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(request["target_redacted"], json!(true));
+    assert_eq!(request["detail_redacted"], json!(true));
+    assert_eq!(request["detail_truncated"], json!(true));
+    assert!(!request.to_string().contains(secret));
+    assert!(!request["target"].as_str().unwrap().contains(secret));
+    assert!(request["detail"].as_str().unwrap().len() <= 4 * 1024);
+    assert!(!request["target"].as_str().unwrap().contains(secret));
+
+    decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "approve_campaign"}),
+        t0,
+    )
+    .unwrap();
+    let detail = get_campaign(store, &id, t0).unwrap();
+    assert!(!detail.to_string().contains(secret));
+    assert_eq!(detail["grants"][0]["target"], request["target"]);
+
+    let same = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_2",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", &raw_target, ""),
+        ),
+        at("2026-01-05T10:00:01Z"),
+    )
+    .unwrap();
+    assert_eq!(same["outcome"], json!("approved_campaign"));
+    let different = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_3",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields(
+                "shell",
+                &format!("curl https://app.example.com/a?token={secret}x"),
+                "",
+            ),
+        ),
+        at("2026-01-05T10:00:02Z"),
+    )
+    .unwrap();
+    assert_eq!(different["status"], json!("pending"));
+
+    let long = format!("echo {}", "y".repeat(16 * 1024 + 10));
+    let truncated = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_4",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", &long, ""),
+        ),
+        at("2026-01-05T10:00:03Z"),
+    )
+    .unwrap();
+    assert_eq!(truncated["target_truncated"], json!(true));
+    assert!(truncated["target"].as_str().unwrap().len() <= 16 * 1024);
+    assert!(matches!(
+        decide_request(
+            store,
+            "r-hunt-box-1-per_4",
+            &json!({"decision": "approve_once"}),
+            at("2026-01-05T10:00:04Z")
+        ),
+        Err(CampaignError::Conflict(_))
+    ));
+}
+
+#[test]
+fn refusal_closes_only_other_permissions_of_the_same_session() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let put = |suffix: &str, session: &str, kind: &str, fields: Value| {
+        plugin_request_put(
+            store,
+            &format!("r-hunt-box-1-{suffix}"),
+            &request_body(&id, "hunt-box-1", session, kind, fields),
+            t0,
+        )
+        .unwrap()
+    };
+    put(
+        "per_1",
+        "ses_a1",
+        "permission",
+        permission_fields("shell", "echo one", ""),
+    );
+    put(
+        "per_2",
+        "ses_a1",
+        "permission",
+        permission_fields("shell", "echo two", ""),
+    );
+    put(
+        "per_3",
+        "ses_a1",
+        "permission",
+        permission_fields("edit", "a\nb", ""),
+    );
+    put(
+        "per_4",
+        "ses_a2",
+        "permission",
+        permission_fields("shell", "echo four", ""),
+    );
+    put(
+        "q_1",
+        "ses_a1",
+        "question",
+        json!({"questions": [{
+            "header": "Test account",
+            "question": "Which test account?",
+            "options": [{"label": "account A", "description": "Owns the export."}],
+            "multiple": false,
+            "custom": true
+        }]}),
+    );
+    let refused = decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "refuse", "message": "Use the test account."}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(refused["outcome"], json!("refused"));
+    assert_eq!(refused["message"], json!("Use the test account."));
+    let listings = list_requests(store, Some("pending"), 50, 0, t0).unwrap();
+    let pending_ids: Vec<&str> = listings["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(pending_ids, vec!["r-hunt-box-1-per_4", "r-hunt-box-1-q_1"]);
+    let response =
+        plugin_check_in(store, &checkin("hunt-box-1", Some(&id), vec![], vec![]), t0).unwrap();
+    let decisions = response["decisions"].as_array().unwrap();
+    let other = decisions
+        .iter()
+        .find(|d| d["id"] == json!("r-hunt-box-1-per_2"))
+        .unwrap();
+    assert_eq!(other["outcome"], json!("refused_with_other"));
+    let third = decisions
+        .iter()
+        .find(|d| d["id"] == json!("r-hunt-box-1-per_3"))
+        .unwrap();
+    assert_eq!(third["outcome"], json!("refused_with_other"));
+    let first = decisions
+        .iter()
+        .find(|d| d["id"] == json!("r-hunt-box-1-per_1"))
+        .unwrap();
+    assert_eq!(first["message"], json!("Use the test account."));
+}
+
+#[test]
+fn question_answers_and_needs_you_decisions_follow_the_contract() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let question = plugin_request_put(
+        store,
+        "r-hunt-box-1-que_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "question",
+            json!({"questions": [
+                {
+                    "header": "Test account",
+                    "question": "Which test account?",
+                    "options": [{"label": "account A", "description": "Owns the export."}],
+                    "multiple": false,
+                    "custom": true
+                },
+                {
+                    "header": "Scope",
+                    "question": "Which pages?",
+                    "options": [
+                        {"label": "exports", "description": ""},
+                        {"label": "uploads", "description": ""}
+                    ],
+                    "multiple": true,
+                    "custom": false
+                }
+            ]}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(
+        question["deadline"],
+        json!(stamp(t0 + chrono::Duration::minutes(30)))
+    );
+    for bad in [
+        json!({"decision": "answer", "answers": []}),
+        json!({"decision": "answer", "answers": [[""], ["exports"]]}),
+        json!({"decision": "answer", "answers": [["account A", "other"], ["exports"]]}),
+        json!({"decision": "answer", "answers": [["account A"], []]}),
+        json!({"decision": "approve_once"}),
+    ] {
+        assert!(matches!(
+            decide_request(store, "r-hunt-box-1-que_1", &bad, t0),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+    let answered = decide_request(
+        store,
+        "r-hunt-box-1-que_1",
+        &json!({"decision": "answer", "answers": [["account A"], ["exports", "uploads"]]}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(answered["outcome"], json!("answered"));
+    let response =
+        plugin_check_in(store, &checkin("hunt-box-1", Some(&id), vec![], vec![]), t0).unwrap();
+    assert_eq!(
+        response["decisions"][0]["answers"],
+        json!([["account A"], ["exports", "uploads"]])
+    );
+
+    let needs = plugin_request_put(
+        store,
+        "r-hunt-box-1-neu_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "needs_you",
+            json!({"detail": "Needs a second account to continue.", "task": "41"}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(needs["deadline"], Value::Null);
+    let response =
+        plugin_check_in(store, &checkin("hunt-box-1", Some(&id), vec![], vec![]), t0).unwrap();
+    assert_eq!(
+        response["open_requests"],
+        json!([{"id": "r-hunt-box-1-neu_1", "kind": "needs_you", "task": "41"}])
+    );
+    let done = decide_request(
+        store,
+        "r-hunt-box-1-neu_1",
+        &json!({"decision": "done", "message": "Account created: deadbolt://example-vault/example-item/password"}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(done["outcome"], json!("done"));
+    let response =
+        plugin_check_in(store, &checkin("hunt-box-1", Some(&id), vec![], vec![]), t0).unwrap();
+    let decisions = response["decisions"].as_array().unwrap();
+    let needs = decisions
+        .iter()
+        .find(|d| d["id"] == json!("r-hunt-box-1-neu_1"))
+        .unwrap();
+    assert_eq!(needs["outcome"], json!("done"));
+    assert_eq!(needs["task"], json!("41"));
+    assert_eq!(
+        needs["message"],
+        json!("Account created: deadbolt://example-vault/example-item/password")
+    );
+    let duplicate = decide_request(
+        store,
+        "r-hunt-box-1-neu_1",
+        &json!({"decision": "done", "message": "Account created: deadbolt://example-vault/example-item/password"}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(duplicate["deduplicated"], json!(true));
+}
+
+#[test]
+fn request_expiry_cascades_questions_cancel_and_web_reads_expire() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo one", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_2",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo two", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-que_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "question",
+            json!({"questions": [{
+                "header": "Account",
+                "question": "Which?",
+                "options": [],
+                "multiple": false,
+                "custom": true
+            }]}),
+        ),
+        t0,
+    )
+    .unwrap();
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-neu_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "needs_you",
+            json!({"detail": "Needs an account."}),
+        ),
+        t0,
+    )
+    .unwrap();
+    let due = at("2026-01-05T10:30:00Z");
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(&id), vec![], vec![]),
+        due,
+    )
+    .unwrap();
+    let decisions = response["decisions"].as_array().unwrap();
+    let find = |suffix: &str| {
+        decisions
+            .iter()
+            .find(|d| d["id"] == json!(format!("r-hunt-box-1-{suffix}")))
+    };
+    assert_eq!(find("per_1").unwrap()["outcome"], json!("expired"));
+    assert_eq!(
+        find("per_2").unwrap()["outcome"],
+        json!("refused_with_other")
+    );
+    assert_eq!(find("que_1").unwrap()["outcome"], json!("expired"));
+    assert!(find("neu_1").is_none());
+    let late = decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "refuse"}),
+        due,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&late, CampaignError::Conflict(msg) if msg == "request ran out"),
+        "{late:?}"
+    );
+    let listings = list_requests(store, Some("pending"), 50, 0, due).unwrap();
+    let ids: Vec<&str> = listings["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["r-hunt-box-1-neu_1"]);
+    let expired = list_requests(store, Some("expired"), 50, 0, due).unwrap();
+    assert_eq!(expired["total"], json!(2));
+
+    // Web read expiry: make a pending permission due, then read the list.
+    let web_request = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_3",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo three", ""),
+        ),
+        due,
+    )
+    .unwrap();
+    assert_eq!(web_request["status"], json!("pending"));
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "UPDATE campaign_requests SET deadline = ?1 WHERE id = 'r-hunt-box-1-per_3'",
+            params![stamp(t0)],
+        )
+        .unwrap();
+    let listings = list_requests(store, Some("pending"), 50, 0, due).unwrap();
+    let ids: Vec<&str> = listings["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["r-hunt-box-1-neu_1"]);
+}
+
+#[test]
+fn boot_id_change_stales_permissions_and_questions_but_keeps_needs_you() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let put = |suffix: &str, kind: &str, fields: Value| {
+        plugin_request_put(
+            store,
+            &format!("r-hunt-box-1-{suffix}"),
+            &request_body(&id, "hunt-box-1", "ses_a1", kind, fields),
+            t0,
+        )
+        .unwrap()
+    };
+    put(
+        "per_1",
+        "permission",
+        permission_fields("shell", "echo one", ""),
+    );
+    put(
+        "que_1",
+        "question",
+        json!({"questions": [{
+            "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
+        }]}),
+    );
+    put("neu_1", "needs_you", json!({"detail": "Needs an account."}));
+    let mut reboot = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    reboot["boot_id"] = json!("b-2");
+    let response = plugin_check_in(store, &reboot, t0).unwrap();
+    assert_eq!(
+        response["open_requests"],
+        json!([{"id": "r-hunt-box-1-neu_1", "kind": "needs_you", "task": null}])
+    );
+    let stale = list_requests(store, Some("stale"), 50, 0, t0).unwrap();
+    let ids: Vec<&str> = stale["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["r-hunt-box-1-que_1", "r-hunt-box-1-per_1"]);
+}
+
+#[test]
+fn ending_a_campaign_stales_its_pending_requests_and_delete_withdraws() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo one", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    plugin_request_delete(store, "r-hunt-box-1-per_1").unwrap();
+    plugin_request_delete(store, "r-hunt-box-1-per_1").unwrap();
+    let withdrawn = list_requests(store, Some("withdrawn"), 50, 0, t0).unwrap();
+    assert_eq!(withdrawn["total"], json!(1));
+    assert_eq!(withdrawn["requests"][0]["status"], json!("withdrawn"));
+
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_2",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo two", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    let next = create_campaign(store, &campaign_body(json!("hunt-box-1")), t0).unwrap();
+    let next_id = next["id"].as_str().unwrap();
+    stop_campaign(store, &id, &json!({}), t0).unwrap();
+    start_campaign(store, next_id, t0).unwrap();
+    let stale = list_requests(store, Some("stale"), 50, 0, t0).unwrap();
+    assert_eq!(stale["total"], json!(1));
+    assert_eq!(stale["requests"][0]["id"], json!("r-hunt-box-1-per_2"));
+}
+
+#[test]
+fn pending_requests_sort_by_deadline_with_no_deadline_last_and_paginate_totals() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo one", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-neu_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "needs_you",
+            json!({"detail": "Needs an account."}),
+        ),
+        t0,
+    )
+    .unwrap();
+    let second = plugin_request_put(
+        store,
+        "r-hunt-box-1-que_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "question",
+            json!({"questions": [{
+                "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
+            }]}),
+        ),
+        at("2026-01-05T10:01:00Z"),
+    )
+    .unwrap();
+    assert!(second["deadline"].as_str().unwrap() > "2026-01-05T10:30:00Z");
+    let listing = list_requests(store, Some("pending"), 1, 0, t0).unwrap();
+    assert_eq!(listing["count"], json!(1));
+    assert_eq!(listing["total"], json!(3));
+    assert_eq!(listing["requests"][0]["id"], json!("r-hunt-box-1-per_1"));
+    let listing = list_requests(store, Some("pending"), 10, 1, t0).unwrap();
+    assert_eq!(listing["count"], json!(2));
+    assert_eq!(
+        listing["requests"].as_array().unwrap()[1]["id"],
+        json!("r-hunt-box-1-neu_1"),
+        "no-deadline requests sort last"
+    );
+}
+
+#[test]
+fn unhealthy_joined_machine_still_receives_its_decisions() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    plugin_request_put(
+        store,
+        "r-hunt-box-1-per_1",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo one", ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "approve_once"}),
+        t0,
+    )
+    .unwrap();
+    let mut unhealthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["workspace"] = json!(false);
+    let response = plugin_check_in(store, &unhealthy, t0).unwrap();
+    assert_eq!(
+        response["decisions"],
+        json!([{"id": "r-hunt-box-1-per_1", "outcome": "approved_once"}])
+    );
+}
+
+#[test]
+fn excluded_machine_never_joined_gets_no_work_and_keeps_the_setting() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let machine = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": true}), t0).unwrap();
+    assert_eq!(machine["excluded"], json!(true));
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-9"))
+        .unwrap();
+    assert_eq!(row["excluded"], json!(true));
+
+    let mut body = checkin("hunt-box-9", Some(&id), vec![], vec![]);
+    body["ready"]["workspace"] = json!(true);
+    let response = plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["limits"], json!([]));
+    let joined: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_machine_joins WHERE machine = 'hunt-box-9'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(joined, 0, "an excluded machine never joins");
+
+    let updated = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": false}), t0).unwrap();
+    assert_eq!(updated["excluded"], json!(false));
+    assert_eq!(updated["auto_accept"], json!(false));
+    let both = set_machine_auto_accept(
+        store,
+        "hunt-box-9",
+        &json!({"auto_accept": true, "excluded": true}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(both["excluded"], json!(true));
+    assert_eq!(both["auto_accept"], json!(true));
+    assert!(matches!(
+        set_machine_auto_accept(store, "hunt-box-9", &json!({}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": "yes"}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+}
+
+#[test]
+fn excluded_joined_machine_keeps_slots_gets_no_assignment_refuses_new_and_gets_stops() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({"subagents": {"limit": 5}, "tokens": {"limit": 1000, "mode": "force"}}),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let granted = plugin_slot_put(store, "s-1", &slot_body, t0).unwrap();
+    assert_eq!(granted["granted"], json!(true));
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+
+    let t1 = t0 + chrono::Duration::seconds(10);
+    let mut excluded = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    excluded["slots"] = json!(["s-1"]);
+    let response = plugin_check_in(store, &excluded, t1).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t1 + chrono::Duration::seconds(90)));
+
+    let fresh = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t1,
+    )
+    .unwrap();
+    assert_eq!(fresh, json!({"granted": false, "reason": "excluded"}));
+    let repeated = plugin_slot_put(store, "s-1", &slot_body, t1).unwrap();
+    assert_eq!(repeated["granted"], json!(true));
+
+    let tokens = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session(
+            "ses_a1",
+            "hunter",
+            true,
+            tokens(2000, 0, 0, 0, 0),
+        )],
+        vec![],
+    );
+    let response = plugin_check_in(store, &tokens, t1 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["budget"], json!("tokens"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["limits"][0]["used"], json!(2000));
+
+    stop_campaign(
+        store,
+        &id,
+        &json!({"mode": "force"}),
+        t1 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    let mut stopped = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    stopped["slots"] = json!(["s-1"]);
+    let response =
+        plugin_check_in(store, &stopped, t1 + chrono::Duration::seconds(3)).unwrap();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["gone_slots"], json!([]));
+    let new_slot = plugin_slot_put(
+        store,
+        "s-3",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a3"}),
+        t1 + chrono::Duration::seconds(4),
+    )
+    .unwrap();
+    assert_eq!(
+        new_slot,
+        json!({"granted": false, "reason": "stopped"}),
+        "stopped wins over excluded"
+    );
+}
+
+#[test]
+fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    healthy_checkin(store, "hunt-box-1", t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+    let created = create_campaign(store, &campaign_body(Value::Null), t0).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let started = start_campaign(store, id, t0).unwrap();
+    assert_eq!(started["coordinator_machine"], json!("hunt-box-2"));
+
+    stop_campaign(store, id, &json!({}), t0).unwrap();
+    let next = create_campaign(store, &campaign_body(json!("hunt-box-1")), t0).unwrap();
+    let next_id = next["id"].as_str().unwrap();
+    assert!(matches!(
+        start_campaign(store, next_id, t0),
+        Err(CampaignError::Conflict(msg)) if msg.contains("excluded")
+    ));
+    let updated = update_campaign(store, next_id, &json!({"coordinator_machine": null}))
+        .unwrap();
+    assert_eq!(updated["coordinator_machine"], Value::Null);
+    let next_start = start_campaign(store, next_id, t0).unwrap();
+    assert_eq!(next_start["coordinator_machine"], json!("hunt-box-2"));
+
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(next_id), vec![], vec![]),
+        t0 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(row["excluded"], json!(true));
+    assert_eq!(row["assignment"], json!({"coordinator": false, "orchestrator": false}));
+    let fresh = plugin_slot_put(
+        store,
+        "s-1",
+        &json!({"campaign": next_id, "machine": "hunt-box-1", "session": "ses_a1"}),
+        t0 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    assert_eq!(fresh, json!({"granted": false, "reason": "excluded"}));
+}
+
+#[test]
+fn excluded_unhealthy_machine_keeps_held_slots_and_new_slots_answer_excluded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-1", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+
+    let t1 = t0 + chrono::Duration::seconds(10);
+    let mut unhealthy = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    unhealthy["ready"]["workspace"] = json!(false);
+    unhealthy["slots"] = json!(["s-1"]);
+    let response = plugin_check_in(store, &unhealthy, t1).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t1 + chrono::Duration::seconds(90)));
+
+    let repeated = plugin_slot_put(store, "s-1", &slot_body, t1).unwrap();
+    assert_eq!(
+        repeated,
+        json!({"granted": true, "expires_at": stamp(t1 + chrono::Duration::seconds(90))})
+    );
+    let fresh = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t1,
+    )
+    .unwrap();
+    assert_eq!(
+        fresh,
+        json!({"granted": false, "reason": "excluded"}),
+        "excluded wins over unhealthy for a new slot"
+    );
+}
+
+#[test]
+fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let text_limit = super::requests::TEXT_LIMIT;
+    let id_limit = super::requests::ID_LIMIT;
+    let max_questions = super::requests::MAX_QUESTIONS;
+    let max_options = super::requests::MAX_OPTIONS;
+    let max_answers = super::requests::MAX_ANSWERS;
+    let big = |n: usize| "x".repeat(n);
+    let permission = |fields: Value| {
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-per_cap",
+            &request_body(&id, "hunt-box-1", "ses_a1", "permission", fields),
+            t0,
+        )
+    };
+    for bad in [
+        permission(permission_fields(&big(text_limit + 1), "echo hi", "")),
+        plugin_request_put(
+            store,
+            &big(id_limit + 1),
+            &request_body(
+                &id,
+                "hunt-box-1",
+                "ses_a1",
+                "permission",
+                permission_fields("shell", "echo hi", ""),
+            ),
+            t0,
+        ),
+    ] {
+        assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
+    }
+    for body in [
+        request_body(&big(id_limit + 1), "hunt-box-1", "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
+        request_body(&id, &big(id_limit + 1), "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
+        request_body(&id, "hunt-box-1", &big(id_limit + 1), "permission", permission_fields("shell", "echo hi", "")),
+    ] {
+        let mut value = body;
+        value["boot_id"] = json!("b-1");
+        assert!(matches!(
+            plugin_request_put(store, "r-hunt-box-1-per_cap2", &value, t0),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+    let secret = "sk-abcdefghijklmnop";
+    let redacted = permission(permission_fields(
+        &format!("shell {secret}"),
+        "echo secret",
+        "",
+    ))
+    .unwrap();
+    assert!(!redacted.to_string().contains(secret));
+    assert_eq!(redacted["target_redacted"], json!(false));
+
+    let needs = |detail: &str, task: Option<String>| {
+        let mut fields = json!({"detail": detail});
+        if let Some(task) = task {
+            fields["task"] = json!(task);
+        }
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-neu_cap",
+            &request_body(&id, "hunt-box-1", "ses_a1", "needs_you", fields),
+            t0,
+        )
+    };
+    assert!(matches!(needs("", None), Err(CampaignError::Invalid(_))));
+    assert!(matches!(needs("   \t", None), Err(CampaignError::Invalid(_))));
+    assert!(matches!(
+        needs("Needs an account.", Some(big(text_limit + 1))),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(needs("Needs an account.", None).is_ok());
+
+    let question = |questions: Value| {
+        plugin_request_put(
+            store,
+            "r-hunt-box-1-que_cap",
+            &request_body(
+                &id,
+                "hunt-box-1",
+                "ses_a1",
+                "question",
+                json!({"questions": questions}),
+            ),
+            t0,
+        )
+    };
+    let one_question = |header: &str, text: &str, options: Value| {
+        json!([{
+            "header": header,
+            "question": text,
+            "options": options,
+            "multiple": false,
+            "custom": true,
+        }])
+    };
+    for bad in [
+        question(one_question(&big(text_limit + 1), "Which?", json!([]))),
+        question(one_question("Account", &big(text_limit + 1), json!([]))),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!([{"label": big(text_limit + 1), "description": ""}]),
+        )),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!([{"label": "a", "description": big(text_limit + 1)}]),
+        )),
+        question(json!(vec![json!({
+            "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
+        }); max_questions + 1])),
+        question(one_question(
+            "Account",
+            "Which?",
+            json!(vec![json!({"label": "a", "description": ""}); max_options + 1]),
+        )),
+    ] {
+        assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
+    }
+
+    let valid_question = question(one_question(
+        "Account",
+        "Which?",
+        json!([
+            {"label": "account A", "description": ""},
+            {"label": "account B", "description": ""}
+        ]),
+    ))
+    .unwrap();
+    assert_eq!(valid_question["status"], json!("pending"));
+    let question_request = plugin_request_put(
+        store,
+        "r-hunt-box-1-que_answer",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "question",
+            json!({"questions": one_question(
+                "Pick",
+                "Which?",
+                json!([{"label": "account A", "description": ""}])
+            )}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(question_request["status"], json!("pending"));
+    for bad in [
+        json!({"decision": "answer", "answers": [vec![big(text_limit + 1)]]}),
+        json!({"decision": "answer", "answers": [vec!["account A".to_string(); max_answers + 1]]}),
+        json!({"decision": "answer", "answers": vec![vec!["account A".to_string()]; max_answers + 1]}),
+        json!({"decision": "refuse", "message": big(text_limit + 1)}),
+    ] {
+        // The first question is single-select, so oversized answer lists are
+        // rejected by a cap before the single-select rule matters.
+        assert!(matches!(
+            decide_request(store, "r-hunt-box-1-que_answer", &bad, t0),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+    let done = plugin_request_put(
+        store,
+        "r-hunt-box-1-neu_message",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "needs_you",
+            json!({"detail": "Needs an account."}),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(done["status"], json!("pending"));
+    assert!(matches!(
+        decide_request(
+            store,
+            "r-hunt-box-1-neu_message",
+            &json!({"decision": "done", "message": big(text_limit + 1)}),
+            t0
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        plugin_slot_put(
+            store,
+            &big(id_limit + 1),
+            &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"}),
+            t0
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        plugin_request_delete(store, &big(id_limit + 1)),
+        Err(CampaignError::Invalid(_))
+    ));
+    assert!(matches!(
+        decide_request(store, &big(id_limit + 1), &json!({"decision": "refuse"}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
 }

@@ -1395,6 +1395,7 @@ dependencies = [
  "sha2 0.10.9",
  "tear-pbt",
  "zb-core",
+ "zb-http",
  "zb-mcp",
 ]
 

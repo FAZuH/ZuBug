@@ -2,6 +2,7 @@ mod access;
 pub mod auth;
 pub mod campaigns;
 mod committer;
+mod discord;
 mod files;
 pub mod httpd;
 mod review;
