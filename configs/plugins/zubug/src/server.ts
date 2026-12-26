@@ -127,6 +127,22 @@ export interface EventDomainLike {
 
 // The session hooks the plugin listens to: a prompt or a model request means a
 // turn is running (busy), the idle hook means it finished (idle).
+export interface PermissionDomainLike {
+  list?(input: { sessionID: string }): Promise<unknown>
+  reply?(input: {
+    sessionID: string
+    requestID: string
+    decision: "once" | "always" | "reject"
+    message?: string
+  }): Promise<unknown>
+}
+
+export interface FormDomainLike {
+  list?(input: { sessionID: string }): Promise<unknown>
+  reply?(input: { sessionID: string; formID: string; answer: Record<string, string | string[]> }): Promise<unknown>
+  cancel?(input: { sessionID: string; formID: string; message?: string }): Promise<unknown>
+}
+
 export interface SyntheticInputLike {
   sessionID: string
   text: string
@@ -156,6 +172,7 @@ export interface SessionLike {
   // Used by campaigns only.
   interrupt?(input: { sessionID: string }): Promise<unknown>
   list?(input: { parentID: string }): Promise<unknown>
+  form?: FormDomainLike
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,
@@ -187,6 +204,7 @@ export interface PluginContextLike {
   tool: ToolDomainLike
   // The memory subagent's model configured in OpenCode, when present.
   agent?: { get?(input: { agentID: string }): Promise<unknown> }
+  permission?: PermissionDomainLike
   // What campaigns report about the machine.
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
@@ -812,7 +830,18 @@ const server = {
       log(new Error(`memory is off: ${error instanceof Error ? error.message : String(error)}`))
     }
 
-    campaigns?.start(async (sessionID, note) => board?.releaseClaims(sessionID, note))
+    campaigns?.start(
+      async (sessionID, note) => board?.releaseClaims(sessionID, note),
+      board
+        ? {
+            name: (sessionID) => board.name(sessionID),
+            blockTask: (sessionID, task, detail) => board.blockTask(sessionID, task, detail),
+            extendBlock: (task, by) => board.extendBlock(task, by),
+            unblockTask: (task, by) => board.unblockTask(task, by),
+            postTask: (task, by, text) => board.postTask(task, by, text),
+          }
+        : undefined,
+    )
 
     return async () => {
       await campaigns?.stop()

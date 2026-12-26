@@ -25,6 +25,10 @@ export interface CampaignRuntime {
   runs: Map<string, Run>
   /** Running shells by id, with the session that started each. */
   shells: Map<string, Shell>
+  /** Recent shell commands by call id, for permission targets. */
+  commands: Map<string, string>
+  /** Recent tool inputs by call id, for permission details when the ask carries none. */
+  inputs: Map<string, unknown>
 }
 
 export function campaignRuntime(): CampaignRuntime {
@@ -33,6 +37,8 @@ export function campaignRuntime(): CampaignRuntime {
     bootID: `b-${randomBytes(6).toString("hex")}`,
     runs: new Map(),
     shells: new Map(),
+    commands: new Map(),
+    inputs: new Map(),
   })
 }
 

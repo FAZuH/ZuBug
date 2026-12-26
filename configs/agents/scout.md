@@ -146,6 +146,12 @@ permissions:
   - action: shell
     resource: "zb file push *"
     effect: deny
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You are the `scout`. You find the range and check that it is fresh; you never

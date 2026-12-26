@@ -106,6 +106,14 @@ describe("subagent slots", () => {
     expect(harness.server.slotPuts).toEqual([])
   })
 
+  test("a slot id over 1 KiB refuses the subagent with the reason and sends nothing", async () => {
+    const harness = await startCampaign()
+    await harness.foreman()
+
+    await expect(harness.before("ses_orc", "subagent", { agent: "hunter" }, "c".repeat(1030))).rejects.toThrow(/slot id.*1 KiB/)
+    expect(harness.server.slotPuts).toEqual([])
+  })
+
   test("the slot is freed when the subagent ends", async () => {
     const harness = await hunting()
 
