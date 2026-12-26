@@ -221,13 +221,16 @@ a token file into the volume before first start:
    the `admin` password), and verify the MCP healthcheck turns healthy
    (`docker compose ps`). Later token rotation is done from the web
    Settings page; it rewrites the token file in place (`/data/serve-token`
-   by default, or `ZUBUG_SERVE_TOKEN_FILE`). In Settings -> Accounts the admin
-   creates reviewer accounts (name, first password), disables or re-enables
-   them, and sets a reviewer's new password, which signs that reviewer out at
-   once. Reviewers are assigned findings on the finding page; an unassigned
-   finding answers `404`, and a reviewer can save only `FORM.md` and `NOTES.md`
-   of an assigned finding. Anyone can change their own password in Settings.
-   A lost admin password is reset
+   by default, or `ZUBUG_SERVE_TOKEN_FILE`). Reviewer accounts and finding
+   assignments are available through the HTTP API now; the web client lands in
+   a later step. `POST /api/accounts` creates a reviewer, `POST
+   /api/accounts/<name>` disables or enables one, `POST
+   /api/accounts/<name>/password` resets a reviewer and ends their sessions,
+   `POST /api/auth/password` changes the caller's own password (new session
+   cookie, other sessions end), and `/api/findings/<p>/<h>/<s>/assignments`
+   lists, assigns and takes back assignments. An unassigned finding answers
+   `404` to a reviewer, and a reviewer can save only `FORM.md` and `NOTES.md`
+   of an assigned finding; see `docs/zb.md`. A lost admin password is reset
    on the server with `zb account reset-password admin` (the new password is
    read from a prompt or stdin, never argv).
 

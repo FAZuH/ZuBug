@@ -91,6 +91,22 @@ mod tests {
         ));
         assert!(!reviewer_allowed(
             "GET",
+            &["api", "findings", "hackerone/acme", "leak", "x"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "findings", ".", "acme", "leak"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "findings", "hackerone", "..", "leak"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "files", "finding", "hackerone/acme", "leak", "x"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
             &[
                 "api",
                 "findings",

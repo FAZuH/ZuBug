@@ -1386,14 +1386,16 @@ sessions see every finding and keep every admin route unchanged.
 **Own password.** `POST /api/auth/password` (any live account session) takes
 `{"current_password","new_password"}` and answers `200 {"ok":true}`. A wrong
 current password answers `403`, not `401`, so the page stays signed in; a new
-password under 8 characters answers `400`. It ends every other session of the
-account and keeps the current one. Changing `admin`'s own password also updates
-the legacy `credential` row, so a rollback still accepts the current password.
+password under 8 characters answers `400`. Every session of the account ends
+and the response sets a fresh `zb_session` cookie, so the old session cookie
+stops working. Changing `admin`'s own password also updates the legacy
+`credential` row, so a rollback still accepts the current password.
 
-**Accounts (admin only).** Reviewer accounts are managed in the web app; the
-account name is lower-case letters, digits, `_` and `-`, 1 to 32 characters,
-and `admin`, `operator` and `agent` are reserved. Only reviewer accounts can be
-created; `admin` cannot be disabled or reset through these routes.
+**Accounts (admin only).** The account name must start with a lower-case letter
+or digit, then lower-case letters, digits, `_` or `-`, 1 to 32 characters;
+`admin`, `operator` and `agent` are reserved. Only reviewer accounts can be
+created; `admin` cannot be disabled or reset through these routes. The API is
+available now; the web client for these routes lands in a later step.
 
 | Route | Request | Answer |
 | --- | --- | --- |
@@ -1407,8 +1409,8 @@ created; `admin` cannot be disabled or reset through these routes.
 `removed_at`). Taking an assignment back sets `removed_by` and `removed_at`;
 rows are never deleted, so the table is the history. Assignment takes effect
 on the next request and cannot recall what a reviewer already saw or
-downloaded. There is no CLI or MCP command for assigning: the admin does it on
-the finding's web page.
+downloaded. There is no CLI or MCP command for assigning; assignment is through
+these admin-only HTTP routes (the web client for them lands in a later step).
 
 | Route | Request | Answer |
 | --- | --- | --- |
@@ -1418,12 +1420,14 @@ the finding's web page.
 
 The assignment key is the literal three-part `platform/handle/slug` reference,
 not a record id. If a finding's ref changes or the finding is removed, the old
-row no longer matches any finding, so it grants no access and the new ref
-starts with no assignments; the old rows stay in `auth.db` as history and can
-still be listed or taken back through their old ref, but assigning requires the
-finding to exist. Times in account and assignment answers are RFC3339 UTC;
-errors are `{"error":"message"}`. Every `POST` keeps the `Origin` rule: a
-present `Origin` must match `Host` (`403` otherwise).
+row no longer matches a different ref; the old rows stay in `auth.db` as
+history and can still be listed or taken back through their old ref, but
+assigning requires the finding to exist. If a removed finding's ref is later
+reused, still-active assignments for that literal ref apply again to the new
+finding, so take them back before removing or reusing a ref. Times in account
+and assignment answers are RFC3339 UTC; errors are `{"error":"message"}`. Every
+`POST` keeps the `Origin` rule: a present `Origin` must match `Host` (`403`
+otherwise).
 
 Five routes serve the review of one finding, all behind the web session:
 

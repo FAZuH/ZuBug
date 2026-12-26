@@ -1057,8 +1057,19 @@ fn accounts_and_assignment_routes_are_admin_only_and_keep_history() {
     serve.shutdown();
 }
 
+fn session_cookie(response: &HttpResponse) -> String {
+    response
+        .header("set-cookie")
+        .expect("set-cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
 #[test]
-fn own_password_change_keeps_current_session_ends_others_and_updates_credential_copy() {
+fn own_password_change_rotates_session_ends_others_and_updates_credential_copy() {
     let web = start_web();
     let port = web.serve.port;
     let admin_other = login(port, None, PASSWORD);
@@ -1106,7 +1117,14 @@ fn own_password_change_keeps_current_session_ends_others_and_updates_credential_
     );
     assert_eq!(changed.status, 200, "{}", changed.text());
     assert_eq!(changed.json(), json!({"ok": true}));
-    assert_eq!(get_me(port, &web.admin_cookie)["role"], json!("admin"));
+    let admin_cookie = session_cookie(&changed);
+    assert_ne!(admin_cookie, web.admin_cookie, "kept session rotates");
+    assert_eq!(
+        request(port, "GET", "/api/stats", Some(&web.admin_cookie), None).status,
+        401,
+        "old current session dies"
+    );
+    assert_eq!(get_me(port, &admin_cookie)["role"], json!("admin"));
     assert_eq!(
         request(port, "GET", "/api/stats", Some(&admin_other), None).status,
         401,
@@ -1148,7 +1166,14 @@ fn own_password_change_keeps_current_session_ends_others_and_updates_credential_
         &json!({"current_password": REVIEWER_PASSWORD, "new_password": "new reviewer password"}),
     );
     assert_eq!(changed.status, 200, "{}", changed.text());
-    let me = get_me(port, &web.reviewer_cookie);
+    let reviewer_cookie = session_cookie(&changed);
+    assert_ne!(reviewer_cookie, web.reviewer_cookie, "kept session rotates");
+    assert_eq!(
+        request(port, "GET", "/api/findings", Some(&web.reviewer_cookie), None).status,
+        401,
+        "old current session dies"
+    );
+    let me = get_me(port, &reviewer_cookie);
     assert_eq!(me["name"], json!(REVIEWER));
     assert_eq!(me["role"], json!("reviewer"));
     assert_eq!(
@@ -1461,5 +1486,206 @@ fn reviewer_save_is_limited_to_form_and_notes_with_a_by_line() {
     assert_eq!(admin_save.json()["committed"], json!(true));
     assert_eq!(fs::read(finding.join("FORM.md")).unwrap(), b"admin form\n");
     assert!(git_out(&finding, &["log", "-1", "--format=%B"]).contains("\nby: admin\n"));
+    serve.shutdown();
+}
+
+
+#[test]
+fn reviewer_list_filters_before_counting_and_paging_across_many_findings() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "hunt",
+        "add",
+        "hunt1",
+        "--program",
+        "hackerone/acme",
+        "--asset",
+        "api.acme.com",
+    ]);
+    let slugs = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    for slug in slugs {
+        let reference = format!("hackerone/acme/{slug}");
+        let title = format!("Title {slug}");
+        t.zb_ok(&[
+            "finding",
+            "new",
+            &reference,
+            "--title",
+            &title,
+            "--asset",
+            "api.acme.com",
+        ]);
+    }
+    setup_admin(&t);
+    create_reviewer(&t, "dana", REVIEWER_PASSWORD);
+    create_reviewer(&t, "nina", REVIEWER_PASSWORD);
+    let serve = Serve::start(&t);
+    let port = serve.port;
+    let admin = login(port, None, PASSWORD);
+    let dana = login(port, Some("dana"), REVIEWER_PASSWORD);
+    let nina = login(port, Some("nina"), REVIEWER_PASSWORD);
+    for slug in ["alpha", "gamma"] {
+        let response = post_json(
+            port,
+            &format!("/api/findings/hackerone/acme/{slug}/assignments"),
+            &admin,
+            &json!({"name": "dana"}),
+        );
+        assert_eq!(response.status, 200, "{}", response.text());
+    }
+
+    let all = request(port, "GET", "/api/findings?sort=slug", Some(&dana), None);
+    assert_eq!(all.status, 200, "{}", all.text());
+    let all = all.json();
+    assert_eq!(all["total"], json!(2));
+    assert_eq!(all["count"], json!(2));
+    let slugs = all["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["slug"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(slugs, vec!["alpha", "gamma"], "hidden rows are filtered");
+
+    let first = request(
+        port,
+        "GET",
+        "/api/findings?sort=slug&limit=1&offset=0",
+        Some(&dana),
+        None,
+    )
+    .json();
+    assert_eq!(first["total"], json!(2));
+    assert_eq!(first["count"], json!(1));
+    assert_eq!(first["findings"][0]["slug"], json!("alpha"));
+
+    let second = request(
+        port,
+        "GET",
+        "/api/findings?sort=slug&limit=1&offset=1",
+        Some(&dana),
+        None,
+    )
+    .json();
+    assert_eq!(second["total"], json!(2));
+    assert_eq!(second["count"], json!(1));
+    assert_eq!(second["findings"][0]["slug"], json!("gamma"));
+
+    let past_end = request(
+        port,
+        "GET",
+        "/api/findings?sort=slug&limit=10&offset=5",
+        Some(&dana),
+        None,
+    )
+    .json();
+    assert_eq!(
+        past_end,
+        json!({"count": 0, "total": 2, "findings": []}),
+        "paging happens after filtering"
+    );
+
+    let severity_page = request(
+        port,
+        "GET",
+        "/api/findings?sort=severity&dir=desc&limit=1&offset=0",
+        Some(&dana),
+        None,
+    )
+    .json();
+    assert_eq!(severity_page["total"], json!(2));
+    assert_eq!(severity_page["count"], json!(1));
+    let slug = severity_page["findings"][0]["slug"].as_str().unwrap();
+    assert!(matches!(slug, "alpha" | "gamma"), "{slug}");
+
+    let admin_list = request(port, "GET", "/api/findings?sort=slug", Some(&admin), None).json();
+    assert_eq!(admin_list["total"], json!(5));
+    let nina_list = request(port, "GET", "/api/findings", Some(&nina), None).json();
+    assert_eq!(nina_list, json!({"count": 0, "total": 0, "findings": []}));
+    serve.shutdown();
+}
+
+#[test]
+fn malformed_refs_answer_403_at_the_reviewer_gate_and_404_on_assignment_routes() {
+    let t = seed_store();
+    setup_admin(&t);
+    create_reviewer(&t, "dana", REVIEWER_PASSWORD);
+    let serve = Serve::start(&t);
+    let port = serve.port;
+    let admin = login(port, None, PASSWORD);
+    let dana = login(port, Some("dana"), REVIEWER_PASSWORD);
+    let assigned = post_json(
+        port,
+        "/api/findings/hackerone/acme/leak/assignments",
+        &admin,
+        &json!({"name": "dana"}),
+    );
+    assert_eq!(assigned.status, 200, "{}", assigned.text());
+
+    for path in [
+        "/api/findings/hackerone%2Facme/leak",
+        "/api/files/finding/hackerone%2Facme/leak",
+        "/api/findings/hackerone/./leak",
+        "/api/files/finding/hackerone/./leak",
+        "/api/findings/hackerone/../leak",
+        "/api/findings/hackerone/acme/%2E%2E",
+        "/api/findings/hackerone/acme/leak%2Fextra",
+    ] {
+        let response = request(port, "GET", path, Some(&dana), None);
+        assert_eq!(
+            response.status, 403,
+            "reviewer malformed {path}: {}",
+            response.text()
+        );
+        assert_eq!(response.json()["error"], json!("forbidden"));
+    }
+
+    let malformed: [(&str, &str, Option<&[u8]>); 7] = [
+        (
+            "GET",
+            "/api/findings/hackerone/./leak/assignments",
+            None,
+        ),
+        (
+            "POST",
+            "/api/findings/hackerone/../leak/assignments",
+            Some(b"{\"name\":\"dana\"}"),
+        ),
+        (
+            "GET",
+            "/api/findings/hackerone/acme/%2E%2E/assignments",
+            None,
+        ),
+        (
+            "GET",
+            "/api/findings/hackerone%2Facme/leak/assignments",
+            None,
+        ),
+        (
+            "POST",
+            "/api/findings/hackerone%2Facme/leak/assignments",
+            Some(b"{\"name\":\"dana\"}"),
+        ),
+        (
+            "POST",
+            "/api/findings/hackerone%2Facme/leak/assignments/dana/remove",
+            Some(b"{}"),
+        ),
+        (
+            "POST",
+            "/api/findings/hackerone/acme/leak/assignments/dana%2Fextra/remove",
+            Some(b"{}"),
+        ),
+    ];
+    for (method, path, body) in malformed {
+        let response = request(port, method, path, Some(&admin), body);
+        assert_eq!(
+            response.status, 404,
+            "admin malformed {method} {path}: {}",
+            response.text()
+        );
+    }
     serve.shutdown();
 }

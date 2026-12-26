@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -2065,12 +2066,25 @@ fn list_findings(
             format!("{where_sql} AND {SEVERITY_CANDIDATE_SQL}")
         };
         let all = fetch(&candidate_where, "1", None).map_err(db_err)?;
+        // Load the reviewer's active assignment refs once, not per row.
+        let active = if account.role == Role::Reviewer {
+            match auth.active_assignments(account.id) {
+                Ok(active) => active,
+                Err(e) => {
+                    eprintln!("zb serve: assignments lookup: {e:?}");
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
         let mut decorated: Vec<(FindingRow, String, f64)> = all
             .into_iter()
             .filter(|row| {
-                auth.may_see(
+                AuthDb::may_see_among(
                     account,
                     &format!("{}/{}/{}", row.platform, row.handle, row.slug),
+                    &active,
                 )
             })
             .filter_map(|row| {

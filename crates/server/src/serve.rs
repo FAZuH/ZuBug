@@ -839,6 +839,22 @@ fn accounts_and_assignments(
             | ["api", "findings", _, _, _, "assignments", _, "remove"]
     );
     if !accounts && !assignments {
+        // A percent-encoded slash inside a finding ref merges path segments;
+        // an intended assignment route that decodes to the wrong shape is a
+        // malformed ref (404), not a method error on the finding route.
+        let mentions_assignments = seg.iter().any(|part| {
+            *part == "assignments"
+                || part.contains("/assignments")
+                || part.contains("assignments/")
+        });
+        if seg.len() >= 2
+            && seg[0] == "api"
+            && seg[1] == "findings"
+            && mentions_assignments
+            && seg[2..].iter().any(|part| part.contains('/'))
+        {
+            return Some(crate::web::err_response(404, "finding not found"));
+        }
         return None;
     }
     let allowed = |allow: &str| {
@@ -1048,26 +1064,21 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     if method == "POST" && path == "/api/auth/password" {
         let response = match json_body_own_password(request) {
-            Some((current, new)) => {
-                let keep = request.cookie(crate::webauth::SESSION_COOKIE);
-                match state
-                    .auth
-                    .change_own_password(&account, keep, &current, &new)
-                {
-                    Ok(()) => httpd::Response::json(200, &json!({"ok": true})),
-                    Err(crate::webauth::AuthErr::InvalidCredentials) => {
-                        crate::web::err_response(403, "wrong current password")
-                    }
-                    Err(crate::webauth::AuthErr::TooShort) => crate::web::err_response(
-                        400,
-                        format!(
-                            "password must be at least {} characters",
-                            crate::webauth::MIN_PASSWORD_LEN
-                        ),
-                    ),
-                    Err(e) => auth_error_response(e, "password change failed", "account already exists"),
+            Some((current, new)) => match state.auth.change_own_password(&account, &current, &new) {
+                Ok(token) => httpd::Response::json(200, &json!({"ok": true}))
+                    .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
+                Err(crate::webauth::AuthErr::InvalidCredentials) => {
+                    crate::web::err_response(403, "wrong current password")
                 }
-            }
+                Err(crate::webauth::AuthErr::TooShort) => crate::web::err_response(
+                    400,
+                    format!(
+                        "password must be at least {} characters",
+                        crate::webauth::MIN_PASSWORD_LEN
+                    ),
+                ),
+                Err(e) => auth_error_response(e, "password change failed", "account already exists"),
+            },
             None => crate::web::err_response(400, "current_password and new_password are required"),
         };
         let _ = httpd::write_response(stream, &response);

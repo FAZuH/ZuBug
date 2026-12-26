@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
@@ -92,6 +93,81 @@ fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Deterministic test seams: pause a caller after its read/verify and before
+/// its Immediate transaction, so a concurrency unit test can commit a racing
+/// write in the gap. Only armed for one test database path.
+#[cfg(test)]
+mod test_hooks {
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    struct Pause {
+        path: PathBuf,
+        arrivals: Arc<AtomicUsize>,
+        released: Arc<AtomicBool>,
+    }
+
+    static OWN_PASSWORD: Mutex<Option<Pause>> = Mutex::new(None);
+    static LOGIN: Mutex<Option<Pause>> = Mutex::new(None);
+
+    fn arm(target: &Mutex<Option<Pause>>, path: &Path) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let arrivals = Arc::new(AtomicUsize::new(0));
+        let released = Arc::new(AtomicBool::new(false));
+        *target.lock().unwrap_or_else(|p| p.into_inner()) = Some(Pause {
+            path: path.to_path_buf(),
+            arrivals: Arc::clone(&arrivals),
+            released: Arc::clone(&released),
+        });
+        (arrivals, released)
+    }
+
+    fn disarm(target: &Mutex<Option<Pause>>) {
+        *target.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn pause(target: &Mutex<Option<Pause>>, path: &Path) {
+        let state = {
+            let guard = target.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.as_ref() {
+                Some(state) if state.path == path => {
+                    Some((Arc::clone(&state.arrivals), Arc::clone(&state.released)))
+                }
+                _ => None,
+            }
+        };
+        if let Some((arrivals, released)) = state {
+            arrivals.fetch_add(1, Ordering::SeqCst);
+            while !released.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    pub fn arm_own_password(path: &Path) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+        arm(&OWN_PASSWORD, path)
+    }
+    pub fn disarm_own_password() {
+        disarm(&OWN_PASSWORD);
+    }
+    pub fn pause_own_password(path: &Path) {
+        pause(&OWN_PASSWORD, path);
+    }
+    pub fn arm_login(path: &Path) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+        arm(&LOGIN, path)
+    }
+    pub fn disarm_login() {
+        disarm(&LOGIN);
+    }
+    pub fn pause_login(path: &Path) {
+        pause(&LOGIN, path);
+    }
 }
 
 /// Strict /dev/urandom read: session and token material must not fall back
@@ -442,21 +518,22 @@ impl AuthDb {
     }
 
     /// Disable or re-enable an account. Disabling ends its sessions at once;
-    /// `admin` is never changed here.
+    /// `admin` is never changed here. The returned account is the state this
+    /// call wrote, read inside the same transaction.
     pub fn set_disabled(&self, name: &str, disabled: bool) -> AuthResult<Account> {
         let mut conn = self.conn().map_err(internal)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| internal(e.to_string()))?;
-        let row: Option<(i64, String)> = tx
+        let row: Option<(i64, String, String, i64)> = tx
             .query_row(
-                "SELECT id, role FROM accounts WHERE name = ?1",
+                "SELECT id, name, role, created_at FROM accounts WHERE name = ?1",
                 params![name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| internal(e.to_string()))?;
-        let Some((id, role)) = row else {
+        let Some((id, name, role, created_at)) = row else {
             return Err(AuthErr::NotFound);
         };
         if role == "admin" {
@@ -474,10 +551,8 @@ impl AuthDb {
             )
             .map_err(|e| internal(e.to_string()))?;
         }
+        let account = parse_account(id, name, role, disabled, created_at)?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
-        let account = self
-            .account_by_name(name)?
-            .ok_or_else(|| internal("account disappeared"))?;
         Ok(account)
     }
 
@@ -507,35 +582,20 @@ impl AuthDb {
         Ok(accounts)
     }
 
-    /// Replace the account password and the rollback copy for `admin`, and
-    /// end every session of the account except `keep_token_hash` when given.
-    fn apply_password(
+    /// The side effects after an account password row changes: end every
+    /// session of the account and keep the admin rollback copy in step.
+    fn finish_password_update(
         tx: &Connection,
         id: i64,
         role: &str,
         salt: &str,
         hash: &str,
-        keep_token_hash: Option<&str>,
     ) -> AuthResult<()> {
         tx.execute(
-            "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
-            params![hash, id],
+            "DELETE FROM account_sessions WHERE account_id = ?1",
+            params![id],
         )
         .map_err(|e| internal(e.to_string()))?;
-        match keep_token_hash {
-            Some(keep) => tx
-                .execute(
-                    "DELETE FROM account_sessions WHERE account_id = ?1 AND token_hash <> ?2",
-                    params![id, keep],
-                )
-                .map_err(|e| internal(e.to_string()))?,
-            None => tx
-                .execute(
-                    "DELETE FROM account_sessions WHERE account_id = ?1",
-                    params![id],
-                )
-                .map_err(|e| internal(e.to_string()))?,
-        };
         if role == "admin" {
             let updated = tx
                 .execute(
@@ -577,61 +637,100 @@ impl AuthDb {
         let Some((id, role)) = row else {
             return Err(AuthErr::NotFound);
         };
-        Self::apply_password(&tx, id, &role, &salt, &hash, None)?;
+        tx.execute(
+            "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
+            params![hash, id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        Self::finish_password_update(&tx, id, &role, &salt, &hash)?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
         Ok(())
     }
 
-    /// Change an account's own password after checking the current one. All
-    /// other sessions of the account end; the session named by `keep_token`
-    /// stays. For `admin` the credential rollback copy moves too.
+    /// Change an account's own password after checking the current one.
+    /// The update applies only while the verified hash is still stored and
+    /// the account is enabled, so a concurrent admin reset or disable is never
+    /// overwritten. Every session of the account ends; the caller gets a fresh
+    /// session token. For `admin` the credential rollback copy moves too.
     pub fn change_own_password(
         &self,
         account: &Account,
-        keep_token: Option<&str>,
         current_password: &str,
         new_password: &str,
-    ) -> AuthResult<()> {
+    ) -> AuthResult<String> {
         if account.disabled {
             return Err(AuthErr::NotAllowed);
         }
         let mut conn = self.conn().map_err(internal)?;
-        let row: Option<(String, String)> = conn
+        let expected_hash: Option<String> = conn
             .query_row(
-                "SELECT role, password_hash FROM accounts WHERE id = ?1",
+                "SELECT password_hash FROM accounts WHERE id = ?1",
                 params![account.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()
             .map_err(|e| internal(e.to_string()))?;
-        let Some((role, password_hash)) = row else {
+        let Some(expected_hash) = expected_hash else {
             return Err(AuthErr::NotFound);
         };
-        if !verify_hash(current_password, &password_hash) {
+        if !verify_hash(current_password, &expected_hash) {
             return Err(AuthErr::InvalidCredentials);
         }
         if new_password.chars().count() < MIN_PASSWORD_LEN {
             return Err(AuthErr::TooShort);
         }
         let (salt, hash) = make_hash(new_password)?;
-        let keep = keep_token.map(session_token_hash);
+        #[cfg(test)]
+        test_hooks::pause_own_password(&self.path);
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| internal(e.to_string()))?;
-        Self::apply_password(&tx, account.id, &role, &salt, &hash, keep.as_deref())?;
+        let updated = tx
+            .execute(
+                "UPDATE accounts SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3 AND disabled = 0",
+                params![hash, account.id, expected_hash],
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        if updated == 0 {
+            let row: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT role, disabled FROM accounts WHERE id = ?1",
+                    params![account.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| internal(e.to_string()))?;
+            return match row {
+                None => Err(AuthErr::NotFound),
+                Some((_, disabled)) if disabled != 0 => Err(AuthErr::NotAllowed),
+                Some(_) => Err(AuthErr::InvalidCredentials),
+            };
+        }
+        let role: String = tx
+            .query_row(
+                "SELECT role FROM accounts WHERE id = ?1",
+                params![account.id],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        Self::finish_password_update(&tx, account.id, &role, &salt, &hash)?;
+        let token = insert_session(&tx, account.id)?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
-        Ok(())
+        Ok(token)
     }
 
     /// Log in with an optional name (no or empty name means `admin`). An
     /// unknown name, a wrong password and a disabled account all give the
-    /// same InvalidCredentials after similar argon2 work.
+    /// same InvalidCredentials after similar argon2 work. The session is
+    /// minted in the same Immediate transaction that re-checks the password
+    /// hash and disabled flag, so a racing reset or disable cannot leave a
+    /// stale-password session behind.
     pub fn login(&self, name: Option<&str>, password: &str) -> AuthResult<(String, Account)> {
         let name = name
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or("admin");
-        let conn = self.conn().map_err(internal)?;
+        let mut conn = self.conn().map_err(internal)?;
         let row: Option<(i64, String, String, String, i64, i64)> = conn
             .query_row(
                 "SELECT id, name, role, password_hash, disabled, created_at FROM accounts WHERE name = ?1",
@@ -657,9 +756,69 @@ impl AuthDb {
         if disabled != 0 || !verified {
             return Err(AuthErr::InvalidCredentials);
         }
+        #[cfg(test)]
+        test_hooks::pause_login(&self.path);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let current: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT password_hash, disabled FROM accounts WHERE id = ?1 AND name = ?2",
+                params![id, &name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((current_hash, current_disabled)) = current else {
+            return Err(AuthErr::InvalidCredentials);
+        };
+        if current_hash != password_hash || current_disabled != 0 {
+            return Err(AuthErr::InvalidCredentials);
+        }
         let account = parse_account(id, name, role, false, created_at)?;
-        let token = insert_session(&conn, id)?;
+        let token = insert_session(&tx, id)?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
         Ok((token, account))
+    }
+
+    fn exact_finding_ref(reference: &str) -> bool {
+        let parts: Vec<&str> = reference.split('/').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && *part != "." && *part != "..")
+    }
+
+    /// The active finding refs of one account, loaded once for a request that
+    /// checks many findings.
+    pub fn active_assignments(&self, account_id: i64) -> AuthResult<BTreeSet<String>> {
+        let conn = self.conn().map_err(internal)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT finding FROM assignments WHERE account_id = ?1 AND removed_at IS NULL",
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![account_id], |r| r.get::<_, String>(0))
+            .map_err(|e| internal(e.to_string()))?;
+        let mut active = BTreeSet::new();
+        for row in rows {
+            active.insert(row.map_err(|e| internal(e.to_string()))?);
+        }
+        Ok(active)
+    }
+
+    /// The one per-finding visibility rule: admins see every finding; an
+    /// enabled reviewer needs the exact three-part ref to be in the account's
+    /// active assignments.
+    pub fn may_see_among(account: &Account, reference: &str, active: &BTreeSet<String>) -> bool {
+        if account.disabled {
+            return false;
+        }
+        match account.role {
+            Role::Admin => true,
+            Role::Reviewer => Self::exact_finding_ref(reference) && active.contains(reference),
+        }
     }
 
     /// Whether this account may see this finding. Admins see every finding;
@@ -669,38 +828,18 @@ impl AuthDb {
         if account.disabled {
             return false;
         }
-        match account.role {
-            Role::Admin => true,
-            Role::Reviewer => {
-                let parts: Vec<&str> = reference.split('/').collect();
-                let exact_ref = parts.len() == 3
-                    && parts
-                        .iter()
-                        .all(|part| !part.is_empty() && *part != "." && *part != "..");
-                if !exact_ref {
+        let active = if account.role == Role::Reviewer {
+            match self.active_assignments(account.id) {
+                Ok(active) => active,
+                Err(e) => {
+                    eprintln!("zb serve: assignments lookup: {e:?}");
                     return false;
                 }
-                let conn = match self.conn() {
-                    Ok(conn) => conn,
-                    Err(e) => {
-                        eprintln!("zb serve: assignments lookup: {e}");
-                        return false;
-                    }
-                };
-                let found: Result<i64, _> = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE finding = ?1 AND account_id = ?2 AND removed_at IS NULL)",
-                    params![reference, account.id],
-                    |r| r.get(0),
-                );
-                match found {
-                    Ok(found) => found != 0,
-                    Err(e) => {
-                        eprintln!("zb serve: assignments lookup: {e}");
-                        false
-                    }
-                }
             }
-        }
+        } else {
+            BTreeSet::new()
+        };
+        Self::may_see_among(account, reference, &active)
     }
 
     fn assignments_on(&self, conn: &Connection, reference: &str) -> AuthResult<Vec<Assignment>> {
@@ -1433,6 +1572,20 @@ mod tests {
         assert!(list[0].removed_by.is_none() && list[0].removed_at.is_none());
         assert!(db.may_see(&dana, reference));
         assert!(!db.may_see(&dana, "hackerone/acme/other"));
+        let active = db.active_assignments(dana.id).unwrap();
+        assert!(active.contains(reference));
+        assert!(!active.contains("hackerone/acme/other"));
+        for bad in [
+            "hackerone/./leak",
+            "hackerone/../leak",
+            "../acme/leak",
+            "hackerone/acme/..",
+            "hackerone/acme/leak/extra",
+            "hackerone/acme/",
+            "./acme/leak",
+        ] {
+            assert!(!db.may_see(&dana, bad), "ref {bad:?}");
+        }
 
         // Assigning again keeps the one active row.
         assert_eq!(db.assign(reference, "dana", "admin").unwrap().len(), 1);
@@ -1474,38 +1627,30 @@ mod tests {
     }
 
     #[test]
-    fn own_password_change_keeps_one_session_and_moves_the_admin_copy() {
+    fn own_password_change_rotates_the_session_and_moves_the_admin_copy() {
         let dir = TempDir::new("own-password");
         let db = AuthDb::open(&dir.path).unwrap();
         let admin_session = db.setup_admin("correct horse battery").unwrap();
         let (admin_other, admin) = db.login(None, "correct horse battery").unwrap();
         assert_eq!(
-            db.change_own_password(
-                &admin,
-                Some(&admin_session),
-                "wrong password",
-                "new admin password"
-            ),
+            db.change_own_password(&admin, "wrong password", "new admin password"),
             Err(AuthErr::InvalidCredentials)
         );
         assert_eq!(
-            db.change_own_password(
-                &admin,
-                Some(&admin_session),
-                "correct horse battery",
-                "short"
-            ),
+            db.change_own_password(&admin, "correct horse battery", "short"),
             Err(AuthErr::TooShort)
         );
-        db.change_own_password(
-            &admin,
-            Some(&admin_session),
-            "correct horse battery",
-            "new admin password",
-        )
-        .unwrap();
-        assert!(db.validate_session(Some(&admin_session)).unwrap().is_some());
+        assert!(db
+            .validate_session(Some(&admin_session))
+            .unwrap()
+            .is_some());
+        let rotated = db
+            .change_own_password(&admin, "correct horse battery", "new admin password")
+            .unwrap();
+        assert_ne!(rotated, admin_session);
+        assert!(db.validate_session(Some(&admin_session)).unwrap().is_none());
         assert!(db.validate_session(Some(&admin_other)).unwrap().is_none());
+        assert!(db.validate_session(Some(&rotated)).unwrap().is_some());
         assert_eq!(
             db.login(None, "correct horse battery"),
             Err(AuthErr::InvalidCredentials)
@@ -1521,6 +1666,138 @@ mod tests {
             )
             .unwrap();
         assert_eq!(credential_hash, account_hash);
+    }
+
+    #[test]
+    fn own_password_change_loses_cleanly_to_a_concurrent_admin_reset() {
+        use std::sync::atomic::Ordering;
+        let dir = TempDir::new("own-password-race");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        db.create_reviewer("dana", "reviewer password").unwrap();
+        let (session, account) = db.login(Some("dana"), "reviewer password").unwrap();
+        let (arrivals, released) = super::test_hooks::arm_own_password(&db.path);
+        let root = dir.path.clone();
+        let caller_account = account.clone();
+        let handle = std::thread::spawn(move || {
+            let db = AuthDb::open(&root).unwrap();
+            db.change_own_password(&caller_account, "reviewer password", "dana chosen password")
+        });
+        let arrived = (0..5000).any(|_| {
+            if arrivals.load(Ordering::SeqCst) == 1 {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+        });
+        if !arrived {
+            released.store(true, Ordering::SeqCst);
+            super::test_hooks::disarm_own_password();
+            let _ = handle.join();
+            panic!("own password caller never reached the pause");
+        }
+        db.reset_password("dana", "admin reset password").unwrap();
+        released.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        super::test_hooks::disarm_own_password();
+        assert_eq!(result, Err(AuthErr::InvalidCredentials));
+        assert!(db.validate_session(Some(&session)).unwrap().is_none());
+        assert_eq!(
+            db.login(Some("dana"), "reviewer password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        assert_eq!(
+            db.login(Some("dana"), "dana chosen password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        let (fresh, _) = db.login(Some("dana"), "admin reset password").unwrap();
+        assert!(db.validate_session(Some(&fresh)).unwrap().is_some());
+    }
+
+    #[test]
+    fn login_cannot_mint_a_session_after_a_racing_reset_or_disable() {
+        use std::sync::atomic::Ordering;
+        let dir = TempDir::new("login-race");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        let dana = db.create_reviewer("dana", "reviewer password").unwrap();
+        let session_count = || -> i64 {
+            let conn = db.conn().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM account_sessions WHERE account_id = ?1",
+                params![dana.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        // A reset commits between the password verify and session insert.
+        let (arrivals, released) = super::test_hooks::arm_login(&db.path);
+        let root = dir.path.clone();
+        let handle = std::thread::spawn(move || {
+            let db = AuthDb::open(&root).unwrap();
+            db.login(Some("dana"), "reviewer password")
+        });
+        let arrived = (0..5000).any(|_| {
+            if arrivals.load(Ordering::SeqCst) == 1 {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+        });
+        if !arrived {
+            released.store(true, Ordering::SeqCst);
+            super::test_hooks::disarm_login();
+            let _ = handle.join();
+            panic!("login caller never reached the pause");
+        }
+        db.reset_password("dana", "admin reset password").unwrap();
+        released.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        super::test_hooks::disarm_login();
+        assert_eq!(result, Err(AuthErr::InvalidCredentials));
+        assert_eq!(session_count(), 0, "old-password login leaves no session");
+        assert_eq!(
+            db.login(Some("dana"), "reviewer password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        let (new_session, _) = db.login(Some("dana"), "admin reset password").unwrap();
+        assert!(db.validate_session(Some(&new_session)).unwrap().is_some());
+        assert_eq!(session_count(), 1);
+
+        // A disable commits in the same window.
+        db.reset_password("dana", "reviewer password").unwrap();
+        let (arrivals, released) = super::test_hooks::arm_login(&db.path);
+        let root = dir.path.clone();
+        let handle = std::thread::spawn(move || {
+            let db = AuthDb::open(&root).unwrap();
+            db.login(Some("dana"), "reviewer password")
+        });
+        let arrived = (0..5000).any(|_| {
+            if arrivals.load(Ordering::SeqCst) == 1 {
+                true
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+        });
+        if !arrived {
+            released.store(true, Ordering::SeqCst);
+            super::test_hooks::disarm_login();
+            let _ = handle.join();
+            panic!("login caller never reached the pause");
+        }
+        db.set_disabled("dana", true).unwrap();
+        released.store(true, Ordering::SeqCst);
+        let result = handle.join().unwrap();
+        super::test_hooks::disarm_login();
+        assert_eq!(result, Err(AuthErr::InvalidCredentials));
+        assert_eq!(session_count(), 0, "disabled login leaves no session");
+        db.set_disabled("dana", false).unwrap();
+        let (session, _) = db.login(Some("dana"), "reviewer password").unwrap();
+        assert!(db.validate_session(Some(&session)).unwrap().is_some());
     }
 
     #[test]
