@@ -9,7 +9,7 @@ afterEach(async () => {
 
 const SERVER_ENV = {
   ZB_AGENT_ID: "hunter/one",
-  ZUBUG_SERVER_URL: "http://zubug.example.test:8787",
+  ZUBUG_SERVER_URL: "http://127.0.0.1:1",
   ZUBUG_TOKEN: "test-token",
   HOSTNAME: "test-machine",
 }
@@ -105,7 +105,7 @@ test("the presence toolset is asked for in the URL", async () => {
   await flush()
 
   expect(mcp.toolCalls("report_presence").length).toBeGreaterThan(0)
-  expect(new Set(mcp.urls())).toEqual(new Set(["http://zubug.example.test:8787/?toolsets=presence"]))
+  expect(new Set(mcp.urls())).toEqual(new Set(["http://127.0.0.1:1/?toolsets=presence"]))
 })
 
 test("a server from before the toolsets is called by the old tool names", async () => {

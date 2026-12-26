@@ -211,10 +211,7 @@ export function AccountsSection() {
         <h2 id="accounts-title" className="text-base font-semibold">
           Accounts
         </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Reviewers can sign in and see only the findings assigned to them. Disabling an account signs it out
-          right away and keeps its name for the history.
-        </p>
+        <p className="mt-1 text-sm text-muted-foreground">Disabling an account signs it out right away.</p>
       </div>
       {accounts === null && !loadError ? (
         <p className="text-sm text-muted-foreground">Loading accounts…</p>
@@ -269,9 +266,6 @@ export function AccountsSection() {
                 />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Names use lowercase letters, digits, hyphens or underscores, from 1 to 32 characters.
-            </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               <Button type="submit" disabled={busy} className="max-sm:w-full pointer-coarse:min-h-11">
                 {busy ? "Creating…" : "Create reviewer"}

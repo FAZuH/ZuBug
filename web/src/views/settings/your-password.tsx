@@ -50,9 +50,7 @@ export function YourPasswordSection() {
       <h2 id="your-password-title" className="text-base font-semibold">
         Your password
       </h2>
-      <p className="text-sm text-muted-foreground">
-        Change the password for your own account. Your other open sessions will be signed out.
-      </p>
+      <p className="text-sm text-muted-foreground">Your other open sessions will be signed out.</p>
       <form onSubmit={submit} className="space-y-3">
         <div className="space-y-1.5">
           <label htmlFor="pw-current" className="text-sm font-medium">

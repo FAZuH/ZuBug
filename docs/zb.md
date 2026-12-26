@@ -1568,9 +1568,10 @@ call. Deployment, first start and a lost admin password are in
 
 There is one admin account, `admin`, and any number of reviewer accounts.
 
-**Sign in.** On the first visit the page shows **Set the web password**:
-set the password for the `admin` account (at least 8 characters).
-After that, **Log in to zb web** asks for **Name** and **Password**. Leave
+**Sign in.** On the first visit the page sets the password for the `admin`
+account (at least 8 characters; **Password**, **Confirm password**, then
+**Set password**). After that the login form asks for **Name** and
+**Password**. Leave
 **Name** empty to sign in as `admin`, or enter a reviewer's name. A wrong name,
 a wrong password and a disabled account show the same error.
 
@@ -1589,13 +1590,13 @@ controls: use **Your password** to change it. Each reviewer row has:
 - **Set new password**: type a **New password**, then **Save password**. This
   replaces the reviewer's password and ends their sessions.
 - **Add a reviewer**: enter a **Name** and a **First password**, then
-  **Create reviewer**. Names use lowercase letters, digits, hyphens or
-  underscores, from 1 to 32 characters; `admin`, `operator` and `agent` answer
-  **That name is taken.**
+  **Create reviewer**. Names must be 1 to 32 lowercase letters, digits, hyphens
+  or underscores, starting with a letter or digit; `admin`, `operator` and
+  `agent` answer **That name is taken.**
 
 **Finding page → Reviewers** (admin only). The box lists active assignments
 with **Take back** on each; **Assign a reviewer** picks an enabled reviewer,
-then **Assign**. Taking one back stops access from the next request and keeps
+then **Assign**. Taking one back ends access from the next request and keeps
 a short **History** of past assignments. With none assigned, the box shows
 **No reviewers are assigned.**
 

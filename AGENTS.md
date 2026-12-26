@@ -24,6 +24,9 @@ the `zb` CLI. It is not the data store and it is not installed.
 - Placeholders in `configs/` text files are rendered at install time:
   `{{ZUBUG_DATA}}`, `{{ZUBUG_CACHE}}`, `{{ZUBUG_WORKSPACE}}`. Keep them
   literal.
+- Web UI text must earn its place: add a heading, description or hint only
+  when the screen cannot be used without it, and give that reason in the PR.
+  Default to none.
 
 ## Process
 

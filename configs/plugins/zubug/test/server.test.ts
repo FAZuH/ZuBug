@@ -118,10 +118,10 @@ test("unavailable storage leaves the plugin usable in memory", async () => {
 
 test("whoami shows the configured server and redacts the token", async () => {
   const harness = await setupPlugin({
-    env: { ZUBUG_SERVER_URL: "http://zubug.example.test:8787", ZUBUG_TOKEN: "fake-secret-token" },
+    env: { ZUBUG_SERVER_URL: "http://127.0.0.1:1", ZUBUG_TOKEN: "fake-secret-token" },
   })
   const whoami = await harness.callTool("zubug_whoami", "ses_test_a")
-  expect(whoami.content).toContain("server: http://zubug.example.test:8787 (env)")
+  expect(whoami.content).toContain("server: http://127.0.0.1:1 (env)")
   expect(whoami.content).toContain("token: configured (redacted, env)")
   expect(whoami.content).not.toContain("fake-secret-token")
   expect(JSON.stringify(whoami.metadata)).not.toContain("fake-secret-token")
@@ -140,8 +140,8 @@ test("whoami reads the server URL from the project config", async () => {
   const repo = scratchRepo()
   const configDir = join(repo, ".opencode", "zubug")
   mkdirSync(configDir, { recursive: true })
-  writeFileSync(join(configDir, "plugin.json"), JSON.stringify({ url: "http://plugin.example.test:9999" }))
+  writeFileSync(join(configDir, "plugin.json"), JSON.stringify({ url: "http://127.0.0.1:1" }))
   const harness = await setupPlugin({ sessionDirectory: repo })
   const whoami = await harness.callTool("zubug_whoami", "ses_test_a")
-  expect(whoami.content).toContain("server: http://plugin.example.test:9999 (plugin.json)")
+  expect(whoami.content).toContain("server: http://127.0.0.1:1 (plugin.json)")
 })

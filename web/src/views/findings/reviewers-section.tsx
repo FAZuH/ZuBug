@@ -132,14 +132,9 @@ export function ReviewersSection({ finding }: { finding: FindingRef }) {
 
   return (
     <section aria-labelledby="reviewers-title" className="max-w-xl space-y-4 rounded-lg border bg-card p-5">
-      <div>
-        <h2 id="reviewers-title" className="text-base font-semibold">
-          Reviewers
-        </h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Reviewers see only the findings assigned to them. Taking one back stops access from the next request.
-        </p>
-      </div>
+      <h2 id="reviewers-title" className="text-base font-semibold">
+        Reviewers
+      </h2>
 
       {active.length === 0 ? (
         <p className="text-sm text-muted-foreground">No reviewers are assigned.</p>
