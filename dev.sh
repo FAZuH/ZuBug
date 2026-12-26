@@ -106,7 +106,7 @@ cmd_docs() {
         if [ -f "$file" ]; then
             filename=$(basename "$file" .mmd)
             inf "Compiling $filename.mmd..."
-            mmdc -i "$file" -o "docs/diagrams/${filename}.png" -b transparent -s 4 --size 3840
+            mmdc -i "$file" -o "docs/diagrams/${filename}.png" -b transparent -s 1 --size 3840
         fi
     done
 

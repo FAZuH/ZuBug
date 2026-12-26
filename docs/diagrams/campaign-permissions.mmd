@@ -15,8 +15,7 @@ sequenceDiagram
       P->>A: Accepted, you are not asked again
     else Ask you
       P->>S: Post the permission request (agent waits)
-      S->>D: Message with a link, no request details
-      D->>U: Notification
+      D->>U: Notification with a link, no request details
       alt You answer within 30 min (default)
         U->>S: Approve once, allow for this campaign, or refuse
         P->>S: Poll for the answer
@@ -28,8 +27,7 @@ sequenceDiagram
   else Agent question
     A->>P: Asks you a question
     P->>S: Post as a question (agent waits)
-    S->>D: Message with a link, no request details
-    D->>U: Notification
+    D->>U: Notification with a link, no request details
     alt You answer within 30 min (default)
       U->>S: Write or pick an answer
       P->>S: Poll for the answer
@@ -42,17 +40,16 @@ sequenceDiagram
     P->>S: Post as "needs you" (never auto accepted, no timeout)
     P->>A: Parks the task and takes other work
     P->>B: Keeps the task block extended while the request is open
-    S->>D: Message with a link, no request details
-    D->>U: Notification
+    D->>U: Notification with a link, no request details
     alt You press Done
-      U->>S: Done, with the Deadbolt item reference
-      S->>B: Reopens the task at once
+      U->>S: Done (Deadbolt reference only for accounts or secrets)
       P->>S: Poll for the answer
+      P->>B: Reopens the task at once
       P->>A: Continue the parked task
     else You dismiss it
       U->>S: Dismiss the wrong request
-      S->>B: Stays blocked for the normal block time, then reopens
       P->>S: Poll for the answer
-      P->>A: Stop extending the block
+      P->>B: Stops extending the block, so it reopens after the normal block time with your message in its thread
+      P->>A: Leave the task parked until it reopens
     end
   end

@@ -20,7 +20,7 @@ sequenceDiagram
     P->>S: Take a subagent slot
     P->>O: Start the task
     O->>O: Hunt with subagents
-    P->>S: Report tokens and findings
+    P->>S: Report tokens and session refs (findings counted from the store)
     P->>B: Check ready tasks
     B-->>P: Few ready tasks are left
     P->>C: Wake the coordinator
