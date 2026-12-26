@@ -1774,7 +1774,7 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {needsSetup
-              ? "First run: choose the single-operator password for this console. It must be at least 8 characters."
+              ? "First run: set the password for the admin account. It must be at least 8 characters."
               : "Enter your name and password. Leave the name empty to log in as admin."}
           </p>
         </div>
