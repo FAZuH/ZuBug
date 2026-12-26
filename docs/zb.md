@@ -28,7 +28,9 @@ separate.
 │   ├── hunts                    name (<date>-<slug>), data
 │   ├── findings                 platform, handle, slug, data
 │   ├── events                   seq, program, data (one row per event)
-│   └── ledger                   seq, data (one row per ledger entry)
+│   ├── ledger                   seq, data (one row per ledger entry)
+│   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
+│   └── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
 ├── configs/
 │   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
@@ -1283,9 +1285,9 @@ when relative, and must be inside it. Over stdio it is any file the server can
 read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
 `script`, as JSON text. One value holds at most 131071 bytes.
 
-The MCP, file and git routes require the same bearer token, including on
-loopback; there is no unauthenticated MCP endpoint and no separate MCP
-OAuth layer. Git routes also accept the token as the password of a Basic
+The MCP, file, git and plugin (`/plugin/*`) routes require the same bearer
+token, including on loopback; there is no unauthenticated MCP endpoint and no
+separate MCP OAuth layer. Plugin routes do not accept the web session cookie. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
 header without extra configuration; their 401 advertises
 `Basic realm="zb"`. The token file path is `--token-file`, then
@@ -1296,9 +1298,9 @@ Rust resolver overrides. The token value itself is never argv or config. That
 file must be mode
 `0600` (group/other bits are refused), and it is never logged.
 A missing or wrong token is a `401`, with an empty body on `/mcp` and git
-routes and a JSON error on `/files/`. Requests
+routes and a JSON error on `/files/` and `/plugin/*`. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
-there is no CORS surface for MCP, files or git. Rotate by replacing the file and
+there is no CORS surface for MCP, files, plugin or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
@@ -1568,6 +1570,183 @@ Limits:
   outside the finding; a B8 warning names it.
 - `/review` has no evidence zip check and no PoC verdict. It warns (`EVIDENCE`)
   when a PoC receipt evidence file changed, is missing or is unreadable.
+
+#### Campaigns, budgets, machines and plugin routes
+
+Campaigns, budgets and machine state are durable in `store.db` (schema v5).
+The `/api/campaigns`, `/api/budgets` and `/api/machines` routes are admin-only:
+they need the admin web session cookie (a reviewer gets `403` and no cookie is
+`401`), and a present `Origin` on `POST` must match `Host`. They use the usual
+`{"error":"..."}` errors, UTC `YYYY-MM-DDTHH:MM:SSZ` timestamps and list shape
+`{"count","total","<items>"}` with `limit`/`offset`. The `/plugin/*` routes use
+the bearer token only, as described under HTTP endpoint above, and refuse an
+`Origin` header.
+
+**Budgets (admin only).** Standing fleet settings survive between campaigns;
+counts restart with each campaign.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `GET /api/budgets` | | the stored settings object; defaults `fleet:{}`, `machines:{}`, `warn_grace:{percent:120,seconds:300}` |
+| `POST /api/budgets` | the whole settings object | `200` the saved object; replacing the object leaves out any budget it omits |
+
+```json
+{
+  "fleet": {
+    "time_seconds": {"limit": 14400, "mode": "warn"},
+    "tokens": {"limit": 5000000, "mode": "warn"},
+    "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"},
+    "subagents": {"limit": 4}
+  },
+  "machines": {
+    "hunt-box-1": {"tokens": {"limit": 2000000, "mode": "warn"}}
+  },
+  "warn_grace": {"percent": 120, "seconds": 300}
+}
+```
+
+Every budget is optional and has a positive integer `limit`. `mode` is `warn`,
+`soft` or `force` (default `warn` for time and tokens, `soft` for findings);
+`subagents` has no `mode`. A findings budget may filter by `min_severity` or
+`min_price_usd`, not both; `counts_from` defaults to `poc_verified`.
+`warn_grace.percent` is at least 100 and `warn_grace.seconds` is at least 0.
+Bad shapes answer `400`. A change applies to the running campaign at once, and
+a changed budget that now finds usage below its new limit (or is removed) clears
+its stored stop; when that clears the last fleet stop, a stopped campaign goes
+back to running by itself.
+
+**Campaigns (admin only).**
+
+| Route | Does |
+| --- | --- |
+| `GET /api/campaigns` | list, newest first; each item is the campaign object; `limit`/`offset` |
+| `POST /api/campaigns` | create a `prepared` campaign (`201`); a second prepared one is `409` |
+| `GET /api/campaigns/<id>` | campaign, usage, limits, stops, waiting, findings, grants |
+| `POST /api/campaigns/<id>` | change `instruction`, `targets`, `permission_timeout_minutes`; while `prepared` also `programs` and `coordinator_machine` (`409` otherwise) |
+| `DELETE /api/campaigns/<id>` | discard a `prepared` campaign (`204`, `409` otherwise) |
+| `POST /api/campaigns/<id>/start` | start the prepared campaign; `409` while another is running |
+| `POST /api/campaigns/<id>/stop` | fleet admin stop; body `{"mode":"force"}` (default) |
+| `POST /api/campaigns/<id>/resume` | clear the admin stop and any budget stop whose usage is under its limit; a remaining fleet stop answers `409` with the reason |
+
+A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
+prepared and at most one is running or stopped. Starting the prepared one ends
+a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
+the status alone. A `null` coordinator makes the server pick a healthy machine
+at start and store it; no healthy machine is `409`. The campaign object is:
+
+```json
+{
+  "id": "c-3",
+  "status": "running",
+  "programs": ["example-platform/example-program"],
+  "instruction": "Look at the export features.",
+  "targets": ["app.example.com"],
+  "coordinator_machine": "hunt-box-1",
+  "permission_timeout_minutes": 30,
+  "created_at": "2026-01-05T09:50:00Z",
+  "started_at": "2026-01-05T10:00:00Z",
+  "ended_at": null
+}
+```
+
+`GET /api/campaigns/<id>` answers `campaign`, `usage`
+(`fleet` and per-machine `time_seconds`, `tokens`, `findings`, `subagents`),
+`limits` (one entry per configured budget, with `scope`, optional `machine`,
+`budget`, `limit`, `used`, and `mode` except for `subagents`), `stops`,
+`waiting` (`{"reason":"quota","until":"..."}` or `null`, taken from the
+machine's check-in `quota_wait_until` while it is in the future), `findings`
+(the refs counted by the fleet findings budget, or by the default rule when no
+fleet findings budget exists) and `grants` (an empty list until the permissions
+step). A stop is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
+`cause` is `budget` or `admin` (admin has no `budget`). `interrupt` is true for
+`force`, or for `warn` at `warn_grace.percent` of the budget or
+`warn_grace.seconds` after the stop's `since`.
+
+**Budget rules.** There is one budget evaluation path for check-in, slots and
+the web:
+
+- Tokens sum only sessions whose latest check-in report has `counts: true`; the
+  plugin sets that flag. The server keeps the highest value of each token field
+  per session (a lower or repeated report never lowers it), sums `input`,
+  `output`, `reasoning` and `cache_write`, and never counts `cache_read`.
+- Time is wall time from the campaign start (machine: from when it joined),
+  including stopped time. Raising a time budget only resumes once the new limit
+  is above time already passed.
+- Findings count when a campaign session (machine: a session on that machine)
+  reported the ref, when the finding first reached `counts_from` no earlier than
+  the start (machine: join) according to the store's `finding_set` events, and
+  when it passes the budget filter: current `min_severity`, or a resolved price
+  whose `band.low` is at least `min_price_usd`. A finding with no resolved price
+  does not count towards a price filter. Once counted, a later state change does
+  not remove it; a later severity or price change does move the count.
+- A budget function stores a budget stop the first time it sees a limit reached,
+  so a later drop in the count does not resume by itself. A budget change that
+  puts usage under the new limit removes the stop; `resume` also removes budget
+  stops whose usage is now under their limit (for example after a severity was
+  lowered). The check-in `stop` is the strictest applicable stop for that
+  machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
+- Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
+  video, drafting and their reviewers); coordinator, orchestrator and review
+  desk sessions are not counted. The plugin expresses this with the session
+  `counts` flag, and a session entry without `counts` is a `400`. The fleet and
+  machine subagent caps both apply; the plugin asks for a slot only for a
+  subagent that counts. Slots are fleet/machine capped, expire 90 s after the
+  last renewal (listing the slot in `check-in.slots` renews it), a `DELETE`
+  frees one, and a new `boot_id` frees the machine's slots (reporting them in
+  `gone_slots` next time).
+
+**Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
+`problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
+`last_check_in`, `zb_version`, `auto_accept`, `assignment`
+(`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
+or `gave_up`). A machine is healthy when it checked in within 120 s, its
+`zb_version` has the server's major/minor version, and its readiness reports
+`workspace`, `model` and `context_watch` all true. `POST /api/machines/<name>`
+takes `{"auto_accept": true|false}` and stores the switch; it defaults off.
+
+**Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
+like `/files/`, not the web session, and refuse any `Origin` header with `403`.
+
+`POST /plugin/check-in` accepts:
+
+```json
+{
+  "api": 1,
+  "machine": "hunt-box-1",
+  "boot_id": "b-7f3a",
+  "zb_version": "0.7.0",
+  "ready": {"workspace": true, "model": true, "context_watch": true},
+  "campaign": "c-3",
+  "sessions": [
+    {"session": "ses_a1", "parent": null, "role": "hunter", "state": "running", "counts": true,
+     "tokens": {"input": 400000, "output": 60000, "reasoning": 20000, "cache_read": 900000, "cache_write": 50000}}
+  ],
+  "slots": ["s-ses_a1-call_9"],
+  "findings": ["example-platform/example-program/idor-export"],
+  "quota_wait_until": null,
+  "warnings": [{"kind": "woken_without_work", "session": "ses_a1", "at": "2026-01-05T11:00:00Z"}],
+  "applied": []
+}
+```
+
+It answers the campaign this machine has work for (or `null`), the strictest
+`stop` for the machine (or `null`), `limits` for the fleet and this machine,
+`warn_grace`, `auto_accept`, `gone_slots` for listed slots the server no longer
+holds, and empty `open_requests` and `decisions` lists until the permissions
+step. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
+`task_label` (`campaign=<id>`) and `joined_at`. An unsupported `api` is `409`
+and records the machine's `version` problem; every session needs `counts`.
+A new `boot_id` frees that machine's slots. Every write is safe to repeat:
+sessions merge by maximum token fields and the latest `counts`/role/state,
+findings dedupe by ref, and listing slots renews them.
+
+`PUT /plugin/slots/<slot>` takes
+`{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
+`{"granted":true,"expires_at":"..."}` or
+`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"}`. The plugin
+chooses the slot id, so repeating the same id returns the same grant without
+taking another slot. A stopped campaign, an applicable stop or a reached cap
+refuses. `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 ### Web accounts and reviewers
 

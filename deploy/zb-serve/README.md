@@ -11,9 +11,9 @@ The `zb-serve` image alone still works without the other two. It then has no
 board.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
-web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`) and git smart-HTTP
-routes (`/git/*`) on a single listener. The image has `ffmpeg` for the video
-check. The defaults keep the historical single-volume layout under
+web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
+(`/plugin/*`) and git smart-HTTP routes (`/git/*`) on a single listener. The
+image has `ffmpeg` for the video check. The defaults keep the historical single-volume layout under
 `/data`, and every runtime path is environment-driven so a deployment can
 relocate roots (in Compose `.env` or the service environment) without
 editing the Dockerfile or `compose.yaml`.
@@ -467,7 +467,8 @@ binary ignores.
 
 - Listener defaults to port 7700 (`ZUBUG_SERVE_PORT`) and bind `0.0.0.0`
   (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/files/*`
-  record files, `/git/*` git routes.
+  record files, `/plugin/*` plugin routes (bearer token), `/git/*` git routes.
+  The proxy passes `/plugin/*` and its bearer token through unchanged.
 - Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; accounts,
   sessions and assignments, relocatable via `ZUBUG_WEB_DATA_DIR` /
