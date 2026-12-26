@@ -11,7 +11,7 @@ afterEach(async () => {
 
 const SERVER_ENV = {
   ZB_AGENT_ID: "hunter/one",
-  ZUBUG_SERVER_URL: "http://zubug.example.test:8787",
+  ZUBUG_SERVER_URL: "http://127.0.0.1:1",
   ZUBUG_TOKEN: "test-token",
   HOSTNAME: "test-machine",
 }
