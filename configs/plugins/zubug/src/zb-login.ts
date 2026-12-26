@@ -4,7 +4,8 @@ import { asRecord } from "./json.js"
 
 // What `zb` itself already knows about the server: the `zb mcp proxy` entry of
 // the workspace and the logins of `zb auth login`. The rules follow
-// crates/cli/src/client.rs and auth.rs. Anything missing or odd means nothing.
+// crates/http/src/url.rs and crates/cli/src/auth.rs. Anything missing or odd
+// means nothing.
 
 type Env = Record<string, string | undefined>
 

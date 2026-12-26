@@ -1340,11 +1340,11 @@ dependencies = [
  "rcgen",
  "rusqlite",
  "rustls",
- "rustls-native-certs",
  "serde_json",
  "sha2 0.10.9",
  "tear-pbt",
  "zb-core",
+ "zb-http",
  "zb-mcp",
  "zb-server",
 ]
@@ -1362,6 +1362,16 @@ dependencies = [
  "sha2 0.10.9",
  "tear-pbt",
  "unicode-width",
+]
+
+[[package]]
+name = "zb-http"
+version = "0.6.1"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "zb-core",
 ]
 
 [[package]]

@@ -266,7 +266,7 @@ pub fn connect_target_for(
         if remote.is_some() || remote_store.is_some() {
             return zb_err("--http cannot be combined with --remote/--remote-store".to_string());
         }
-        let parsed = crate::client::parse_url(http)?;
+        let parsed = crate::client::parse_mcp_url(http)?;
         return Ok(ConnectTarget::Http {
             exe: exe.to_string(),
             url: with_toolsets(format!(
