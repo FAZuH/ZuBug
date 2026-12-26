@@ -1394,8 +1394,9 @@ stops working. Changing `admin`'s own password also updates the legacy
 **Accounts (admin only).** The account name must start with a lower-case letter
 or digit, then lower-case letters, digits, `_` or `-`, 1 to 32 characters;
 `admin`, `operator` and `agent` are reserved. Only reviewer accounts can be
-created; `admin` cannot be disabled or reset through these routes. The API is
-available now; the web client for these routes lands in a later step.
+created; `admin` cannot be disabled or reset through these routes. The web
+screens are **Settings → Accounts** and **Settings → Your password** (see
+Web accounts and reviewers below).
 
 | Route | Request | Answer |
 | --- | --- | --- |
@@ -1410,7 +1411,8 @@ available now; the web client for these routes lands in a later step.
 rows are never deleted, so the table is the history. Assignment takes effect
 on the next request and cannot recall what a reviewer already saw or
 downloaded. There is no CLI or MCP command for assigning; assignment is through
-these admin-only HTTP routes (the web client for them lands in a later step).
+these admin-only HTTP routes, and the browser box is **Reviewers** on a
+finding's page (see Web accounts and reviewers below).
 
 | Route | Request | Answer |
 | --- | --- | --- |
@@ -1557,6 +1559,55 @@ Limits:
   outside the finding; a B8 warning names it.
 - `/review` has no evidence zip check and no PoC verdict. It warns (`EVIDENCE`)
   when a PoC receipt evidence file changed, is missing or is unreadable.
+
+### Web accounts and reviewers
+
+These screens are in the browser UI at `/`; the routes above are what they
+call. Deployment, first start and a lost admin password are in
+[deploy/zb-serve/README.md](../deploy/zb-serve/README.md).
+
+There is one admin account, `admin`, and any number of reviewer accounts.
+
+**Sign in.** On the first visit the page shows **Set the web password**:
+choose the single-operator password for this console (at least 8 characters).
+After that, **Log in to zb web** asks for **Name** and **Password**. Leave
+**Name** empty to sign in as `admin`, or enter a reviewer's name. A wrong name,
+a wrong password and a disabled account show the same error.
+
+**Settings → Your password** (any signed-in account). Enter **Current
+password**, **New password** and **Confirm new password**, then **Change
+password**. Your other open sessions are signed out; this browser stays
+signed in. **Settings → Session** has **Log out**, which ends this browser
+session and leaves the password unchanged.
+
+**Settings → Accounts** (admin only). The list shows every account with its
+role; a disabled account also has a `disabled` badge. The `admin` row has no
+controls: use **Your password** to change it. Each reviewer row has:
+
+- **Disable** (or **Enable** when disabled): disabling signs the reviewer out
+  at once, stops further sign-in and keeps the name in the history.
+- **Set new password**: type a **New password**, then **Save password**. This
+  replaces the reviewer's password and ends their sessions.
+- **Add a reviewer**: enter a **Name** and a **First password**, then
+  **Create reviewer**. Names use lowercase letters, digits, hyphens or
+  underscores, from 1 to 32 characters; `admin`, `operator` and `agent` answer
+  **That name is taken.**
+
+**Finding page → Reviewers** (admin only). The box lists active assignments
+with **Take back** on each; **Assign a reviewer** picks an enabled reviewer,
+then **Assign**. Taking one back stops access from the next request and keeps
+a short **History** of past assignments. With none assigned, the box shows
+**No reviewers are assigned.**
+
+**What a reviewer sees and edits.** A reviewer's browser has only **My
+findings** and **Settings**. **My findings** lists the assigned findings; an
+unassigned or taken-back finding shows **This finding is no longer assigned
+to you.** On an assigned finding a reviewer can read the form, notes, files,
+video and review checks, and edit only `FORM.md` and `NOTES.md` (**Edit**,
+**Save**). The other pages, the Ask panel, evidence zip rebuild, video
+feedback, new video briefs, MCP token reset and the Accounts and Reviewers
+boxes are hidden and refused. A reviewer's **Settings** has only **Your
+password** and **Session**.
 
 `GET /api/auth/check` is for a reverse proxy. The proxy asks it, with the
 caller's headers, before it passes a request on to another service. It

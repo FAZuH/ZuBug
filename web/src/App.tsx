@@ -72,6 +72,30 @@ import {
   huntStateDot,
 } from "@/components/shared";
 import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
+import {
+  findingsEmptyText,
+  findingsEyebrow,
+  findingsTitle,
+  loginBody,
+  navLabel,
+  parseMe,
+  redirectFor,
+  showsAccounts,
+  showsBoardTimes,
+  showsDuplicateLink,
+  showsFindingById,
+  showsHuntLink,
+  showsLive,
+  showsMcpToken,
+  showsProgramFilter,
+  showsProgramLink,
+  showsReviewers,
+  showsVersion,
+  showsYourPassword,
+  visibleNavIds,
+  type Role,
+  type Session,
+} from "@/lib/accounts";
 import { UNAUTH_EVENT, enc, getJSON, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
 import { NO_BOARD, useLive } from "@/lib/live";
 import { ActiveView } from "@/views/active/active-view";
@@ -79,7 +103,11 @@ import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
 import { QUEUE_STATE, reviewPath } from "@/lib/review";
+import { FINDING_UNASSIGNED_MESSAGE, isFindingUnavailableError } from "@/lib/review-api";
 import { BoardTimesSection } from "@/views/settings/board-times";
+import { AccountsSection } from "@/views/settings/accounts-section";
+import { YourPasswordSection } from "@/views/settings/your-password";
+import { ReviewersSection } from "@/views/findings/reviewers-section";
 import { drafts } from "@/lib/drafts";
 
 function pageOf(search: string): number {
@@ -716,7 +744,7 @@ function ReviewQueueButton({ reloadTick }: { reloadTick: number }) {
   );
 }
 
-function FindingsView({ search }: { search: string }) {
+function FindingsView({ search, role }: { search: string; role: Role }) {
   const params = new URLSearchParams(search);
   const stateP = multiValues(params, "state");
   const sevP = multiValues(params, "severity");
@@ -760,8 +788,8 @@ function FindingsView({ search }: { search: string }) {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <Eyebrow>Triage</Eyebrow>
-          <ViewTitle>Findings</ViewTitle>
+          <Eyebrow>{findingsEyebrow(role)}</Eyebrow>
+          <ViewTitle>{findingsTitle(role)}</ViewTitle>
           <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
             {items === null || total === null ? "Loading…" : pageRangeText(items.length, page, total, "matching")}
           </p>
@@ -780,10 +808,12 @@ function FindingsView({ search }: { search: string }) {
           <label htmlFor="find-severity" className={EYEBROW_CLASS}>Severity</label>
           <MultiSelect id="find-severity" label="severities" paramKey="severity" search={search} options={SEVERITY_BUCKETS} />
         </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="find-program" className={EYEBROW_CLASS}>Program</label>
-          <Combobox id="find-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
-        </div>
+        {showsProgramFilter(role) && (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="find-program" className={EYEBROW_CLASS}>Program</label>
+            <Combobox id="find-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
+          </div>
+        )}
       </div>
       {err ? (
         <ErrorAlert title="Couldn't load findings." onRetry={retry}>
@@ -813,6 +843,7 @@ function FindingsView({ search }: { search: string }) {
                   const score = typeof norm.score === "number" ? norm.score.toFixed(1) : undefined;
                   const vector = s(norm.vector) || undefined;
                   const href = findingHref(f);
+                  const canLink = showsFindingById(role) || !!s(f.slug);
                   return (
                     <TableRow key={i}>
                       <TableCell>
@@ -824,9 +855,13 @@ function FindingsView({ search }: { search: string }) {
                         </Badge>
                       </TableCell>
                       <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[24ch]">
-                        <Link to={href.to} state={href.state} className={TITLE_LINK}>
-                          {s(f.title ?? f.id)}
-                        </Link>
+                        {canLink ? (
+                          <Link to={href.to} state={href.state} className={TITLE_LINK}>
+                            {s(f.title ?? f.id)}
+                          </Link>
+                        ) : (
+                          <span className={TITLE_LINK}>{s(f.title ?? f.id)}</span>
+                        )}
                       </TableCell>
                       <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
                       <TableCell className="hidden text-xs whitespace-nowrap text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
@@ -841,7 +876,7 @@ function FindingsView({ search }: { search: string }) {
                     colSpan={6}
                     filtered={filtersActive}
                     filteredText="No findings match those filters."
-                    emptyText="No findings yet."
+                    emptyText={findingsEmptyText(role)}
                     onClear={() => clearParams(["state", "severity", "program"])}
                   />
                 )}
@@ -861,13 +896,16 @@ function FindingDetailView({
   slug,
   findingId,
   viaById,
+  session,
 }: {
   platform: string;
   handle: string;
   slug: string;
   findingId: string;
   viaById: boolean;
+  session: Session;
 }) {
+  const role = session.role;
   const [detail, setDetail] = useState<AnyObj | null>(null);
   const [err, setErr] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
@@ -878,7 +916,7 @@ function FindingDetailView({
     setErr("");
     setDetail(null);
     const load = async (): Promise<AnyObj> => {
-      if (viaById && findingId) {
+      if (showsFindingById(role) && viaById && findingId) {
         return getJSON("/api/findings/by-id/" + enc(findingId), ctrl.signal);
       }
       try {
@@ -888,9 +926,9 @@ function FindingDetailView({
         );
       } catch (e) {
         // Slug lookup missed (e.g. no slug on the record): fall back to the
-        // row id carried in history state.
+        // row id carried in history state. Reviewers use the 3-part path only.
         const msg = e instanceof Error ? e.message : String(e);
-        if (!isAbortError(e) && findingId && msg.startsWith("404")) {
+        if (showsFindingById(role) && !isAbortError(e) && findingId && msg.startsWith("404")) {
           return getJSON("/api/findings/by-id/" + enc(findingId), ctrl.signal);
         }
         throw e;
@@ -902,7 +940,7 @@ function FindingDetailView({
         if (!isAbortError(e)) setErr(String(e));
       });
     return () => ctrl.abort();
-  }, [platform, handle, slug, findingId, viaById, reloadTick]);
+  }, [platform, handle, slug, findingId, viaById, role, reloadTick]);
 
   useEffect(() => {
     document.title = detail ? `${s(detail.title ?? detail.id)} · zb web` : "Finding · zb web";
@@ -911,6 +949,16 @@ function FindingDetailView({
   const retry = () => setReloadTick((t) => t + 1);
 
   if (err) {
+    if (role === "reviewer" && isFindingUnavailableError(err)) {
+      return (
+        <div className="flex flex-col gap-4">
+          <BackLink to="/findings">My findings</BackLink>
+          <p role="alert" className="text-sm text-muted-foreground">
+            {FINDING_UNASSIGNED_MESSAGE}
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col gap-4">
         <BackLink to="/findings">Findings</BackLink>
@@ -1075,9 +1123,13 @@ function FindingDetailView({
               </MetaRow>
               {progRef && (
                 <MetaRow label="Program">
-                  <Link to={progTo} className={REF_LINK}>
-                    {progRef}
-                  </Link>
+                  {showsProgramLink(role) ? (
+                    <Link to={progTo} className={REF_LINK}>
+                      {progRef}
+                    </Link>
+                  ) : (
+                    <span className="font-mono text-xs break-all">{progRef}</span>
+                  )}
                 </MetaRow>
               )}
               {cvssLine && (
@@ -1092,9 +1144,13 @@ function FindingDetailView({
               )}
               {s(detail.hunt) && (
                 <MetaRow label="Hunt">
-                  <Link to={"/hunts?q=" + enc(s(detail.hunt))} className={REF_LINK}>
-                    {s(detail.hunt)}
-                  </Link>
+                  {showsHuntLink(role) ? (
+                    <Link to={"/hunts?q=" + enc(s(detail.hunt))} className={REF_LINK}>
+                      {s(detail.hunt)}
+                    </Link>
+                  ) : (
+                    <span className="font-mono text-xs break-all">{s(detail.hunt)}</span>
+                  )}
                 </MetaRow>
               )}
               {s(detail.asset) && (
@@ -1129,9 +1185,13 @@ function FindingDetailView({
               )}
               {duplicateOf && (
                 <MetaRow label="Duplicate of">
-                  <Link to={"/findings/by-id/" + enc(duplicateOf)} className={REF_LINK}>
-                    {duplicateOf}
-                  </Link>
+                  {showsDuplicateLink(role) ? (
+                    <Link to={"/findings/by-id/" + enc(duplicateOf)} className={REF_LINK}>
+                      {duplicateOf}
+                    </Link>
+                  ) : (
+                    <span className="font-mono text-xs break-all">{duplicateOf}</span>
+                  )}
                 </MetaRow>
               )}
               {s(detail.id) && (
@@ -1191,6 +1251,10 @@ function FindingDetailView({
           )}
         </div>
       </div>
+
+      {showsReviewers(session) && (
+        <ReviewersSection finding={{ platform, handle, slug }} />
+      )}
 
       <div className="flex flex-col gap-3">
         <div>
@@ -1665,6 +1729,7 @@ function FindingByIdResolverView({ id }: { id: string }) {
 // ------- Login + settings -------
 
 function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: () => void }) {
+  const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
@@ -1679,9 +1744,10 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
     }
     setBusy(true);
     try {
-      const { status, data } = await postJSON(needsSetup ? "/api/auth/setup" : "/api/auth/login", {
-        password,
-      });
+      const { status, data } = await postJSON(
+        needsSetup ? "/api/auth/setup" : "/api/auth/login",
+        needsSetup ? { password } : loginBody(name, password),
+      );
       if (status >= 200 && status < 300) {
         onSuccess();
         return;
@@ -1709,10 +1775,29 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
           <p className="mt-1 text-sm text-muted-foreground">
             {needsSetup
               ? "First run: choose the single-operator password for this console. It must be at least 8 characters."
-              : "Enter the console password to continue."}
+              : "Enter your name and password. Leave the name empty to log in as admin."}
           </p>
         </div>
         <form onSubmit={submit} className="space-y-3">
+          {!needsSetup && (
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor="login-name" className="text-sm font-medium">
+                  Name
+                </label>
+                <span className="text-xs text-muted-foreground">Leave empty for admin.</span>
+              </div>
+              <Input
+                id="login-name"
+                type="text"
+                autoComplete="username"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="name"
+                className="font-mono text-sm"
+              />
+            </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor="login-password" className="text-sm font-medium">
               Password
@@ -1756,7 +1841,8 @@ function LoginView({ needsSetup, onSuccess }: { needsSetup: boolean; onSuccess: 
   );
 }
 
-function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
+function SettingsView({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
+  const role = session.role;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1809,7 +1895,10 @@ function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
   return (
     <div className="space-y-6">
       <ViewTitle>Settings</ViewTitle>
-      <BoardTimesSection />
+      {showsYourPassword(session) && <YourPasswordSection />}
+      {showsAccounts(session) && <AccountsSection />}
+      {showsBoardTimes(role) && <BoardTimesSection />}
+      {showsMcpToken(role) && (
       <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">MCP bearer token</h2>
         <p className="text-sm text-muted-foreground">
@@ -1879,10 +1968,11 @@ function SettingsView({ onLoggedOut }: { onLoggedOut: () => void }) {
           </p>
         )}
       </section>
+      )}
       <section className="max-w-xl space-y-3 rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">Session</h2>
         <p className="text-sm text-muted-foreground">
-          Log out ends this browser session. The console password is unchanged.
+          Log out ends this browser session. Your password is unchanged.
         </p>
         <Button type="button" variant="outline" onClick={logout}>
           Log out
@@ -1980,10 +2070,11 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   settings: "Settings · zb web",
 };
 
-function NavLinks({ route, onChoose }: { route: RouteName; onChoose?: () => void }) {
+function NavLinks({ route, role, onChoose }: { route: RouteName; role: Role; onChoose?: () => void }) {
+  const shown = new Set(visibleNavIds(role));
   return (
     <nav className="flex flex-col gap-1 px-3 py-2" aria-label="Views">
-      {NAV.map(({ id, label, to, Icon }) => {
+      {NAV.filter(({ id }) => shown.has(id)).map(({ id, label, to, Icon }) => {
         const active = navMatches(id, route);
         return (
           <Link
@@ -1999,7 +2090,7 @@ function NavLinks({ route, onChoose }: { route: RouteName; onChoose?: () => void
             )}
           >
             <Icon className="size-4" />
-            {label}
+            {navLabel(role, id, label)}
           </Link>
         );
       })}
@@ -2093,12 +2184,18 @@ function ReadyCount() {
   );
 }
 
-function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
+function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () => void }) {
+  const role = session.role;
   const loc = useLocation();
   const route = parseRoute(loc.pathname);
+  const redirect = redirectFor(role, route.name);
   useEffect(() => {
-    document.title = ROUTE_TITLES[route.name];
-  }, [route.name]);
+    if (redirect) replacePath(redirect);
+  }, [redirect]);
+  useEffect(() => {
+    document.title =
+      role === "reviewer" && route.name === "findings" ? "My findings · zb web" : ROUTE_TITLES[route.name];
+  }, [route.name, role]);
 
   // PUSH: scroll top + focus the view title. POP: restore saved scroll.
   // REPLACE (filter/page edits): leave scroll and focus alone.
@@ -2117,6 +2214,16 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 
   const findingId = typeof loc.state?.findingId === "string" ? loc.state.findingId : "";
   const viaById = loc.state?.viaById === true;
+  const live = showsLive(role);
+  const version = showsVersion(role);
+
+  if (redirect) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
+        <p className="text-sm text-muted-foreground">Opening My findings…</p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
@@ -2134,21 +2241,26 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
                 <div className="px-4 pb-2">
                   <Brand />
                 </div>
-                <NavLinks route={route.name} onChoose={close} />
+                <NavLinks route={route.name} role={role} onChoose={close} />
                 <div className="flex-1" />
-                <div className="px-4 pt-4 pb-5">
-                  <Separator className="mb-4" />
-                  <SidebarLive />
-                  <SidebarVersion />
-                </div>
+                {(live || version) && (
+                  <div className="px-4 pt-4 pb-5">
+                    <Separator className="mb-4" />
+                    {live && <SidebarLive />}
+                    {version && <SidebarVersion />}
+                  </div>
+                )}
               </>
             )}
           </NavDrawer>
           <img src={zubugMark} alt="ZuBug" className="size-8 shrink-0 rounded-md" />
           <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-            {NAV.find(({ id }) => navMatches(id, route.name))?.label}
+            {(() => {
+              const item = NAV.find(({ id }) => navMatches(id, route.name));
+              return item ? navLabel(role, item.id, item.label) : "";
+            })()}
           </span>
-          <ReadyCount />
+          {live && <ReadyCount />}
         </div>
       </header>
 
@@ -2157,13 +2269,15 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         <div className="px-4 pt-5 pb-3">
           <Brand />
         </div>
-        <NavLinks route={route.name} />
+        <NavLinks route={route.name} role={role} />
         <div className="flex-1" />
-        <div className="px-4 pb-5">
-          <Separator className="mb-4" />
-          <SidebarLive />
-          <SidebarVersion />
-        </div>
+        {(live || version) && (
+          <div className="px-4 pb-5">
+            <Separator className="mb-4" />
+            {live && <SidebarLive />}
+            {version && <SidebarVersion />}
+          </div>
+        )}
       </aside>
 
       <main
@@ -2183,7 +2297,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             handle={route.handle ?? ""}
           />
         )}
-        {route.name === "findings" && <FindingsView search={loc.search} />}
+        {route.name === "findings" && <FindingsView search={loc.search} role={role} />}
         {route.name === "findingDetail" && (
           <FindingDetailView
             key={route.platform + "/" + route.handle + "/" + route.slug}
@@ -2192,6 +2306,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             slug={route.slug ?? ""}
             findingId={findingId}
             viaById={viaById}
+            session={session}
           />
         )}
         {route.name === "findingReview" && (
@@ -2200,6 +2315,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
             platform={route.platform ?? ""}
             handle={route.handle ?? ""}
             slug={route.slug ?? ""}
+            role={role}
           />
         )}
         {route.name === "findingById" && (
@@ -2207,7 +2323,7 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
         )}
         {route.name === "hunts" && <HuntsView search={loc.search} />}
         {route.name === "events" && <EventsView search={loc.search} />}
-        {route.name === "settings" && <SettingsView onLoggedOut={onLoggedOut} />}
+        {route.name === "settings" && <SettingsView session={session} onLoggedOut={onLoggedOut} />}
       </main>
     </div>
   );
@@ -2215,15 +2331,18 @@ function AppShell({ onLoggedOut }: { onLoggedOut: () => void }) {
 export default function App() {
   const [authState, setAuthState] = useState<"loading" | "in" | "out">("loading");
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [session, setSession] = useState<Session>(() => parseMe({}));
 
   const refresh = useCallback(async () => {
     try {
       const r = await fetch("/api/auth/me", { credentials: "same-origin" });
       const data = (await r.json()) as AnyObj;
       setNeedsSetup(data.needs_setup === true || data.credential_exists === false);
+      setSession(parseMe(data));
       setAuthState(data.authenticated === true ? "in" : "out");
     } catch {
       setNeedsSetup(false);
+      setSession(parseMe({}));
       setAuthState("out");
     }
   }, []);
@@ -2248,7 +2367,7 @@ export default function App() {
     );
   }
   if (authState === "out") {
-    return <LoginView needsSetup={needsSetup} onSuccess={() => setAuthState("in")} />;
+    return <LoginView needsSetup={needsSetup} onSuccess={() => void refresh()} />;
   }
-  return <AppShell onLoggedOut={() => void refresh()} />;
+  return <AppShell session={session} onLoggedOut={() => void refresh()} />;
 }

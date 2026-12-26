@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { LoadingRows } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { isDirty, isEvidence } from "@/lib/edit-session";
+import { Link } from "@/lib/router";
 import { splitBom, toLf } from "@/lib/line-endings";
 import { cn } from "@/lib/utils";
 import { Note, RenderGuard, TOUCH } from "./documents";
@@ -37,9 +38,22 @@ function Warnings({ editing, notes }: { editing: Editing; notes: string[] }) {
         </p>
       )}
       {editing.problem && (
-        <p role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm [overflow-wrap:anywhere]">
-          Not saved. {editing.problem} Your text is still here.
-        </p>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm"
+        >
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            Not saved. {editing.problem} Your text is still here.
+          </span>
+          {editing.findingUnassigned && (
+            <Link
+              to="/findings"
+              className="shrink-0 text-primary underline-offset-2 hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            >
+              My findings
+            </Link>
+          )}
+        </div>
       )}
       {!editing.kept && (
         <p role="alert" className={WARNING}>
