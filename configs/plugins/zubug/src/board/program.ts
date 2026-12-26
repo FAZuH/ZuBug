@@ -134,6 +134,49 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
     return fresh.length > 0
   }
 
+  /**
+   * Marks the item read. The board reads a thread's root as the whole thread, up to
+   * its head then, so replies added since it arrived are made unread again to take
+   * their normal path; only a message id other than the root bounds a read.
+   */
+  const markRead = async (name: string, item: ProgramItem): Promise<void> => {
+    const unread = (id: string) =>
+      client()
+        .post(name, "/me/inbox/read", { id, unread: true })
+        .catch((error: unknown) => {
+          log(new Error(`program channel: ${errorMessage(error)}`))
+          return undefined
+        })
+    // Left unread, these would crowd real news out of lib's catch-up.
+    const after = await client()
+      .post<{ item: InboxItem }>(name, "/me/inbox/read", { id: item.last.id })
+      .then(({ item: read }) => read)
+      .catch(() => undefined)
+    if (!after || item.last.id !== item.thread || after.last.id === item.thread) return
+    for (let cursor = item.thread; ; ) {
+      const thread = await client()
+        .get<{ replies: Message[] }>(name, `/messages/${item.thread}`, { after: cursor, limit: 1 })
+        .catch((error: unknown) => {
+          log(new Error(`program channel: ${errorMessage(error)}`))
+          return undefined
+        })
+      const reply = thread?.replies[0]
+      if (!thread) {
+        // The read-back failed: leave the thread unread from its root, so the next poll tells the reply.
+        await unread(item.thread)
+        return
+      }
+      // Our own reply is never unread; a later reply still is.
+      if (!reply) return
+      if (senderOf(reply) !== name) {
+        if (await unread(reply.id)) return
+        await unread(item.thread)
+        return
+      }
+      cursor = reply.id
+    }
+  }
+
   /** True when lib must not see the item: it is queued here instead. */
   const take = async (name: string, item: ProgramItem): Promise<boolean> => {
     if (!item.first.channel.startsWith(PROGRAMS) || item.unreadTask || item.unread === 0) return false
@@ -141,14 +184,13 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
     if (await mentioned(session ?? { name, mentions: [] }, item)) return false
     // Nothing is known of this name: the news is dropped, never passed on to wake it.
     if (!session) return true
-    if (!session.seen.includes(item.last.id)) {
+    // A thread left unread from its root after a failed read-back counts the root already told once.
+    const unread = item.unread - (item.unreadFrom === item.thread && session.seen.includes(item.thread) ? 1 : 0)
+    if (unread > 0 && !session.seen.includes(item.last.id)) {
       remember(session.seen, item.last.id)
-      queue(session, postOf({ ...item.last, channel: item.first.channel }, item.unread))
+      queue(session, postOf({ ...item.last, channel: item.first.channel }, unread))
     }
-    // Left unread, these would crowd real news out of lib's catch-up.
-    await client()
-      .post(name, "/me/inbox/read", { id: item.last.id })
-      .catch(() => undefined)
+    await markRead(name, item)
     return true
   }
 
