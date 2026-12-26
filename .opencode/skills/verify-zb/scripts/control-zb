@@ -773,6 +773,31 @@ except Exception:
 PY
 }
 
+campaigns_schema_version() { # <doctor-json> -> integer schema version or empty
+  python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+    if report.get("errors"):
+        raise ValueError("doctor errors")
+    info = report.get("info")
+    if not isinstance(info, list):
+        raise ValueError("info")
+    versions = []
+    for line in info:
+        if isinstance(line, str):
+            match = re.fullmatch(r"store\.db: schema version (\d+)", line)
+            if match:
+                versions.append(int(match.group(1)))
+    if len(versions) != 1:
+        raise ValueError("schema version line")
+    print(versions[0])
+except Exception:
+    pass
+PY
+}
+
 campaigns_stop_server() {
   local p="${CAMPAIGNS_SERVER_PID:-}" rc=0
   CAMPAIGNS_SERVER_PID=""
@@ -823,9 +848,9 @@ campaigns_header() { # <headers-file> <header-name> -> value
 }
 
 campaigns_http() { # <method> <path> <out> <cookie|-> <auth-header-file|-> <body|-> [curl args...]
-  local method=$1 path=$2 out=$3 cookie=$4 auth=$5 body=$6
+  local method=$1 path=$2 cookie=$4 auth=$5 body=$6
+  local -a args=(-s --max-time 20 -o "$3" -w '%{http_code}' -X "$method")
   shift 6
-  local -a args=(-s --max-time 20 -o "$out" -w '%{http_code}' -X "$method")
   if [ "$body" != "-" ]; then
     args+=(-H 'Content-Type: application/json' --data-binary "$body")
   fi
@@ -841,7 +866,7 @@ campaigns_http() { # <method> <path> <out> <cookie|-> <auth-header-file|-> <body
 cmd_campaigns_probe() {
   local run store home token auth_header base port pid rc api_version
   local out assertions detail admin_cookie reviewer_cookie status role
-  local seed serve_log serve_out
+  local seed serve_log serve_out doctor_json doctor_err doctor_rc schema_version
   if [ $# -ne 1 ]; then
     usage >&2
     return 2
@@ -854,6 +879,15 @@ cmd_campaigns_probe() {
       printf 'exit_code=1\n'
     } >>"$run/evidence/campaigns-probe.log"
     printf 'FAIL campaigns: python3 is required (see evidence/campaigns-probe.log)\n' >&2
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'curl_missing: curl is required for campaigns-probe HTTP requests\n'
+      printf 'exit_code=1\n'
+    } >>"$run/evidence/campaigns-probe.log"
+    printf 'FAIL campaigns: curl is required (see evidence/campaigns-probe.log)\n' >&2
     return 1
   fi
   BIN=$(resolve_binary || true)
@@ -870,10 +904,6 @@ cmd_campaigns_probe() {
   fi
   store="$run/instance/store"
   home="$run/instance/home"
-  token="$run/instance/server-token"
-  auth_header="$run/instance/auth-header"
-  admin_cookie="$run/instance/admin-cookie"
-  reviewer_cookie="$run/instance/reviewer-cookie"
   assertions="$run/evidence/campaigns-assertions.txt"
   detail="$run/evidence/campaigns-detail.log"
   CAMPAIGNS_DETAIL="$detail"
@@ -881,6 +911,45 @@ cmd_campaigns_probe() {
   : >"$detail"
   seed="$run/evidence/campaigns-seed.log"
   : >"$seed"
+  doctor_json="$run/evidence/campaigns-doctor.json"
+  doctor_err="$run/evidence/campaigns-doctor.err"
+  if [ ! -f "$store/.zubug" ]; then
+    if ! run_pinned "$run" init >>"$seed" 2>&1; then
+      campaigns_assert "$assertions" schema_read fail
+      printf 'campaigns-probe: store init failed before schema version check\n' >>"$detail"
+      cat "$assertions"
+      printf 'FAIL campaigns: store init failed before schema version check (see evidence/campaigns-seed.log)\n' >&2
+      return 1
+    fi
+  fi
+  if run_pinned "$run" doctor --json >"$doctor_json" 2>"$doctor_err"; then
+    doctor_rc=0
+  else
+    doctor_rc=$?
+  fi
+  schema_version=$(campaigns_schema_version "$doctor_json") || true
+  case "$schema_version" in
+    ''|*[!0-9]*) schema_version="" ;;
+  esac
+  if [ "$doctor_rc" -ne 0 ] || [ -z "$schema_version" ]; then
+    campaigns_assert "$assertions" schema_read fail
+    printf 'campaigns-probe: cannot read store schema version from doctor --json (exit=%s)\n' "$doctor_rc" >>"$detail"
+    cat "$assertions"
+    printf 'FAIL campaigns: cannot read store schema version from doctor --json (see evidence/campaigns-doctor.json)\n' >&2
+    return 1
+  fi
+  if [ "$schema_version" -lt 5 ]; then
+    {
+      printf 'campaigns-probe: run=%s\n' "$run"
+      printf 'skip: store schema version %s is below 5; campaigns routes require schema 5\n' "$schema_version"
+    } >"$run/evidence/campaigns-probe.log"
+    printf 'SKIP campaigns: store schema version %s is below 5 (campaigns routes require schema 5); no route assertions run\n' "$schema_version"
+    return 0
+  fi
+  token="$run/instance/server-token"
+  auth_header="$run/instance/auth-header"
+  admin_cookie="$run/instance/admin-cookie"
+  reviewer_cookie="$run/instance/reviewer-cookie"
   printf 'verify-serve-token-%s\n' "$$" >"$token"
   chmod 600 "$token" || return 1
   printf 'Authorization: Bearer %s\n' "$(cat "$token")" >"$auth_header"
@@ -890,11 +959,6 @@ cmd_campaigns_probe() {
   : >"$reviewer_cookie"
   chmod 600 "$reviewer_cookie" || return 1
   local seed_ok=ok
-  if [ ! -f "$store/.zubug" ]; then
-    if ! run_pinned "$run" init >>"$seed" 2>&1; then
-      seed_ok=fail
-    fi
-  fi
   if ! run_pinned "$run" program add hackerone/acme --name Acme --state open >>"$seed" 2>&1; then
     seed_ok=fail
   fi
