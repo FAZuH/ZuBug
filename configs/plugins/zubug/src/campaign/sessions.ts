@@ -53,44 +53,49 @@ export function createSessionStarter(deps: SessionStarterDeps) {
 
   return {
     /** Creates and briefs the roles the assignment asks for, once per campaign.
-     *  Returns ids of saved roots whose session is gone, so their requests can be withdrawn. */
-    async ensure(campaign: Campaign): Promise<string[]> {
-      if (campaign.status !== "running") return []
-      const lost: string[] = []
+     *  Before any replacement is created or prompted, `withdraw` closes pending
+     *  requests of campaign sessions that are no longer rooted. */
+    async ensure(campaign: Campaign, withdraw: () => Promise<void>): Promise<void> {
+      if (campaign.status !== "running") return
       const assignment = campaign.assignment
-      for (const role of ROLES) {
-        const name = ROLE_NAME[role]
-        const agent = ROLE_AGENT[role]
-        const wanted = role === "coordinator" ? assignment?.coordinator === true : assignment?.orchestrator === true
-        if (!wanted) continue
-        const key = `${campaign.id}:${role}`
-        let root = deps.state.roots[campaign.id]?.[role]
-        if (root) {
-          // A persisted root whose session vanished (deleted, restored away, or
-          // a stale record from before deletion cleared roots) is not current.
-          let missing = !deps.state.sessions[root.id]
-          if (!missing && deps.session.get) {
-            try {
-              const answer = await deps.session.get({ sessionID: root.id })
-              const info = asRecord(asRecord(answer)?.data ?? answer)
-              if (!info) missing = true
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error)
-              if (/not found|no such session|unknown session/i.test(message)) missing = true
-            }
-          }
-          if (missing) {
-            lost.push(root.id)
-            delete deps.state.sessions[root.id]
-            const roots = deps.state.roots[campaign.id]
-            if (roots) {
-              delete roots[role]
-              if (Object.keys(roots).length === 0) delete deps.state.roots[campaign.id]
-            }
-            await deps.persist()
-            root = undefined
+      const wanted = ROLES.filter((role) =>
+        role === "coordinator" ? assignment?.coordinator === true : assignment?.orchestrator === true,
+      )
+      for (const role of wanted) {
+        const root = deps.state.roots[campaign.id]?.[role]
+        if (!root) continue
+        // A persisted root whose session vanished (deleted, restored away, or
+        // a stale record from before deletion cleared roots) is not current.
+        let missing = !deps.state.sessions[root.id]
+        if (!missing && deps.session.get) {
+          try {
+            const answer = await deps.session.get({ sessionID: root.id })
+            const info = asRecord(asRecord(answer)?.data ?? answer)
+            if (!info) missing = true
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if (/not found|no such session|unknown session/i.test(message)) missing = true
           }
         }
+        if (!missing) continue
+        delete deps.state.sessions[root.id]
+        const roots = deps.state.roots[campaign.id]
+        if (roots) {
+          delete roots[role]
+          if (Object.keys(roots).length === 0) delete deps.state.roots[campaign.id]
+        }
+        await deps.persist()
+      }
+      try {
+        await withdraw()
+      } catch (error) {
+        deps.log(new Error(`campaign root requests: ${error instanceof Error ? error.message : String(error)}`))
+      }
+      for (const role of wanted) {
+        const name = ROLE_NAME[role]
+        const agent = ROLE_AGENT[role]
+        const key = `${campaign.id}:${role}`
+        let root = deps.state.roots[campaign.id]?.[role]
         if (!root) {
           if (!deps.session.create) {
             fail(`${key}:create`, `campaign ${name} session not created`, new Error("the host has no session.create"))
@@ -136,7 +141,6 @@ export function createSessionStarter(deps: SessionStarterDeps) {
           fail(`${key}:prompt`, `campaign ${name} session not briefed`, error)
         }
       }
-      return lost
     },
   }
 }

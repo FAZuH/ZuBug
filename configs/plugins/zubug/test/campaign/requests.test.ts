@@ -554,6 +554,224 @@ describe("campaign roots and scouts", () => {
       session: replacement,
     })
   })
+
+  test("a missing saved root withdraws its pending permission and question before prompting the replacement", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await assigned(server, { storage })
+    await askPermission(first.harness, {
+      id: "per_missing",
+      sessionID: first.coordinator,
+      action: "read",
+      resources: ["app.env"],
+    })
+    const form = QUESTION_FORM()
+    form.form.sessionID = first.coordinator
+    await askForm(first.harness, form)
+    await first.harness.stop()
+
+    const deletesAtPrompt: string[][] = []
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+      sessionNotFound: new Set([first.coordinator]),
+      createdSessionPrefix: "replacement_",
+      permissions: { [first.coordinator]: first.harness.permissions.get(first.coordinator)! },
+      forms: { [first.coordinator]: first.harness.forms.get(first.coordinator)! },
+      onPrompt: () => {
+        deletesAtPrompt.push([...server.requestDeletes])
+      },
+    })
+    await again.tick()
+
+    expect(again.userPrompts).toHaveLength(1)
+    expect(deletesAtPrompt).toEqual([["r-hunt-box-1-per_missing", "r-hunt-box-1-frm_1"]])
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_missing", "r-hunt-box-1-frm_1"])
+  })
+
+  test.each(["coordinator", "foreman"] as const)(
+    "a tick in flight while a deleted %s root withdraws requests prompts the replacement after the DELETE",
+    async (role) => {
+      const server = fakeCampaignServer()
+      let promptSeen = (): void => {}
+      const prompted = new Promise<void>((resolve) => {
+        promptSeen = resolve
+      })
+      let released = false
+      let watching = false
+      let promptedBeforeRelease = false
+      const deletesAtPrompt: string[][] = []
+      const { harness, coordinator, foreman } = await assigned(server, {
+        onPrompt: () => {
+          if (!watching) return
+          if (!released) promptedBeforeRelease = true
+          deletesAtPrompt.push([...server.requestDeletes])
+          promptSeen()
+        },
+      })
+      const deleted = role === "coordinator" ? coordinator : foreman
+      const active = role === "coordinator" ? foreman : coordinator
+      await askPermission(harness, {
+        id: "per_deleted",
+        sessionID: deleted,
+        action: "read",
+        resources: ["app.env"],
+      })
+      const form = QUESTION_FORM()
+      form.form.sessionID = deleted
+      await askForm(harness, form)
+      await askPermission(harness, {
+        id: "per_active",
+        sessionID: active,
+        action: "read",
+        resources: ["app.env"],
+      })
+
+      let releaseCheckIn!: () => void
+      server.mode.checkInGate = new Promise<void>((resolve) => {
+        releaseCheckIn = resolve
+      })
+      let releaseDelete!: () => void
+      server.mode.requestDeleteGate = new Promise<void>((resolve) => {
+        releaseDelete = resolve
+      })
+      watching = true
+
+      const ticking = harness.tick()
+      await waitFor(() => server.checkIns.length >= 2)
+      const deleting = harness.event("session.deleted", { sessionID: deleted })
+      await waitFor(() =>
+        server.requests.some(
+          (one) => one.method === "DELETE" && one.path === "/plugin/requests/r-hunt-box-1-per_deleted",
+        ),
+      )
+      releaseCheckIn()
+      await Promise.race([prompted, Bun.sleep(200)])
+
+      released = true
+      releaseDelete()
+      await deleting
+      await ticking
+
+      expect(promptedBeforeRelease).toBe(false)
+      expect(deletesAtPrompt).toEqual([["r-hunt-box-1-per_deleted", "r-hunt-box-1-frm_1"]])
+      expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_deleted", "r-hunt-box-1-frm_1"])
+      expect(server.openIds()).toEqual(["r-hunt-box-1-per_active"])
+    },
+  )
+
+  test("a restart with closing pending requests withdraws both roots' requests before prompting replacements", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await assigned(server, { storage })
+    await askPermission(first.harness, {
+      id: "per_coord_old",
+      sessionID: first.coordinator,
+      action: "read",
+      resources: ["app.env"],
+    })
+    const form = QUESTION_FORM()
+    form.form.id = "frm_fore_old"
+    form.form.sessionID = first.foreman
+    await askForm(first.harness, form)
+    await first.harness.stop()
+    const key = [...storage.data.keys()].find((one) => one.startsWith("zubug.campaign.v1:"))!
+    const stored = storage.data.get(key) as {
+      roots?: Record<string, unknown>
+      sessions?: Record<string, unknown>
+      pending?: Record<string, Record<string, unknown>>
+    }
+    storage.data.set(key, {
+      ...stored,
+      roots: {},
+      sessions: {},
+      pending: {
+        ...stored.pending,
+        "r-hunt-box-1-per_coord_old": { ...stored.pending!["r-hunt-box-1-per_coord_old"], closing: true },
+        "r-hunt-box-1-frm_fore_old": { ...stored.pending!["r-hunt-box-1-frm_fore_old"], closing: true },
+      },
+    })
+
+    const deletesAtPrompt: string[][] = []
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+      createdSessionPrefix: "replacement_",
+      onPrompt: () => {
+        deletesAtPrompt.push([...server.requestDeletes])
+      },
+    })
+    await again.tick()
+
+    expect(again.createdSessions).toHaveLength(2)
+    expect(again.userPrompts).toHaveLength(2)
+    expect(deletesAtPrompt).toEqual([
+      ["r-hunt-box-1-per_coord_old", "r-hunt-box-1-frm_fore_old"],
+      ["r-hunt-box-1-per_coord_old", "r-hunt-box-1-frm_fore_old"],
+    ])
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_coord_old", "r-hunt-box-1-frm_fore_old"])
+    expect(server.openIds()).toEqual([])
+  })
+
+  test("a failed DELETE leaves the request closing to retry while the replacements are still prompted", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await assigned(server, { storage })
+    await askPermission(first.harness, {
+      id: "per_old",
+      sessionID: first.coordinator,
+      action: "read",
+      resources: ["app.env"],
+    })
+    const form = QUESTION_FORM()
+    form.form.id = "frm_old"
+    form.form.sessionID = first.foreman
+    await askForm(first.harness, form)
+    await first.harness.stop()
+    const key = [...storage.data.keys()].find((one) => one.startsWith("zubug.campaign.v1:"))!
+    const stored = storage.data.get(key) as {
+      roots?: Record<string, unknown>
+      sessions?: Record<string, unknown>
+      pending?: Record<string, Record<string, unknown>>
+    }
+    storage.data.set(key, {
+      ...stored,
+      roots: {},
+      sessions: {},
+      pending: {
+        ...stored.pending,
+        "r-hunt-box-1-per_old": { ...stored.pending!["r-hunt-box-1-per_old"], closing: true },
+        "r-hunt-box-1-frm_old": { ...stored.pending!["r-hunt-box-1-frm_old"], closing: true },
+      },
+    })
+    server.mode.requestDeleteFail = 500
+
+    const attemptsAtPrompt: number[] = []
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+      createdSessionPrefix: "replacement_",
+      onPrompt: () => {
+        attemptsAtPrompt.push(deletes(server))
+      },
+    })
+    await again.tick()
+
+    expect(attemptsAtPrompt).toEqual([2, 2])
+    expect(again.userPrompts).toHaveLength(2)
+    expect(storedPending(again, "r-hunt-box-1-per_old")?.closing).toBe(true)
+    expect(storedPending(again, "r-hunt-box-1-frm_old")?.closing).toBe(true)
+    expect(server.requestDeletes).toEqual([])
+    expect(server.openIds()).toEqual(["r-hunt-box-1-per_old", "r-hunt-box-1-frm_old"])
+
+    server.mode.requestDeleteFail = null
+    await again.tick()
+
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_old", "r-hunt-box-1-frm_old"])
+    expect(storedPending(again, "r-hunt-box-1-per_old")).toBeUndefined()
+    expect(storedPending(again, "r-hunt-box-1-frm_old")).toBeUndefined()
+    expect(server.openIds()).toEqual([])
+  })
 })
 
 describe("questions", () => {

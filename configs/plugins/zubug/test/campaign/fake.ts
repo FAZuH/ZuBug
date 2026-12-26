@@ -41,6 +41,8 @@ export function fakeCampaignServer() {
     requestFailAfterCommit: null as number | null,
     requestDeleteFail: null as number | null,
     requestPutGate: undefined as Promise<void> | undefined,
+    requestDeleteGate: undefined as Promise<void> | undefined,
+    checkInGate: undefined as Promise<void> | undefined,
     now: Date.parse("2026-01-05T12:00:00Z"),
   }
   const checkIns: CheckIn[] = []
@@ -138,6 +140,7 @@ export function fakeCampaignServer() {
       const listed = [...manual, ...openRequests.values()].filter(
         (one, index, all) => all.findIndex((other) => (other as { id?: string }).id === (one as { id?: string }).id) === index,
       )
+      if (mode.checkInGate) await mode.checkInGate
       return Response.json({
         campaign: mode.campaign,
         stop: mode.stop,
@@ -178,6 +181,7 @@ export function fakeCampaignServer() {
       if (mode.requestDeleteFail !== null)
         return Response.json({ error: "made to fail" }, { status: mode.requestDeleteFail })
       if (mode.requestFail !== null) return Response.json({ error: "made to fail" }, { status: mode.requestFail })
+      if (mode.requestDeleteGate) await mode.requestDeleteGate
       const id = decodeURIComponent(requestId)
       requestDeletes.push(id)
       openRequests.delete(id)
@@ -253,6 +257,7 @@ export interface PluginOptions {
   permissions?: Record<string, Array<Record<string, unknown>>>
   forms?: Record<string, Array<Record<string, unknown>>>
   onInterrupt?: (sessionID: string) => Promise<void>
+  onPrompt?: (sessionID: string) => Promise<void> | void
   sessionNotFound?: ReadonlySet<string>
   createdSessionPrefix?: string
   sessionGetFails?: boolean
@@ -282,6 +287,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.forms ? { forms: options.forms } : {}),
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
+    ...(options.onPrompt ? { onPrompt: options.onPrompt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {
       agent: {
