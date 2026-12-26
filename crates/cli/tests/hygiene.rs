@@ -727,6 +727,7 @@ zb*_add_wiki_note | * | allow
 zb*_plan_gc | * | allow
 # memory.md
 * | * | deny
+zb*_* | * | deny
 zmemory_due | * | allow
 zmemory_summary | * | allow
 # poc-video.md

@@ -5,6 +5,9 @@ permissions:
   - action: "*"
     resource: "*"
     effect: deny
+  - action: zb*_*
+    resource: "*"
+    effect: deny
   - action: zmemory_due
     resource: "*"
     effect: allow
