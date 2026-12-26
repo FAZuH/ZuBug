@@ -1,0 +1,1710 @@
+//! Program and platform page snapshots: storage, versioning, limits, paging,
+//! the pre-hunt gate and the isolated `zb serve` HTTP MCP surface.
+
+mod common;
+use std::io::Read;
+use std::io::Write;
+use std::net::TcpListener;
+use std::process::Command;
+use std::process::Stdio;
+
+use common::*;
+use serde_json::json;
+use serde_json::Value;
+
+const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// A program with a policy snapshot and a matching scope, absent page snapshots.
+fn open_program(t: &T) {
+    t.init();
+    t.zb_ok(&["platform", "add", "hackerone", "--name", "HackerOne"]);
+    t.program("hackerone/acme", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "acme",
+        "offers_bounties=true",
+        &format!(
+            "scope={}",
+            json!([{"asset": "api.acme.com", "bounty": true}])
+        ),
+    ]);
+    let directory = t.root.join("programs/hackerone/acme");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let policy = json!({
+        "fetched_at": utc_now(),
+        "source": "test",
+        "sha256": policy_text_sha256("# Policy"),
+    });
+    t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+}
+
+fn snapshot_save(
+    t: &T,
+    subject: &[&str],
+    kind: &str,
+    name: &str,
+    source: &str,
+    text_body: &str,
+    html_body: &str,
+) -> Value {
+    let mut args: Vec<String> = vec!["snapshot".to_string(), "save".to_string()];
+    args.extend(subject.iter().map(|s| s.to_string()));
+    args.extend([
+        "--kind".to_string(),
+        kind.to_string(),
+        "--name".to_string(),
+        name.to_string(),
+        "--source".to_string(),
+        source.to_string(),
+        "--text".to_string(),
+        text_body.to_string(),
+        "--html".to_string(),
+        html_body.to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, out, err) = t.run(&refs);
+    assert_eq!(code, 0, "snapshot save {:?} failed: {}", args, err);
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{} {}: {}", out, err, e))
+}
+
+fn snapshot_save_not_stated(t: &T, subject: &[&str], kind: &str, name: &str) -> Value {
+    let mut args: Vec<String> = vec!["snapshot".to_string(), "save".to_string()];
+    args.extend(subject.iter().map(|s| s.to_string()));
+    args.extend([
+        "--kind".to_string(),
+        kind.to_string(),
+        "--name".to_string(),
+        name.to_string(),
+        "--source".to_string(),
+        "https://hackerone.test/page".to_string(),
+        "--not-stated".to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, out, err) = t.run(&refs);
+    assert_eq!(code, 0, "snapshot save {:?} failed: {}", args, err);
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{} {}: {}", out, err, e))
+}
+
+fn payload_b64(text: &str, html: &str) -> String {
+    let raw = json!({"text": text, "html": html}).to_string();
+    zb_core::snapshots::base64_encode(raw.as_bytes())
+}
+
+fn doctor_warnings(t: &T) -> Vec<String> {
+    let (_, out, err) = t.run(&["doctor", "--json"]);
+    let doctor: Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("doctor JSON: {} {}", e, err));
+    texts(&doctor["warnings"])
+}
+
+fn snapshot_gaps(t: &T) -> Value {
+    serde_json::from_str(&t.zb_ok(&["snapshot", "gaps", "--json"])).unwrap()
+}
+
+fn run_with_stdin(t: &T, args: &[&str], input: &str) -> (i32, String, String) {
+    let mut cmd = Command::new(zb_bin());
+    cmd.arg("--root").arg(&t.root).args(args);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait zb");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn html_stub(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    url
+}
+
+fn redirect_stub(location: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let location = location.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                location
+            );
+        }
+    });
+    url
+}
+
+fn gate(t: &T, program: &str, asset: &str) -> (i32, Value) {
+    let (code, out, err) = t.run(&["gate", "check", program, "--asset", asset, "--json"]);
+    let payload = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{} {}", out, err));
+    (code, payload)
+}
+
+#[test]
+fn snapshots_version_prune_validate_and_enforce_limits() {
+    let t = T::new();
+    open_program(&t);
+
+    t.zb_ok(&["config", "set", "snapshots.versions=2"]);
+
+    let first = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope\r\nline",
+        "<p>Scope</p>",
+    );
+    assert_eq!(first["subject_kind"], json!("program"));
+    assert_eq!(first["subject"], json!("hackerone/acme"));
+    assert_eq!(first["version"], json!(1));
+    assert_eq!(first["changed"], json!(true));
+    assert_eq!(first["kept_versions"], json!(1));
+    assert_eq!(first["sha256"].as_str().unwrap().len(), 64);
+
+    // A BOM and line-ending differences are the same page.
+    let same = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope?fresh",
+        "\u{FEFF}Scope\nline",
+        "<p>Scope</p>",
+    );
+    assert_eq!(same["version"], json!(1));
+    assert_eq!(same["changed"], json!(false));
+    assert_eq!(same["sha256"], first["sha256"]);
+
+    let second = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope\nline v2",
+        "<p>Scope v2</p>",
+    );
+    assert_eq!(second["version"], json!(2));
+    assert_eq!(second["changed"], json!(true));
+    assert_eq!(second["kept_versions"], json!(2));
+
+    let third = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope\nline v3",
+        "<p>Scope v3</p>",
+    );
+    assert_eq!(third["version"], json!(3));
+    assert_eq!(third["kept_versions"], json!(2));
+
+    let fourth = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope\nline v4",
+        "<p>Scope v4</p>",
+    );
+    assert_eq!(fourth["version"], json!(4));
+    assert_eq!(fourth["kept_versions"], json!(2));
+
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let entries = listed.as_array().expect("snapshot list array");
+    assert_eq!(entries.len(), 1, "{}", listed);
+    let entry = &entries[0];
+    assert_eq!(entry["kind"], json!("scope"));
+    assert_eq!(entry["name"], json!("page"));
+    assert_eq!(entry["version"], json!(4));
+    assert_eq!(entry["versions"], json!([3, 4]));
+    assert_eq!(entry["source"], json!("https://hackerone.test/scope"));
+    assert_eq!(entry["text_bytes"], json!("Scope\nline v4".len() as i64));
+
+    let latest_text = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+    ]);
+    assert_eq!(latest_text, "Scope\nline v4");
+    let v3_text = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--version",
+        "3",
+    ]);
+    assert_eq!(v3_text, "Scope\nline v3");
+    let latest_html = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--form",
+        "html",
+    ]);
+    assert_eq!(latest_html, "<p>Scope v4</p>");
+
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--version",
+        "1",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("snapshot not found"), "{}", err);
+    assert!(err.contains("version 1"), "{}", err);
+
+    // Platform snapshots take platform kinds and their own subject.
+    let platform = snapshot_save(
+        &t,
+        &["--platform", "hackerone"],
+        "disclosure",
+        "code",
+        "https://hackerone.test/disclosure",
+        "Disclosure text",
+        "<p>Disclosure text</p>",
+    );
+    assert_eq!(platform["subject_kind"], json!("platform"));
+    assert_eq!(platform["subject"], json!("hackerone"));
+    assert_eq!(platform["version"], json!(1));
+    let listed_platform: Value =
+        serde_json::from_str(&t.zb_ok(&["snapshot", "list", "--platform", "hackerone", "--json"]))
+            .unwrap();
+    assert_eq!(listed_platform[0]["kind"], json!("disclosure"));
+
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "code_of_conduct",
+        "--name",
+        "wrong",
+        "--source",
+        "https://hackerone.test",
+        "--text",
+        "x",
+        "--html",
+        "y",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("invalid snapshot kind for program"), "{}", err);
+
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--platform",
+        "hackerone",
+        "--kind",
+        "scope",
+        "--name",
+        "wrong",
+        "--source",
+        "https://hackerone.test",
+        "--text",
+        "x",
+        "--html",
+        "y",
+    ]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("invalid snapshot kind for platform"),
+        "{}",
+        err
+    );
+
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--platform",
+        "hackerone",
+        "--kind",
+        "scope",
+        "--name",
+        "wrong",
+        "--source",
+        "https://hackerone.test",
+        "--text",
+        "x",
+        "--html",
+        "y",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not both"), "{}", err);
+
+    let url = html_stub("<h1>Policy</h1><p>Only tested assets.</p>");
+    let fetched: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "fetched",
+        "--url",
+        &url,
+    ]))
+    .unwrap();
+    assert_eq!(fetched["version"], json!(1));
+    assert_eq!(fetched["changed"], json!(true));
+    let fetched_text = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "fetched",
+    ]);
+    assert!(
+        fetched_text.contains("Only tested assets."),
+        "{}",
+        fetched_text
+    );
+    let fetched_html = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "fetched",
+        "--form",
+        "html",
+    ]);
+    assert!(fetched_html.contains("<h1>Policy</h1>"), "{}", fetched_html);
+
+    // A checked page that does not state one kind is saved with no body.
+    let not_stated = snapshot_save_not_stated(
+        &t,
+        &["--program", "hackerone/acme"],
+        "attachments",
+        "absent",
+    );
+    assert_eq!(not_stated["version"], json!(1));
+    assert_eq!(not_stated["changed"], json!(true));
+    let absent_list: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let absent_entry = absent_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("attachments") && e["name"] == json!("absent"))
+        .expect("not stated snapshot listed");
+    assert_eq!(absent_entry["not_stated"], json!(true));
+    assert_eq!(absent_entry["text_bytes"], json!(0));
+    assert_eq!(absent_entry["html_bytes"], json!(0));
+    let absent_body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "attachments",
+        "--name",
+        "absent",
+    ]);
+    assert_eq!(absent_body, "");
+    let absent_html = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "attachments",
+        "--name",
+        "absent",
+        "--form",
+        "html",
+    ]);
+    assert_eq!(absent_html, "");
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "attachments",
+        "--name",
+        "absent",
+        "--source",
+        "https://hackerone.test/page",
+        "--not-stated",
+        "--text",
+        "x",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("takes no --text or --html"), "{}", err);
+
+    // The 8 MiB limit is per field, checked before anything is stored.
+    let max_text = "a".repeat(MAX_SNAPSHOT_BYTES);
+    let max_html = "b".repeat(MAX_SNAPSHOT_BYTES);
+    let payload = json!({"text": max_text, "html": max_html}).to_string();
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &[
+            "snapshot",
+            "save",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "attachments",
+            "--name",
+            "max",
+            "--source",
+            "https://hackerone.test/max",
+            "--payload-stdin",
+        ],
+        &payload,
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    let outcome: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(outcome["version"], json!(1));
+    let max_list: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let max_entry = max_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("attachments") && e["name"] == json!("max"))
+        .expect("max snapshot listed");
+    assert_eq!(max_entry["text_bytes"], json!(MAX_SNAPSHOT_BYTES as i64));
+    assert_eq!(max_entry["html_bytes"], json!(MAX_SNAPSHOT_BYTES as i64));
+
+    for payload in [
+        json!({"text": "a".repeat(MAX_SNAPSHOT_BYTES + 1), "html": "h"}).to_string(),
+        json!({"text": "t", "html": "b".repeat(MAX_SNAPSHOT_BYTES + 1)}).to_string(),
+        json!({"text": "", "html": ""}).to_string(),
+    ] {
+        let (code, _out, err) = run_with_stdin(
+            &t,
+            &[
+                "snapshot",
+                "save",
+                "--program",
+                "hackerone/acme",
+                "--kind",
+                "attachments",
+                "--name",
+                "over",
+                "--source",
+                "https://hackerone.test/over",
+                "--payload-stdin",
+            ],
+            &payload,
+        );
+        assert_eq!(code, 1, "{}", err);
+        assert!(
+            err.contains("exceeds the 8388608 byte limit")
+                || err.contains("does not state this kind"),
+            "{}",
+            err
+        );
+    }
+    let after: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert!(
+        !after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == json!("attachments") && e["name"] == json!("over")),
+        "refused snapshots must not be stored: {}",
+        after
+    );
+}
+
+#[test]
+fn gate_and_doctor_report_missing_snapshots_then_pass() {
+    let t = T::new();
+    open_program(&t);
+
+    // Every program is blocked immediately: no grace path for a policy only.
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], json!("BLOCKED"), "{}", payload);
+    let reasons = texts(&payload["reasons"]);
+    assert!(
+        reasons.contains(
+            &"missing program snapshots: scope, program, rules, rewards, excluded, safe_harbor, testing"
+                .to_string()
+        ),
+        "{:?}",
+        reasons
+    );
+    assert!(
+        reasons.contains(&"missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded".to_string()),
+        "{:?}",
+        reasons
+    );
+    let warnings = doctor_warnings(&t);
+    assert!(
+        warnings.iter().any(|w| {
+            w.contains("programs/hackerone/acme: missing program snapshots: scope, program, rules, rewards, excluded, safe_harbor, testing")
+        }),
+        "{:?}",
+        warnings
+    );
+    assert!(
+        warnings.iter().any(|w| {
+            w.contains("programs/hackerone/acme: missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded")
+        }),
+        "{:?}",
+        warnings
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("legacy policy snapshot only")),
+        "{:?}",
+        warnings
+    );
+
+    // The cheap gap list names the program and exactly what it still lacks.
+    let gaps = snapshot_gaps(&t);
+    let entry = gaps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["program"] == json!("hackerone/acme"))
+        .expect("gap entry for the program");
+    assert_eq!(
+        entry["missing_program_snapshots"],
+        json!(["scope", "program", "rules", "rewards", "excluded", "safe_harbor", "testing"])
+    );
+    assert_eq!(entry["platform"], json!("hackerone"));
+    assert_eq!(entry["platform_found"], json!(true));
+    assert_eq!(
+        entry["missing_platform_rules"],
+        json!(["code_of_conduct", "disclosure", "severity", "excluded"])
+    );
+    assert_eq!(entry["platform_problem"], json!(null));
+    let text_gaps = t.zb_ok(&["snapshot", "gaps"]);
+    assert!(
+        text_gaps.contains("hackerone/acme: missing program snapshots: scope, program, rules, rewards, excluded, safe_harbor, testing"),
+        "{}",
+        text_gaps
+    );
+    assert!(
+        text_gaps.contains("hackerone/acme: missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded"),
+        "{}",
+        text_gaps
+    );
+
+    // Fetching the policy snapshot records the rules kind, nothing more.
+    let url = html_stub("<h1>Policy</h1><p>Only tested assets.</p>");
+    t.zb_ok(&["policy", "fetch", "hackerone/acme", "--url", &url]);
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    let reasons = texts(&payload["reasons"]);
+    assert!(
+        reasons.contains(
+            &"missing program snapshots: scope, program, rewards, excluded, safe_harbor, testing"
+                .to_string()
+        ),
+        "{:?}",
+        reasons
+    );
+
+    for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+        if *kind == "rules" {
+            continue;
+        }
+        if *kind == "testing" {
+            let outcome = snapshot_save_not_stated(
+                &t,
+                &["--program", "hackerone/acme"],
+                kind,
+                "page",
+            );
+            assert_eq!(outcome["version"], json!(1));
+            continue;
+        }
+        snapshot_save(
+            &t,
+            &["--program", "hackerone/acme"],
+            kind,
+            "page",
+            "https://hackerone.test/page",
+            &format!("{} text", kind),
+            &format!("<p>{} text</p>", kind),
+        );
+    }
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    let reasons = texts(&payload["reasons"]);
+    assert_eq!(
+        reasons,
+        ["missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded"],
+        "{}",
+        payload
+    );
+    let warnings = doctor_warnings(&t);
+    assert!(
+        !warnings.iter().any(|w| w.contains("missing program snapshots")),
+        "{:?}",
+        warnings
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("missing platform rules for hackerone")),
+        "{:?}",
+        warnings
+    );
+
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        snapshot_save(
+            &t,
+            &["--platform", "hackerone"],
+            kind,
+            "page",
+            "https://hackerone.test/platform",
+            &format!("{} rules", kind),
+            &format!("<p>{} rules</p>", kind),
+        );
+    }
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+    assert_eq!(payload["result"], json!("PASS"), "{}", payload);
+    assert_eq!(payload["reasons"], json!([]), "{}", payload);
+    let warnings = doctor_warnings(&t);
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.contains("missing program snapshots") || w.contains("missing platform rules")),
+        "{:?}",
+        warnings
+    );
+    let gaps = snapshot_gaps(&t);
+    assert_eq!(gaps, json!([]));
+
+    // A program whose platform record is missing cannot pass.
+    t.program("missingplat/other", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "other",
+        "offers_bounties=true",
+        &format!(
+            "scope={}",
+            json!([{"asset": "api.acme.com", "bounty": true}])
+        ),
+    ]);
+    let directory = t.root.join("programs/missingplat/other");
+    t.write_text(&directory.join("policy.md"), "# Other\n");
+    let policy = json!({
+        "fetched_at": utc_now(),
+        "source": "test",
+        "sha256": policy_text_sha256("# Other"),
+    });
+    t.zb_ok(&["program", "set", "other", &format!("policy={}", policy)]);
+    for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+        snapshot_save(
+            &t,
+            &["--program", "missingplat/other"],
+            kind,
+            "page",
+            "https://missingplat.test/page",
+            &format!("{} text", kind),
+            &format!("<p>{} text</p>", kind),
+        );
+    }
+    let (code, payload) = gate(&t, "missingplat/other", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    let reasons = texts(&payload["reasons"]);
+    assert!(
+        reasons.contains(
+            &"platform rules missing for missingplat: platform record not found".to_string()
+        ),
+        "{:?}",
+        reasons
+    );
+    let gaps = snapshot_gaps(&t);
+    let entry = gaps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["program"] == json!("missingplat/other"))
+        .expect("missing platform gap entry");
+    assert_eq!(entry["platform_found"], json!(false));
+    assert_eq!(entry["platform_problem"], json!("platform record not found"));
+    assert_eq!(entry["missing_program_snapshots"], json!([]));
+
+    // An empty program platform reports that differently.
+    t.program("nosuchplat/other", &[("state", "open")]);
+    let gaps = snapshot_gaps(&t);
+    let entry = gaps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["program"] == json!("nosuchplat/other"))
+        .expect("no platform gap entry");
+    assert_eq!(entry["platform"], json!("nosuchplat"));
+}
+
+struct HttpMcp {
+    port: u16,
+    session: String,
+}
+
+impl HttpMcp {
+    fn post(port: u16, session: Option<&str>, body: &Value) -> HttpResponse {
+        let auth = format!("Bearer {}", SERVE_TOKEN);
+        let mut headers = vec![
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        if let Some(session) = session {
+            headers.push(("Mcp-Session-Id", session));
+        }
+        http_request(
+            port,
+            "POST",
+            "/mcp?toolsets=default,programs",
+            &headers,
+            Some(body.to_string().as_bytes()),
+        )
+    }
+
+    fn start(port: u16) -> HttpMcp {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}},
+        });
+        let response = Self::post(port, None, &body);
+        assert_eq!(response.status, 200, "{}", response.text());
+        let session = response
+            .header("mcp-session-id")
+            .expect("a session")
+            .to_string();
+        HttpMcp { port, session }
+    }
+
+    fn request(&self, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
+        let response = Self::post(self.port, Some(&self.session), &body);
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.json()
+    }
+
+    fn tools(&self) -> Vec<String> {
+        self.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn call(&self, name: &str, arguments: Value) -> (Value, bool) {
+        let response = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        let result = response["result"].clone();
+        assert!(result.is_object(), "{}: {}", name, response);
+        let failed = result["isError"].as_bool().unwrap_or(true);
+        (result, failed)
+    }
+
+    fn ok(&self, name: &str, arguments: Value) -> String {
+        let (result, failed) = self.call(name, arguments.clone());
+        assert!(!failed, "{} {}: {}", name, arguments, result);
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn ok_json(&self, name: &str, arguments: Value) -> Value {
+        let raw = self.ok(name, arguments.clone());
+        serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("{} {}: not JSON ({}): {}", name, arguments, e, raw))
+    }
+}
+
+#[test]
+fn serve_saves_and_reads_snapshots_and_the_gate_flips() {
+    let t = T::new();
+    open_program(&t);
+    let server = Serve::start(&t);
+    let mcp = HttpMcp::start(server.port);
+
+    let tools = mcp.tools();
+    for expected in [
+        "save_snapshot",
+        "fetch_snapshot",
+        "list_snapshots",
+        "read_snapshot",
+        "list_records",
+    ] {
+        assert!(tools.contains(&expected.to_string()), "{:?}", tools);
+    }
+
+    // A direct HTTP client cannot make the server read a path on its machine.
+    let (refused, failed) = mcp.call(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://hackerone.test/scope",
+            "file": "/etc/passwd",
+        }),
+    );
+    assert!(failed, "{}", refused);
+    let refusal = refused["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(refusal.contains("zb mcp proxy"), "{}", refusal);
+    let empty = mcp.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
+    assert_eq!(empty["total"], json!(0), "{}", empty);
+
+    let saved = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://hackerone.test/scope",
+            "payloadB64": payload_b64("Scope text", "<p>Scope text</p>"),
+        }),
+    );
+    assert_eq!(saved["version"], json!(1));
+    assert_eq!(saved["changed"], json!(true));
+
+    let long_text = "a".repeat(45_000);
+    let long_html = "h".repeat(45_000);
+    let saved_long = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "long",
+            "source": "https://hackerone.test/announcements",
+            "payloadB64": payload_b64(&long_text, &long_html),
+        }),
+    );
+    assert_eq!(saved_long["version"], json!(1));
+
+    // Same content from a new source only refreshes the current version.
+    let refreshed = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "long",
+            "source": "https://hackerone.test/announcements?again",
+            "payloadB64": payload_b64(&long_text, &long_html),
+        }),
+    );
+    assert_eq!(refreshed["version"], json!(1));
+    assert_eq!(refreshed["changed"], json!(false));
+    assert_eq!(refreshed["kept_versions"], json!(1));
+
+    // A checked page that does not state a kind stores no invented text.
+    let absent = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "absent",
+            "source": "https://hackerone.test/announcements",
+            "notStated": true,
+        }),
+    );
+    assert_eq!(absent["version"], json!(1));
+    let listed_absent = mcp.ok_json(
+        "list_snapshots",
+        json!({"program": "hackerone/acme", "limit": 50}),
+    );
+    let absent_entry = listed_absent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("announcements") && e["name"] == json!("absent"))
+        .expect("not stated entry listed");
+    assert_eq!(absent_entry["not_stated"], json!(true));
+    assert_eq!(absent_entry["text_bytes"], json!(0));
+    assert_eq!(absent_entry["html_bytes"], json!(0));
+    let absent_text = mcp.ok(
+        "read_snapshot",
+        json!({"program": "hackerone/acme", "kind": "announcements", "name": "absent"}),
+    );
+    assert_eq!(absent_text, "");
+
+    let (blocked, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", blocked);
+    let gate_payload: Value =
+        serde_json::from_str(blocked["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("BLOCKED"), "{}", gate_payload);
+    let reasons = texts(&gate_payload["reasons"]);
+    assert!(
+        reasons.contains(
+            &"missing program snapshots: program, rules, rewards, excluded, safe_harbor, testing"
+                .to_string()
+        ),
+        "{:?}",
+        reasons
+    );
+    assert!(
+        reasons.contains(&"missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded".to_string()),
+        "{:?}",
+        reasons
+    );
+
+    let gap_page = mcp.ok_json("list_records", json!({"kind": "snapshot_gaps"}));
+    let gap_items = gap_page["items"].as_array().unwrap();
+    assert_eq!(gap_items.len(), 1, "{}", gap_page);
+    assert_eq!(gap_items[0]["program"], json!("hackerone/acme"));
+    assert_eq!(
+        gap_items[0]["missing_program_snapshots"],
+        json!(["program", "rules", "rewards", "excluded", "safe_harbor", "testing"])
+    );
+
+    for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+        mcp.ok_json(
+            "save_snapshot",
+            json!({
+                "program": "hackerone/acme",
+                "kind": kind,
+                "name": "page",
+                "source": "https://hackerone.test/page",
+                "payloadB64": payload_b64(
+                    &format!("{} text", kind),
+                    &format!("<p>{} text</p>", kind)
+                ),
+            }),
+        );
+    }
+    let (blocked, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", blocked);
+    let gate_payload: Value =
+        serde_json::from_str(blocked["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("BLOCKED"), "{}", gate_payload);
+    assert_eq!(
+        texts(&gate_payload["reasons"]),
+        ["missing platform rules for hackerone: code_of_conduct, disclosure, severity, excluded"],
+        "{}",
+        gate_payload
+    );
+
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        mcp.ok_json(
+            "save_snapshot",
+            json!({
+                "platform": "hackerone",
+                "kind": kind,
+                "name": "page",
+                "source": "https://hackerone.test/platform",
+                "payloadB64": payload_b64(
+                    &format!("{} rules", kind),
+                    &format!("<p>{} rules</p>", kind)
+                ),
+            }),
+        );
+    }
+    let (passed, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", passed);
+    let gate_payload: Value =
+        serde_json::from_str(passed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("PASS"), "{}", gate_payload);
+    assert_eq!(gate_payload["reasons"], json!([]), "{}", gate_payload);
+
+    let gap_page = mcp.ok_json("list_records", json!({"kind": "snapshot_gaps"}));
+    assert_eq!(gap_page["total"], json!(0), "{}", gap_page);
+
+    let stub = html_stub("<h1>Rules Page</h1><p>api.acme.com is in scope</p>");
+    let fetched = mcp.ok_json(
+        "fetch_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "rules",
+            "name": "fetched",
+            "url": stub,
+        }),
+    );
+    assert_eq!(fetched["version"], json!(1));
+    assert_eq!(fetched["changed"], json!(true));
+    let fetched_text = mcp.ok(
+        "read_snapshot",
+        json!({"program": "hackerone/acme", "kind": "rules", "name": "fetched"}),
+    );
+    assert!(
+        fetched_text.contains("api.acme.com is in scope"),
+        "{}",
+        fetched_text
+    );
+    let fetched_html = mcp.ok(
+        "read_snapshot",
+        json!({"program": "hackerone/acme", "kind": "rules", "name": "fetched", "form": "html"}),
+    );
+    assert!(
+        fetched_html.contains("<h1>Rules Page</h1>"),
+        "{}",
+        fetched_html
+    );
+
+    let platform_fetched = mcp.ok_json(
+        "fetch_snapshot",
+        json!({
+            "platform": "hackerone",
+            "kind": "disclosure",
+            "name": "fetched",
+            "url": stub,
+        }),
+    );
+    assert_eq!(platform_fetched["version"], json!(1));
+    let platform_text = mcp.ok(
+        "read_snapshot",
+        json!({"platform": "hackerone", "kind": "disclosure", "name": "fetched"}),
+    );
+    assert!(
+        platform_text.contains("api.acme.com is in scope"),
+        "{}",
+        platform_text
+    );
+
+    let first = mcp.ok_json(
+        "list_snapshots",
+        json!({"program": "hackerone/acme", "limit": 2, "offset": 0}),
+    );
+    let total = first["total"].as_u64().expect("total");
+    assert!(total >= 10, "{}", first);
+    assert_eq!(first["items"].as_array().unwrap().len(), 2, "{}", first);
+    assert_eq!(first["next_offset"], json!(2));
+    let second = mcp.ok_json(
+        "list_snapshots",
+        json!({"program": "hackerone/acme", "limit": 2, "offset": 2}),
+    );
+    assert_eq!(second["total"], json!(total));
+    assert_eq!(second["items"].as_array().unwrap().len(), 2, "{}", second);
+
+    let platform_page = mcp.ok_json(
+        "list_snapshots",
+        json!({"platform": "hackerone", "limit": 2, "offset": 0}),
+    );
+    assert!(
+        platform_page["total"].as_u64() >= Some(5),
+        "{}",
+        platform_page
+    );
+    assert_eq!(
+        platform_page["items"].as_array().unwrap().len(),
+        2,
+        "{}",
+        platform_page
+    );
+
+    let mut whole = String::new();
+    let mut offset = 0;
+    let mut parts = 0;
+    loop {
+        let (reply, failed) = mcp.call(
+            "read_snapshot",
+            json!({
+                "program": "hackerone/acme",
+                "kind": "announcements",
+                "name": "long",
+                "offset": offset,
+            }),
+        );
+        assert!(!failed, "{}", reply);
+        let content = &reply["content"];
+        whole.push_str(content[0]["text"].as_str().unwrap_or_default());
+        parts += 1;
+        let next = content
+            .get(1)
+            .and_then(|b| b["text"].as_str())
+            .and_then(|note| note.split_once("pass offset="))
+            .and_then(|(_, rest)| rest.split(' ').next());
+        let Some(next) = next else { break };
+        offset = next.parse().expect("offset");
+    }
+    assert!(parts > 1, "the body fits in one result");
+    assert_eq!(whole, long_text);
+
+    let mut whole_html = String::new();
+    let mut offset = 0;
+    loop {
+        let (reply, failed) = mcp.call(
+            "read_snapshot",
+            json!({
+                "program": "hackerone/acme",
+                "kind": "announcements",
+                "name": "long",
+                "form": "html",
+                "offset": offset,
+            }),
+        );
+        assert!(!failed, "{}", reply);
+        let content = &reply["content"];
+        whole_html.push_str(content[0]["text"].as_str().unwrap_or_default());
+        let next = content
+            .get(1)
+            .and_then(|b| b["text"].as_str())
+            .and_then(|note| note.split_once("pass offset="))
+            .and_then(|(_, rest)| rest.split(' ').next());
+        let Some(next) = next else { break };
+        offset = next.parse().expect("offset");
+    }
+    assert_eq!(whole_html, long_html);
+
+    assert_eq!(server.shutdown(), 0);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed[0]["kind"], json!("scope"), "{}", listed);
+    assert_eq!(listed[0]["versions"], json!([1, 2]), "{}", listed);
+}
+
+#[test]
+fn serve_accepts_snapshot_payload_over_one_mebibyte() {
+    let t = T::new();
+    open_program(&t);
+    let server = Serve::start(&t);
+    let mcp = HttpMcp::start(server.port);
+    let text = "t".repeat(2 * 1024 * 1024);
+    let html = format!("<p>{}</p>", "h".repeat(1024 * 1024));
+    let saved = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "big",
+            "source": "https://hackerone.test/big",
+            "payloadB64": payload_b64(&text, &html),
+        }),
+    );
+    assert_eq!(saved["version"], json!(1));
+    assert_eq!(saved["changed"], json!(true));
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let entry = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == json!("big"))
+        .expect("big snapshot listed");
+    assert_eq!(entry["text_bytes"], json!(text.len() as i64));
+    assert_eq!(entry["html_bytes"], json!(html.len() as i64));
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "big",
+    ]);
+    assert_eq!(body.len(), text.len());
+    assert_eq!(body, text);
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn mcp_stdio_reports_child_validation_error_for_large_stdin_payload() {
+    let t = T::new();
+    t.init();
+    let work = t.home.join(".cache/zubug/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let capture = work.join("big.json");
+    std::fs::write(
+        &capture,
+        json!({"text": "a".repeat(70_000), "html": "<p>big</p>"}).to_string(),
+    )
+    .unwrap();
+    let mut cmd = Command::new(zb_bin());
+    cmd.args([
+        "--root",
+        t.root.to_str().unwrap(),
+        "mcp",
+        "--toolsets=default,programs",
+    ]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb mcp");
+    {
+        let stdin = child.stdin.as_mut().expect("mcp stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "snapshot-test", "version": "0"}}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "save_snapshot", "arguments": {
+                "program": "hackerone/missing",
+                "kind": "scope",
+                "name": "big",
+                "source": "https://hackerone.test/big",
+                "file": capture.to_str().unwrap(),
+            }}})
+        )
+        .unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("zb mcp output");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    let reply = replies
+        .iter()
+        .find(|v| v["id"] == json!(2))
+        .expect("save reply");
+    let message = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("program not found: hackerone/missing"),
+        "{}",
+        reply
+    );
+    assert!(!message.contains("failed to send stdin"), "{}", reply);
+}
+
+#[test]
+fn mcp_proxy_reads_the_capture_file_on_the_client_machine() {
+    let t = T::new();
+    open_program(&t);
+    let token = write_token(&t.tmp, 0o600);
+    let server = Serve::start(&t);
+    let origin = format!("http://127.0.0.1:{}", server.port);
+    t.zb_ok(&[
+        "auth",
+        "login",
+        "--url",
+        &origin,
+        "--token-file",
+        token.to_str().unwrap(),
+    ]);
+    let work = t.home.join(".cache/zubug/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let capture = work.join("page.json");
+    std::fs::write(
+        &capture,
+        json!({"text": "proxy body", "html": "<p>proxy body</p>"}).to_string(),
+    )
+    .unwrap();
+    let outside = t.root.join("outside.json");
+    std::fs::write(
+        &outside,
+        json!({"text": "secret", "html": "<p>secret</p>"}).to_string(),
+    )
+    .unwrap();
+    let mut cmd = Command::new(zb_bin());
+    cmd.args([
+        "mcp",
+        "proxy",
+        "--url",
+        &format!("{}/mcp?toolsets=default,programs", origin),
+    ]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut proxy = cmd
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb mcp proxy");
+    {
+        let stdin = proxy.stdin.as_mut().expect("proxy stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "snapshot-test", "version": "0"}}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "save_snapshot", "arguments": {
+                "program": "hackerone/acme",
+                "kind": "scope",
+                "name": "proxy",
+                "source": "https://hackerone.test/proxy",
+                "file": capture.to_str().unwrap(),
+            }}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_snapshot", "arguments": {
+                "program": "hackerone/acme",
+                "kind": "scope",
+                "name": "escaped",
+                "source": "https://hackerone.test/escaped",
+                "file": outside.to_str().unwrap(),
+            }}})
+        )
+        .unwrap();
+    }
+    drop(proxy.stdin.take());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        match proxy.try_wait().expect("proxy try_wait") {
+            Some(status) => break status,
+            None => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = proxy.kill();
+                    panic!("proxy did not exit within 20s");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    let out = proxy.wait_with_output().expect("proxy output");
+    assert!(status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    let saved = replies
+        .iter()
+        .find(|v| v["id"] == json!(2))
+        .expect("save reply");
+    assert_eq!(saved["result"]["isError"], json!(false), "{}", saved);
+    let escaped = replies
+        .iter()
+        .find(|v| v["id"] == json!(3))
+        .expect("escaped reply");
+    assert!(
+        escaped["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside the allowed"),
+        "{}",
+        escaped
+    );
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "proxy",
+    ]);
+    assert_eq!(body, "proxy body");
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{}", listed);
+    assert_eq!(listed[0]["name"], json!("proxy"));
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn snapshot_fetch_refuses_non_http_and_local_urls_unless_overridden() {
+    let t = T::new();
+    open_program(&t);
+
+    for url in ["file:///etc/passwd", "ftp://example.invalid/x"] {
+        let (code, _out, err) = t.run(&[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "bad",
+            "--url",
+            url,
+        ]);
+        assert_eq!(code, 1, "{} should be refused", url);
+        assert!(err.contains("http:// or https://"), "{}: {}", url, err);
+    }
+
+    let stub = html_stub("<h1>Policy</h1><p>Only tested assets.</p>");
+    for allow in ["", "0", "false", "true"] {
+        for url in [
+            stub.clone(),
+            "http://10.0.0.1/".to_string(),
+            "http://192.168.1.1/".to_string(),
+            "http://169.254.169.254/latest".to_string(),
+            "http://[::1]:9/".to_string(),
+        ] {
+            let (code, _out, err) = t.run_env(
+                &[
+                    "snapshot",
+                    "fetch",
+                    "--program",
+                    "hackerone/acme",
+                    "--kind",
+                    "announcements",
+                    "--name",
+                    "local",
+                    "--url",
+                    &url,
+                ],
+                &[("ZB_HTTP_ALLOW_PRIVATE", allow)],
+            );
+            assert_eq!(code, 1, "{} with allow {:?} should be refused", url, allow);
+            assert!(
+                err.contains("refusing to fetch")
+                    && err.contains("loopback, private, link-local"),
+                "{} with allow {:?}: {}",
+                url,
+                allow,
+                err
+            );
+        }
+    }
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+
+    // fetch_policy's URL path shared the same hole and refuses local targets too.
+    let (code, _out, err) = t.run_env(
+        &["policy", "fetch", "hackerone/acme", "--url", &stub],
+        &[("ZB_HTTP_ALLOW_PRIVATE", "")],
+    );
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("refusing to fetch") && err.contains("loopback, private"),
+        "{}",
+        err
+    );
+
+    // Redirects are followed only when each hop stays http/https and allowed.
+    let landing = html_stub("<h1>Second</h1><p>Landing page</p>");
+    let redirect = redirect_stub(&landing);
+    t.zb_ok(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "redirected",
+        "--url",
+        &redirect,
+    ]);
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "redirected",
+    ]);
+    assert!(body.contains("Landing page"), "{}", body);
+
+    let evil = redirect_stub("file:///etc/passwd");
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "evil",
+        "--url",
+        &evil,
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("http:// or https://"), "{}", err);
+
+    let after: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let names: Vec<&str> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(names, vec!["redirected"], "{:?}", after);
+}
+
+#[test]
+fn snapshot_fetch_refuses_an_oversized_response_before_saving() {
+    let t = T::new();
+    open_program(&t);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/huge", listener.local_addr().unwrap());
+    let body = vec![b'a'; MAX_SNAPSHOT_BYTES + 1];
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "huge",
+        "--url",
+        &url,
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(
+        err.contains("response from") && err.contains("exceeds the 8388608 byte limit"),
+        "{}",
+        err
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}

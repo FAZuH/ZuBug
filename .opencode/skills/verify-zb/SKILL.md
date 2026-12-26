@@ -166,10 +166,14 @@ scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title 
 scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
 ```
 
-The last line exits 2 with result `BLOCKED` (`no policy snapshot`). On a
-pure-CLI seed that is the honest outcome, not a failure: capturing exit 2
-plus the JSON is the proof for feature 03. A `PASS` needs a seeded policy
-snapshot (see features/03-gate-check.md).
+The last line exits 2 with result `BLOCKED` (`no policy snapshot`,
+`missing program snapshots: scope, program, rules, rewards, excluded,
+safe_harbor, testing`, `platform rules missing for hackerone: platform
+record not found`). On a pure-CLI seed that is the honest outcome, not a
+failure: capturing exit 2 plus the JSON is the proof for feature 03. A `PASS`
+needs the legacy policy snapshot plus the seven required program snapshots
+and the `hackerone` platform record with its four required rules snapshots
+seeded (see features/03-gate-check.md).
 
 Drive MCP through the probe, which sends one verbatim JSON-RPC batch
 (`initialize`, `notifications/initialized`, `tools/list`, `ping`,
@@ -366,11 +370,17 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   a DIR argument) it instead takes the workspace-setup path from the
   installed release, and fails with `no installed release ... run
   install.sh first` when there is none (feature 05).
-- Gate `PASS` needs a seeded policy snapshot: `policy.md` under the program
+- Gate `PASS` needs the legacy policy snapshot: `policy.md` under the program
   dir plus `policy={fetched_at, source, sha256}` metadata whose hash matches
-  the normalized snapshot body (the shape `tests/part1.rs` seeds). A pure
-  CLI seed has neither, so `gate check` honestly returns `BLOCKED`, exit 2,
-  `no policy snapshot`. `policy.source` is recorded metadata the gate
+  the normalized snapshot body (the shape `tests/part1.rs` seeds). It also
+  needs all seven required program page snapshots (`scope`, `program`,
+  `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and a platform
+  record with its four required snapshots (`code_of_conduct`, `disclosure`,
+  `severity`, `excluded`). A pure CLI seed has none, so `gate check` honestly
+  returns `BLOCKED`, exit 2, with reasons `no policy snapshot`,
+  `missing program snapshots: scope, program, rules, rewards, excluded,
+  safe_harbor, testing` and `platform rules missing for hackerone: platform
+  record not found`. `policy.source` is recorded metadata the gate
   never reads (it gates on `fetched_at` age and the `sha256` match alone;
   seeding `source` matches `tests/part1.rs` but is not load-bearing).
   `gate check` also mutates the program record (gate

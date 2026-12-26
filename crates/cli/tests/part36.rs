@@ -56,6 +56,7 @@ impl Live {
         t.write_text(&directory.join("policy.md"), "# Policy\n");
         let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
         t.zb_ok(&["program", "set", program, &format!("policy={}", policy)]);
+        t.seed_snapshots(program);
         let web = t.tmp.join("web");
         fs::create_dir_all(web.join("bin")).unwrap();
         t.write_text(&web.join("curl.sh"), FAKE_CURL);

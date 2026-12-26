@@ -3,6 +3,8 @@ use serde_json::Value;
 
 pub const MAX_HEADER_BYTES: usize = 32 * 1024;
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// /mcp accepts a page snapshot capture payload (base64 JSON up to 32 MiB).
+pub const MCP_MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_HEADERS: usize = 100;
 
 #[derive(Debug, PartialEq, Eq)]

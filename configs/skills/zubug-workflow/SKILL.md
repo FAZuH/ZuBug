@@ -27,8 +27,10 @@ an empty asset; never pass `null`). Scout's
 @zubug-scope verdict for that asset passes and
 that check returns PASS (the foreman
 runs it; it records the event), the scout novelty verdict is `new` or
-`variant`, and a policy snapshot exists (`fetch_policy(program: <ref>)` first if
-missing). GateMission after ENV PREP: the
+`variant`, and every required program and platform snapshot exists
+(`list_records(kind: "snapshot_gaps")` empty; scout captures them with
+`fetch_snapshot` or the browser and `save_snapshot`; `fetch_policy` fills only
+the `rules` kind). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
 contact), batched per the delegation rule. A hunt needing vendor
@@ -39,14 +41,17 @@ before both gates pass.
 Scout may add or update a requested campaign program with `add_program` or
 `update_program` when the record is missing or stale. A program is ready only
 when its record has source `url`, `policy_url`, `scope[]` covering every
-in-scope and out-of-scope asset (out-of-scope rows carry `bounty: false`), and
-a fetched `policy.md` snapshot (`fetch_policy`). When not ready, scout reports
-the missing items (for example a login-gated policy page) in `Needs:`; do not
-create hunts or tasks for that program.
+in-scope and out-of-scope asset (out-of-scope rows carry `bounty: false`), all
+seven required program snapshots (`scope`, `program`, `rules`, `rewards`,
+`excluded`, `safe_harbor`, `testing`), and its platform record has all four
+required platform snapshots (`code_of_conduct`, `disclosure`, `severity`,
+`excluded`). When not ready, scout reports the missing items (for example a
+login-gated page or missing snapshot kinds) in `Needs:`; do not create hunts or
+tasks for that program.
 
 | Stage | Owner | Produces |
 |---|---|---|
-| Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, novelty verdict, 1-3 candidates. |
+| Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, snapshot readiness, novelty verdict, 1-3 candidates. |
 | Prep | environment | Environment receipt: ready items with locations, env var names, blocked items, what only the user can provide. |
 | Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
 | Verify | poc | Generated poc views; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |

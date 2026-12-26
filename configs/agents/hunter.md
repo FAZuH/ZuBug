@@ -227,6 +227,12 @@ permissions:
   - action: zb*_update_program
     resource: "*"
     effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: zb*_get_path
     resource: "*"
     effect: allow

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use zb_http::{read_head, Deadline, DeadlineStream, Head, HttpClient, HttpUrl, Transfer};
 
+use crate::store::Store;
 use crate::util::*;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -322,6 +323,50 @@ fn prepare_proxy_line(line: &str) -> (String, bool) {
     (value.to_string(), true)
 }
 
+/// Read a `save_snapshot` capture file on the client machine and carry its
+/// contents in the private `payloadB64` field, so the server never reads a
+/// client path. Other lines pass through unchanged.
+fn prepare_capture_line(line: &str, roots: &[std::path::PathBuf]) -> Result<String, String> {
+    let mut value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => return Ok(line.to_string()),
+    };
+    if value.get("method").and_then(|m| m.as_str()) != Some("tools/call") {
+        return Ok(line.to_string());
+    }
+    let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) else {
+        return Ok(line.to_string());
+    };
+    if params.get("name").and_then(Value::as_str) != Some("save_snapshot") {
+        return Ok(line.to_string());
+    }
+    let Some(args) = params.get_mut("arguments").and_then(Value::as_object_mut) else {
+        return Ok(line.to_string());
+    };
+    let Some(file_value) = args.get("file").cloned() else {
+        return Ok(line.to_string());
+    };
+    if args.get("notStated").and_then(Value::as_bool) == Some(true) {
+        return Err("save_snapshot: pass `file` or `notStated`, not both".to_string());
+    }
+    if args.contains_key("payloadB64") {
+        return Err("save_snapshot: `payloadB64` is internal; pass `file`".to_string());
+    }
+    let file = file_value
+        .as_str()
+        .ok_or_else(|| "save_snapshot: `file` must be a string".to_string())?;
+    let payload = crate::snapshots::read_snapshot_payload_file(file, roots)
+        .map_err(|e| format!("save_snapshot: {}", e))?;
+    let raw = serde_json::to_string(&json!({"text": payload.text, "html": payload.html}))
+        .map_err(|e| format!("save_snapshot payload: {}", e))?;
+    args.remove("file");
+    args.insert(
+        "payloadB64".to_string(),
+        Value::String(crate::snapshots::base64_encode(raw.as_bytes())),
+    );
+    Ok(value.to_string())
+}
+
 fn server_init_verdict(body: &str) -> Option<InitVerdict> {
     let value: Value = serde_json::from_str(body).ok()?;
     if value.get("error").is_some() {
@@ -406,9 +451,10 @@ fn proxy_error_line(request: &str, message: &str) -> Option<String> {
     )
 }
 
-pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
+pub fn cmd_mcp_proxy(store: &Store, url: Option<&str>) -> Res<i32> {
     let url_text = url.ok_or("mcp proxy requires --url <http://host:port or https://host:port>")?;
     let client = saved_client(parse_mcp_url(url_text)?)?;
+    let payload_roots = crate::snapshots::snapshot_payload_roots(Some(&store.root));
     let stop = Arc::new(AtomicBool::new(false));
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let stream = {
@@ -438,6 +484,18 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
             continue;
         }
         let (wire, is_init) = prepare_proxy_line(trimmed);
+        let wire = match prepare_capture_line(&wire, &payload_roots) {
+            Ok(wire) => wire,
+            Err(message) => {
+                if let Some(response) = proxy_error_line(trimmed, &message) {
+                    if let Ok(mut lock) = out.lock() {
+                        let _ = writeln!(lock, "{}", response);
+                        let _ = lock.flush();
+                    }
+                }
+                continue;
+            }
+        };
         if is_init {
             init_pending = true;
         }

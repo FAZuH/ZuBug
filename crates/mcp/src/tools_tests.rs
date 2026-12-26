@@ -5,6 +5,7 @@ use super::*;
 /// Records every argv and answers with a fixed outcome.
 struct Recorder {
     calls: Mutex<Vec<Vec<String>>>,
+    inputs: Mutex<Vec<Option<Vec<u8>>>>,
     code: i32,
     stdout: &'static str,
     stderr: &'static str,
@@ -18,6 +19,7 @@ impl Recorder {
     fn answering(code: i32, stdout: &'static str, stderr: &'static str) -> Recorder {
         Recorder {
             calls: Mutex::new(vec![]),
+            inputs: Mutex::new(vec![]),
             code,
             stdout,
             stderr,
@@ -32,11 +34,25 @@ impl Recorder {
             .map(|argv| argv.join(" "))
             .collect()
     }
+
+    fn inputs(&self) -> Vec<Option<Vec<u8>>> {
+        self.inputs.lock().unwrap().clone()
+    }
 }
 
 impl ToolExecutor for Recorder {
     fn run(&self, _name: &str, argv: &[String]) -> Result<ToolOutcome, String> {
+        self.run_with_input(_name, argv, None)
+    }
+
+    fn run_with_input(
+        &self,
+        _name: &str,
+        argv: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<ToolOutcome, String> {
         self.calls.lock().unwrap().push(argv.to_vec());
+        self.inputs.lock().unwrap().push(input.map(<[u8]>::to_vec));
         Ok(ToolOutcome {
             code: self.code,
             stdout: self.stdout.to_string(),
@@ -138,6 +154,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "list_records",
             json!({"kind": "gc"}),
             vec!["gc registry list --json"],
+        ),
+        (
+            "list_records",
+            json!({"kind": "snapshot_gaps"}),
+            vec!["snapshot gaps --json"],
         ),
         (
             "list_findings",
@@ -431,10 +452,85 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
     ]
 }
 
+/// Snapshot tools need every kind, for each subject kind.
+fn snapshot_samples() -> Vec<(&'static str, Value, String)> {
+    let mut out = vec![];
+    for kind in SNAPSHOT_KINDS {
+        let (key, subject) = if zb_core::snapshots::PROGRAM_SNAPSHOT_KINDS.contains(kind) {
+            ("program", "a/b")
+        } else {
+            ("platform", "p")
+        };
+        let args = |extra: &[(&str, Value)]| {
+            let mut map = Map::new();
+            map.insert(key.to_string(), json!(subject));
+            map.insert("kind".to_string(), json!(kind));
+            map.insert("name".to_string(), json!("page"));
+            for (k, v) in extra {
+                map.insert(k.to_string(), v.clone());
+            }
+            Value::Object(map)
+        };
+        out.push((
+            "save_snapshot",
+            args(&[
+                ("source", json!("https://example.invalid/page")),
+                ("notStated", json!(true)),
+            ]),
+            format!(
+                "snapshot save --{} {} --kind {} --name page --source https://example.invalid/page --not-stated",
+                key, subject, kind
+            ),
+        ));
+        out.push((
+            "fetch_snapshot",
+            args(&[("url", json!("https://example.invalid/page"))]),
+            format!(
+                "snapshot fetch --{} {} --kind {} --name page --url https://example.invalid/page",
+                key, subject, kind
+            ),
+        ));
+        out.push((
+            "read_snapshot",
+            args(&[]),
+            format!(
+                "snapshot show --{} {} --kind {} --name page",
+                key, subject, kind
+            ),
+        ));
+    }
+    out.push((
+        "read_snapshot",
+        json!({"program": "a/b", "kind": "scope", "name": "page", "version": 2, "form": "html"}),
+        "snapshot show --program a/b --kind scope --name page --version 2 --form html".to_string(),
+    ));
+    out.push((
+        "read_snapshot",
+        json!({"platform": "p", "kind": "disclosure", "name": "page", "form": "text"}),
+        "snapshot show --platform p --kind disclosure --name page --form text".to_string(),
+    ));
+    out.push((
+        "list_snapshots",
+        json!({"program": "a/b"}),
+        "snapshot list --program a/b --json".to_string(),
+    ));
+    out.push((
+        "list_snapshots",
+        json!({"platform": "p"}),
+        "snapshot list --platform p --json".to_string(),
+    ));
+    out
+}
+
 #[test]
 fn every_tool_and_mode_runs_the_expected_commands() {
     let samples = samples();
-    let mut covered: Vec<&str> = samples.iter().map(|(name, _, _)| *name).collect();
+    let snapshots = snapshot_samples();
+    let mut covered: Vec<&str> = samples
+        .iter()
+        .map(|(name, _, _)| *name)
+        .chain(snapshots.iter().map(|(name, _, _)| *name))
+        .collect();
     covered.dedup();
     covered.sort_unstable();
     covered.dedup();
@@ -451,11 +547,24 @@ fn every_tool_and_mode_runs_the_expected_commands() {
             .unwrap_or_else(|e| panic!("{} {}: {:?}", name, arguments, e));
         assert_eq!(executor.argv(), expected, "{} {}", name, arguments);
     }
+    for (name, arguments, expected) in snapshots {
+        let executor = Recorder::new();
+        invoke(&executor, &all(), name, arguments.clone())
+            .unwrap_or_else(|e| panic!("{} {}: {:?}", name, arguments, e));
+        assert_eq!(
+            executor.argv().join(" "),
+            expected,
+            "{} {}",
+            name,
+            arguments
+        );
+    }
 }
 
 #[test]
 fn every_mode_value_has_a_sample() {
     let samples = samples();
+    let snapshots = snapshot_samples();
     for tool in TOOLS {
         for param in tool.params {
             // These enums pick a code path; the rest are passed through.
@@ -471,10 +580,18 @@ fn every_mode_value_has_a_sample() {
             }
             for value in values {
                 let is_default = matches!(param.default, Some(Dflt::S(d)) if d == *value);
-                assert!(
-                    samples.iter().any(|(name, args, _)| *name == tool.name
+                let matches_sample = |name: &str, args: &Value| {
+                    name == tool.name
                         && (args[param.name] == json!(value)
-                            || (is_default && args.get(param.name).is_none()))),
+                            || (is_default && args.get(param.name).is_none()))
+                };
+                assert!(
+                    samples
+                        .iter()
+                        .any(|(name, args, _)| matches_sample(name, args))
+                        || snapshots
+                            .iter()
+                            .any(|(name, args, _)| matches_sample(name, args)),
                     "no sample for {} {}={}",
                     tool.name,
                     param.name,
@@ -612,19 +729,22 @@ fn missing_required_arguments_are_a_tool_error() {
 #[test]
 fn the_default_set_is_small_and_toolsets_are_exact() {
     let default = listed(&Scope::default());
-    assert_eq!(default.len(), 19, "{:?}", default);
+    assert_eq!(default.len(), 21, "{:?}", default);
     assert!(!default.contains(&"report_presence".to_string()));
     let presence = listed(&Scope::from_query("toolsets=presence").unwrap());
     assert_eq!(presence, ["report_presence", "poll_events"]);
     let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
-    assert_eq!(two.len(), 21);
+    assert_eq!(two.len(), 23);
     let programs = listed(&Scope::from_query("toolsets=programs").unwrap());
-    assert_eq!(programs, ["add_program", "update_program"]);
+    assert_eq!(
+        programs,
+        ["save_snapshot", "fetch_snapshot", "add_program", "update_program"]
+    );
     let admin = listed(&Scope::from_query("toolsets=admin").unwrap());
     for tool in ["add_program", "update_program"] {
         assert!(admin.contains(&tool.to_string()), "admin has {}", tool);
     }
-    assert_eq!(listed(&all()).len(), 47);
+    assert_eq!(listed(&all()).len(), 51);
 }
 
 #[test]
@@ -716,30 +836,9 @@ fn every_tool_is_named_described_and_annotated() {
         let verb = name.split('_').next().unwrap();
         assert!(
             [
-                "add",
-                "attach",
-                "check",
-                "commit",
-                "create",
-                "delete",
-                "fetch",
-                "get",
-                "list",
-                "package",
-                "plan",
-                "poll",
-                "pull",
-                "read",
-                "record",
-                "register",
-                "render",
-                "report",
-                "review",
-                "run",
-                "score",
-                "search",
-                "set",
-                "update",
+                "add", "attach", "check", "commit", "create", "delete", "fetch", "get", "list",
+                "package", "plan", "poll", "pull", "read", "record", "register", "render",
+                "report", "review", "run", "save", "score", "search", "set", "update",
             ]
             .contains(&verb),
             "{} is not verb_noun",
@@ -838,10 +937,18 @@ fn instructions_name_only_enabled_tools() {
 
 #[test]
 fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
-    let used: Vec<&str> = samples()
+    let literal = samples();
+    let snapshots = snapshot_samples();
+    let used: Vec<&str> = literal
         .iter()
-        .flat_map(|(name, arguments, _)| {
-            let tool = TOOLS.iter().find(|t| t.name == *name).unwrap();
+        .map(|(name, arguments, _)| (*name, arguments))
+        .chain(
+            snapshots
+                .iter()
+                .map(|(name, arguments, _)| (*name, arguments)),
+        )
+        .flat_map(|(name, arguments)| {
+            let tool = TOOLS.iter().find(|t| t.name == name).unwrap();
             let args = validate(tool, arguments.as_object().unwrap(), &all()).unwrap();
             let plan = (tool.route)(&args).unwrap();
             plan.calls.into_iter().map(|c| c.op)
@@ -1029,7 +1136,158 @@ fn file_arguments_are_confined_only_over_http() {
     assert_eq!(executor.argv(), ["receipt set f"]);
 }
 
-/// Linux refuses one argument of 128 KiB, so it is refused here with a way out.
+/// Snapshot bodies travel on stdin as the proxy-provided capture payload.
+#[test]
+fn snapshot_bodies_are_sent_on_stdin_and_not_capped_by_one_argument() {
+    let executor = Recorder::new();
+    let long = "x".repeat(MAX_INLINE_BYTES + 1);
+    let raw = json!({
+        "text": long,
+        "html": "x".repeat(MAX_INLINE_BYTES + 1),
+    })
+    .to_string();
+    let params = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "rules",
+            "name": "policy",
+            "source": "https://example.invalid/policy",
+            "payloadB64": zb_core::snapshots::base64_encode(raw.as_bytes()),
+        }
+    });
+    let result =
+        handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
+    assert_eq!(result["isError"], json!(false), "{}", result);
+    let argv = executor.argv();
+    assert_eq!(
+        argv,
+        ["snapshot save --program a/b --kind rules --name policy --source https://example.invalid/policy --payload-stdin"]
+    );
+    let inputs = executor.inputs();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(
+        inputs[0].as_deref(),
+        Some(raw.as_bytes()),
+        "server forwards the decoded capture payload on stdin"
+    );
+
+    let executor = Recorder::new();
+    let direct = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "rules",
+            "name": "policy",
+            "source": "https://example.invalid/policy",
+            "file": "/home/someone/page.json",
+        }
+    });
+    let result =
+        handle_call(Some(&direct), None, &executor, &all(), Transport::Http).unwrap();
+    assert_eq!(result["isError"], json!(true));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("zb mcp proxy"), "{}", text);
+    assert!(executor.argv().is_empty());
+
+    let executor = Recorder::new();
+    let unchecked = invoke(
+        &executor,
+        &all(),
+        "save_snapshot",
+        json!({
+            "program": "a/b",
+            "kind": "rules",
+            "name": "policy",
+            "source": "https://example.invalid/policy",
+            "notStated": true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(unchecked["isError"], json!(false));
+    assert_eq!(
+        executor.argv(),
+        ["snapshot save --program a/b --kind rules --name policy --source https://example.invalid/policy --not-stated"]
+    );
+    assert_eq!(executor.inputs(), [None]);
+}
+
+#[test]
+fn snapshot_capture_file_is_confined_and_read_on_the_client() {
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/zb-tests/mcp-snapshot")
+        .join(format!("{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store = base.join("store");
+    let workspace = base.join("ws");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(workspace.join(".scratch")).unwrap();
+    std::fs::write(
+        store.join("config.json"),
+        json!({"workspace": workspace.to_str().unwrap()}).to_string(),
+    )
+    .unwrap();
+    let capture = workspace.join(".scratch/page.json");
+    std::fs::write(
+        &capture,
+        json!({"text": "page body", "html": "<p>page body</p>"}).to_string(),
+    )
+    .unwrap();
+    let outside = base.join("outside.json");
+    std::fs::write(
+        &outside,
+        json!({"text": "secret", "html": "<p>secret</p>"}).to_string(),
+    )
+    .unwrap();
+    let root = store.to_str().unwrap();
+
+    let executor = Recorder::new();
+    let params = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://example.invalid/page",
+            "file": capture.to_str().unwrap(),
+        }
+    });
+    let result =
+        handle_call(Some(&params), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    assert_eq!(result["isError"], json!(false), "{}", result);
+    assert_eq!(executor.argv().len(), 1);
+    assert!(
+        executor.argv()[0].starts_with("snapshot save --program a/b --kind scope --name page --source https://example.invalid/page --payload-stdin --root "),
+        "{:?}",
+        executor.argv()
+    );
+    let inputs = executor.inputs();
+    let payload: Value =
+        serde_json::from_slice(inputs[0].as_ref().expect("stdin payload")).unwrap();
+    assert_eq!(payload["text"], json!("page body"));
+    assert_eq!(payload["html"], json!("<p>page body</p>"));
+
+    let executor = Recorder::new();
+    let escaped = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://example.invalid/page",
+            "file": outside.to_str().unwrap(),
+        }
+    });
+    let result =
+        handle_call(Some(&escaped), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    assert_eq!(result["isError"], json!(true));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("outside the allowed"), "{}", text);
+    assert!(executor.argv().is_empty());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn a_value_too_long_for_one_argument_is_refused_before_anything_runs() {
     let fits = "x".repeat(MAX_INLINE_BYTES);

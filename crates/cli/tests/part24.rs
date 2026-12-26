@@ -317,7 +317,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 19, "default tool set over HTTP");
+    assert_eq!(tools.len(), 21, "default tool set over HTTP");
     assert!(!tools
         .iter()
         .any(|tool| tool["name"] == json!("get_auth_status")));
@@ -330,7 +330,7 @@ fn serve_http_mcp_initialize_list_and_call() {
             .unwrap_or_else(|| panic!("tools for {}", query))
             .clone()
     };
-    assert_eq!(listing("toolsets=all").len(), 47);
+    assert_eq!(listing("toolsets=all").len(), 51);
     let read_only = listing("toolsets=all&read_only=true");
     assert!(!read_only.is_empty());
     assert!(read_only
@@ -640,7 +640,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             port,
             TOKEN,
-            1024 * 1024 + 10
+            zb_server::httpd::MCP_MAX_BODY_BYTES + 10
         );
         stream.write_all(request.as_bytes()).unwrap();
         let mut reader = BufReader::new(stream);
@@ -650,6 +650,32 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
     };
     assert!(oversized.contains("413"), "{}", oversized);
 
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn serve_refuses_oversized_mcp_body_before_authenticating() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let port = server.port;
+    for auth in ["", "Authorization: Bearer wrong-token\r\n"] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            port,
+            auth,
+            zb_server::httpd::MCP_MAX_BODY_BYTES
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        assert!(status.contains("413"), "auth {:?}: {}", auth, status);
+    }
     assert_eq!(server.shutdown(), 0);
 }
 
@@ -890,7 +916,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        19
+        21
     );
     assert_eq!(server.shutdown(), 0);
 }
@@ -1078,7 +1104,7 @@ fn mcp_connect_keeps_hand_edited_http_url_and_writes_program_write_deny_rules() 
         config
     );
     let rules = config["permissions"].as_array().expect("permissions array");
-    assert_eq!(rules.len(), 3, "{}", config);
+    assert_eq!(rules.len(), 5, "{}", config);
     assert_eq!(
         rules[0],
         json!({"action": "shell", "resource": "*", "effect": "ask"})
@@ -1090,6 +1116,14 @@ fn mcp_connect_keeps_hand_edited_http_url_and_writes_program_write_deny_rules() 
     assert_eq!(
         rules[2],
         json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[3],
+        json!({"action": "zb*_save_snapshot", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[4],
+        json!({"action": "zb*_fetch_snapshot", "resource": "*", "effect": "deny"})
     );
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["server"], json!(server));
