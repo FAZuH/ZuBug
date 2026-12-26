@@ -349,6 +349,24 @@ class Page {
     );
   }
 
+  async waitCardClosed(cardText, outcome, timeout = 15000) {
+    return this.waitFor(
+      (cardText, outcome) => {
+        const card = __locate({ cardText });
+        if (!card) return false;
+        const status = [...card.querySelectorAll('p[aria-live="polite"]')].find(
+          (el) => __visible(el) && __text(el) === outcome,
+        );
+        if (!status) return false;
+        const buttons = [...card.querySelectorAll("button")];
+        return buttons.length > 0 && buttons.every((el) => el.disabled);
+      },
+      [cardText, outcome],
+      `card ${cardText} closed as ${outcome}`,
+      timeout,
+    );
+  }
+
   async waitStatus(status, timeout = 20000) {
     return this.waitFor(
       (wanted) => {
@@ -476,8 +494,6 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
   const assertionsPath = path.join(evidence, "web-assertions.txt");
   const detailPath = path.join(evidence, "web-detail.log");
   fs.mkdirSync(evidence, { recursive: true });
-  fs.writeFileSync(assertionsPath, "");
-  fs.writeFileSync(detailPath, "");
   const errors = [];
   const browsers = [];
   const pages = [];
@@ -1213,7 +1229,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         text: "Done",
         exact: true,
       });
-      await adminPage.waitCardText("Finish the verification note.", "Done");
+      await adminPage.waitCardClosed("Finish the verification note.", "Done");
       await waitDecision(requests.done, "done");
       return "done";
     });

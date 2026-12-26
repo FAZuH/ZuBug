@@ -1145,7 +1145,7 @@ cmd_web_probe() {
   bcheck_log="$run/evidence/web-browser-check.log"
   check_rc=0
   (
-    CDPATH= cd -- "$run" &&
+    CDPATH='' cd -- "$run" &&
       env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" \
         "$node" "$SCRIPT_DIR/web-probe.mjs" --check-browser "$browser" "$run/instance/chrome-preflight"
   ) >"$bcheck_log" 2>&1 || check_rc=$?
@@ -1163,12 +1163,12 @@ cmd_web_probe() {
     printf 'npm_cache=%s\n' "$npm_cache"
   } >"$run/evidence/web-build.log"
   if (
-      CDPATH= cd -- "$REPO_ROOT/web" &&
+      CDPATH='' cd -- "$REPO_ROOT/web" &&
         env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" npm_config_cache="$npm_cache" \
           "$npm" ci --prefer-offline --no-audit --no-fund
     ) >>"$run/evidence/web-build.log" 2>&1; then
     if (
-        CDPATH= cd -- "$REPO_ROOT/web" &&
+        CDPATH='' cd -- "$REPO_ROOT/web" &&
           env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" npm_config_cache="$npm_cache" \
             "$npm" run build
       ) >>"$run/evidence/web-build.log" 2>&1; then
@@ -1188,7 +1188,7 @@ cmd_web_probe() {
     printf 'target_dir=%s\n' "$REPO_ROOT/target"
   } >"$run/evidence/server-build.log"
   if touch "$REPO_ROOT/crates/server/src/web.rs" >>"$run/evidence/server-build.log" 2>&1 && (
-      CDPATH= cd -- "$REPO_ROOT" &&
+      CDPATH='' cd -- "$REPO_ROOT" &&
         env "${ENV_SCRUB_ARGS[@]}" CARGO_TARGET_DIR="$REPO_ROOT/target" \
           cargo build --locked --manifest-path "$REPO_ROOT/Cargo.toml" --bin zb
     ) >>"$run/evidence/server-build.log" 2>&1; then
@@ -1238,14 +1238,14 @@ cmd_web_probe() {
   driver_log="$run/evidence/web-driver.log"
   driver_rc=0
   (
-    CDPATH= cd -- "$run" &&
+    CDPATH='' cd -- "$run" &&
       env "${ENV_SCRUB_ARGS[@]}" PATH="$node_dir:$PATH" HOME="$home" \
         "$node" "$SCRIPT_DIR/web-probe.mjs" --probe "$base" "$token" "$run" "$browser"
   ) >"$driver_log" 2>&1 || driver_rc=$?
-  if [ "$driver_rc" -ne 0 ] && campaigns_assertions_ok "$assertions"; then
-    campaigns_assert "$assertions" web_driver fail
-  fi
   if [ "$driver_rc" -ne 0 ]; then
+    if [ ! -s "$assertions" ] || campaigns_assertions_ok "$assertions"; then
+      campaigns_assert "$assertions" web_driver fail
+    fi
     printf 'web_driver: exit=%s (see web-driver.log and web-detail.log)\n' "$driver_rc" >>"$detail"
   fi
 

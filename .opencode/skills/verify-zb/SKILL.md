@@ -326,8 +326,10 @@ throughout). `--help` prints the same list.
   the refusal cascade, grant revoke, waiting counts and reviewer redirect.
   On a head whose page files are absent, or with no usable Chromium or Node
   WebSocket, it prints `SKIP web`, exits 0 and leaves the assertion file
-  empty; evidence lands in `<run>/evidence/web-*` and `server-build.log`;
-  exit nonzero on any failed assertion or build.
+  empty; a full run keeps the wrapper's build, seed and start assertions
+  plus the driver lines and `shutdown` (42 lines); evidence lands in
+  `<run>/evidence/web-*` and `server-build.log`; exit nonzero on any
+  failed assertion or build.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -454,3 +456,7 @@ and `WebSocket`, `npm`, `cargo` and a headless Chromium
   `<run>/instance/`. Do not mutate a checkout under test for a failure
   proof; the assertion names are the stable handles (`campaigns_page`,
   `decision_refuse_cascade`, `grant_revoke`, `reviewer_redirect`, ...).
+  `web-probe` appends to `web-assertions.txt` and `web-detail.log` after the
+  wrapper initializes them; it must never truncate the wrapper's
+  `web_build`, `server_build`, `seed` and `server_start` lines, and a
+  nonzero driver exit with no failed assertion appends `web_driver=fail`.
