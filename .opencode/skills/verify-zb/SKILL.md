@@ -217,10 +217,11 @@ Everything the helper drives lands in `<run>/evidence/`:
   curl auth-header file live at `instance/server-token` and
   `instance/auth-header` (both 0600, removed with `cleanup`).
 - `campaigns-assertions.txt`, `campaigns-detail.log`, `campaigns-seed.log`,
-  `campaigns-serve.log`, `campaigns-serve.out` and the
-  `campaigns-http-*.json`/`.headers` responses from `campaigns-probe`. Its
-  token, auth-header and cookie jars live under `instance/` (0600, removed
-  with `cleanup`).
+  `campaigns-doctor.json`, `campaigns-doctor.err`, `campaigns-serve.log`,
+  `campaigns-serve.out`, the `campaigns-http-*.json`/`.headers` responses
+  and `campaigns-probe.log` (skip/binary/python errors) from
+  `campaigns-probe`. Its token, auth-header and cookie jars live under
+  `instance/` (0600, removed with `cleanup`).
 - `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
@@ -277,9 +278,12 @@ throughout). `--help` prints the same list.
   a run-local 0600 token and cover the admin-only `/api/budgets`,
   `/api/campaigns*` and `/api/machines*` routes, the bearer
   `/plugin/check-in` and `/plugin/slots/{slot}` routes, and the
-  `/api/auth/check` role contract the proxy uses for `/board/*`; evidence
-  lands in `<run>/evidence/campaigns-*`; exit nonzero on any failed
-  assertion.
+  `/api/auth/check` role contract the proxy uses for `/board/*`. On a build
+  whose `zb doctor --json` reports a store schema version below 5 it prints
+  `SKIP campaigns`, exits 0 and writes no route assertions; schema 5 or
+  higher runs them (404 fails), and an unreadable schema version fails;
+  evidence lands in `<run>/evidence/campaigns-*` (including
+  `campaigns-doctor.json`); exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the

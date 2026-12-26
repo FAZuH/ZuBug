@@ -13,6 +13,7 @@ import { zbToolName } from "../zb-tool.js"
 import { moreNotices, type CheckContext } from "./checks.js"
 import { openFront, pausedNames, programState, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
+import { releasedChange, writeLabels } from "./labels.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
@@ -34,7 +35,15 @@ export interface BoardOptions {
   seams?: BoardSeams
   mcpFetch?: FetchLike
   log: (error: unknown) => void
+  /** Set on a machine that takes campaign work. */
+  campaignLabel?: CampaignLabel
 }
+
+/**
+ * The label a campaign session's tasks carry, `undefined` for a session outside
+ * any campaign. An empty key matches no task.
+ */
+export type CampaignLabel = (sessionID: string) => Promise<{ key: string; value: string } | undefined>
 
 export type Board = NonNullable<Awaited<ReturnType<typeof startBoard>>>
 
@@ -232,6 +241,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     paused,
     deliver,
     log: options.log,
+    ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
   }
 
   const hooks = createClaimHooks({ client: () => watcher.client, machine, now })
@@ -329,6 +339,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     hooks,
     programs,
     log: options.log,
+    ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
   }).catch((error: unknown) => {
@@ -388,5 +399,21 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       if (session) session.lastRun = now()
     },
     stop,
+    /** Gives up the claims a session holds, for a campaign stop. */
+    async releaseClaims(sessionID: string, note: string): Promise<void> {
+      const entry = watcher.sessions[sessionID]
+      if (!entry) return
+      for (const { task, lapsed } of [...entry.claims]) {
+        if (lapsed) continue
+        try {
+          await watcher.tasks(entry).release(task, note)
+        } catch (error) {
+          options.log(new Error(`release of #${task} failed: ${errorMessage(error)}`))
+          continue
+        }
+        const warning = await writeLabels(watcher.client, entry.name, task, releasedChange(entry.name))
+        if (warning) options.log(new Error(warning))
+      }
+    },
   }
 }

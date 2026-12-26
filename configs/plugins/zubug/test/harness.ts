@@ -131,8 +131,12 @@ export interface HarnessOptions {
   toolHookMissing?: boolean
   // Which tool.transform call rejects, counted from 1.
   failingTransform?: number
-  // What session.get answers beside the location: agent and parentID by id.
-  sessions?: Map<string, { agent?: string; parentID?: string }>
+  // What session.get answers beside the location: agent, parentID and tokens by id.
+  sessions?: Map<string, { agent?: string; parentID?: string; tokens?: Record<string, unknown> }>
+  // Extra context members, such as the model and plugin domains.
+  context?: Record<string, unknown>
+  // Runs inside session.interrupt, as what an interrupt sets off does.
+  onInterrupt?: (sessionID: string) => Promise<void>
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -146,8 +150,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   })
   const storage = options.storage ?? memoryStorage()
   const events = fakeEvents()
-  const handlers = new Map<string, (event: { sessionID: string }) => Promise<void> | void>()
-  const toolHooks = new Map<string, (event: ExecuteBeforeEventLike) => Promise<void> | void>()
+  // Several registrations of one hook all run, in order, as in the host.
+  const handlers = new Map<string, Array<(event: { sessionID: string }) => Promise<void> | void>>()
+  const toolHooks = new Map<string, Array<(event: ExecuteBeforeEventLike) => Promise<void> | void>>()
+  const interrupts: string[] = []
   const tools = new Map<string, ToolInfoLike>()
   const disposed: string[] = []
   let transforms = 0
@@ -158,6 +164,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const syntheticCalls: Array<Record<string, unknown>> = []
   let syntheticFailures = 0
   const ctx = {
+    ...options.context,
     options: { _events: options.events ?? false, ...options.options },
     location: { directory: options.locationDirectory ?? options.sessionDirectory ?? "/work/repo" },
     storage,
@@ -169,7 +176,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },
       hook: async (name: string, callback: (event: { sessionID: string }) => Promise<void> | void) => {
-        handlers.set(name, callback)
+        handlers.set(name, [...(handlers.get(name) ?? []), callback])
         return { dispose: async () => void disposed.push(name) }
       },
       synthetic: async (input: Record<string, unknown>) => {
@@ -181,7 +188,16 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         syntheticCalls.push(input)
       },
       prompt: async () => void sessionCalls.push("prompt"),
-      interrupt: async () => void sessionCalls.push("interrupt"),
+      interrupt: async (input?: { sessionID: string }) => {
+        sessionCalls.push("interrupt")
+        interrupts.push(input?.sessionID ?? "")
+        await options.onInterrupt?.(input?.sessionID ?? "")
+      },
+      list: async (input?: { parentID?: string }) => ({
+        data: [...(options.sessions ?? new Map())]
+          .filter(([, facts]) => facts.parentID === input?.parentID)
+          .map(([id, facts]) => ({ id, ...facts })),
+      }),
     },
     tool: {
       transform: async (transform: (editor: { add: (tool: ToolInfoLike) => void }) => void) => {
@@ -195,7 +211,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
             name: string,
             callback: (event: ExecuteBeforeEventLike) => Promise<void> | void,
           ) => {
-            toolHooks.set(name, callback)
+            toolHooks.set(name, [...(toolHooks.get(name) ?? []), callback])
             return { dispose: async () => void disposed.push(`tool.${name}`) }
           },
     },
@@ -209,9 +225,14 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   }
   registerCleanup(stop)
   const trigger = async (name: string, sessionID: string): Promise<void> => {
-    const handler = handlers.get(name)
-    if (!handler) throw new Error(`no ${name} hook registered`)
-    await handler({ sessionID })
+    const registered = handlers.get(name)
+    if (!registered) throw new Error(`no ${name} hook registered`)
+    for (const handler of registered) await handler({ sessionID })
+  }
+  const toolHook = async (name: string, event: ExecuteBeforeEventLike): Promise<void> => {
+    const registered = toolHooks.get(name)
+    if (!registered) throw new Error(`no ${name} hook registered`)
+    for (const hook of registered) await hook(event)
   }
   return {
     storage,
@@ -226,20 +247,15 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     context: (sessionID: string) => trigger("context", sessionID),
     idle: (sessionID: string) => trigger("experimental.idle", sessionID),
     emit: (type: string, sessionID: string) => events.emit(type, sessionID),
+    emitData: (type: string, data: Record<string, unknown>) => events.emitData(type, data),
+    interrupts,
     eventReturns: () => events.returns(),
     // Invoke the execute.before tool hook the plugin registered, as the host
     // would before running a tool: a thrown error is the refused call.
-    executeBefore: async (event: ExecuteBeforeEventLike): Promise<void> => {
-      const hook = toolHooks.get("execute.before")
-      if (!hook) throw new Error("no execute.before hook registered")
-      await hook(event)
-    },
+    executeBefore: (event: ExecuteBeforeEventLike): Promise<void> => toolHook("execute.before", event),
     // The execute.after hook, as the host would call it once a tool ran.
-    executeAfter: async (event: Record<string, unknown>): Promise<void> => {
-      const hook = toolHooks.get("execute.after")
-      if (!hook) throw new Error("no execute.after hook registered")
-      await hook(event as unknown as ExecuteBeforeEventLike)
-    },
+    executeAfter: (event: Record<string, unknown>): Promise<void> =>
+      toolHook("execute.after", event as unknown as ExecuteBeforeEventLike),
     callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
         {},
@@ -265,12 +281,13 @@ export function flush(): Promise<void> {
 
 export interface RecordedEvent {
   type: string
-  data: { sessionID: string }
+  data: { sessionID: string } & Record<string, unknown>
 }
 
 export interface FakeEvents {
   subscribe: () => AsyncIterable<RecordedEvent>
   emit: (type: string, sessionID: string) => void
+  emitData: (type: string, data: Record<string, unknown>) => void
   returns: () => number
 }
 
@@ -314,6 +331,9 @@ export function fakeEvents(): FakeEvents {
     returns: () => returned,
     emit: (type, sessionID) => {
       for (const push of subscriptions) push({ type, data: { sessionID } })
+    },
+    emitData: (type, data) => {
+      for (const push of subscriptions) push({ type, data: data as RecordedEvent["data"] })
     },
   }
 }
