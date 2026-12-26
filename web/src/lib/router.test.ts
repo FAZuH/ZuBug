@@ -3,6 +3,7 @@ import {
   dismissHistoryMarker,
   hasHistoryMarker,
   navigate,
+  parseRoute,
   pushHistoryMarker,
   setLeaveGuard,
 } from "./router";
@@ -105,4 +106,15 @@ test("a link tapped in the drawer replaces the marker, so Back goes to the previ
   expect(hasHistoryMarker()).toBe(false);
   window.history.back();
   expect(window.location.pathname + window.location.search).toBe("/findings?severity=high");
+});
+
+test.each([
+  ["/campaigns", { name: "campaigns" }],
+  ["/campaigns/new", { name: "campaignNew" }],
+  ["/campaigns/budgets", { name: "campaignBudgets" }],
+  ["/campaigns/c-3", { name: "campaignDetail", id: "c-3" }],
+  ["/campaigns/c%203", { name: "campaignDetail", id: "c 3" }],
+  ["/machines", { name: "machines" }],
+] as const)("parseRoute reads %s", (path, expected) => {
+  expect(parseRoute(path)).toEqual(expected as never);
 });

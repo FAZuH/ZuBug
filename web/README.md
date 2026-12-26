@@ -132,12 +132,26 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | GET /api/overview | session | Store aggregate: table totals, findings by state and normalized severity bucket, hunts by state, 8 most recent findings and hunts, plus 30-day daily series |
 | GET /api/events?program=&event=&actor=&limit=&offset= | session | Event log newest-first with the filtered total; projects {seq, ts, event, actor, program, finding, data} |
 | POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |
+| GET /api/campaigns | admin | Campaign list newest first {count, total, campaigns} |
+| POST /api/campaigns | admin | Create the prepared campaign (201) |
+| GET /api/campaigns/{id} | admin | Campaign with usage, limits, stops, waiting, counted findings and grants |
+| POST /api/campaigns/{id} | admin | Change instruction, targets and timeout; while prepared also programs and coordinator |
+| DELETE /api/campaigns/{id} | admin | Discard a prepared campaign; 409 otherwise |
+| POST /api/campaigns/{id}/start | admin | Start the prepared campaign |
+| POST /api/campaigns/{id}/stop | admin | Stop at once {mode: "force"} |
+| POST /api/campaigns/{id}/resume | admin | Remove the admin stop and budget stops now under their limit; 409 with the reason when one remains |
+| POST /api/campaigns/{id}/grants/{grant}/revoke | admin | Revoke an allow-for-campaign grant |
+| GET /api/budgets | admin | Standing fleet and per-machine budgets plus warn grace |
+| POST /api/budgets | admin | Replace the whole budget settings object |
+| GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings and auto accept |
+| POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in
 src/components/ui, copied in per the shadcn model) on Tailwind v4, and no
-router library; views are Overview, Active, Agents, Programs,
-Findings, Hunts, Events and Settings. Overview opens at / and /overview. Overview,
-Active and Agents live in src/views/, the other views in src/App.tsx.
+router library; views are Overview, Active, Campaigns, Machines, Agents,
+Programs, Findings, Hunts, Events and Settings. Overview opens at / and
+/overview. Overview, Active, Agents, Campaigns, Machines, Review and Settings
+live in src/views/; the other views in src/App.tsx.
 
 Active shows each agent in one state of a state machine (idle, busy, working,
 holding, paused, offline), derived in the browser from /api/agents and the
@@ -178,6 +192,14 @@ newest claim, so the timeline shows no earlier ones.
 Settings has a Board times box for the claim and block lengths and warnings.
 It reads and saves /board/api/zubug/settings; a server without that route has
 no box.
+
+Campaigns (/campaigns, /campaigns/new, /campaigns/{id}, /campaigns/budgets) and
+Machines (/machines) are admin only. The campaign list and current detail and
+the machine list refresh about every ten seconds while visible; a form being
+edited is never overwritten by a refresh. Budgets are saved whole; a machine
+listed in the settings but unknown to /api/machines is kept on save. Pure
+parsing, budget and campaign form round trips, and button rules live in
+src/lib/campaigns.ts and src/lib/machines.ts.
 
 ## Fonts
 

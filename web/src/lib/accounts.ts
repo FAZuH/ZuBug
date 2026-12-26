@@ -38,6 +38,8 @@ export const REVIEWER_LANDING = "/findings";
 const ADMIN_NAV: RouteName[] = [
   "overview",
   "active",
+  "campaigns",
+  "machines",
   "agents",
   "programs",
   "findings",
