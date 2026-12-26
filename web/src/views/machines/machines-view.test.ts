@@ -20,7 +20,7 @@ const machine: Machine = {
   ],
 };
 
-const props = { confirming: false, busy: false, error: "", onToggle: () => {}, onConfirm: () => {}, onCancel: () => {} };
+const props = { now: Date.parse("2026-01-05T11:35:05Z"), confirming: false, busy: false, error: "", onToggle: () => {}, onConfirm: () => {}, onCancel: () => {} };
 
 describe("MachineRow", () => {
   test("shows every problem and warning in the page's words", () => {
@@ -38,7 +38,7 @@ describe("MachineRow", () => {
   test("shows name, check-in, version and assigned work as plain text", () => {
     const html = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
     expect(html).toContain("hunt-box-1");
-    expect(html).toContain("2026-01-05 11:30:05 UTC");
+    expect(html).toContain('<time title="2026-01-05T11:30:05Z">5 min ago</time>');
     expect(html).toContain("0.7.0");
     expect(html).toContain("coordinator, orchestrator");
     expect(html).not.toContain("<a ");

@@ -1,35 +1,39 @@
 import { describe, expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 
 import {
   addMachineToDraft,
-  budgetUsageLine,
   budgetsDraftOf,
   campaignButtons,
   campaignFormOf,
   currentCampaign,
+  editedFields,
   findingPath,
   formatBudgetAmount,
   formatCount,
   formatDuration,
-  hasPreparedCampaign,
+  limitsByScope,
   machinesToAdd,
-  MODE_LABELS,
-  newCampaignButton,
   orderedCampaigns,
   parseBudgets,
   parseBudgetsDraft,
   parseCampaign,
+  parseCampaignChanges,
   parseCampaignDetail,
   parseCampaignForm,
-  parseCampaignChanges,
   parseCampaigns,
   parseProgramOptions,
   parseTargets,
   removeMachineFromDraft,
-  stopCauseWords,
-  stopScopeWords,
+  stopWords,
+  usageText,
+  waitingWords,
+  withCurrent,
   type BudgetSettings,
   type Campaign,
+  type Limit,
+  type Stop,
 } from "./campaigns";
 
 const campaign = (over: Partial<Campaign> = {}): Campaign => ({
@@ -121,16 +125,14 @@ test("ordered campaigns put current first, then prepared, then ended, keeping se
   expect(orderedCampaigns(list).map((c) => c.id)).toEqual(["run", "prep-1", "old-1", "old-2"]);
 });
 
-test("current and prepared findings follow the status", () => {
+test("the current campaign is the running or stopped one", () => {
   const list = [
     campaign({ id: "prep", status: "prepared" }),
     campaign({ id: "stop", status: "stopped" }),
     campaign({ id: "old", status: "ended" }),
   ];
   expect(currentCampaign(list)?.id).toBe("stop");
-  expect(hasPreparedCampaign(list)).toBe(true);
   expect(currentCampaign([campaign({ status: "ended" })])).toBeNull();
-  expect(hasPreparedCampaign([campaign({ status: "running" })])).toBe(false);
 });
 
 describe("parseCampaignDetail", () => {
@@ -170,7 +172,6 @@ describe("parseCampaignDetail", () => {
     expect(detail?.waiting).toEqual({ reason: "quota", until: "2026-01-05T15:00:00Z" });
     expect(detail?.findings).toEqual(["example-platform/example-program/idor-export"]);
     expect(detail?.grants[0].target).toBe("curl https://app.example.com/export");
-    expect(detail?.usage.machines["hunt-box-1"].tokens).toBe(1250000);
   });
 
   test("a null waiting stays null and bad entries are skipped", () => {
@@ -201,19 +202,21 @@ test("findingPath encodes a three-part ref and refuses anything else", () => {
   expect(findingPath("example//idor")).toBeNull();
 });
 
-test("stop words name the admin stop and the budget stop", () => {
-  const admin = { scope: "fleet" as const, cause: "admin" as const, since: "", interrupt: true };
-  const budget = {
-    scope: "machine" as const,
-    machine: "hunt-box-1",
-    cause: "budget" as const,
-    budget: "tokens" as const,
-    since: "",
-    interrupt: false,
-  };
-  expect([stopScopeWords(admin), stopCauseWords(admin)]).toEqual(["Fleet", "stopped by you"]);
-  expect([stopScopeWords(budget), stopCauseWords(budget)]).toEqual(["hunt-box-1", "tokens budget"]);
-  expect([stopCauseWords(admin), stopCauseWords(budget)].join(" ")).not.toMatch(/lane|expired|lapsed/i);
+test.each<[Omit<Stop, "since" | "interrupt">, string]>([
+  [{ scope: "fleet", cause: "admin" }, "stopped by you"],
+  [{ scope: "machine", machine: "hunt-box-1", cause: "admin" }, "hunt-box-1 stopped by you"],
+  [{ scope: "fleet", cause: "budget", budget: "time_seconds" }, "time budget reached"],
+  [{ scope: "machine", machine: "hunt-box-1", cause: "budget", budget: "tokens" }, "hunt-box-1: tokens budget reached"],
+])("the stop %p reads %p", (stop, words) => {
+  expect(stopWords({ ...stop, since: "", interrupt: false })).toBe(words);
+});
+
+test.each([
+  [{ reason: "quota", until: "2026-01-05T15:00:00Z" }, "Waiting for quota until 2026-01-05 15:00 UTC"],
+  [{ reason: "quota", until: null }, "Waiting for quota"],
+  [{ reason: "review", until: null }, "Waiting: review"],
+])("waiting %p reads %p", (waiting, words) => {
+  expect(waitingWords(waiting)).toBe(words);
 });
 
 describe("parseBudgets", () => {
@@ -317,20 +320,32 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
     expect(parseBudgetsDraft(edited).settings?.fleet).toEqual({});
   });
 
-  test("a machine unknown to /api/machines stays when its row is unchanged", () => {
-    const input: BudgetSettings = { fleet: {}, machines: { "unknown-box": { tokens: { limit: 5, mode: "warn" } } } };
-    const draft = budgetsDraftOf(input);
-    const result = parseBudgetsDraft(draft);
-    expect(result.settings?.machines).toEqual(input.machines);
+  test("values the form does not offer survive an edit elsewhere", () => {
+    const fromApi: BudgetSettings = {
+      fleet: {
+        tokens: { limit: 10, mode: "warn" },
+        findings: { limit: 2, mode: "soft", min_severity: "unknown", counts_from: "reportable" },
+      },
+      machines: {},
+    };
+    const draft = budgetsDraftOf(parseBudgets(fromApi)!);
+    draft.fleet.tokensMillions = "2";
+
+    expect(parseBudgetsDraft(draft).settings?.fleet.findings).toEqual(fromApi.fleet.findings);
   });
 
-  test("a machine row emptied of budgets leaves the settings unless it was an empty one loaded", () => {
-    const draft = budgetsDraftOf({ fleet: {}, machines: { "hunt-box-1": { tokens: { limit: 5, mode: "warn" } } } });
-    const edited = {
-      ...draft,
-      machines: draft.machines.map((m) => ({ ...m, scope: { ...m.scope, tokensMillions: "" } })),
-    };
-    expect(parseBudgetsDraft(edited).settings?.machines).toEqual({});
+  test("a findings budget without counts_from is sent back without one", () => {
+    const fromApi: BudgetSettings = { fleet: { findings: { limit: 2, mode: "soft" } }, machines: {} };
+
+    expect(parseBudgetsDraft(budgetsDraftOf(fromApi)).settings).toEqual(fromApi);
+  });
+
+  test("an unknown or empty machine stays listed until it is removed", () => {
+    const input: BudgetSettings = { fleet: {}, machines: { "unknown-box": { tokens: { limit: 5, mode: "warn" } }, "idle-box": {} } };
+    const draft = budgetsDraftOf(input);
+
+    expect(parseBudgetsDraft(draft).settings?.machines).toEqual(input.machines);
+    expect(parseBudgetsDraft(removeMachineFromDraft(draft, "unknown-box")).settings?.machines).toEqual({ "idle-box": {} });
   });
 
   test.each([
@@ -348,30 +363,49 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
     if (key === "fleet.tokens") draft.fleet.tokensMillions = value;
     if (key === "fleet.findings") draft.fleet.findingsCount = value;
     if (key === "fleet.subagents") draft.fleet.subagentsCount = value;
-    draft.fleet.base = null;
     expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: { [key]: message } });
   });
 
   test("a price filter without a price is refused", () => {
     const draft = budgetsDraftOf(settings);
-    draft.fleet = { ...draft.fleet, findingsFilter: "price", findingsPrice: "", base: null };
+    draft.fleet = { ...draft.fleet, findingsFilter: "price", findingsPrice: "" };
     expect(parseBudgetsDraft(draft).errors["fleet.findings_price"]).toBe("Enter a price of zero or more.");
   });
 
   test.each([
-    ["no percent", "grace.percent", "", "120", "Enter a percent above zero."],
+    ["no percent", "grace.percent", "", "2", "Enter a whole percent, 100 or more."],
+    ["a percent under 100", "grace.percent", "99", "5", "Enter a whole percent, 100 or more."],
+    ["a fraction of a percent", "grace.percent", "120.5", "5", "Enter a whole percent, 100 or more."],
     ["no minutes", "grace.minutes", "120", "", "Enter minutes of zero or more."],
-    ["percent zero", "grace.percent", "0", "5", "Enter a percent above zero."],
     ["negative minutes", "grace.minutes", "120", "-1", "Enter minutes of zero or more."],
   ])("warn grace with %s is refused", (_name, key, percent, minutes, message) => {
-    const draft = { ...budgetsDraftOf(settings), graceBase: null, gracePercent: percent, graceMinutes: minutes };
+    const draft = { ...budgetsDraftOf(settings), gracePercent: percent, graceMinutes: minutes };
     expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: { [key]: message } });
   });
 
   test("an empty warn grace is left out", () => {
-    const draft = { ...budgetsDraftOf(settings), graceBase: null, gracePercent: "", graceMinutes: "" };
+    const draft = { ...budgetsDraftOf(settings), gracePercent: "", graceMinutes: "" };
     expect(parseBudgetsDraft(draft).settings).toEqual({ fleet: settings.fleet, machines: settings.machines });
   });
+});
+
+const amounts = gen.int({ min: 1, max: 1_000_000_000 });
+
+propTest(
+  "loading any amounts and saving them unchanged sends the same numbers",
+  property(amounts, amounts, gen.int({ min: 0, max: 86_400 }), (seconds, tokens, grace) => {
+    const loaded: BudgetSettings = {
+      fleet: { time_seconds: { limit: seconds, mode: "warn" }, tokens: { limit: tokens, mode: "soft" } },
+      machines: {},
+      warn_grace: { percent: 120, seconds: grace },
+    };
+    expect(parseBudgetsDraft(budgetsDraftOf(loaded)).settings).toEqual(loaded);
+  }),
+);
+
+test("a current value outside the offered choices is offered too", () => {
+  expect(withCurrent(["poc_verified", "verified"], "reportable")).toEqual(["poc_verified", "verified", "reportable"]);
+  expect(withCurrent(["poc_verified", "verified"], "verified")).toEqual(["poc_verified", "verified"]);
 });
 
 test("machine row helpers add once, remove by name and offer only machines not yet listed", () => {
@@ -443,43 +477,32 @@ test("program options become platform/handle values with their names", () => {
 });
 
 test.each([
-  ["prepared", false],
-  ["running", false],
-  ["stopped", false],
-  ["ended", false],
-] as const)("a %s campaign shows the buttons its state allows", (status, busy) => {
-  const b = campaignButtons(status, busy);
-  const visible = Object.entries(b)
-    .filter(([key, value]) => typeof value === "object" && (value as { visible: boolean }).visible)
-    .map(([key]) => key)
-    .sort();
-  const expected =
-    status === "prepared"
-      ? ["discard", "edit", "save", "start"]
-      : status === "running"
-        ? ["save", "stop"]
-        : status === "stopped"
-          ? ["resume", "save"]
-          : [];
-  expect(visible).toEqual(expected);
-  expect(b.canChangeFields).toBe(status !== "ended");
-  expect(b.canChangeAssignment).toBe(status === "prepared");
+  ["prepared", ["start", "discard"]],
+  ["running", ["stop"]],
+  ["stopped", ["resume"]],
+  ["ended", []],
+] as const)("a %s campaign shows the buttons its state allows", (status, expected) => {
+  const shown = Object.entries(campaignButtons(status))
+    .filter(([, visible]) => visible)
+    .map(([name]) => name);
+  expect(shown).toEqual([...expected]);
 });
 
-test("while busy the visible campaign buttons are disabled", () => {
-  const b = campaignButtons("prepared", true);
-  expect([b.start, b.edit, b.discard, b.save]).toEqual([
-    { visible: true, disabled: true },
-    { visible: true, disabled: true },
-    { visible: true, disabled: true },
-    { visible: true, disabled: true },
-  ]);
+test("start cannot work while another campaign runs", () => {
+  expect(campaignButtons("prepared", true)).toMatchObject({ start: true, startBlocked: true });
 });
 
-test("new campaign is offered only when nothing is prepared", () => {
-  expect(newCampaignButton(false, false)).toEqual({ visible: true, disabled: false });
-  expect(newCampaignButton(true, false)).toEqual({ visible: false, disabled: false });
-  expect(newCampaignButton(false, true)).toEqual({ visible: true, disabled: true });
+test("an open form holds only the touched fields, so the others follow the server", () => {
+  const before = campaignFormOf(campaign());
+  const edits = editedFields({ ...before, instruction: "Look at the uploads." }, before);
+  const after = campaignFormOf(campaign({ targets: ["api.example.com"] }));
+
+  expect({ ...after, ...edits }).toMatchObject({ instruction: "Look at the uploads.", targets: "api.example.com" });
+});
+
+test("a field typed back to the server's value is not an edit", () => {
+  const server = campaignFormOf(campaign());
+  expect(editedFields({ ...server, programs: [...server.programs] }, server)).toEqual({});
 });
 
 test("budget amounts are shown in human units", () => {
@@ -488,13 +511,29 @@ test("budget amounts are shown in human units", () => {
   expect(formatDuration(5400)).toBe("1 h 30 min");
   expect(formatDuration(14400)).toBe("4 h");
   expect(formatDuration(3661)).toBe("1 h 1 min");
-  expect(formatBudgetAmount("tokens", 1250000)).toBe("1,250,000");
-  expect(formatCount(12)).toBe("12");
-  expect(budgetUsageLine("tokens", 1250000, 5000000)).toBe("1,250,000 / 5,000,000 tokens");
-  expect(budgetUsageLine("time_seconds", 5400, 14400)).toBe("1 h 30 min / 4 h time");
-  expect(MODE_LABELS).toEqual({
-    warn: "Warn, then stop",
-    soft: "Finish running",
-    force: "Stop at once",
-  });
+  expect(formatCount(1250)).toBe("1,250");
+});
+
+test.each([
+  [999, "999"],
+  [50_000, "50k"],
+  [1_250_000, "1.25M"],
+  [1_999_999, "1.99M"],
+  [2_000_000, "2M"],
+])("%p tokens read %p, never rounded up to a limit", (tokens, words) => {
+  expect(formatBudgetAmount("tokens", tokens)).toBe(words);
+});
+
+test("limits are grouped by scope, fleet and each machine, with used against limit", () => {
+  const limits: Limit[] = [
+    { scope: "fleet", budget: "tokens", limit: 5_000_000, used: 1_250_000 },
+    { scope: "machine", machine: "hunt-box-1", budget: "time_seconds", limit: 14_400, used: 5400 },
+    { scope: "fleet", budget: "findings", limit: 3, used: 1 },
+  ];
+  const groups = limitsByScope(limits).map((group) => [group.scope, group.limits.map(usageText)]);
+
+  expect(groups).toEqual([
+    ["Fleet", ["1.25M / 5M", "1 / 3"]],
+    ["hunt-box-1", ["1 h 30 min / 4 h"]],
+  ]);
 });

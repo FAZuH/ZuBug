@@ -1,36 +1,28 @@
 // /machines: one row per machine with its health, work, warnings and auto accept.
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { InlineConfirm } from "@/components/inline-confirm";
-import { PixelButton } from "@/components/pixel-button";
 import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { setAutoAccept } from "@/lib/campaigns-api";
-import {
-  assignmentWords,
-  autoAcceptAction,
-  problemWords,
-  warningWords,
-  type Machine,
-} from "@/lib/machines";
+import { ago } from "@/lib/format";
+import { assignmentWords, problemWords, warningWords, type Machine } from "@/lib/machines";
+import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { machinesStore, useMachines } from "./data";
 
-function stamp(ts: string): string {
-  return ts ? ts.slice(0, 19).replace("T", " ") + " UTC" : "—";
-}
+const BADGE_OK = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+const BADGE_BAD = "border-red-500/40 bg-red-500/15 text-red-300";
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0 space-y-0.5">
-      <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 text-sm [overflow-wrap:anywhere]">{children}</dd>
-    </div>
-  );
+/** "5 min ago", the full time on hover. */
+function Ago({ ts, now }: { ts: string; now: number }) {
+  const at = Date.parse(ts);
+  return <time title={ts}>{Number.isNaN(at) ? ts : ago(now - at) + " ago"}</time>;
 }
 
 export interface MachineRowProps {
   machine: Machine;
+  now: number;
   confirming: boolean;
   busy: boolean;
   error: string;
@@ -39,64 +31,52 @@ export interface MachineRowProps {
   onCancel: () => void;
 }
 
-export function MachineRow({ machine, confirming, busy, error, onToggle, onConfirm, onCancel }: MachineRowProps) {
+export function MachineRow({ machine, now, confirming, busy, error, onToggle, onConfirm, onCancel }: MachineRowProps) {
+  const work = assignmentWords(machine.assignment);
+  const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
     <article aria-label={machine.name} className="space-y-3 rounded-lg border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="min-w-0 font-mono text-sm font-semibold break-all">{machine.name}</h2>
-          {machine.healthy ? (
-            <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/15 font-mono text-[11px] whitespace-normal text-emerald-300">
-              Healthy
+          {badges.map((badge) => (
+            <Badge
+              key={badge}
+              variant="outline"
+              className={cn("font-mono text-[11px] whitespace-normal", machine.healthy ? BADGE_OK : BADGE_BAD)}
+            >
+              {badge}
             </Badge>
-          ) : machine.problems.length > 0 ? (
-            machine.problems.map((problem) => (
-              <Badge
-                key={problem}
-                variant="outline"
-                className="border-red-500/40 bg-red-500/15 font-mono text-[11px] whitespace-normal text-red-300"
-              >
-                {problemWords(problem)}
-              </Badge>
-            ))
-          ) : (
-            <Badge variant="outline" className="border-red-500/40 bg-red-500/15 font-mono text-[11px] whitespace-normal text-red-300">
-              Unhealthy
-            </Badge>
-          )}
+          ))}
         </div>
-
-        <div className="flex items-center gap-2">
-          <span className="text-sm text-muted-foreground">Auto accept</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={machine.auto_accept}
-            aria-label={"Auto accept for " + machine.name}
-            disabled={busy}
-            onClick={onToggle}
-            className="inline-flex min-w-11 items-center justify-center rounded-md p-2 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
+        <button
+          type="button"
+          role="switch"
+          aria-checked={machine.auto_accept}
+          aria-label={"Auto accept for " + machine.name}
+          disabled={busy}
+          onClick={onToggle}
+          className="inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
+        >
+          Auto accept
+          <span
+            aria-hidden="true"
+            className={cn(
+              "flex h-6 w-11 items-center rounded-full border transition-colors",
+              machine.auto_accept ? "border-primary bg-primary" : "border-zinc-600 bg-muted",
+            )}
           >
             <span
-              aria-hidden="true"
               className={cn(
-                "relative flex h-6 w-11 items-center rounded-full border transition-colors",
-                machine.auto_accept ? "border-primary bg-primary" : "border-border bg-muted",
+                "block size-4 rounded-full transition-transform",
+                machine.auto_accept ? "translate-x-6 bg-background" : "translate-x-1 bg-zinc-400",
               )}
-            >
-              <span
-                className={cn(
-                  "block size-4 rounded-full bg-background shadow transition-transform",
-                  machine.auto_accept ? "translate-x-6" : "translate-x-1",
-                )}
-              />
-            </span>
-          </button>
-          <span className="text-sm">{machine.auto_accept ? "On" : "Off"}</span>
-        </div>
+            />
+          </span>
+        </button>
       </div>
 
-      {confirming && (
+      {confirming && !machine.auto_accept && (
         <InlineConfirm
           question={"Allow auto accept for " + machine.name + "?"}
           confirmLabel="Turn on"
@@ -108,81 +88,61 @@ export function MachineRow({ machine, confirming, busy, error, onToggle, onConfi
         />
       )}
       {error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       )}
 
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Last check-in">{stamp(machine.last_check_in)}</Field>
-        <Field label="Version">{machine.zb_version || "—"}</Field>
-        <Field label="Assigned work">{assignmentWords(machine.assignment)}</Field>
-        <Field label="Warnings">
-          {machine.warnings.length === 0 ? (
-            "None"
-          ) : (
-            <ul className="space-y-1">
-              {machine.warnings.map((warning, i) => (
-                <li key={warning.kind + warning.session + warning.at + i} className="text-sm">
-                  <span>{warningWords(warning.kind)}</span>
-                  {warning.session && (
-                    <span className="ml-2 font-mono text-[11px] break-all text-muted-foreground">
-                      {warning.session}
-                    </span>
-                  )}
-                  {warning.at && (
-                    <span className="ml-2 font-mono text-[11px] text-muted-foreground">{stamp(warning.at)}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Field>
-      </dl>
+      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {machine.last_check_in && (
+          <span>
+            checked in <Ago ts={machine.last_check_in} now={now} />
+          </span>
+        )}
+        {machine.zb_version && <span>zb {machine.zb_version}</span>}
+        {work && <span className="text-foreground">{work}</span>}
+      </p>
+
+      {machine.warnings.length > 0 && (
+        <ul aria-label="Warnings" className="space-y-1">
+          {machine.warnings.map((warning, i) => (
+            <li key={i} className="flex flex-wrap items-baseline gap-x-3 text-sm [overflow-wrap:anywhere]">
+              <span className="text-amber-300">{warningWords(warning.kind)}</span>
+              <span className="font-mono text-[11px] break-all text-muted-foreground">{warning.session}</span>
+              {warning.at && (
+                <span className="text-xs text-muted-foreground">
+                  <Ago ts={warning.at} now={now} />
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </article>
   );
 }
 
 export function MachinesView() {
   const machines = useMachines();
+  const now = useNow(10_000);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  async function change(machine: Machine, next: boolean) {
-    setBusy(machine.name);
-    setErrors((old) => {
-      const copy = { ...old };
-      delete copy[machine.name];
-      return copy;
-    });
-    try {
-      const result = await setAutoAccept(machine.name, next);
-      if (result.kind === "failed") {
-        setErrors((old) => ({ ...old, [machine.name]: result.message }));
-      }
-      setConfirming(null);
-      void machinesStore.refresh();
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  function toggle(machine: Machine) {
-    const action = autoAcceptAction(machine.auto_accept);
-    if (action.needsConfirm) setConfirming(machine.name);
-    else void change(machine, action.next);
+  async function change(name: string, next: boolean) {
+    setBusy((old) => new Set(old).add(name));
+    setErrors((old) => ({ ...old, [name]: "" }));
+    const result = await setAutoAccept(name, next);
+    // Busy until the switch shows the server's answer.
+    await machinesStore.refresh();
+    if (result.kind === "failed") setErrors((old) => ({ ...old, [name]: result.message }));
+    setConfirming((old) => (old === name ? null : old));
+    setBusy((old) => new Set([...old].filter((other) => other !== name)));
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <ViewTitle>Machines</ViewTitle>
-        <PixelButton icon="refresh" onClick={() => void machinesStore.refresh()}>
-          Refresh
-        </PixelButton>
-      </div>
-
+    <div className="max-w-3xl space-y-5">
+      <ViewTitle>Machines</ViewTitle>
       {machines.data === null && machines.error ? (
         <ErrorAlert title="Couldn't load machines." onRetry={() => void machinesStore.refresh()} />
       ) : machines.data === null ? (
@@ -202,11 +162,16 @@ export function MachinesView() {
                 <MachineRow
                   key={machine.name}
                   machine={machine}
+                  now={now}
                   confirming={confirming === machine.name}
-                  busy={busy === machine.name}
+                  busy={busy.has(machine.name)}
                   error={errors[machine.name] ?? ""}
-                  onToggle={() => toggle(machine)}
-                  onConfirm={() => void change(machine, true)}
+                  onToggle={() => {
+                    // Turning it on asks first; turning it off goes at once.
+                    if (machine.auto_accept) void change(machine.name, false);
+                    else setConfirming(machine.name);
+                  }}
+                  onConfirm={() => void change(machine.name, true)}
                   onCancel={() => setConfirming(null)}
                 />
               ))}

@@ -91,7 +91,7 @@ test("loading a campaign detail, budgets, machines and program choices read thei
 });
 
 test("creating a campaign posts all inputs and returns its id", async () => {
-  answer({ campaign: { id: "c-4", status: "prepared", programs: [], targets: [] } }, 201);
+  answer({ id: "c-4", status: "prepared", programs: [], targets: [] }, 201);
   const result = await createCampaign(input);
   expect(result).toEqual({ kind: "ok", id: "c-4" });
   expect([calls[0].url, calls[0].init.method, calls[0].init.body]).toEqual([
@@ -99,11 +99,6 @@ test("creating a campaign posts all inputs and returns its id", async () => {
     "POST",
     JSON.stringify(input),
   ]);
-});
-
-test("a create answer with only an id is enough to open the campaign", async () => {
-  answer({ id: "c-9" }, 201);
-  expect(await createCampaign(input)).toEqual({ kind: "ok", id: "c-9" });
 });
 
 test("a create answer without a campaign id confirms nothing", async () => {

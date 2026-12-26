@@ -19,7 +19,6 @@ const detail: CampaignDetail = {
     started_at: "2026-01-05T10:00:00Z",
     ended_at: null,
   },
-  usage: { fleet: {}, machines: {} },
   limits: [
     { scope: "fleet", budget: "tokens", limit: 5000000, used: 1250000, mode: "warn" },
     { scope: "machine", machine: "hunt-box-1", budget: "tokens", limit: 2000000, used: 1250000, mode: "warn" },
@@ -40,47 +39,40 @@ const detail: CampaignDetail = {
   ],
 };
 
+const render = (over: Partial<CampaignDetail> = {}) =>
+  renderToStaticMarkup(createElement(CampaignDetailInfo, { detail: { ...detail, ...over } }));
+
 describe("CampaignDetailInfo", () => {
   test("shows fleet and machine limits and stop causes in the page's words", () => {
-    const html = renderToStaticMarkup(createElement(CampaignDetailInfo, { detail, revoking: null, onRevoke: () => {} }));
+    const html = render();
     expect(html).toContain("Fleet");
     expect(html).toContain("hunt-box-1");
-    expect(html).toContain("1,250,000 / 5,000,000 tokens");
-    expect(html).toContain("1,250,000 / 2,000,000 tokens");
+    expect(html).toContain("1.25M / 5M");
+    expect(html).toContain("1.25M / 2M");
     expect(html).toContain("stopped by you");
-    expect(html).toContain("tokens budget");
+    expect(html).toContain("hunt-box-1: tokens budget reached");
     expect(html).not.toMatch(/lane|expired|lapsed/i);
   });
 
   test("counted findings link by their three parts and bad refs stay plain text", () => {
-    const html = renderToStaticMarkup(createElement(CampaignDetailInfo, { detail, revoking: null, onRevoke: () => {} }));
+    const html = render();
     expect(html).toContain('href="/findings/example-platform/example-program/idor-export"');
     expect(html).toContain("broken-ref");
-  });
-
-  test("shows the waiting reason and time as text", () => {
-    const html = renderToStaticMarkup(createElement(CampaignDetailInfo, { detail, revoking: null, onRevoke: () => {} }));
-    expect(html).toContain("quota");
-    expect(html).toContain("2026-01-05 15:00 UTC");
+    expect(html).not.toContain('href="/findings/broken-ref');
   });
 
   test("the grant target is shown in full as plain text, never a link", () => {
-    const target = "curl " + "https://app.example.com/export?token=" + "x".repeat(400);
-    const html = renderToStaticMarkup(
-      createElement(CampaignDetailInfo, {
-        detail: { ...detail, grants: [{ ...detail.grants[0], target }] },
-        revoking: null,
-        onRevoke: () => {},
-      }),
-    );
+    const target = "curl https://app.example.com/export?token=" + "x".repeat(400);
+    const html = render({ grants: [{ ...detail.grants[0], target }] });
     expect(html).toContain(target);
     expect(html).not.toContain('href="https://app.example.com');
-    expect(html).toContain("[overflow-wrap:anywhere]");
+    expect(html).toContain(">Revoke<");
   });
 
-  test("revoking disables every revoke button while one is in flight", () => {
-    const html = renderToStaticMarkup(createElement(CampaignDetailInfo, { detail, revoking: "g-1", onRevoke: () => {} }));
-    expect(html).toContain("Revoking…");
-    expect(html).toContain("disabled");
+  test("an ended campaign has nothing left to wait for or revoke", () => {
+    const html = render({ campaign: { ...detail.campaign, status: "ended" } });
+    expect(html).toContain("curl https://app.example.com/export");
+    expect(html).not.toContain(">Revoke<");
+    expect(html).not.toContain("Waiting");
   });
 });

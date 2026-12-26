@@ -22,6 +22,11 @@ export function campaignDetailStore(id: string): ResourceStore<CampaignDetail> {
   return store;
 }
 
+/** Resolves when the list and the detail are newer than this call. */
+export function refreshCampaign(id: string): Promise<unknown> {
+  return Promise.all([campaignsStore.refresh(), campaignDetailStore(id).refresh()]);
+}
+
 export function useCampaigns(): Resource<Campaign[]> {
   return useSyncExternalStore(campaignsStore.subscribe, campaignsStore.getSnapshot);
 }

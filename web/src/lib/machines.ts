@@ -1,11 +1,5 @@
 // Machines as /api/machines answers them, and the words the page shows.
-import type { AnyObj } from "./api";
-
-const rec = (v: unknown): AnyObj | null =>
-  v !== null && typeof v === "object" && !Array.isArray(v) ? (v as AnyObj) : null;
-const text = (v: unknown): string => (typeof v === "string" ? v : "");
-const strings = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((item): item is string => typeof item === "string") : [];
+import { rec, strings, text } from "./campaigns";
 
 export interface Assignment {
   coordinator: boolean;
@@ -54,7 +48,7 @@ export function assignmentWords(assignment: Assignment): string {
   const words: string[] = [];
   if (assignment.coordinator) words.push("coordinator");
   if (assignment.orchestrator) words.push("orchestrator");
-  return words.length ? words.join(", ") : "none";
+  return words.join(", ");
 }
 
 function parseAssignment(value: unknown): Assignment {
@@ -100,15 +94,4 @@ export function parseMachines(body: unknown): Machine[] | null {
 
 export function machineNames(machines: Machine[]): string[] {
   return machines.map((machine) => machine.name);
-}
-
-export interface AutoAcceptAction {
-  next: boolean;
-  needsConfirm: boolean;
-}
-
-/** Turning it on asks first; turning it off goes at once. */
-export function autoAcceptAction(current: boolean): AutoAcceptAction {
-  const next = !current;
-  return { next, needsConfirm: next };
 }

@@ -27,7 +27,6 @@ test("the fleet budget fields label every budget and show the loaded values", ()
       errors: {},
       disabled: false,
       onChange: () => {},
-      idPrefix: "fleet",
     }),
   );
   expect(html).toContain("Time (hours)");
@@ -38,7 +37,7 @@ test("the fleet budget fields label every budget and show the loaded values", ()
   expect(html).toContain('value="4"');
   expect(html).toContain('value="3"');
   expect(html).toContain('value="5"');
-  expect(html).toContain("Min severity");
+  expect(html).toContain('aria-label="Fleet minimum severity"');
   expect(html).not.toMatch(/lane|expired|lapsed/i);
 });
 
@@ -52,9 +51,23 @@ test("field errors are announced next to their field", () => {
       errors: { "fleet.findings_price": "Enter a price of zero or more." },
       disabled: false,
       onChange: () => {},
-      idPrefix: "fleet",
     }),
   );
-  expect(html).toContain("Min price (USD)");
+  expect(html).toContain('aria-label="Fleet minimum price in USD"');
   expect(html).toContain("Enter a price of zero or more.");
+});
+
+test("a budget with no amount has its mode off and no findings filter", () => {
+  const html = renderToStaticMarkup(
+    createElement(BudgetScopeFields, {
+      scopeKey: "fleet",
+      scopeLabel: "Fleet",
+      draft: budgetsDraftOf({ fleet: {}, machines: {} }).fleet,
+      errors: {},
+      disabled: false,
+      onChange: () => {},
+    }),
+  );
+  expect(html.match(/<button[^>]*disabled[^>]*mode"/g)).toHaveLength(3);
+  expect(html).not.toContain("Counts from");
 });

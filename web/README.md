@@ -195,11 +195,13 @@ no box.
 
 Campaigns (/campaigns, /campaigns/new, /campaigns/{id}, /campaigns/budgets) and
 Machines (/machines) are admin only. The campaign list and current detail and
-the machine list refresh about every ten seconds while visible; a form being
-edited is never overwritten by a refresh. Budgets are saved whole; a machine
-listed in the settings but unknown to /api/machines is kept on save. Pure
-parsing, budget and campaign form round trips, and button rules live in
-src/lib/campaigns.ts and src/lib/machines.ts.
+the machine list refresh about every ten seconds while visible. The campaign
+form holds only the fields the admin changed, so a refresh updates the others
+and never overwrites typed text. After an action its buttons stay disabled
+until the new state is on screen. Budgets are saved whole: every listed machine
+is sent until Remove, and a value the form does not offer is sent back as it
+was. Pure parsing, budget and campaign form round trips, and button rules live
+in src/lib/campaigns.ts and src/lib/machines.ts.
 
 ## Fonts
 

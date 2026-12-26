@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import {
   assignmentWords,
-  autoAcceptAction,
   machineNames,
   parseMachines,
   problemWords,
@@ -53,7 +52,7 @@ test("reads the machine list and keeps the words the server sent", () => {
   ]);
 });
 
-test.each([[{}], [null], [{ machines: "none" }]])("%p is not a machine list", (body) => {
+test.each([[{}], [null], [{ machines: "" }]])("%p is not a machine list", (body) => {
   expect(parseMachines(body)).toBeNull();
 });
 
@@ -88,12 +87,7 @@ test("assigned work lists coordinator and orchestrator, or none", () => {
   expect(assignmentWords({ coordinator: true, orchestrator: false })).toBe("coordinator");
   expect(assignmentWords({ coordinator: false, orchestrator: true })).toBe("orchestrator");
   expect(assignmentWords({ coordinator: true, orchestrator: true })).toBe("coordinator, orchestrator");
-  expect(assignmentWords({ coordinator: false, orchestrator: false })).toBe("none");
-});
-
-test("turning auto accept on asks first and turning it off goes at once", () => {
-  expect(autoAcceptAction(false)).toEqual({ next: true, needsConfirm: true });
-  expect(autoAcceptAction(true)).toEqual({ next: false, needsConfirm: false });
+  expect(assignmentWords({ coordinator: false, orchestrator: false })).toBe("");
 });
 
 test("machineNames keeps the server order", () => {
