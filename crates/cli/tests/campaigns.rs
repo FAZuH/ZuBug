@@ -990,7 +990,9 @@ fn unhealthy_machine_gets_no_campaign_and_slots_refuse_unhealthy() {
     let response = web.plugin("POST", "/plugin/check-in", Some(&unhealthy));
     assert_eq!(response.status, 200, "{}", response.text());
     let response = response.json();
-    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
     assert_eq!(response["stop"], Value::Null);
     assert_eq!(response["limits"], json!([]));
     assert_eq!(response["gone_slots"], json!(["s-1"]));
@@ -1011,8 +1013,85 @@ fn unhealthy_machine_gets_no_campaign_and_slots_refuse_unhealthy() {
     let healthy = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(Some(&id))));
     assert_eq!(healthy.status, 200, "{}", healthy.text());
     assert_eq!(healthy.json()["campaign"]["id"], json!(id));
+    assert_eq!(
+        healthy.json()["campaign"]["assignment"],
+        json!({"coordinator": true, "orchestrator": true})
+    );
     let granted = web.plugin("PUT", "/plugin/slots/s-2", Some(&slot_body));
     assert_eq!(granted.json()["granted"], json!(true));
+}
+
+#[test]
+fn unhealthy_joined_machine_receives_operator_stop_and_never_joined_stays_null() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let check_in = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)));
+    assert_eq!(check_in.status, 200, "{}", check_in.text());
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Stop reaches unhealthy joined machine",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+    let stopped = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped.status, 200, "{}", stopped.text());
+
+    let mut unhealthy = checkin_body(Some(&id));
+    unhealthy["ready"]["workspace"] = json!(false);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&unhealthy));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["scope"], json!("fleet"));
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["limits"], json!([]));
+
+    let mut never_joined = checkin_for("ghost", Some(&id));
+    never_joined["ready"]["model"] = json!(false);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&never_joined));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["limits"], json!([]));
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let ghost = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("ghost"))
+        .expect("ghost registered");
+    assert_eq!(
+        ghost["assignment"],
+        json!({"coordinator": false, "orchestrator": false})
+    );
+
+    let healthy = web.plugin(
+        "POST",
+        "/plugin/check-in",
+        Some(&checkin_for("ghost", Some(&id))),
+    );
+    assert_eq!(healthy.status, 200, "{}", healthy.text());
+    assert_eq!(healthy.json()["campaign"]["id"], json!(id));
+    assert_eq!(
+        healthy.json()["campaign"]["assignment"],
+        json!({"coordinator": false, "orchestrator": true})
+    );
 }
 
 #[test]
