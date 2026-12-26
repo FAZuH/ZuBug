@@ -1,5 +1,6 @@
 // Permissions, questions and needs-you requests: forwarding campaign sessions'
 // asks to the server, applying decisions back, and keeping parked tasks blocked.
+import { Buffer } from "node:buffer"
 import { randomBytes } from "node:crypto"
 import { asRecord } from "../json.js"
 import type { FormDomainLike, PermissionDomainLike } from "../server.js"
@@ -11,8 +12,12 @@ import {
   formAnswer,
   formQuestions,
   permissionDetails,
+  permissionSendProblem,
+  questionListProblem,
+  requestIdsProblem,
   redactDeep,
   redactSecrets,
+  TEXT_LIMIT,
   type PermissionLike,
 } from "./requests.js"
 import type { CampaignRuntime } from "./runtime.js"
@@ -77,6 +82,17 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     busy.add(guarded)
     void guarded.then(() => busy.delete(guarded))
     return promise
+  }
+
+  const permissionDetailsOf = (permission: PermissionLike) => {
+    const source = asRecord(permission.source)
+    const callID = typeof source?.id === "string" ? source.id : undefined
+    const command = callID ? runtime.commands.get(callID) : undefined
+    const input = callID ? runtime.inputs.get(callID) : undefined
+    return permissionDetails(permission, {
+      ...(command !== undefined ? { command } : {}),
+      ...(input !== undefined ? { input } : {}),
+    })
   }
 
   const pendingOf = (id: string): PendingRequest | undefined => state.pending[id]
@@ -184,14 +200,18 @@ export function createRequestFlow(deps: RequestFlowDeps) {
 
   /** The ask is answered or gone in OpenCode: withdraw it on the server. */
   const closeServerRequest = async (pending: PendingRequest): Promise<void> => {
-    if (pending.sent) {
+    // The PUT response may have been lost after the server committed it.
+    if (pending.sent || pending.attempted) {
       try {
         await track(client.deleteRequest(pending.id))
       } catch (error) {
-        pending.closing = true
-        sayFailure(pending.id, "campaign request withdraw", error)
-        await persist()
-        return
+        const badId = /HTTP 400/.test(words(error))
+        if (!badId) {
+          pending.closing = true
+          sayFailure(pending.id, "campaign request withdraw", error)
+          await persist()
+          return
+        }
       }
     }
     await dropPending(pending.id)
@@ -207,12 +227,13 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       pending.kind === "permission"
         ? await replyPermission(pending.session, opencode, "reject", message)
         : await cancelForm(pending.session, opencode, message)
-    if (done) await dropPending(pending.id)
-    return done
+    if (!done) return false
+    if (pending.sent || pending.attempted) await closeServerRequest(pending)
+    else await dropPending(pending.id)
+    return true
   }
 
-  const sendPending = async (pending: PendingRequest): Promise<boolean> => {
-    const seq = ++comm
+  const sendPending = async (pending: PendingRequest): Promise<{ ok: boolean; reason?: string }> => {
     const base = {
       campaign: pending.campaign,
       machine: deps.machine,
@@ -230,7 +251,53 @@ export function createRequestFlow(deps: RequestFlowDeps) {
               detail: pending.detail ?? "",
               ...(pending.task ? { task: pending.task } : {}),
             }
+    const idsProblem = requestIdsProblem({
+      id: pending.id,
+      campaign: pending.campaign,
+      machine: deps.machine,
+      bootId: runtime.bootID,
+      session: pending.session,
+      kind: pending.kind,
+    })
+    const problem =
+      idsProblem ??
+      (pending.kind === "permission"
+        ? permissionSendProblem({
+            id: pending.id,
+            campaign: pending.campaign,
+            machine: deps.machine,
+            bootId: runtime.bootID,
+            session: pending.session,
+            kind: "permission",
+            tool: pending.tool ?? "unknown",
+            target: pending.target ?? "",
+          })
+        : pending.kind === "question"
+          ? questionListProblem(pending.questions ?? [])
+          : (pending.detail ?? "").trim() === ""
+            ? "detail must not be empty."
+            : pending.task && Buffer.byteLength(pending.task, "utf8") > TEXT_LIMIT
+              ? `the task is too long for the server (max ${TEXT_LIMIT / 1024} KiB).`
+              : undefined)
+    if (problem) {
+      const subject =
+        pending.kind === "permission"
+          ? "The permission request"
+          : pending.kind === "question"
+            ? "The question"
+            : "The needs-you request"
+      const message = `${subject} cannot be sent: ${problem}`
+      if (pending.kind !== "needs_you") {
+        pending.refused = message
+        await persist()
+        if (await refuseLocally(pending, message)) await persist()
+      }
+      return { ok: false, reason: message }
+    }
+    const seq = ++comm
     try {
+      pending.attempted = true
+      await persist()
       const answer = await track(client.putRequest(pending.id, body))
       pending.sent = true
       pending.sentAt = now()
@@ -251,16 +318,20 @@ export function createRequestFlow(deps: RequestFlowDeps) {
         pending.detail = typeof answer?.detail === "string" ? answer.detail : redactSecrets(pending.detail ?? "")
       }
       await persist()
-      return true
+      return { ok: true }
     } catch (error) {
       const status = /HTTP (\d{3})/.exec(words(error))?.[1]
       const permanent = status !== undefined && ["400", "403", "404", "409"].includes(status)
+      const reason = words(error)
       if (pending.kind !== "needs_you" && permanent) {
-        await refuseLocally(pending, `The ZuBug server refused the request (${words(error)}).`)
-        return false
+        const message = `The ZuBug server refused the request (${reason}).`
+        pending.refused = message
+        await persist()
+        if (await refuseLocally(pending, message)) await persist()
+        return { ok: false, reason: message }
       }
       sayFailure(pending.id, "campaign request", error)
-      return false
+      return { ok: false, reason }
     }
   }
 
@@ -276,16 +347,27 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       await replyPermission(sessionID, permission.id, "reject", `The campaign ${entry.campaign} is over.`)
       return
     }
-    const source = asRecord(permission.source)
-    const callID = typeof source?.id === "string" ? source.id : undefined
-    const command = callID ? runtime.commands.get(callID) : undefined
-    const details = permissionDetails(permission, command)
+    const details = permissionDetailsOf(permission)
     if (canAutoAccept()) {
       if (await replyPermission(sessionID, permission.id, "once")) return
       // A failed reply falls back to asking the server, never to "always".
     }
     const id = requestIdFor(permission.id)
     if (state.pending[id]) return
+    const problem = permissionSendProblem({
+      id,
+      campaign: entry.campaign,
+      machine: deps.machine,
+      bootId: runtime.bootID,
+      session: sessionID,
+      kind: "permission",
+      tool: details.tool,
+      target: details.target,
+    })
+    if (problem) {
+      await replyPermission(sessionID, permission.id, "reject", `The permission request cannot be sent: ${problem}`)
+      return
+    }
     const pending: PendingRequest = {
       id,
       kind: "permission",
@@ -318,13 +400,29 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       await cancelForm(sessionID, form.id, `The campaign ${entry.campaign} is over.`)
       return
     }
+    const id = requestIdFor(form.id)
+    if (state.pending[id]) return
+    const idsProblem = requestIdsProblem({
+      id,
+      campaign: entry.campaign,
+      machine: deps.machine,
+      bootId: runtime.bootID,
+      session: sessionID,
+      kind: "question",
+    })
+    if (idsProblem) {
+      await cancelForm(sessionID, form.id, `The question cannot be sent: ${idsProblem}`)
+      return
+    }
     const mapped = formQuestions(form)
+    if (mapped.problem) {
+      await cancelForm(sessionID, form.id, `The question cannot be sent: ${mapped.problem}`)
+      return
+    }
     if (mapped.keys.length === 0) {
       await cancelForm(sessionID, form.id, "The question had no fields to answer.")
       return
     }
-    const id = requestIdFor(form.id)
-    if (state.pending[id]) return
     const pending: PendingRequest = {
       id,
       kind: "question",
@@ -382,61 +480,73 @@ export function createRequestFlow(deps: RequestFlowDeps) {
   const findOpenAsk = async (
     kind: "permission" | "question",
     opencodeID: string,
-  ): Promise<PendingRequest | undefined> => {
-    if (kind === "permission" && !deps.permission?.list) return undefined
-    if (kind === "question" && !deps.form?.list) return undefined
-    for (const sessionID of Object.keys(state.sessions)) {
+  ): Promise<{ pending?: PendingRequest; gone: boolean }> => {
+    if (kind === "permission" && !deps.permission?.list) return { gone: false }
+    if (kind === "question" && !deps.form?.list) return { gone: false }
+    const sessions = Object.keys(state.sessions)
+    if (sessions.length === 0) return { gone: false }
+    let failed = false
+    let listed = 0
+    for (const sessionID of sessions) {
       if (kind === "permission") {
         let items: Record<string, unknown>[]
         try {
           items = listOf(await deps.permission!.list!({ sessionID }))
+          listed += 1
         } catch {
+          failed = true
           continue
         }
         const item = items.find((one) => one.id === opencodeID)
         if (!item) continue
         const permission = { ...item, sessionID } as PermissionLike
-        const source = asRecord(permission.source)
-        const command = typeof source?.id === "string" ? runtime.commands.get(source.id) : undefined
-        const details = permissionDetails(permission, command)
+        const details = permissionDetailsOf(permission)
         return {
-          id: requestIdFor(opencodeID),
-          kind: "permission",
-          campaign: state.campaign?.id ?? "",
-          session: sessionID,
-          opencode: opencodeID,
-          tool: details.tool,
-          target: details.target,
-          detail: details.detail,
-          sent: true,
-          created: now(),
-          deadline: localDeadline(),
+          pending: {
+            id: requestIdFor(opencodeID),
+            kind: "permission",
+            campaign: state.campaign?.id ?? "",
+            session: sessionID,
+            opencode: opencodeID,
+            tool: details.tool,
+            target: details.target,
+            detail: details.detail,
+            sent: true,
+            created: now(),
+            deadline: localDeadline(),
+          },
+          gone: false,
         }
       }
       let items: Record<string, unknown>[]
       try {
         items = listOf(await deps.form!.list!({ sessionID }))
+        listed += 1
       } catch {
+        failed = true
         continue
       }
       const form = items.find((one) => one.id === opencodeID)
       if (!form) continue
       const mapped = formQuestions({ ...form, sessionID })
       return {
-        id: requestIdFor(opencodeID),
-        kind: "question",
-        campaign: state.campaign?.id ?? "",
-        session: sessionID,
-        opencode: opencodeID,
-        questions: mapped.questions,
-        keys: mapped.keys,
-        multiple: mapped.multiple,
-        sent: true,
-        created: now(),
-        deadline: localDeadline(),
+        pending: {
+          id: requestIdFor(opencodeID),
+          kind: "question",
+          campaign: state.campaign?.id ?? "",
+          session: sessionID,
+          opencode: opencodeID,
+          questions: mapped.questions,
+          keys: mapped.keys,
+          multiple: mapped.multiple,
+          sent: true,
+          created: now(),
+          deadline: localDeadline(),
+        },
+        gone: false,
       }
     }
-    return undefined
+    return { gone: !failed && listed > 0 }
   }
 
   const finishDecision = async (pending: PendingRequest | undefined, decision: Decision): Promise<void> => {
@@ -483,6 +593,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       await applyNeedsYou(undefined, decision)
       return
     }
+    let lookupFailed = false
     if (!pending && suffix !== undefined) {
       const kinds: Array<"permission" | "question"> =
         suffix.startsWith("frm_") || decision.outcome === "answered"
@@ -491,11 +602,16 @@ export function createRequestFlow(deps: RequestFlowDeps) {
             ? ["permission"]
             : ["permission", "question"]
       for (const kind of kinds) {
-        pending = await findOpenAsk(kind, suffix)
-        if (pending) break
+        const found = await findOpenAsk(kind, suffix)
+        if (found.pending) {
+          pending = found.pending
+          break
+        }
+        if (!found.gone) lookupFailed = true
       }
     }
     if (!pending) {
+      if (lookupFailed) return
       // Nothing is open here any more: record it so the server stops repeating it.
       if (!state.applied.includes(decision.id)) state.applied.push(decision.id)
       await persist()
@@ -613,9 +729,10 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       if (pending.kind !== "permission" && pending.kind !== "question") continue
       if (pending.closing || pending.deadline === undefined || at < pending.deadline) continue
       const message =
-        pending.kind === "permission"
+        pending.refused ??
+        (pending.kind === "permission"
           ? "The permission request timed out without an answer."
-          : "The question timed out without an answer."
+          : "The question timed out without an answer.")
       await refuseLocally(pending, message)
     }
   }
@@ -665,10 +782,14 @@ export function createRequestFlow(deps: RequestFlowDeps) {
   }
 
   const flush = async (): Promise<void> => {
-    if (!deps.online()) return
     for (const pending of Object.values(state.pending)) {
-      if (pending.sent || pending.closing) continue
+      if (pending.closing) continue
       if (pending.kind !== "permission" && pending.kind !== "question") continue
+      if (pending.refused) {
+        if (await refuseLocally(pending, pending.refused)) await persist()
+        continue
+      }
+      if (!deps.online() || pending.sent) continue
       await sendPending(pending)
     }
   }
@@ -682,10 +803,16 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       if (at - (pending.extendedAt ?? pending.created) < EXTEND_BLOCK_MS) continue
       try {
         const extended = await board.extendBlock(pending.task, pending.by)
-        if (!extended && pending.session) {
+        if (!extended) {
+          if (!pending.session) {
+            // Restored from open_requests without a session: never block as an empty one.
+            pending.extendedAt = at
+            await persist()
+            continue
+          }
           const name = await board.blockTask(pending.session, pending.task, pending.detail ?? "Needs you.")
           pending.by = name
-        } else if (extended && pending.by === undefined) {
+        } else if (pending.by === undefined && pending.session) {
           pending.by = await board.name(pending.session).catch(() => undefined)
         }
         pending.extendedAt = at
@@ -782,6 +909,8 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     const detail = rawDetail
     const rawTask = typeof args?.task === "string" ? args.task.trim() : typeof args?.task === "number" ? String(args.task) : ""
     const task = rawTask === "" ? undefined : rawTask
+    if (task && Buffer.byteLength(task, "utf8") > TEXT_LIMIT)
+      throw new Error(`ZuBug campaign: the task is too long for the server (max ${TEXT_LIMIT / 1024} KiB).`)
     const board = deps.board()
     if (task && !board) throw new Error("ZuBug campaign: the board is unavailable, so task #" + task + " cannot be parked.")
     let id = ""
@@ -789,6 +918,15 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       id = `${prefix}ny_${randomBytes(8).toString("hex")}`
       if (!state.pending[id]) break
     }
+    const idsProblem = requestIdsProblem({
+      id,
+      campaign: entry.campaign,
+      machine: deps.machine,
+      bootId: runtime.bootID,
+      session: sessionID,
+      kind: "needs_you",
+    })
+    if (idsProblem) throw new Error(`ZuBug campaign: the needs-you request cannot be filed: ${idsProblem}`)
     const pending: PendingRequest = {
       id,
       kind: "needs_you",
@@ -801,9 +939,10 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     }
     state.pending[id] = pending
     await persist()
-    if (!(await sendPending(pending))) {
+    const sent = await sendPending(pending)
+    if (!sent.ok) {
       await dropPending(id)
-      throw new Error("ZuBug campaign: the needs-you request could not be filed; the server did not accept it.")
+      throw new Error(`ZuBug campaign: the needs-you request could not be filed: ${sent.reason ?? "the server did not accept it"}`)
     }
     if (task && board) {
       try {

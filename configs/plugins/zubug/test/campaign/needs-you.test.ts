@@ -142,11 +142,31 @@ describe("needs you", () => {
   })
 
   test("only campaign sessions with a synced server and a detail can file one", async () => {
-    const { plugin, labelledTask } = await setup()
+    const { server, plugin, labelledTask } = await setup()
     const id = await labelledTask("bad")
 
     await expect(plugin.call("ses_mine", "zubug_needs_you", { detail: "Help", task: id })).rejects.toThrow("campaign sessions")
     await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "  ", task: id })).rejects.toThrow("detail is required")
+    expect(server.requestPuts).toEqual([])
+  })
+
+  test("a task over 16 KiB (UTF-8 bytes) is refused before anything is sent", async () => {
+    const { server, plugin } = await setup()
+    const task = "é".repeat(9000)
+
+    await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "Need help", task })).rejects.toThrow(/task.*16 KiB/)
+    expect(server.requestPuts).toEqual([])
+  })
+
+  test("a server 400 rejects the tool with the reason and leaves no pending request", async () => {
+    const { server, plugin, tick } = await setup()
+    server.mode.requestFail = 400
+
+    await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "Need help" })).rejects.toThrow(/made to fail/)
+    await tick()
+
+    expect(server.requestPuts).toEqual([])
+    expect(plugin.tools.has("zubug_needs_you")).toBe(true)
   })
 
   test("while open the task's block is extended", async () => {
@@ -172,6 +192,23 @@ describe("needs you", () => {
     const task = await taskOf(board, id)
     expect(task.message.task.state).toBe("ready")
     expect(task.replies.map((one: { text: string }) => one.text).join("\n")).toContain("deadbolt://example-vault/example-item/password")
+  })
+
+  test("a restored needs-you request with no session does not try to block the task as an empty session", async () => {
+    const first = await setup()
+    const { id, request } = await first.open("empty-session")
+    first.server.mode.openRequests = [{ id: request, kind: "needs_you", task: id }]
+    const second = await first.restarted(memoryStorage())
+    await first.tick()
+    await second.task("ses_mine", { action: "unblock", id })
+    const blocks = () => first.proxy.requests.filter((one) => one.path.endsWith(`/tasks/${id}/block`)).length
+    const before = blocks()
+
+    first.clock.now += 6 * 60 * 60 * 1000 + 1
+    await first.tick()
+
+    expect(blocks()).toBe(before)
+    expect((await taskOf(first.board, id)).message.task.state).toBe("ready")
   })
 
   test("dismiss after a restart stays blocked and posts the message", async () => {

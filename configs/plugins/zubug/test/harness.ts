@@ -181,6 +181,8 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   let permissionReplyFailures = 0
   let formReplyFailures = 0
   let formCancelFailures = 0
+  let permissionListFailures = 0
+  let formListFailures = 0
   const ctx = {
     ...options.context,
     options: { _events: options.events ?? false, ...options.options },
@@ -219,6 +221,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
       form: {
         list: async (input?: { sessionID: string }) => {
           formLists.push(input?.sessionID ?? "")
+          if (formListFailures > 0) {
+            formListFailures -= 1
+            throw new Error("form list failed")
+          }
           return forms.get(input?.sessionID ?? "") ?? []
         },
         reply: async (input: Record<string, unknown>) => {
@@ -248,6 +254,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     permission: {
       list: async (input?: { sessionID: string }) => {
         permissionLists.push(input?.sessionID ?? "")
+        if (permissionListFailures > 0) {
+          permissionListFailures -= 1
+          throw new Error("permission list failed")
+        }
         return permissions.get(input?.sessionID ?? "") ?? []
       },
       reply: async (input: Record<string, unknown>) => {
@@ -320,6 +330,12 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     },
     failFormCancel: (times = 1) => {
       formCancelFailures = times
+    },
+    failPermissionList: (times = 1) => {
+      permissionListFailures = times
+    },
+    failFormList: (times = 1) => {
+      formListFailures = times
     },
     stop,
     prompt: (sessionID: string) => trigger("prompt", sessionID),

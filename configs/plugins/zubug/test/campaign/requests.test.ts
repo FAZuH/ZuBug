@@ -70,6 +70,12 @@ async function hunting(server = fakeCampaignServer(), options: Parameters<typeof
   return { harness, server, foreman, hunter: "ses_hunter" }
 }
 
+/** A string over a byte limit, even though its JS length can be under it. */
+const over = (limit: number): string => "é".repeat(Math.floor(limit / 2) + 1)
+
+const putAttempts = (server: ReturnType<typeof fakeCampaignServer>): number =>
+  server.requests.filter((one) => one.method === "PUT" && one.path.startsWith("/plugin/requests/")).length
+
 describe("permissions", () => {
   test("a campaign session's shell ask is sent with the full command from execute.before", async () => {
     const { harness, server } = await hunting()
@@ -155,6 +161,72 @@ describe("permissions", () => {
     expect(first).not.toBe(second)
     expect(first).toContain("per_a")
     expect(second).toContain("per_b")
+  })
+
+  test("an MCP tool ask puts its full arguments in detail and a target that follows the change", async () => {
+    const { harness, server } = await hunting()
+    const secret = "sk-mcp-abcdefgh12345678"
+    const input = { name: "example-platform/example-program", title: "Example", note: `use ${secret}` }
+    await askPermission(harness, {
+      id: "per_mcp1",
+      action: "zb-1a_add_program",
+      resources: ["*"],
+      metadata: { input },
+      source: { type: "tool", messageID: "msg_1", id: "call_mcp1" },
+    })
+    await askPermission(harness, {
+      id: "per_mcp2",
+      action: "zb-1a_add_program",
+      resources: ["*"],
+      metadata: { input: { ...input, name: "example-platform/other" } },
+      source: { type: "tool", messageID: "msg_2", id: "call_mcp2" },
+    })
+
+    const first = server.requestPuts[0]!.body
+    const second = server.requestPuts[1]!.body
+    expect(first.tool).toBe("zb-1a_add_program")
+    expect(JSON.parse(String(first.detail))).toEqual(input)
+    // Raw goes to the server, which masks it before the page sees it.
+    expect(first.detail).toContain(secret)
+    expect(JSON.parse(String(first.target))).toEqual(input)
+    expect(first.target).not.toBe("*")
+    expect(second.target).not.toBe(first.target)
+  })
+
+  test("a Code Mode nested tool ask carries its arguments and a change-bound target", async () => {
+    const { harness, server } = await hunting()
+    const input = { name: "example-platform/example-program", set: ["title=Changed"] }
+    await askPermission(harness, {
+      id: "per_nested",
+      action: "zb-1a_update_program",
+      resources: ["*"],
+      metadata: { input },
+      source: { type: "tool", messageID: "msg_7", id: "call_msg_7_1" },
+    })
+
+    const body = server.requestPuts[0]!.body
+    expect(body.tool).toBe("zb-1a_update_program")
+    expect(JSON.parse(String(body.detail))).toEqual(input)
+    expect(JSON.parse(String(body.target))).toEqual(input)
+  })
+
+  test("a plugin tool ask without metadata arguments takes them from execute.before", async () => {
+    const { harness, server } = await hunting()
+    const input = { detail: "Needs a second account", task: "41" }
+    await harness.before("ses_hunter", "zubug_needs_you", input, "call_ny")
+
+    await askPermission(harness, {
+      id: "per_ny",
+      action: "zubug_needs_you",
+      resources: ["*"],
+      metadata: {},
+      source: { type: "tool", messageID: "msg_3", id: "call_ny" },
+    })
+
+    const body = server.requestPuts[0]!.body
+    expect(body.tool).toBe("zubug_needs_you")
+    expect(JSON.parse(String(body.detail))).toEqual(input)
+    expect(JSON.parse(String(body.target))).toEqual(input)
   })
 
   test("the raw target and detail go to the server, which hashes raw before masking", async () => {
@@ -462,5 +534,276 @@ describe("questions", () => {
     await harness.event("form.cancelled", { sessionID: "ses_hunter", id: "frm_1" })
 
     expect(server.requestDeletes).toEqual(["r-hunt-box-1-frm_1"])
+  })
+})
+
+describe("server request limits", () => {
+  test("a request id over 1 KiB is refused with the reason and not sent", async () => {
+    const { harness, server } = await hunting()
+
+    await askPermission(harness, { id: "p".repeat(1020) })
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]!.decision).toBe("reject")
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/request id.*1 KiB/)
+  })
+
+  test("a session id over 1 KiB is refused with the reason and not sent", async () => {
+    const { harness, server, foreman } = await hunting()
+    const longSession = `ses_${"s".repeat(1030)}`
+    await harness.spawn(foreman, longSession, "hunter", "call_ok")
+
+    await askPermission(harness, { id: "per_1", sessionID: longSession })
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/session.*1 KiB/)
+  })
+
+  test("a tool action over 16 KiB is refused and not sent", async () => {
+    const { harness, server } = await hunting()
+
+    await askPermission(harness, { action: over(16 * 1024) })
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/tool.*16 KiB/)
+  })
+
+  test("an empty target is refused and not sent", async () => {
+    const { harness, server } = await hunting()
+    await harness.before("ses_hunter", "shell", { command: "" }, "call_1")
+
+    await askPermission(harness)
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/target is required/)
+  })
+
+  test("an overlong target and detail are still sent because the server truncates them", async () => {
+    const { harness, server } = await hunting()
+    const command = "a".repeat(16 * 1024 + 50)
+    const detail = "b".repeat(4 * 1024 + 50)
+    await harness.before("ses_hunter", "shell", { command }, "call_1")
+
+    await askPermission(harness, { message: detail })
+
+    expect(server.requestPuts).toHaveLength(1)
+    expect(server.requestPuts[0]!.body.target).toBe(command)
+    expect(server.requestPuts[0]!.body.detail).toBe(detail)
+    expect(harness.permissionReplies).toEqual([])
+  })
+
+  test("a server 400 refuses the permission with the reason and is not retried", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 400
+
+    await askPermission(harness)
+    await harness.tick()
+    await harness.tick()
+
+    expect(putAttempts(server)).toBe(1)
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toContain("made to fail")
+    expect(harness.permissionReplies.some((one) => one.decision === "once")).toBe(false)
+  })
+
+  test("a failed local refusal after a 400 retries the refusal, not the PUT", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 400
+    harness.failPermissionReply(1)
+
+    await askPermission(harness)
+    expect(harness.permissionReplies).toEqual([])
+    expect(putAttempts(server)).toBe(1)
+
+    await harness.tick()
+    expect(putAttempts(server)).toBe(1)
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toContain("made to fail")
+  })
+
+  test("a server 400 cancels the question with the reason and is not retried", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 400
+
+    await askForm(harness)
+    await harness.tick()
+
+    expect(putAttempts(server)).toBe(1)
+    expect(harness.formCancels).toHaveLength(1)
+    expect(harness.formCancels[0]).toMatchObject({ formID: "frm_1" })
+    expect(String(harness.formCancels[0]!.message)).toContain("made to fail")
+    expect(harness.formReplies).toEqual([])
+  })
+})
+
+describe("question limits", () => {
+  const base = (key: string, title: string, description = title, options: unknown[] = [{ label: "ok" }]) => ({
+    key,
+    title,
+    description,
+    type: "select",
+    custom: true,
+    options,
+  })
+
+  test("more than 64 questions cancels the form without cutting any", async () => {
+    const { harness, server } = await hunting()
+    const fields = Array.from({ length: 65 }, (_, index) => base(`q${index}`, `Question ${index}`))
+
+    await askForm(harness, QUESTION_FORM(fields))
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/64/)
+  })
+
+  test("more than 256 options cancels the form without cutting any", async () => {
+    const { harness, server } = await hunting()
+    const options = Array.from({ length: 257 }, (_, index) => ({ label: `option ${index}`, description: "" }))
+
+    await askForm(harness, QUESTION_FORM([base("q0", "Pick", "Pick one", options)]))
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/256/)
+  })
+
+  test.each([
+    ["a question header", (long: string) => [base("q0", long, "Question")]],
+    ["a question text", (long: string) => [base("q0", "Title", long)]],
+    ["an option label", (long: string) => [base("q0", "Title", "Question", [{ label: long }])]],
+    ["an option description", (long: string) => [base("q0", "Title", "Question", [{ label: "ok", description: long }])]],
+  ])("%s over 16 KiB (even counted as UTF-8 bytes) cancels the form", async (_name, fields) => {
+    const { harness, server } = await hunting()
+    const long = over(16 * 1024)
+    expect(long.length).toBeLessThan(16 * 1024)
+
+    await askForm(harness, QUESTION_FORM(fields(long)))
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/16 KiB/)
+  })
+
+  test("a form id over 1 KiB cancels the form without sending it", async () => {
+    const { harness, server } = await hunting()
+    const form = QUESTION_FORM()
+    form.form.id = "f".repeat(1030)
+
+    await askForm(harness, form)
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/request id.*1 KiB/)
+  })
+
+  test("an empty question cancels instead of being sent for a 400", async () => {
+    const { harness, server } = await hunting()
+
+    await askForm(harness, QUESTION_FORM([base("q0", "", "")]))
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/question/i)
+  })
+
+  test("a question field without a key or an option without a label cancels instead of being dropped", async () => {
+    const { harness, server } = await hunting()
+
+    await askForm(harness, QUESTION_FORM([{ ...base("q0", "Title"), key: undefined }]))
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/key/i)
+
+    harness.formCancels.length = 0
+    await askForm(
+      harness,
+      QUESTION_FORM([
+        {
+          ...base("q1", "Title"),
+          options: [{ value: "", label: "", description: "" }, { label: "ok" }],
+        },
+      ]),
+    )
+    expect(server.requestPuts).toEqual([])
+    expect(harness.formCancels).toHaveLength(1)
+    expect(String(harness.formCancels[0]!.message)).toMatch(/label/i)
+  })
+})
+
+describe("uncertain PUT and decision lookup", () => {
+  test("a permission whose PUT errored is withdrawn when answered in OpenCode", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 500
+    await askPermission(harness)
+    expect(server.requestPuts).toEqual([])
+    server.mode.requestFail = null
+
+    await harness.event("permission.replied", { sessionID: "ses_hunter", requestID: "per_1" })
+
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+  })
+
+  test("a permission whose PUT errored is withdrawn when its session goes", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 500
+    await askPermission(harness)
+    server.mode.requestFail = null
+
+    await harness.event("session.deleted", { sessionID: "ses_hunter" })
+
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+  })
+
+  test("a permission whose PUT errored is withdrawn when the local timer fires", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 500
+    await askPermission(harness)
+    server.mode.requestFail = null
+    harness.clock.now += 31 * 60_000
+
+    await harness.tick()
+
+    expect(harness.permissionReplies[0]).toMatchObject({ requestID: "per_1", decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toContain("timed out")
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+  })
+
+  test("a decision whose open-ask lookup failed is retried, not marked applied", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await hunting(server, { storage })
+    await askPermission(first.harness)
+    await first.harness.stop()
+    for (const [key, value] of storage.data) {
+      if (!key.startsWith("zubug.campaign.v1:") || !value || typeof value !== "object") continue
+      const state = value as { pending?: Record<string, unknown> }
+      if (state.pending) state.pending = {}
+      storage.data.set(key, state)
+    }
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+    })
+    server.mode.decisions = [{ id: "r-hunt-box-1-per_1", outcome: "approved_once" }]
+    const stateKey = [...storage.data.keys()].find((key) => key.startsWith("zubug.campaign.v1:"))!
+    const sessions = Object.keys(((storage.data.get(stateKey) as { sessions?: Record<string, unknown> }).sessions) ?? {}).length
+    again.failPermissionList(sessions)
+
+    await again.tick()
+    expect(again.permissionReplies).toEqual([])
+    expect(server.last().applied).toEqual([])
+
+    again.permissions.set("ses_hunter", [PERMISSION()])
+    await again.tick()
+    expect(again.permissionReplies).toEqual([
+      { sessionID: "ses_hunter", requestID: "per_1", decision: "once" },
+    ])
   })
 })

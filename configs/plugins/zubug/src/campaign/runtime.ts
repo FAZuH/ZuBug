@@ -27,6 +27,8 @@ export interface CampaignRuntime {
   shells: Map<string, Shell>
   /** Recent shell commands by call id, for permission targets. */
   commands: Map<string, string>
+  /** Recent tool inputs by call id, for permission details when the ask carries none. */
+  inputs: Map<string, unknown>
 }
 
 export function campaignRuntime(): CampaignRuntime {
@@ -36,6 +38,7 @@ export function campaignRuntime(): CampaignRuntime {
     runs: new Map(),
     shells: new Map(),
     commands: new Map(),
+    inputs: new Map(),
   })
 }
 

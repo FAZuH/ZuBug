@@ -7,6 +7,7 @@ import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.
 import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
+import { slotSendProblem } from "./requests.js"
 import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
 
@@ -169,6 +170,8 @@ export function createController(deps: ControllerDeps) {
     // A follow-up to a subagent that still runs joins its run.
     if (target && Object.values(state.slots).some((slot) => slot.child === target)) return
     const id = `s-${sessionID}-${callID}`
+    const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
+    if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
     const ends = target ? run(target).ends : 0
     let answer
     try {
@@ -184,27 +187,33 @@ export function createController(deps: ControllerDeps) {
     await persist()
   }
 
+  const rememberCall = <T>(map: Map<string, T>, id: string, value: T): void => {
+    map.delete(id)
+    map.set(id, value)
+    if (map.size > 2000) {
+      for (const key of map.keys()) {
+        map.delete(key)
+        if (map.size <= 1500) break
+      }
+    }
+  }
+
   const beforeTool = async (call: ToolCall): Promise<void> => {
     const args = asRecord(call.input)
-    if (call.id && typeof args?.command === "string") {
-      const entry = await registry.resolve(call.sessionID)
-      if (entry) {
+    let entry = call.id ? await registry.resolve(call.sessionID) : undefined
+    if (call.id && entry) {
+      if (typeof args?.command === "string") {
         // The permission ask names only the call id; the full command is here.
-        runtime.commands.delete(call.id)
-        runtime.commands.set(call.id, args.command)
-        if (runtime.commands.size > 2000) {
-          for (const key of runtime.commands.keys()) {
-            runtime.commands.delete(key)
-            if (runtime.commands.size <= 1500) break
-          }
-        }
+        rememberCall(runtime.commands, call.id, args.command)
       }
+      // A tool ask may carry no metadata; keep its input by call id.
+      rememberCall(runtime.inputs, call.id, call.input)
     }
     const subagent = call.tool === "subagent"
     const claim = call.tool === "zboard_task" && args?.action === "claim"
     const elsewhere = SESSION_TOOLS.has(call.tool)
     if (!subagent && !claim && !elsewhere) return
-    const entry = await registry.resolve(call.sessionID)
+    if (!entry) entry = await registry.resolve(call.sessionID)
     if (!entry) return
     if (elsewhere)
       throw new Error(
@@ -411,6 +420,12 @@ export function createController(deps: ControllerDeps) {
         continue
       }
       if (run(child).ends > slot.ends && !run(child).running && !outstanding(child)) {
+        delete state.slots[id]
+        continue
+      }
+      const problem = slotSendProblem({ id, campaign: slot.campaign, machine: deps.machine, session: slot.session })
+      if (problem) {
+        deps.log(new Error(`campaign slot: ${problem}`))
         delete state.slots[id]
         continue
       }

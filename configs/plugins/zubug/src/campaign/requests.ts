@@ -1,7 +1,123 @@
 // The wire shapes of requests and the rules for what goes on the page.
+import { Buffer } from "node:buffer"
 import { asRecord } from "../json.js"
 import type { Decision } from "./protocol.js"
 import type { PendingRequest } from "./state.js"
+
+export const ID_LIMIT = 1024
+export const TEXT_LIMIT = 16 * 1024
+export const MAX_QUESTIONS = 64
+export const MAX_OPTIONS = 256
+
+const bytes = (text: string): number => Buffer.byteLength(text, "utf8")
+const limitLabel = (limit: number): string => (limit % 1024 === 0 ? `${limit / 1024} KiB` : `${limit} bytes`)
+const tooLong = (label: string, text: string, limit: number): string | undefined =>
+  bytes(text) > limit ? `${label} is too long for the server (max ${limitLabel(limit)}).` : undefined
+
+export interface RequestIds {
+  id: string
+  campaign: string
+  machine: string
+  bootId: string
+  session: string
+  kind: string
+}
+
+/** Why the server's id limits refuse this request body, if they do. */
+export function requestIdsProblem(ids: RequestIds): string | undefined {
+  for (const [label, value] of [
+    ["campaign", ids.campaign],
+    ["machine", ids.machine],
+    ["boot_id", ids.bootId],
+    ["session", ids.session],
+    ["kind", ids.kind],
+    ["request id", ids.id],
+  ] as const) {
+    if (value.trim() === "") return `${label} is required.`
+    const problem = tooLong(label, value, ID_LIMIT)
+    if (problem) return problem
+  }
+  return undefined
+}
+
+export interface PermissionSendFields extends RequestIds {
+  tool: string
+  target: string
+}
+
+export interface SlotSendFields {
+  id: string
+  campaign: string
+  machine: string
+  session: string
+}
+
+/** Why the server's id limits refuse this slot ask, if they do. */
+export function slotSendProblem(fields: SlotSendFields): string | undefined {
+  for (const [label, value] of [
+    ["campaign", fields.campaign],
+    ["machine", fields.machine],
+    ["session", fields.session],
+    ["slot id", fields.id],
+  ] as const) {
+    if (value.trim() === "") return `${label} is required.`
+    const problem = tooLong(label, value, ID_LIMIT)
+    if (problem) return problem
+  }
+  return undefined
+}
+
+/** Why the server's limits refuse this permission ask, if they do. */
+export function permissionSendProblem(fields: PermissionSendFields): string | undefined {
+  const ids = requestIdsProblem(fields)
+  if (ids) return ids
+  if (fields.tool.trim() === "") return "tool is required."
+  const tool = tooLong("tool", fields.tool, TEXT_LIMIT)
+  if (tool) return tool
+  if (fields.target.trim() === "") return "target is required."
+  return undefined
+}
+
+/** Why the server's limits refuse these already mapped questions, if they do. */
+export function questionListProblem(raw: unknown): string | undefined {
+  if (!Array.isArray(raw)) return "questions are not a list."
+  if (raw.length === 0) return "questions must not be empty."
+  if (raw.length > MAX_QUESTIONS)
+    return `the form has ${raw.length} questions; the server accepts at most ${MAX_QUESTIONS}.`
+  for (const item of raw) {
+    const question = asRecord(item)
+    if (!question) return "a question is not an object."
+    if (question.header !== undefined && typeof question.header !== "string")
+      return "a question header must be a string."
+    const head = typeof question.header === "string" ? question.header : ""
+    if (question.question !== undefined && typeof question.question !== "string")
+      return "a question must be a string."
+    const text = typeof question.question === "string" ? question.question : ""
+    if (text.trim() === "") return "a question is empty; the server requires question text."
+    if (question.options !== undefined && !Array.isArray(question.options))
+      return "a question's options are not a list."
+    const options: unknown[] = Array.isArray(question.options) ? question.options : []
+    if (options.length > MAX_OPTIONS)
+      return `a question has ${options.length} options; the server accepts at most ${MAX_OPTIONS}.`
+    for (const rawOption of options) {
+      const option = asRecord(rawOption)
+      if (!option) return "a question option is not an object."
+      if (typeof option.label !== "string" || option.label.trim() === "") return "a question option has no label."
+      if (option.description !== undefined && typeof option.description !== "string")
+        return "a question option description must be a string."
+      const description = typeof option.description === "string" ? option.description : ""
+      const labelLong = tooLong("a question option label", option.label, TEXT_LIMIT)
+      if (labelLong) return labelLong
+      const descriptionLong = tooLong("a question option description", description, TEXT_LIMIT)
+      if (descriptionLong) return descriptionLong
+    }
+    const headLong = tooLong("a question header", head, TEXT_LIMIT)
+    if (headLong) return headLong
+    const questionLong = tooLong("a question", text, TEXT_LIMIT)
+    if (questionLong) return questionLong
+  }
+  return undefined
+}
 
 const TOKEN_PATTERNS: Array<{ re: RegExp; boundary: boolean }> = [
   { re: /github_pat_[A-Za-z0-9_]{8,}/g, boundary: true },
@@ -80,8 +196,16 @@ export interface PermissionLike {
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : []
 
+export interface PermissionCall {
+  command?: string
+  input?: unknown
+}
+
 /** The page's tool, target and detail for an OpenCode permission ask. */
-export function permissionDetails(permission: PermissionLike, command?: string): { tool: string; target: string; detail: string } {
+export function permissionDetails(
+  permission: PermissionLike,
+  call: PermissionCall = {},
+): { tool: string; target: string; detail: string } {
   const resources = strings(permission.resources)
   const metadata = asRecord(permission.metadata)
   const files = Array.isArray(metadata?.files)
@@ -92,11 +216,13 @@ export function permissionDetails(permission: PermissionLike, command?: string):
     : []
   const message = typeof permission.message === "string" ? permission.message : ""
   const unknown = (): string => `unknown ${permission.action || "command"} for ${permission.id}`
+  const rawInput = metadata?.input !== undefined ? metadata.input : call.input
+  const args = rawInput !== undefined ? JSON.stringify(rawInput) : undefined
   let target: string
   let detail: string
   switch (permission.action) {
     case "shell":
-      target = command ?? unknown()
+      target = call.command ?? unknown()
       detail = message
       break
     case "edit": {
@@ -111,11 +237,17 @@ export function permissionDetails(permission: PermissionLike, command?: string):
     }
     case "external_directory":
       target = resources.join("\n") || unknown()
-      detail = command ?? message
+      detail = call.command ?? message
       break
     default:
-      target = unknown()
-      detail = message
+      if (args !== undefined) {
+        // The arguments bind a campaign grant to this exact change and are shown in full.
+        target = args
+        detail = message.trim() !== "" ? `${args}\n\n${message}` : args
+      } else {
+        target = unknown()
+        detail = message
+      }
   }
   // Raw text goes to the server: it hashes the raw target before masking, so
   // masking here would let a grant match a different command.
@@ -126,42 +258,66 @@ export interface FormQuestions {
   questions: Array<Record<string, unknown>>
   keys: string[]
   multiple: boolean[]
+  /** Why the server would refuse this form, if it would. */
+  problem?: string
 }
 
 /** Maps OpenCode's question form fields onto the contract's questions list. */
 export function formQuestions(form: Record<string, unknown>): FormQuestions {
-  const fields = Array.isArray(form.fields)
-    ? form.fields.flatMap((one) => {
-        const field = asRecord(one)
-        return field ? [field] : []
-      })
-    : []
+  const empty = (problem: string): FormQuestions => ({ questions: [], keys: [], multiple: [], problem })
+  if (form.fields !== undefined && form.fields !== null && !Array.isArray(form.fields))
+    return empty("the form's fields are not a list.")
+  const rawFields: unknown[] = Array.isArray(form.fields) ? form.fields : []
+  if (rawFields.length > MAX_QUESTIONS)
+    return empty(`the form has ${rawFields.length} questions; the server accepts at most ${MAX_QUESTIONS}.`)
   const questions: Array<Record<string, unknown>> = []
   const keys: string[] = []
   const multiple: boolean[] = []
-  for (const field of fields) {
-    const key = typeof field.key === "string" ? field.key : undefined
-    if (!key) continue
-    keys.push(key)
-    const multi = field.type === "multiselect"
-    multiple.push(multi)
-    const options = Array.isArray(field.options)
-      ? field.options.flatMap((one) => {
-          const option = asRecord(one)
-          if (!option) return []
-          const label = typeof option.label === "string" ? option.label : typeof option.value === "string" ? option.value : ""
-          if (!label) return []
-          const description = typeof option.description === "string" && option.description !== "" ? option.description : undefined
-          return [{ label, ...(description ? { description } : {}) }]
-        })
-      : []
+  for (const raw of rawFields) {
+    const field = asRecord(raw)
+    if (!field) return empty("a question field is not an object.")
+    const key = typeof field.key === "string" ? field.key : ""
+    if (!key) return empty("a question field has no key to answer with.")
+    if (field.title !== undefined && field.title !== null && typeof field.title !== "string")
+      return empty("a question field title must be a string.")
+    if (field.description !== undefined && field.description !== null && typeof field.description !== "string")
+      return empty("a question field description must be a string.")
     const title = typeof field.title === "string" ? field.title : ""
     const description = typeof field.description === "string" ? field.description : ""
+    const question = description || title
+    if (question.trim() === "") return empty("a question is empty; the server requires question text.")
+    const headLong = tooLong("a question header", title, TEXT_LIMIT)
+    if (headLong) return empty(headLong)
+    const questionLong = tooLong("a question", question, TEXT_LIMIT)
+    if (questionLong) return empty(questionLong)
+    if (field.options !== undefined && field.options !== null && !Array.isArray(field.options))
+      return empty("a question's options are not a list.")
+    const rawOptions: unknown[] = Array.isArray(field.options) ? field.options : []
+    if (rawOptions.length > MAX_OPTIONS)
+      return empty(`a question has ${rawOptions.length} options; the server accepts at most ${MAX_OPTIONS}.`)
+    const options: Array<Record<string, unknown>> = []
+    for (const rawOption of rawOptions) {
+      const option = asRecord(rawOption)
+      if (!option) return empty("a question option is not an object.")
+      const label =
+        typeof option.label === "string" ? option.label : typeof option.value === "string" ? option.value : ""
+      if (label.trim() === "") return empty("a question option has no label.")
+      const labelLong = tooLong("a question option label", label, TEXT_LIMIT)
+      if (labelLong) return empty(labelLong)
+      if (option.description !== undefined && option.description !== null && typeof option.description !== "string")
+        return empty("a question option description must be a string.")
+      const description = typeof option.description === "string" ? option.description : ""
+      const descriptionLong = tooLong("a question option description", description, TEXT_LIMIT)
+      if (descriptionLong) return empty(descriptionLong)
+      options.push({ label, ...(description !== "" ? { description } : {}) })
+    }
+    keys.push(key)
+    multiple.push(field.type === "multiselect")
     questions.push({
       header: title,
-      question: description || title,
+      question,
       options,
-      multiple: multi,
+      multiple: field.type === "multiselect",
       custom: field.custom === true,
     })
   }

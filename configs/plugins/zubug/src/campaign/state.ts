@@ -72,8 +72,12 @@ export interface PendingRequest {
   by?: string
   /** Whether the server accepted the PUT. */
   sent: boolean
+  /** A PUT was attempted, so the server may hold this request even without a response. */
+  attempted?: boolean
   /** When the PUT succeeded, ms. */
   sentAt?: number
+  /** The server refused the PUT: refuse OpenCode with this reason, do not resend. */
+  refused?: string
   /** Answered or cancelled locally: DELETE the server request, then drop it. */
   closing?: boolean
   created: number
@@ -168,7 +172,9 @@ export function parseCampaignState(raw: unknown): CampaignState {
       ...(typeof entry.task === "string" ? { task: entry.task } : {}),
       ...(typeof entry.by === "string" ? { by: entry.by } : {}),
       sent: entry.sent === true,
+      ...(entry.attempted === true ? { attempted: true } : {}),
       ...(number(entry.sentAt) !== undefined ? { sentAt: number(entry.sentAt)! } : {}),
+      ...(typeof entry.refused === "string" ? { refused: entry.refused } : {}),
       ...(entry.closing === true ? { closing: true } : {}),
       created: number(entry.created) ?? 0,
       ...(number(entry.deadline) !== undefined ? { deadline: number(entry.deadline)! } : {}),
