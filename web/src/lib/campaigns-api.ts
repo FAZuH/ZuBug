@@ -154,3 +154,5 @@ export async function saveBudgets(
 
 export const setAutoAccept = (name: string, autoAccept: boolean) =>
   send("POST", machineUrl(name), { auto_accept: autoAccept }, "Could not change auto accept.");
+export const setExcluded = (name: string, excluded: boolean) =>
+  send("POST", machineUrl(name), { excluded }, NOT_UNDERSTOOD);

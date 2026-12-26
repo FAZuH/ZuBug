@@ -1612,8 +1612,9 @@ edits instruction, targets and permission timeout and, while prepared,
 programs and coordinator, and shows stops, limits, waiting, counted findings
 and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
 and warn grace as one object. **Machines** shows each machine's health,
-check-in, version, assigned work, warnings and **Auto accept**, which asks to
-confirm when turned on. **Permissions** lists the admin's waiting permissions,
+check-in, version, assigned work, warnings, **Auto accept** (which asks to
+confirm when turned on) and **Excluded** (which applies at once); each switch
+sends only its own field. **Permissions** lists the admin's waiting permissions,
 questions and needs-you requests, with the pending count on its nav item and
 in the Overview strip; a decision disables its card, a 409 shows the server's
 error on that card, and request text is plain text with hidden characters

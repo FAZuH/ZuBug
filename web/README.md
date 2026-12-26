@@ -143,8 +143,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/campaigns/{id}/grants/{grant}/revoke | admin | Revoke an allow-for-campaign grant |
 | GET /api/budgets | admin | Standing fleet and per-machine budgets plus warn grace |
 | POST /api/budgets | admin | Replace the whole budget settings object |
-| GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings and auto accept |
-| POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} |
+| GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings, auto accept and excluded |
+| POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} and/or excluded {excluded: true\|false} |
 | GET /api/requests?status=pending | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
 | POST /api/requests/{id}/decision | admin | Decide one (approve_once, approve_campaign, answer, done, refuse with an optional message); 409 with the reason when late |
 
@@ -210,7 +210,9 @@ form holds only the fields the admin changed, so a refresh updates the others
 and never overwrites typed text. After an action its buttons stay disabled
 until the new state is on screen. Budgets are saved whole: every listed machine
 is sent until Remove, and a value the form does not offer is sent back as it
-was. Pure parsing, budget and campaign form round trips, and button rules live
+was. Machines have an **Auto accept** switch (which asks to confirm when turned
+on) and an **Excluded** switch (which takes effect at once); each sends only its
+own field. Pure parsing, budget and campaign form round trips, and button rules live
 in src/lib/campaigns.ts and src/lib/machines.ts.
 
 Permissions (/permissions) is admin only, with the waiting count on its nav

@@ -14,6 +14,7 @@ import {
   revokeGrant,
   saveBudgets,
   setAutoAccept,
+  setExcluded,
   startCampaign,
   stopCampaign,
   updateCampaign,
@@ -234,4 +235,20 @@ test("auto accept posts the new value and a refusal keeps the server's error", a
     message: "machine is unknown",
   });
   expect([calls[0].url, calls[0].init.body]).toEqual(["/api/machines/hunt-box-1", JSON.stringify({ auto_accept: true })]);
+});
+
+test("excluded posts only its own field and keeps the server's error", async () => {
+  answer({ name: "hunt-box-1", excluded: true });
+  expect(await setExcluded("hunt-box-1", true)).toEqual({
+    kind: "ok",
+    data: { name: "hunt-box-1", excluded: true },
+  });
+  expect([calls[0].url, calls[0].init.body]).toEqual(["/api/machines/hunt-box-1", JSON.stringify({ excluded: true })]);
+
+  answer({ error: "machine is unknown" }, 404);
+  expect(await setExcluded("hunt-box-1", false)).toEqual({
+    kind: "failed",
+    message: "machine is unknown",
+  });
+  expect(calls[0].init.body).toBe(JSON.stringify({ excluded: false }));
 });

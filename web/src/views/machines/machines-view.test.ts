@@ -13,6 +13,7 @@ const machine: Machine = {
   last_check_in: "2026-01-05T11:30:05Z",
   zb_version: "0.7.0",
   auto_accept: false,
+  excluded: false,
   assignment: { coordinator: true, orchestrator: true },
   warnings: [
     { kind: "woken_without_work", session: "ses_a1", at: "2026-01-05T11:00:00Z" },
@@ -20,9 +21,26 @@ const machine: Machine = {
   ],
 };
 
-const props = { now: Date.parse("2026-01-05T11:35:05Z"), confirming: false, busy: false, error: "", onToggle: () => {}, onConfirm: () => {}, onCancel: () => {} };
+const props = {
+  now: Date.parse("2026-01-05T11:35:05Z"),
+  confirming: false,
+  busy: false,
+  error: "",
+  onToggle: () => {},
+  onToggleExcluded: () => {},
+  onConfirm: () => {},
+  onCancel: () => {},
+};
 
-const switchTag = (html: string) => html.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ?? "";
+const switches = (html: string) =>
+  Object.fromEntries(
+    [...html.matchAll(/<button([^>]*role="switch"[^>]*)>([\s\S]*?)<\/button>/g)].map((match) => [
+      match[1].match(/aria-label="([^"]*)"/)?.[1] ?? "",
+      match[0],
+    ]),
+  );
+
+const switchFor = (html: string, label: string) => (switches(html) as Record<string, string>)[label] ?? "";
 
 describe("MachineRow", () => {
   test("shows every problem and warning in the page's words", () => {
@@ -51,17 +69,31 @@ describe("MachineRow", () => {
     const on = renderToStaticMarkup(
       createElement(MachineRow, { ...props, machine: { ...machine, auto_accept: true, healthy: true, problems: [] } }),
     );
-    expect(off).toContain('role="switch"');
-    expect(off).toContain('aria-checked="false"');
-    expect(off).toContain('aria-label="Auto accept for hunt-box-1"');
-    expect(off).toContain("bg-muted");
-    expect(off).toContain("translate-x-1");
-    expect(off).not.toContain("bg-primary");
-    expect(on).toContain('aria-checked="true"');
-    expect(on).toContain("bg-primary");
-    expect(on).toContain("translate-x-6");
-    expect(on).not.toContain("bg-muted");
+    const autoOff = switchFor(off, "Auto accept for hunt-box-1");
+    const autoOn = switchFor(on, "Auto accept for hunt-box-1");
+    expect(autoOff).toContain('aria-checked="false"');
+    expect(autoOff).toContain("bg-muted");
+    expect(autoOff).toContain("translate-x-1");
+    expect(autoOff).not.toContain("bg-primary");
+    expect(autoOn).toContain('aria-checked="true"');
+    expect(autoOn).toContain("bg-primary");
+    expect(autoOn).toContain("translate-x-6");
+    expect(autoOn).not.toContain("bg-muted");
+    expect(switchFor(off, "Excluded for hunt-box-1")).toContain('aria-checked="false"');
+    expect(switchFor(on, "Excluded for hunt-box-1")).toContain('aria-checked="false"');
     expect(on).toContain("Healthy");
+  });
+
+  test("the excluded control is its own switch and sends no confirmation", () => {
+    const excluded = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, excluded: true } }),
+    );
+    const tag = switchFor(excluded, "Excluded for hunt-box-1");
+    expect(tag).toContain('aria-checked="true"');
+    expect(tag).toContain("bg-primary");
+    expect(tag).toContain("translate-x-6");
+    expect(switchFor(excluded, "Auto accept for hunt-box-1")).toContain('aria-checked="false"');
+    expect(excluded).not.toContain("Allow auto accept for hunt-box-1?");
   });
 
   test("turning auto accept on shows the inline confirmation", () => {
@@ -75,13 +107,16 @@ describe("MachineRow", () => {
     expect(on).not.toContain("Allow auto accept for hunt-box-1?");
   });
 
-  test("a busy machine disables the switch and shows its error", () => {
+  test("a busy machine disables both switches and shows its error", () => {
     const html = renderToStaticMarkup(
       createElement(MachineRow, { ...props, machine, busy: true, confirming: true, error: "Could not change auto accept." }),
     );
-    expect(switchTag(html)).toContain(' disabled=""');
+    expect(switchFor(html, "Auto accept for hunt-box-1")).toContain(' disabled=""');
+    expect(switchFor(html, "Excluded for hunt-box-1")).toContain(' disabled=""');
     expect(html).toContain("Could not change auto accept.");
-    expect(switchTag(renderToStaticMarkup(createElement(MachineRow, { ...props, machine })))).not.toContain(' disabled=""');
+    const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    expect(switchFor(idle, "Auto accept for hunt-box-1")).not.toContain(' disabled=""');
+    expect(switchFor(idle, "Excluded for hunt-box-1")).not.toContain(' disabled=""');
   });
 
   test("the machine name and its labels spell out hidden characters", () => {
@@ -91,6 +126,7 @@ describe("MachineRow", () => {
     expect(html).not.toContain("\u202e");
     expect(html).toContain('aria-label="boxU+202E-1"');
     expect(html).toContain('aria-label="Auto accept for boxU+202E-1"');
+    expect(html).toContain('aria-label="Excluded for boxU+202E-1"');
     expect(html).toContain("Allow auto accept for boxU+202E-1?");
     expect(html).toContain("boxU+202E-1");
   });
@@ -111,6 +147,7 @@ describe("MachineRow", () => {
         busy: new Set(["constructor"]),
         errors: new Map([["toString", "Could not change auto accept."]]),
         onToggle: () => {},
+        onToggleExcluded: () => {},
         onConfirm: () => {},
         onCancel: () => {},
       }),
@@ -118,6 +155,7 @@ describe("MachineRow", () => {
     for (const name of names) expect(html).toContain(name);
     expect(html).toContain("Allow auto accept for __proto__?");
     expect(html).toContain("Could not change auto accept.");
+    expect(html).toContain('aria-label="Excluded for __proto__"');
     expect(html).toContain("constructor");
     expect(html).toContain("toString");
     expect(html).not.toContain("function");

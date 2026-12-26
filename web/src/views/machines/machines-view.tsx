@@ -5,7 +5,7 @@ import { Visible } from "@/components/exact-text";
 import { InlineConfirm } from "@/components/inline-confirm";
 import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
-import { setAutoAccept } from "@/lib/campaigns-api";
+import { setAutoAccept, setExcluded } from "@/lib/campaigns-api";
 import { ago } from "@/lib/format";
 import { assignmentWords, problemWords, warningWords, type Machine } from "@/lib/machines";
 import { useNow } from "@/lib/use-now";
@@ -29,11 +29,64 @@ export interface MachineRowProps {
   busy: boolean;
   error: string;
   onToggle: () => void;
+  onToggleExcluded: () => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export function MachineRow({ machine, now, confirming, busy, error, onToggle, onConfirm, onCancel }: MachineRowProps) {
+function Switch({
+  label,
+  machine,
+  checked,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  machine: string;
+  checked: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label + " for " + visibleText(machine)}
+      disabled={disabled}
+      onClick={onToggle}
+      className="inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
+    >
+      {label}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "flex h-6 w-11 items-center rounded-full border transition-colors",
+          checked ? "border-primary bg-primary" : "border-zinc-600 bg-muted",
+        )}
+      >
+        <span
+          className={cn(
+            "block size-4 rounded-full transition-transform",
+            checked ? "translate-x-6 bg-background" : "translate-x-1 bg-zinc-400",
+          )}
+        />
+      </span>
+    </button>
+  );
+}
+
+export function MachineRow({
+  machine,
+  now,
+  confirming,
+  busy,
+  error,
+  onToggle,
+  onToggleExcluded,
+  onConfirm,
+  onCancel,
+}: MachineRowProps) {
   const work = assignmentWords(machine.assignment);
   const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
@@ -53,31 +106,22 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
             </Badge>
           ))}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={machine.auto_accept}
-          aria-label={"Auto accept for " + visibleText(machine.name)}
-          disabled={busy}
-          onClick={onToggle}
-          className="ml-auto inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
-        >
-          Auto accept
-          <span
-            aria-hidden="true"
-            className={cn(
-              "flex h-6 w-11 items-center rounded-full border transition-colors",
-              machine.auto_accept ? "border-primary bg-primary" : "border-zinc-600 bg-muted",
-            )}
-          >
-            <span
-              className={cn(
-                "block size-4 rounded-full transition-transform",
-                machine.auto_accept ? "translate-x-6 bg-background" : "translate-x-1 bg-zinc-400",
-              )}
-            />
-          </span>
-        </button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+          <Switch
+            label="Auto accept"
+            machine={machine.name}
+            checked={machine.auto_accept}
+            disabled={busy}
+            onToggle={onToggle}
+          />
+          <Switch
+            label="Excluded"
+            machine={machine.name}
+            checked={machine.excluded}
+            disabled={busy}
+            onToggle={onToggleExcluded}
+          />
+        </div>
       </div>
 
       {confirming && !machine.auto_accept && (
@@ -135,6 +179,7 @@ export interface MachinesListProps {
   busy: ReadonlySet<string>;
   errors: ReadonlyMap<string, string>;
   onToggle: (name: string, autoAccept: boolean) => void;
+  onToggleExcluded: (name: string, excluded: boolean) => void;
   onConfirm: (name: string) => void;
   onCancel: () => void;
 }
@@ -146,6 +191,7 @@ export function MachinesList({
   busy,
   errors,
   onToggle,
+  onToggleExcluded,
   onConfirm,
   onCancel,
 }: MachinesListProps) {
@@ -160,6 +206,7 @@ export function MachinesList({
           busy={busy.has(machine.name)}
           error={errors.get(machine.name) ?? ""}
           onToggle={() => onToggle(machine.name, machine.auto_accept)}
+          onToggleExcluded={() => onToggleExcluded(machine.name, machine.excluded)}
           onConfirm={() => onConfirm(machine.name)}
           onCancel={onCancel}
         />
@@ -175,14 +222,14 @@ export function MachinesView() {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
 
-  async function change(name: string, next: boolean) {
+  async function change(name: string, field: "auto_accept" | "excluded", next: boolean) {
     setBusy((old) => new Set(old).add(name));
     setErrors((old) => new Map(old).set(name, ""));
-    const result = await setAutoAccept(name, next);
+    const result = field === "auto_accept" ? await setAutoAccept(name, next) : await setExcluded(name, next);
     // Busy until the switch shows the server's answer.
     await machinesStore.refresh();
     if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
-    setConfirming((old) => (old === name ? null : old));
+    if (field === "auto_accept") setConfirming((old) => (old === name ? null : old));
     setBusy((old) => new Set([...old].filter((other) => other !== name)));
   }
 
@@ -207,10 +254,11 @@ export function MachinesView() {
               errors={errors}
               onToggle={(name, autoAccept) => {
                 // Turning it on asks first; turning it off goes at once.
-                if (autoAccept) void change(name, false);
+                if (autoAccept) void change(name, "auto_accept", false);
                 else setConfirming(name);
               }}
-              onConfirm={(name) => void change(name, true)}
+              onToggleExcluded={(name, excluded) => void change(name, "excluded", !excluded)}
+              onConfirm={(name) => void change(name, "auto_accept", true)}
               onCancel={() => setConfirming(null)}
             />
           )}

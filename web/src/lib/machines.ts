@@ -19,6 +19,7 @@ export interface Machine {
   last_check_in: string;
   zb_version: string;
   auto_accept: boolean;
+  excluded: boolean;
   assignment: Assignment;
   warnings: MachineWarning[];
 }
@@ -83,6 +84,7 @@ export function parseMachines(body: unknown): Machine[] | null {
       last_check_in: text(machine.last_check_in),
       zb_version: text(machine.zb_version),
       auto_accept: machine.auto_accept === true,
+      excluded: machine.excluded === true,
       assignment: parseAssignment(machine.assignment),
       warnings: Array.isArray(machine.warnings)
         ? machine.warnings.map(parseWarning).filter((warning): warning is MachineWarning => warning !== null)
