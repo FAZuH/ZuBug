@@ -1,6 +1,6 @@
 %% Planned design (#381). Not built yet.
 flowchart TD
-  F["Fleet (1 coordinator)<br/>budgets: 48 h, 20M tokens, 3 findings high or above<br/>stop mode: set per budget<br/>subagent cap: 6<br/>each machine can have its own budgets too"] --> R["Campaign: weekend<br/>programs: program-a, program-b<br/>instructions: focus on auth bugs<br/>targets: api.example.com (optional)"]
+  F["Fleet (1 coordinator)<br/>budgets: 48 h, 20M tokens, 3 findings high or above<br/>stop mode: set per budget<br/>subagent cap: 6<br/>each machine can have its own budgets too"] --> R["Campaign: weekend<br/>programs: program-a,<br/>program-b<br/>instructions: focus on auth bugs<br/>targets: api.example.com (optional)"]
   R --> H1["Hunt: program-a api"]
   R --> H2["Hunt: program-a web"]
   R --> H3["Hunt: program-b mobile"]

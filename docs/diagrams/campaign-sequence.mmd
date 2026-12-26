@@ -2,21 +2,30 @@
 sequenceDiagram
   actor U as You
   participant S as Server
-  participant P as Plugins
+  participant P as Plugin
+  participant B as Board
   participant C as Coordinator
   participant O as Orchestrator
+  Note over P,S: Budgets and stop state are durable server state the plugin reads on every check-in
   U->>S: Set fleet and machine budgets, stop modes and subagent caps
   U->>S: Create campaign (programs, instructions, targets)
-  S->>P: Pick coordinator machine (your choice or random)
-  P->>C: Start coordinator with instructions
-  C->>S: Create board tasks
+  S->>P: Pick a coordinator machine (your choice or a random healthy one)
+  P->>C: Start the coordinator with the instructions
+  C->>B: Create hunts and tasks
   P->>O: Start one on each healthy machine
-  loop Until a fleet budget is reached (a machine budget stops only that machine)
-    O->>S: Claim a task and get a subagent slot
+  loop Until a budget is reached (a machine budget stops only that machine)
+    P->>S: Check in, read budgets and stop state
+    O->>P: Ask for the next task
+    P->>B: Take the claim
+    P->>S: Take a subagent slot
+    P->>O: Start the task
     O->>O: Hunt with subagents
     P->>S: Report tokens and findings
-    S->>C: Tasks running low
-    C->>S: Add more tasks
+    P->>B: Check ready tasks
+    B-->>P: Few ready tasks are left
+    P->>C: Wake the coordinator
+    C->>B: Add more tasks
   end
-  S->>P: Budget reached
+  P->>S: Check in, read budgets and stop state
+  S-->>P: Stop state reached
   P->>O: Apply stop mode

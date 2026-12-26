@@ -1,10 +1,19 @@
 %% Planned design (#381). Not built yet.
 stateDiagram-v2
+  direction LR
   state "Waiting for quota" as Quota
+  state "Stopping (budget reached)" as StoppingBudget
+  state "Stopping (you stopped it)" as StoppingYou
+  state "Stopped by budget" as StoppedBudget
+  state "Stopped by you" as StoppedYou
   [*] --> Running: you start it
   Running --> Quota: quota runs out
   Quota --> Running: quota resets
-  Running --> Stopping: budget reached or you stop it
-  Quota --> Stopping: budget reached or you stop it
-  Stopping --> Stopped: work has ended
-  Stopped --> Running: you raise the budget
+  Running --> StoppingBudget: budget reached
+  Quota --> StoppingBudget: budget reached
+  Running --> StoppingYou: you stop it
+  Quota --> StoppingYou: you stop it
+  StoppingBudget --> StoppedBudget: work has ended
+  StoppingYou --> StoppedYou: work has ended
+  StoppedBudget --> Running: budget raised above usage
+  StoppedYou --> Running: you resume it (refused while a budget is reached)
