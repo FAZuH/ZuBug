@@ -52,7 +52,7 @@ export interface ControllerDeps {
   ready: () => Promise<Ready>
   zbVersion: () => Promise<string>
   releaseClaims: (sessionID: string, note: string) => Promise<void>
-  sessions: { ensure(campaign: Campaign): Promise<string[]> }
+  sessions: { ensure(campaign: Campaign, withdraw: (sessionID: string) => Promise<void>): Promise<void> }
   log: (error: unknown) => void
 }
 
@@ -624,8 +624,7 @@ export function createController(deps: ControllerDeps) {
     }
     if (ok && state.campaign) {
       try {
-        const lost = await deps.sessions.ensure(state.campaign)
-        for (const sessionID of lost) await flow.sessionDeleted(sessionID)
+        await deps.sessions.ensure(state.campaign, (sessionID) => flow.sessionDeleted(sessionID))
       } catch (error) {
         deps.log(new Error(`campaign sessions: ${error instanceof Error ? error.message : String(error)}`))
       }

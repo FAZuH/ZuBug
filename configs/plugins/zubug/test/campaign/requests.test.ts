@@ -554,6 +554,40 @@ describe("campaign roots and scouts", () => {
       session: replacement,
     })
   })
+
+  test("a missing saved root withdraws its pending permission and question before prompting the replacement", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await assigned(server, { storage })
+    await askPermission(first.harness, {
+      id: "per_missing",
+      sessionID: first.coordinator,
+      action: "read",
+      resources: ["app.env"],
+    })
+    const form = QUESTION_FORM()
+    form.form.sessionID = first.coordinator
+    await askForm(first.harness, form)
+    await first.harness.stop()
+
+    const deletesAtPrompt: string[][] = []
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+      sessionNotFound: new Set([first.coordinator]),
+      createdSessionPrefix: "replacement_",
+      permissions: { [first.coordinator]: first.harness.permissions.get(first.coordinator)! },
+      forms: { [first.coordinator]: first.harness.forms.get(first.coordinator)! },
+      onPrompt: () => {
+        deletesAtPrompt.push([...server.requestDeletes])
+      },
+    })
+    await again.tick()
+
+    expect(again.userPrompts).toHaveLength(1)
+    expect(deletesAtPrompt).toEqual([["r-hunt-box-1-per_missing", "r-hunt-box-1-frm_1"]])
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_missing", "r-hunt-box-1-frm_1"])
+  })
 })
 
 describe("questions", () => {

@@ -145,6 +145,8 @@ export interface HarnessOptions {
   forms?: Record<string, Array<Record<string, unknown>>>
   // Runs inside session.interrupt, as what an interrupt sets off does.
   onInterrupt?: (sessionID: string) => Promise<void>
+  // Runs inside session.prompt, to see what has happened before a prompt is sent.
+  onPrompt?: (sessionID: string) => Promise<void> | void
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -241,6 +243,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
           throw new Error("prompt rejected")
         }
         userPrompts.push(input ?? {})
+        await options.onPrompt?.(String(input?.sessionID ?? ""))
         return { id: "msg_created" }
       },
       switchAgent: async (input?: Record<string, unknown>) => {
