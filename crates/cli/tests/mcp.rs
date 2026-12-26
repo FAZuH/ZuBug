@@ -538,6 +538,7 @@ fn mcp_gate_asset_from_finding_passes() {
     t.write_text(&directory.join("policy.md"), "# Policy\n");
     let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
     t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+    t.seed_snapshots("hackerone/acme");
     t.zb_ok(&[
         "finding",
         "new",

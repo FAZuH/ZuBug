@@ -305,6 +305,8 @@ fn every_tool_and_mode_works_end_to_end() {
     let t = T::new();
     t.init();
     plant_wiki(&t);
+    let work = t.home.join(".cache/zubug/work");
+    std::fs::create_dir_all(&work).unwrap();
     let policy_url = policy_stub();
     let mut mcp = Mcp::start(&t, &["--toolsets", "all"], &[]);
     let tools = mcp.tools();
@@ -321,6 +323,10 @@ fn every_tool_and_mode_works_end_to_end() {
         json!({"id": "testplat", "name": "Test Platform"}),
     );
     s.ok(
+        "add_platform",
+        json!({"id": "hackerone", "name": "HackerOne"}),
+    );
+    s.ok(
         "add_vendor",
         json!({"id": "acme", "name": "Acme", "domain": ["acme.com"]}),
     );
@@ -334,12 +340,22 @@ fn every_tool_and_mode_works_end_to_end() {
     );
     s.ok("update_program", json!({"ref": "hackerone/acme", "set": ["offers_bounties=true", "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true,\"max_severity\":\"critical\"}]"]}));
     s.ok("set_config", json!({"set": ["server.port=8765"]}));
-    // Every program and platform page kind, saved and fetched, then read back
-    // in both forms.
+    // Every program and platform page kind, saved through a capture file,
+    // fetched, then read back in both forms.
+    let capture = |name: &str, text: &str, html: &str| {
+        let path = work.join(format!("{name}.json"));
+        t.write_text(&path, &json!({"text": text, "html": html}).to_string());
+        path.display().to_string()
+    };
     for kind in zb_core::snapshots::PROGRAM_SNAPSHOT_KINDS {
+        let file = capture(
+            &format!("program-{kind}"),
+            &format!("Acme {} page text", kind),
+            &format!("<p>Acme {} page text</p>", kind),
+        );
         s.ok(
             "save_snapshot",
-            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "source": "https://hackerone.test/acme", "text": format!("Acme {} page text", kind), "html": format!("<p>Acme {} page text</p>", kind)}),
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "source": "https://hackerone.test/acme", "file": file}),
         );
         s.ok(
             "fetch_snapshot",
@@ -355,9 +371,14 @@ fn every_tool_and_mode_works_end_to_end() {
         );
     }
     for kind in zb_core::snapshots::PLATFORM_SNAPSHOT_KINDS {
+        let file = capture(
+            &format!("platform-testplat-{kind}"),
+            &format!("Test Platform {} text", kind),
+            &format!("<p>Test Platform {} text</p>", kind),
+        );
         s.ok(
             "save_snapshot",
-            json!({"platform": "testplat", "kind": kind, "name": "page", "source": "https://testplat.test/rules", "text": format!("Test Platform {} text", kind), "html": format!("<p>Test Platform {} text</p>", kind)}),
+            json!({"platform": "testplat", "kind": kind, "name": "page", "source": "https://testplat.test/rules", "file": file}),
         );
         s.ok(
             "fetch_snapshot",
@@ -370,6 +391,17 @@ fn every_tool_and_mode_works_end_to_end() {
         s.ok(
             "read_snapshot",
             json!({"platform": "testplat", "kind": kind, "name": "page", "form": "html"}),
+        );
+    }
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        let file = capture(
+            &format!("platform-hackerone-{kind}"),
+            &format!("HackerOne {} text", kind),
+            &format!("<p>HackerOne {} text</p>", kind),
+        );
+        s.ok(
+            "save_snapshot",
+            json!({"platform": "hackerone", "kind": kind, "name": "page", "source": "https://hackerone.test/rules", "file": file}),
         );
     }
     let program_pages = s.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
@@ -603,6 +635,8 @@ fn every_tool_and_mode_works_end_to_end() {
         let page = s.ok_json("list_records", json!({"kind": kind}));
         assert!(page["total"].as_u64() >= Some(1), "{}: {}", kind, page);
     }
+    let gaps = s.ok_json("list_records", json!({"kind": "snapshot_gaps"}));
+    assert_eq!(gaps["total"], json!(0), "{}", gaps);
     assert_eq!(
         s.ok_json("list_findings", json!({"program": "hackerone/acme"}))["total"],
         json!(1)

@@ -55,6 +55,7 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["policy", "show"],
     &["policy", "fetch"],
     &["snapshot", "save"],
+    &["snapshot", "gaps"],
     &["snapshot", "fetch"],
     &["snapshot", "list"],
     &["snapshot", "show"],

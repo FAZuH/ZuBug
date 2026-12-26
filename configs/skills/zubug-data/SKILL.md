@@ -167,6 +167,52 @@ A program in state `ineligible` was already checked and ruled out.
 `run_gate` records the check and reports `RULED_OUT` with the reason: do
 not re-check the team.
 
+## Program snapshots and the gate
+
+`run_gate` / `get_record` read the program; the gate PASSes only with the full
+page capture set. Required program snapshots (`kind`): `scope`, `program`,
+`rules`, `rewards`, `excluded`, `safe_harbor`, `testing`; required platform
+rules (on the platform record, `platform` id): `code_of_conduct`,
+`disclosure`, `severity`, `excluded`. There is no policy-only exemption: a
+program with only `policy.md` or the `rules/policy` snapshot that
+`fetch_policy` saves BLOCKs until the other kinds exist.
+
+- `list_records(kind: "snapshot_gaps")` (CLI outside a server workspace:
+  `zb snapshot gaps --json`) lists every program missing required captures,
+  with `missing_program_snapshots`, `platform_found`,
+  `missing_platform_rules` and `platform_problem`. `zb doctor` warns per
+  program with the same missing lists (ineligible programs are skipped by
+  doctor, not by `gaps`).
+- Read saved pages with `list_snapshots(program: <ref>)` or
+  `list_snapshots(platform: <id>)` (kind, name, versions, source, fetched_at,
+  hash, sizes, `not_stated`) and `read_snapshot(program|platform, kind, name,
+  form: "text"|"html", version?, offset?)`; long bodies page from `offset`.
+- Capture a rendered or logged-in page with the browser. Write a `{text, html}`
+  JSON capture file under the workspace `.scratch` or `{{ZUBUG_CACHE}}/work`
+  (for example `files.write("snapshot-page.json", data)`), then call
+  `save_snapshot(program: <ref>, kind: "...", name: "page", source: <page
+  URL>, file: "<path under those roots>")`. Over HTTP `zb mcp proxy` reads
+  that file on this machine and sends its contents; the server never reads a
+  client path and a direct HTTP `file` fails. Never pass rendered text or
+  HTML as tool arguments, and never read arbitrary local files. Capture files
+  are at most 32 MiB and each `text` or `html` field at most 8 MiB. Outside a
+  server workspace the CLI form is `zb snapshot save --program <ref> --kind
+  ... --name ... --source ... --payload-stdin` (or `--text`/`--html`).
+- If the page was checked and honestly does not state a required kind, call
+  `save_snapshot(..., notStated: true)` with `source` set to the page URL and
+  no `file`; it stores empty text/HTML and is listed as `not_stated: true`.
+  Never invent words. Binary attachments and downloads are not captured; the
+  `attachments` kind records only the visible page text/HTML.
+- `fetch_snapshot(program|platform, kind, name, url)` (and `zb snapshot fetch`)
+  fetches a public http/https page on the server; generic `fetch_policy --url`
+  and `policy_url` likewise accept only http/https including redirects, and
+  refuse loopback, private and link-local targets unless the local-test
+  override `ZB_HTTP_ALLOW_PRIVATE` is set. Logged-in pages need the browser
+  and `save_snapshot`; never log in from the agent.
+- A page that needs login, 2FA or a captcha waits for the user: stop and ask
+  through the "needs you" request/Discord ping (credentials stay in the
+  Deadbolt vault); after the user signs in the browser, capture the page.
+
 ## Write
 
 Only through the zb tools (or the CLI where no tool exists). Never

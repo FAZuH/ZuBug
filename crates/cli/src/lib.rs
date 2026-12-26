@@ -591,7 +591,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
-                return zb(crate::client::cmd_mcp_proxy(parsed.get("url").as_deref()));
+                return zb(crate::client::cmd_mcp_proxy(&store, parsed.get("url").as_deref()));
             }
             if rest.first().map(|s| s == "connect").unwrap_or(false) {
                 let spec = Spec {
@@ -1702,7 +1702,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 values: &[
                     "program", "platform", "kind", "name", "source", "text", "html",
                 ],
-                bools: &["payload-stdin"],
+                bools: &["payload-stdin", "not-stated"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1710,8 +1710,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin]",
-                    "saves one version of a page snapshot; --payload-stdin reads {text, html} JSON from stdin\n",
+                    "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin | --not-stated]",
+                    "saves one version of a page snapshot; --payload-stdin reads {text, html} JSON from stdin; --not-stated records that the page was checked and does not state this kind\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -1728,6 +1728,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("text"),
                 parsed.get("html"),
                 parsed.flag("payload-stdin"),
+                parsed.flag("not-stated"),
             ))
         }
         ("snapshot", "fetch") => {
@@ -1757,6 +1758,24 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 name,
                 url,
             ))
+        }
+        ("snapshot", "gaps") => {
+            let spec = Spec {
+                values: &[],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--json]",
+                    "lists programs missing required page snapshots or platform rules\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_snapshot_gaps(&store, parsed.flag("json")))
         }
         ("snapshot", "list") => {
             let spec = Spec {

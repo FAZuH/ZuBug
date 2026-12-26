@@ -3248,6 +3248,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 source: &source,
                 text: &policy_text,
                 html: raw_html.as_deref().unwrap_or(""),
+                not_stated: false,
                 keep_versions: crate::misc::snapshot_versions(store)?,
             },
         )?;
@@ -3700,53 +3701,36 @@ pub fn cmd_gate(
             }
         }
     }
-    // Old stores have a policy.md snapshot only. They stay huntable until the
-    // program gets its first full snapshot (or a policy refresh saves one).
-    let legacy_only = !crate::snapshots::has_any_snapshot(
+    let missing = crate::snapshots::missing_required_snapshots(
         store,
         crate::snapshots::SubjectKind::Program,
         &reference,
-    )? && has_fetched;
-    if !legacy_only {
-        let missing = crate::snapshots::missing_required_snapshots(
-            store,
-            crate::snapshots::SubjectKind::Program,
-            &reference,
-        )?;
-        if !missing.is_empty() {
-            reasons.push(format!(
-                "missing program snapshots: {}",
-                missing.join(", ")
-            ));
-        }
-        let platform_id = get_str_or_empty(&record, "platform");
+    )?;
+    if !missing.is_empty() {
+        reasons.push(format!(
+            "missing program snapshots: {}",
+            missing.join(", ")
+        ));
+    }
+    let platform_id = get_str_or_empty(&record, "platform");
+    let (platform_found, missing_platform, platform_problem) =
+        crate::snapshots::platform_gap(store, &platform_id)?;
+    if !platform_found {
         if platform_id.trim().is_empty() {
             reasons.push("platform rules missing: program has no platform".to_string());
         } else {
-            let platform_exists = store
-                .platform_file(&platform_id)
-                .map(|path| store.record_exists(&path))
-                .unwrap_or(false);
-            if !platform_exists {
-                reasons.push(format!(
-                    "platform rules missing for {}: platform record not found",
-                    name_text_str(&platform_id)
-                ));
-            } else {
-                let missing_platform = crate::snapshots::missing_required_snapshots(
-                    store,
-                    crate::snapshots::SubjectKind::Platform,
-                    &platform_id,
-                )?;
-                if !missing_platform.is_empty() {
-                    reasons.push(format!(
-                        "missing platform rules for {}: {}",
-                        name_text_str(&platform_id),
-                        missing_platform.join(", ")
-                    ));
-                }
-            }
+            reasons.push(format!(
+                "platform rules missing for {}: {}",
+                name_text_str(&platform_id),
+                platform_problem.unwrap_or_else(|| "platform record not found".to_string())
+            ));
         }
+    } else if !missing_platform.is_empty() {
+        reasons.push(format!(
+            "missing platform rules for {}: {}",
+            name_text_str(&platform_id),
+            missing_platform.join(", ")
+        ));
     }
     let unverified = live_check.as_ref().and_then(|c| c.unverified.as_ref());
     let result = if !reasons.is_empty() {
@@ -3873,29 +3857,34 @@ fn snapshot_outcome_json(
     ])
 }
 
-fn snapshot_body(text: Option<String>, html: Option<String>, payload_stdin: bool) -> Res<(String, String)> {
+fn snapshot_body(
+    text: Option<String>,
+    html: Option<String>,
+    payload_stdin: bool,
+    not_stated: bool,
+) -> Res<(String, String, bool)> {
     if payload_stdin {
-        if text.is_some() || html.is_some() {
-            return zb_err("snapshot save takes --payload-stdin or --text/--html, not both");
+        if text.is_some() || html.is_some() || not_stated {
+            return zb_err(
+                "snapshot save takes --payload-stdin or --text/--html/--not-stated, not both",
+            );
         }
         let mut raw = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)
             .map_err(|e| format!("snapshot stdin: {}", e))?;
-        let payload: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("snapshot stdin payload is not JSON: {}", e))?;
-        let text = payload
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "snapshot stdin payload needs a text string".to_string())?;
-        let html = payload
-            .get("html")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "snapshot stdin payload needs an html string".to_string())?;
-        return Ok((text.to_string(), html.to_string()));
+        let payload = crate::snapshots::parse_snapshot_payload(&raw)
+            .map_err(|e| format!("snapshot stdin payload: {}", e))?;
+        return Ok((payload.text, payload.html, false));
     }
-    let text = text.ok_or_else(|| "snapshot save needs --text or --payload-stdin".to_string())?;
-    let html = html.ok_or_else(|| "snapshot save needs --html or --payload-stdin".to_string())?;
-    Ok((text, html))
+    if not_stated {
+        if text.is_some() || html.is_some() {
+            return zb_err("snapshot save --not-stated takes no --text or --html");
+        }
+        return Ok((String::new(), String::new(), true));
+    }
+    let text = text.ok_or_else(|| "snapshot save needs --text, --payload-stdin or --not-stated".to_string())?;
+    let html = html.ok_or_else(|| "snapshot save needs --html, --payload-stdin or --not-stated".to_string())?;
+    Ok((text, html, false))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3909,9 +3898,10 @@ pub fn cmd_snapshot_save(
     text: Option<String>,
     html: Option<String>,
     payload_stdin: bool,
+    not_stated: bool,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let (text, html) = snapshot_body(text, html, payload_stdin)?;
+    let (text, html, not_stated) = snapshot_body(text, html, payload_stdin, not_stated)?;
     let outcome = crate::snapshots::save_snapshot(
         store,
         &crate::snapshots::SnapshotSave {
@@ -3922,6 +3912,7 @@ pub fn cmd_snapshot_save(
             source: &source,
             text: &text,
             html: &html,
+            not_stated,
             keep_versions: crate::misc::snapshot_versions(store)?,
         },
     )?;
@@ -3953,6 +3944,7 @@ pub fn cmd_snapshot_fetch(
             source: &url,
             text: &text,
             html: &html,
+            not_stated: false,
             keep_versions: crate::misc::snapshot_versions(store)?,
         },
     )?;
@@ -3981,6 +3973,78 @@ pub fn cmd_snapshot_list(
                 entry.get("version").map(python_str).unwrap_or_default(),
                 get_str_or_empty(entry, "fetched_at"),
                 get_str_or_empty(entry, "source")
+            );
+        }
+    }
+    Ok(0)
+}
+
+pub fn cmd_snapshot_gaps(store: &Store, as_json: bool) -> Res<i32> {
+    let entries = crate::snapshots::snapshot_gaps(store)?;
+    if as_json {
+        print_json(&Value::Array(entries));
+        return Ok(0);
+    }
+    for entry in &entries {
+        let program = get_str_or_empty(entry, "program");
+        let missing_program: Vec<String> = entry
+            .get("missing_program_snapshots")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !missing_program.is_empty() {
+            println!(
+                "{}: missing program snapshots: {}",
+                program,
+                missing_program.join(", ")
+            );
+        }
+        let platform = get_str_or_empty(entry, "platform");
+        let platform_found = entry
+            .get("platform_found")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if platform_found {
+            let missing_platform: Vec<String> = entry
+                .get("missing_platform_rules")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !missing_platform.is_empty() {
+                println!(
+                    "{}: missing platform rules for {}: {}",
+                    program,
+                    platform,
+                    missing_platform.join(", ")
+                );
+            }
+        } else if platform.trim().is_empty() {
+            println!(
+                "{}: platform rules missing: program has no platform",
+                program
+            );
+        } else {
+            let problem = get_str_or_empty(entry, "platform_problem");
+            let problem = if problem.is_empty() {
+                "platform record not found".to_string()
+            } else {
+                problem
+            };
+            println!(
+                "{}: platform rules missing for {}: {}",
+                program, platform, problem
             );
         }
     }

@@ -640,7 +640,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             port,
             TOKEN,
-            1024 * 1024 + 10
+            zb_server::httpd::MCP_MAX_BODY_BYTES + 10
         );
         stream.write_all(request.as_bytes()).unwrap();
         let mut reader = BufReader::new(stream);

@@ -156,6 +156,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["gc registry list --json"],
         ),
         (
+            "list_records",
+            json!({"kind": "snapshot_gaps"}),
+            vec!["snapshot gaps --json"],
+        ),
+        (
             "list_findings",
             json!({"ready": true, "withPrice": true, "limit": 2}),
             vec!["finding list --ready --with-price --json"],
@@ -470,11 +475,10 @@ fn snapshot_samples() -> Vec<(&'static str, Value, String)> {
             "save_snapshot",
             args(&[
                 ("source", json!("https://example.invalid/page")),
-                ("text", json!("body")),
-                ("html", json!("<p>body</p>")),
+                ("notStated", json!(true)),
             ]),
             format!(
-                "snapshot save --{} {} --kind {} --name page --source https://example.invalid/page --payload-stdin",
+                "snapshot save --{} {} --kind {} --name page --source https://example.invalid/page --not-stated",
                 key, subject, kind
             ),
         ));
@@ -1132,12 +1136,62 @@ fn file_arguments_are_confined_only_over_http() {
     assert_eq!(executor.argv(), ["receipt set f"]);
 }
 
-/// Linux refuses one argument of 128 KiB, so it is refused here with a way out.
+/// Snapshot bodies travel on stdin as the proxy-provided capture payload.
 #[test]
 fn snapshot_bodies_are_sent_on_stdin_and_not_capped_by_one_argument() {
     let executor = Recorder::new();
     let long = "x".repeat(MAX_INLINE_BYTES + 1);
-    let result = invoke(
+    let raw = json!({
+        "text": long,
+        "html": "x".repeat(MAX_INLINE_BYTES + 1),
+    })
+    .to_string();
+    let params = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "rules",
+            "name": "policy",
+            "source": "https://example.invalid/policy",
+            "payloadB64": zb_core::snapshots::base64_encode(raw.as_bytes()),
+        }
+    });
+    let result =
+        handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
+    assert_eq!(result["isError"], json!(false), "{}", result);
+    let argv = executor.argv();
+    assert_eq!(
+        argv,
+        ["snapshot save --program a/b --kind rules --name policy --source https://example.invalid/policy --payload-stdin"]
+    );
+    let inputs = executor.inputs();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(
+        inputs[0].as_deref(),
+        Some(raw.as_bytes()),
+        "server forwards the decoded capture payload on stdin"
+    );
+
+    let executor = Recorder::new();
+    let direct = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "rules",
+            "name": "policy",
+            "source": "https://example.invalid/policy",
+            "file": "/home/someone/page.json",
+        }
+    });
+    let result =
+        handle_call(Some(&direct), None, &executor, &all(), Transport::Http).unwrap();
+    assert_eq!(result["isError"], json!(true));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("zb mcp proxy"), "{}", text);
+    assert!(executor.argv().is_empty());
+
+    let executor = Recorder::new();
+    let unchecked = invoke(
         &executor,
         &all(),
         "save_snapshot",
@@ -1146,23 +1200,92 @@ fn snapshot_bodies_are_sent_on_stdin_and_not_capped_by_one_argument() {
             "kind": "rules",
             "name": "policy",
             "source": "https://example.invalid/policy",
-            "text": long,
-            "html": "x".repeat(MAX_INLINE_BYTES + 1),
+            "notStated": true,
         }),
     )
     .unwrap();
-    assert_eq!(result["isError"], json!(false));
-    let argv = executor.argv();
+    assert_eq!(unchecked["isError"], json!(false));
     assert_eq!(
-        argv,
-        ["snapshot save --program a/b --kind rules --name policy --source https://example.invalid/policy --payload-stdin"]
+        executor.argv(),
+        ["snapshot save --program a/b --kind rules --name policy --source https://example.invalid/policy --not-stated"]
+    );
+    assert_eq!(executor.inputs(), [None]);
+}
+
+#[test]
+fn snapshot_capture_file_is_confined_and_read_on_the_client() {
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/zb-tests/mcp-snapshot")
+        .join(format!("{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store = base.join("store");
+    let workspace = base.join("ws");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(workspace.join(".scratch")).unwrap();
+    std::fs::write(
+        store.join("config.json"),
+        json!({"workspace": workspace.to_str().unwrap()}).to_string(),
+    )
+    .unwrap();
+    let capture = workspace.join(".scratch/page.json");
+    std::fs::write(
+        &capture,
+        json!({"text": "page body", "html": "<p>page body</p>"}).to_string(),
+    )
+    .unwrap();
+    let outside = base.join("outside.json");
+    std::fs::write(
+        &outside,
+        json!({"text": "secret", "html": "<p>secret</p>"}).to_string(),
+    )
+    .unwrap();
+    let root = store.to_str().unwrap();
+
+    let executor = Recorder::new();
+    let params = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://example.invalid/page",
+            "file": capture.to_str().unwrap(),
+        }
+    });
+    let result =
+        handle_call(Some(&params), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    assert_eq!(result["isError"], json!(false), "{}", result);
+    assert_eq!(executor.argv().len(), 1);
+    assert!(
+        executor.argv()[0].starts_with("snapshot save --program a/b --kind scope --name page --source https://example.invalid/page --payload-stdin --root "),
+        "{:?}",
+        executor.argv()
     );
     let inputs = executor.inputs();
-    assert_eq!(inputs.len(), 1);
     let payload: Value =
         serde_json::from_slice(inputs[0].as_ref().expect("stdin payload")).unwrap();
-    assert_eq!(payload["text"], json!(long));
-    assert_eq!(payload["html"], json!(long));
+    assert_eq!(payload["text"], json!("page body"));
+    assert_eq!(payload["html"], json!("<p>page body</p>"));
+
+    let executor = Recorder::new();
+    let escaped = json!({
+        "name": "save_snapshot",
+        "arguments": {
+            "program": "a/b",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://example.invalid/page",
+            "file": outside.to_str().unwrap(),
+        }
+    });
+    let result =
+        handle_call(Some(&escaped), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    assert_eq!(result["isError"], json!(true));
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("outside the allowed"), "{}", text);
+    assert!(executor.argv().is_empty());
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

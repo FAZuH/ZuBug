@@ -23,6 +23,8 @@ const FILE_FORMS: &[(&str, &str)] = &[
     ("checklist", "checklistFile"),
     ("script", "fromFile"),
 ];
+/// Internal marker set after read_snapshot of a capture file succeeded.
+const PAYLOAD_READY: &str = "_payload";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
@@ -440,11 +442,22 @@ fn snapshot_subject(a: &Args) -> Result<&'static str, String> {
 
 fn save_snapshot(a: &Args) -> Result<Plan, String> {
     snapshot_subject(a)?;
-    let payload = json!({"text": text(a, "text"), "html": text(a, "html")}).to_string();
+    let not_stated = a.get("notStated").and_then(Value::as_bool).unwrap_or(false);
+    let has_payload = a.contains_key("file") || a.contains_key(PAYLOAD_READY);
+    if not_stated && has_payload {
+        return Err("pass `file` or `notStated`, not both".to_string());
+    }
+    if !not_stated && !has_payload {
+        return Err("save_snapshot needs `file` (JSON {text, html}) or `notStated: true`".to_string());
+    }
     let mut args = take(a, &["program", "platform", "kind", "name", "source"]);
+    if not_stated {
+        args.insert("notStated".to_string(), json!(true));
+        return Ok(run("snapshot_save", args));
+    }
     args.insert("payloadStdin".to_string(), json!(true));
     Ok(Plan::new(
-        vec![call_with_input("snapshot_save", args, payload.into_bytes())],
+        vec![call_with_input("snapshot_save", args, Vec::new())],
         Out::Auto,
     ))
 }
@@ -500,6 +513,7 @@ fn list_records(a: &Args) -> Result<Plan, String> {
         "hunt" => ("hunt_list", &["program", "state", "batch"]),
         "platform" => ("platform_list", &[]),
         "vendor" => ("vendor_list", &[]),
+        "snapshot_gaps" => ("snapshot_gaps", &[]),
         _ => ("gc_registry_list", &[]),
     };
     let foreign: Vec<&str> = ["program", "platform", "state", "batch"]
@@ -798,8 +812,8 @@ static TOOLS: &[Tool] = &[
         &[s("program"), s("platform"), LIMIT, OFFSET], list_snapshots),
     tool("read_snapshot", CORE, READ, "Read a saved snapshot's text or HTML by kind and name, optionally one older version. Long bodies continue from offset, in characters.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), e("form", &["text", "html"]).or(Dflt::S("text")), i("version"), OFFSET], read_snapshot),
-    tool("list_records", CORE, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
-        &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
+    tool("list_records", CORE, READ, "List programs, hunts, platforms, vendors, cache clones (kind=gc) or programs missing required snapshots or platform rules (kind=snapshot_gaps). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
+        &[e("kind", &["program", "hunt", "platform", "vendor", "gc", "snapshot_gaps"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
     tool("list_findings", CORE, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
         &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
     tool("search_records", CORE, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
@@ -883,8 +897,8 @@ static TOOLS: &[Tool] = &[
         |a| Ok(run("gc_register", a.clone()))),
 
     // Program snapshots (scout-only writes).
-    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot (text and HTML) for a program or platform, including a page rendered in a logged-in browser. Keeps changed versions.",
-        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("text").req().about("page text, at most 1 MiB"), s("html").req().about("page HTML, at most 1 MiB")], save_snapshot),
+    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} JSON capture file, or mark a checked kind notStated when the page does not state it. Over HTTP pass the file through zb mcp proxy; the server never reads the path.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html")], save_snapshot),
     tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. Logged-in pages use save_snapshot.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
 
@@ -1112,12 +1126,8 @@ fn validate(tool: &Tool, args: &Args, scope: &Scope) -> Result<Args, String> {
 }
 
 /// The first value too long to reach the command, and what to do instead.
-fn too_long(tool: &Tool, args: &Args) -> Option<String> {
+fn too_long(args: &Args) -> Option<String> {
     args.iter().find_map(|(name, value)| {
-        // Snapshot bodies travel on stdin, not argv.
-        if tool.name == "save_snapshot" && (name == "text" || name == "html") {
-            return None;
-        }
         let longest = match value {
             Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::len).max(),
             other => other.as_str().map(str::len),
@@ -1332,17 +1342,40 @@ pub(crate) fn handle_call(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("`name` must be a string"))?;
-    let empty = Args::new();
-    let args = match params.get("arguments") {
-        None => &empty,
-        Some(Value::Object(args)) => args,
+    let mut args_raw = match params.get("arguments") {
+        None => Args::new(),
+        Some(Value::Object(args)) => args.clone(),
         Some(_) => return Err(invalid("`arguments` must be an object")),
     };
     let tool = TOOLS
         .iter()
         .find(|t| t.name == name && scope.allows(t))
         .ok_or_else(|| (-32602, format!("Unknown tool: {}", name)))?;
-    let args = validate(tool, args, scope).map_err(invalid)?;
+    let mut payload_bytes: Option<Vec<u8>> = None;
+    if transport == Transport::Http && name == "save_snapshot" {
+        if let Some(value) = args_raw.remove("payloadB64") {
+            if args_raw.contains_key("file") {
+                return Ok(error_result(
+                    "save_snapshot: pass `file` or `payloadB64`, not both".to_string(),
+                ));
+            }
+            let text = value
+                .as_str()
+                .ok_or_else(|| invalid("`payloadB64` must be a string"))?;
+            let max_b64 = (zb_core::snapshots::SNAPSHOT_PAYLOAD_FILE_MAX_BYTES + 2) / 3 * 4 + 4;
+            if text.len() > max_b64 {
+                return Ok(error_result(format!(
+                    "save_snapshot payload exceeds the {} byte capture limit",
+                    zb_core::snapshots::SNAPSHOT_PAYLOAD_FILE_MAX_BYTES
+                )));
+            }
+            match zb_core::snapshots::base64_decode(text) {
+                Ok(bytes) => payload_bytes = Some(bytes),
+                Err(e) => return Ok(error_result(format!("save_snapshot: {}", e))),
+            }
+        }
+    }
+    let mut args = validate(tool, &args_raw, scope).map_err(invalid)?;
     let missing: Vec<&str> = tool
         .params
         .iter()
@@ -1355,10 +1388,43 @@ pub(crate) fn handle_call(
             missing.join(", ")
         )));
     }
-    if let Some(message) = too_long(tool, &args) {
+    if let Some(message) = too_long(&args) {
         return Ok(error_result(message));
     }
+    if name == "save_snapshot" {
+        if transport == Transport::Http {
+            if args.contains_key("file") && payload_bytes.is_none() {
+                return Ok(error_result(
+                    "save_snapshot over HTTP cannot read a client path (`file`); call it through `zb mcp proxy`, which reads the file on the hunting machine, or use `notStated: true`".to_string(),
+                ));
+            }
+            if payload_bytes.is_some() {
+                args.insert(PAYLOAD_READY.to_string(), json!(true));
+            }
+        } else if let Some(file) = args.get("file").and_then(Value::as_str).map(str::to_string)
+        {
+            if args.get("notStated").and_then(Value::as_bool) == Some(true) {
+                return Err(invalid("pass `file` or `notStated`, not both"));
+            }
+            let roots = zb_core::snapshots::snapshot_payload_roots(
+                root.map(std::path::Path::new),
+            );
+            let payload = match zb_core::snapshots::read_snapshot_payload_file(&file, &roots) {
+                Ok(payload) => payload,
+                Err(e) => return Ok(error_result(format!("save_snapshot: {}", e))),
+            };
+            let raw = serde_json::to_vec(&json!({"text": payload.text, "html": payload.html}))
+                .map_err(|e| (-32603, format!("Internal error: {}", e)))?;
+            payload_bytes = Some(raw);
+            args.insert(PAYLOAD_READY.to_string(), json!(true));
+        }
+    }
     let mut plan = (tool.route)(&args).map_err(invalid)?;
+    if let Some(bytes) = payload_bytes {
+        if let Some(call) = plan.calls.iter_mut().find(|c| c.op == "snapshot_save") {
+            call.input = Some(bytes);
+        }
+    }
     if transport == Transport::Http {
         for call in &mut plan.calls {
             if find_op(call.op).takes_files() {

@@ -19,6 +19,22 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   submit, never fill a live platform form, never send a report: the user
   performs every platform action. Public disclosure, an issue, a branch or
   maintainer contact needs the user's explicit approval.
+- **Program snapshots before a hunt.** `gate check` passes only when the
+  program record has every required program snapshot (`scope`, `program`,
+  `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and its platform
+  record exists with the required platform rules (`code_of_conduct`,
+  `disclosure`, `severity`, `excluded`). There is no policy-only exemption.
+  A logged-in page is rendered in the client browser, which writes a
+  `{text, html}` JSON capture file under the workspace `.scratch` or
+  `{{ZUBUG_CACHE}}/work`; `save_snapshot` takes that `file` path (the MCP
+  proxy reads it on this machine; never pass page text inline, never read
+  arbitrary local files). If the page was checked and does not state a
+  required kind, save it with `notStated: true` and its URL as `source`;
+  never invent page content. A page needing login, 2FA or a captcha stops
+  for the user ("needs you" request; credentials come from the Deadbolt
+  vault, never into a snapshot). `fetch_snapshot` and `fetch_policy --url`
+  fetch only public http/https pages. `zb snapshot gaps` or
+  `list_records(kind: "snapshot_gaps")` lists what every program still lacks.
 - **Account and vendor gate.** The foreman approves environment requests
   and asks the user only for account creation, sudo/installs and vendor
   contact. Never modify an existing account, never use the user's mailbox or

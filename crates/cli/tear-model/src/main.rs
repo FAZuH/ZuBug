@@ -850,6 +850,44 @@ fn run_zb(
         .map_err(|e| Failure::assert("zb-run", format!("failed to run zb {args:?}: {e}")))
 }
 
+/// Seed the required program and platform snapshots so the gate reaches its
+/// scope and policy checks.
+fn seed_required_snapshots(root: &Path, fetched_at: &str) -> Result<(), Failure> {
+    let conn = rusqlite::Connection::open(root.join("store.db"))
+        .map_err(|e| Failure::assert("seed-snapshots", format!("open store.db: {e}")))?;
+    let insert = |subject_kind: &str, subject: &str, kind: &str| -> Result<(), Failure> {
+        let text = format!("{} {} text", subject, kind);
+        let html = format!("<p>{} {}</p>", subject, kind);
+        let sha = zb_core::util::sha256_hex(format!("{}\0{}\0{}", subject_kind, subject, kind).as_bytes());
+        conn.execute(
+            "INSERT OR IGNORE INTO snapshots (subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, text_bytes, html_bytes) VALUES (?1, ?2, ?3, 'page', 1, 'https://example.invalid/page', ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                subject_kind,
+                subject,
+                kind,
+                fetched_at,
+                sha,
+                text,
+                html,
+                text.len() as i64,
+                html.len() as i64
+            ],
+        )
+        .map(|_| ())
+        .map_err(|e| Failure::assert("seed-snapshots", format!("insert snapshot: {e}")))
+    };
+    for handle in ["acme", "bravo"] {
+        let program = format!("hackerone/{}", handle);
+        for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+            insert("program", &program, kind)?;
+        }
+    }
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        insert("platform", "hackerone", kind)?;
+    }
+    Ok(())
+}
+
 fn run_ok_zb(
     zb: &Path,
     root: &Path,
@@ -1660,6 +1698,7 @@ fn apply_action(
                     &["program", "set", handle, &meta],
                 )?;
             }
+            seed_required_snapshots(root, fetched_at.trim())?;
         }
         ZbAction::FindingCreate { program, asset } => {
             let path = if program == "bravo" {

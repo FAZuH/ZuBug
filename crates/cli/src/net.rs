@@ -22,6 +22,10 @@ fn http_request_full(
     let mut cmd = Command::new("curl");
     cmd.arg("-sS")
         .arg("-L")
+        .arg("--proto")
+        .arg("=http,https")
+        .arg("--proto-redir")
+        .arg("=http,https")
         .arg("--max-time")
         .arg("30")
         .arg("-A")
@@ -114,8 +118,199 @@ pub fn http_request(url: &str, data: Option<&[u8]>, content_type: Option<&str>) 
     http_request_full(url, data, content_type, &[], USER_AGENT)
 }
 
+/// Tests reach loopback stubs; any other use must refuse local addresses.
+fn private_network_allowed() -> bool {
+    std::env::var("ZB_HTTP_ALLOW_PRIVATE")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn ipv4_forbidden(octets: [u8; 4]) -> bool {
+    let o = octets;
+    o[0] == 0
+        || o[0] == 127
+        || o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || o[0] >= 224
+}
+
+fn ip_forbidden(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => ipv4_forbidden(v4.octets()),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            if s.iter().all(|x| *x == 0) {
+                return true;
+            }
+            if s == [0, 0, 0, 0, 0, 0, 0, 1] {
+                return true;
+            }
+            if (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xff00) == 0xff00
+            {
+                return true;
+            }
+            if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 {
+                if s[5] == 0xffff {
+                    let o = [
+                        (s[6] >> 8) as u8,
+                        (s[6] & 0xff) as u8,
+                        (s[7] >> 8) as u8,
+                        (s[7] & 0xff) as u8,
+                    ];
+                    return ipv4_forbidden(o);
+                }
+                // IPv4-compatible ::a.b.c.d is obsolete but still local for
+                // the same forbidden ranges.
+                let o = [
+                    (s[6] >> 8) as u8,
+                    (s[6] & 0xff) as u8,
+                    (s[7] >> 8) as u8,
+                    (s[7] & 0xff) as u8,
+                ];
+                return ipv4_forbidden(o);
+            }
+            false
+        }
+    }
+}
+
+/// Accept only http/https URLs and, unless a test override is set, refuse a
+/// host that resolves to a local, loopback, private or link-local address.
+fn check_url_allowed(url: &str) -> Res<String> {
+    let parsed = zb_http::parse_url(url)?;
+    if !private_network_allowed() {
+        use std::net::ToSocketAddrs;
+        let host = parsed.host.clone();
+        let addrs: Vec<std::net::SocketAddr> = (host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|e| {
+                format!(
+                    "cannot resolve {}: {}",
+                    url_text(url),
+                    mask_value_str(&os_error_text(&e))
+                )
+            })?
+            .collect();
+        if addrs.is_empty() {
+            return zb_err(format!("cannot resolve {}: no addresses", url_text(url)));
+        }
+        if addrs.iter().any(|a| ip_forbidden(a.ip())) {
+            return zb_err(format!(
+                "refusing to fetch {}: resolves to a loopback, private, link-local or local address; set ZB_HTTP_ALLOW_PRIVATE=1 only for tests",
+                url_text(url)
+            ));
+        }
+    }
+    Ok(url.to_string())
+}
+
+struct GetReply {
+    code: i64,
+    body: String,
+    redirect: String,
+    success: bool,
+    exit_code: i32,
+}
+
+fn curl_get_once(url: &str) -> Res<GetReply> {
+    let mut cmd = Command::new("curl");
+    cmd.arg("-sS")
+        .arg("--proto")
+        .arg("=http,https")
+        .arg("--proto-redir")
+        .arg("=http,https")
+        .arg("--max-time")
+        .arg("30")
+        .arg("-A")
+        .arg(USER_AGENT)
+        .arg("-w")
+        .arg("\n__ZB_HTTP_CODE__:%{http_code}\n__ZB_REDIRECT__:%{redirect_url}")
+        .arg("--")
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zb_err(format!(
+                "cannot reach {}: curl is not installed",
+                url_text(url)
+            ))
+        }
+        Err(e) => {
+            return zb_err(format!(
+                "cannot reach {}: {}",
+                url_text(url),
+                mask_value_str(&os_error_text(&e))
+            ))
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let marker = "\n__ZB_HTTP_CODE__:";
+    let (body, rest) = match stdout.rfind(marker) {
+        Some(idx) => (
+            stdout[..idx].to_string(),
+            stdout[idx + marker.len()..].to_string(),
+        ),
+        None => (stdout.clone(), "000".to_string()),
+    };
+    let (code_line, redirect_part) = match rest.find("\n__ZB_REDIRECT__:") {
+        Some(idx) => (
+            rest[..idx].to_string(),
+            rest[idx + "\n__ZB_REDIRECT__:".len()..].to_string(),
+        ),
+        None => (rest.clone(), String::new()),
+    };
+    let code: i64 = code_line.trim().parse().unwrap_or(0);
+    let redirect = redirect_part
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(GetReply {
+        code,
+        body,
+        redirect,
+        success: output.status.success(),
+        exit_code: output.status.code().unwrap_or(-1),
+    })
+}
+
+/// Fetch a user-supplied http/https URL only, validating every redirect hop
+/// and refusing local/private targets unless a test override is set.
 pub fn http_get(url: &str) -> Res<String> {
-    http_request(url, None, None)
+    let mut current = check_url_allowed(url)?;
+    for _ in 0..10 {
+        let reply = curl_get_once(&current)?;
+        if matches!(reply.code, 301 | 302 | 303 | 307 | 308) {
+            if reply.redirect.is_empty() {
+                return zb_err(format!(
+                    "HTTP {} from {} has no redirect location",
+                    reply.code,
+                    url_text(&current)
+                ));
+            }
+            current = check_url_allowed(&reply.redirect)?;
+            continue;
+        }
+        if reply.code >= 400 {
+            return zb_err(format!("HTTP {} from {}", reply.code, url_text(&current)));
+        }
+        if !reply.success || reply.code == 0 {
+            return zb_err(format!(
+                "cannot reach {}: request failed (curl exit {})",
+                url_text(&current),
+                reply.exit_code
+            ));
+        }
+        return Ok(reply.body);
+    }
+    zb_err(format!("too many redirects fetching {}", url_text(url)))
 }
 
 pub fn http_get_with_headers(

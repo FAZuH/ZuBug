@@ -454,6 +454,7 @@ fn make_ready(t: &T) -> PathBuf {
     let policy =
         json!({"fetched_at": fetched, "source": "test", "sha256": policy_text_sha256("# Policy")});
     t.zb_ok(&["program", "set", "acme", &format!("policy={}", policy)]);
+    t.seed_snapshots("hackerone/acme");
     directory
 }
 
@@ -471,6 +472,7 @@ fn make_ready_scope(t: &T, scope: Value) -> PathBuf {
     t.write_text(&directory.join("policy.md"), "# Policy\n");
     let policy = json!({"fetched_at": utc_now(), "source": "test", "sha256": policy_text_sha256("# Policy")});
     t.zb_ok(&["program", "set", "org-alpha", &format!("policy={}", policy)]);
+    t.seed_snapshots("hackerone/org-alpha");
     directory
 }
 

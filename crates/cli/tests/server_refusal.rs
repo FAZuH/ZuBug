@@ -798,6 +798,7 @@ const REFUSED: &[&str] = &[
     "receipt set",
     "report set",
     "snapshot fetch",
+    "snapshot gaps",
     "snapshot list",
     "snapshot save",
     "snapshot show",

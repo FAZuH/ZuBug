@@ -275,9 +275,11 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("text", "--text", false),
             str_opt("html", "--html", false),
             bool_flag("payloadStdin", "--payload-stdin"),
+            bool_flag("notStated", "--not-stated"),
         ],
         false,
     ),
+    op("snapshot_gaps", &["snapshot", "gaps"], &[], true),
     op(
         "snapshot_fetch",
         &["snapshot", "fetch"],

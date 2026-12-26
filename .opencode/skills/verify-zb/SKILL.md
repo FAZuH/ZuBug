@@ -166,10 +166,13 @@ scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title 
 scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
 ```
 
-The last line exits 2 with result `BLOCKED` (`no policy snapshot`). On a
-pure-CLI seed that is the honest outcome, not a failure: capturing exit 2
-plus the JSON is the proof for feature 03. A `PASS` needs a seeded policy
-snapshot (see features/03-gate-check.md).
+The last line exits 2 with result `BLOCKED` (`no policy snapshot` plus the
+missing program snapshot kinds and missing platform rules). On a pure-CLI
+seed that is the honest outcome, not a failure: capturing exit 2 plus the JSON
+is the proof for feature 03. `zb snapshot gaps --json` lists what is missing;
+a `PASS` needs the policy snapshot, all required program snapshot kinds, and
+the platform record with all required platform kinds (see
+features/03-gate-check.md).
 
 Drive MCP through the probe, which sends one verbatim JSON-RPC batch
 (`initialize`, `notifications/initialized`, `tools/list`, `ping`,
@@ -366,14 +369,18 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   a DIR argument) it instead takes the workspace-setup path from the
   installed release, and fails with `no installed release ... run
   install.sh first` when there is none (feature 05).
-- Gate `PASS` needs a seeded policy snapshot: `policy.md` under the program
-  dir plus `policy={fetched_at, source, sha256}` metadata whose hash matches
-  the normalized snapshot body (the shape `tests/part1.rs` seeds). A pure
-  CLI seed has neither, so `gate check` honestly returns `BLOCKED`, exit 2,
-  `no policy snapshot`. `policy.source` is recorded metadata the gate
-  never reads (it gates on `fetched_at` age and the `sha256` match alone;
-  seeding `source` matches `tests/part1.rs` but is not load-bearing).
-  `gate check` also mutates the program record (gate
+- Gate `PASS` needs the policy snapshot (`policy.md` under the program dir
+  plus `policy={fetched_at, source, sha256}` metadata whose hash matches the
+  normalized snapshot body), all required program snapshot kinds (`scope`,
+  `program`, `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and a
+  platform record with all required platform kinds (`code_of_conduct`,
+  `disclosure`, `severity`, `excluded`); there is no legacy policy-only
+  exemption. A pure CLI seed has none, so `gate check` honestly returns
+  `BLOCKED`, exit 2, with `no policy snapshot` and the missing snapshot or
+  platform reasons; `zb snapshot gaps --json` lists them. `policy.source` is
+  recorded metadata the gate never reads (it gates on `fetched_at` age and
+  the `sha256` match alone; seeding `source` matches the Rust fixtures but is
+  not load-bearing). `gate check` also mutates the program record (gate
   state, `checked_at`, a `gate_check` event) even when blocked, once
   bound-asset resolution succeeds; a bound-mode refusal errors before any
   record is written (feature 03).

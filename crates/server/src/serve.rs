@@ -462,7 +462,7 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         Err(e) => return read_failed(&mut writer, &e),
     };
     // Transfer routes are gated before the body, which they stream; every
-    // other route reads it here, within the small limit.
+    // other route reads it here, with /mcp allowed a snapshot capture payload.
     let early_realm = route_realm(request.path(), false);
     if early_realm.is_transfer() {
         let refusal = |status, message: &str| crate::web::err_response(status, message);
@@ -537,7 +537,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         }
         return;
     }
-    if let Err(e) = httpd::read_body(&mut reader, &mut request, httpd::MAX_BODY_BYTES) {
+    let body_cap = if request.method == "POST" && request.path() == "/mcp" {
+        httpd::MCP_MAX_BODY_BYTES
+    } else {
+        httpd::MAX_BODY_BYTES
+    };
+    if let Err(e) = httpd::read_body(&mut reader, &mut request, body_cap) {
         return read_failed(&mut writer, &e);
     }
     let git_route = parse_git_route(&request);

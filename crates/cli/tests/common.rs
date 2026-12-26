@@ -205,6 +205,7 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("ZB_SKIP_BOOT_SERVICE", "1")
         // Nothing listens here: no test reaches the real GitHub API.
         .env("ZB_GITHUB_API_BASE", "http://127.0.0.1:9")
+        .env("ZB_HTTP_ALLOW_PRIVATE", "1")
         .env("no_proxy", "127.0.0.1")
         .env("NO_PROXY", "127.0.0.1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -327,6 +328,49 @@ impl T {
 
     pub fn init(&self) {
         self.zb_ok(&["init"]);
+    }
+
+    /// Seed the platform record and every required program and platform
+    /// snapshot for `program`, so tests about other gate rules pass the
+    /// snapshot checks.
+    pub fn seed_snapshots(&self, program: &str) {
+        let (platform, _) = program
+            .split_once('/')
+            .unwrap_or_else(|| panic!("program reference needs platform/handle: {}", program));
+        let conn = self.db();
+        let platform_data = json!({"id": platform, "name": platform}).to_string();
+        conn.execute(
+            "INSERT OR IGNORE INTO platforms (id, data) VALUES (?1, ?2)",
+            params![platform, platform_data],
+        )
+        .unwrap();
+        let fetched_at = utc_now();
+        let insert = |subject_kind: &str, subject: &str, kind: &str| {
+            let text = format!("{} {} text", subject, kind);
+            let html = format!("<p>{} {}</p>", subject, kind);
+            let sha = sha256_hex(format!("{}\0{}\0{}", subject_kind, subject, kind).as_bytes());
+            conn.execute(
+                "INSERT OR IGNORE INTO snapshots (subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, text_bytes, html_bytes) VALUES (?1, ?2, ?3, 'page', 1, 'https://example.invalid/page', ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    subject_kind,
+                    subject,
+                    kind,
+                    fetched_at,
+                    sha,
+                    text,
+                    html,
+                    text.len() as i64,
+                    html.len() as i64
+                ],
+            )
+            .unwrap();
+        };
+        for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+            insert("program", program, kind);
+        }
+        for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+            insert("platform", platform, kind);
+        }
     }
 
     pub fn program(&self, reference: &str, extra: &[(&str, &str)]) {

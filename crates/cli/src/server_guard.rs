@@ -230,6 +230,7 @@ impl Verb {
                 "fetch" => Some("fetch_snapshot"),
                 "list" => Some("list_snapshots"),
                 "show" => Some("read_snapshot"),
+                "gaps" => Some("list_records"),
                 _ => None,
             }),
             Verb::Evidence => Records(match sub {

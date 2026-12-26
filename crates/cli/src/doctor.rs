@@ -861,28 +861,51 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         {
             warnings.push(format!("{}: no policy.md", rel(&root, &directory)));
         }
-        let legacy = !get_str(&record, "platform")
-            .filter(|p| !p.is_empty())
-            .map(|p| {
-                crate::snapshots::has_any_snapshot(
-                    store,
-                    crate::snapshots::SubjectKind::Program,
-                    &format!("{}/{}", p, get_str_or_empty(&record, "handle")),
-                )
-                .unwrap_or(true)
-            })
-            .unwrap_or(true);
-        if legacy
-            && get_str(&record, "state").as_deref() != Some("ineligible")
-            && obj_get(&record, "policy")
-                .and_then(|v| v.get("fetched_at"))
-                .map(|v| value_is_truthy(Some(v)))
-                .unwrap_or(false)
-        {
-            warnings.push(format!(
-                "{}: legacy policy snapshot only; save page snapshots",
-                rel(&root, &directory)
-            ));
+        if get_str(&record, "state").as_deref() != Some("ineligible") {
+            let shown = rel(&root, &directory);
+            let platform = get_str_or_empty(&record, "platform");
+            let handle = get_str_or_empty(&record, "handle");
+            let reference = format!("{}/{}", platform, handle);
+            if let Ok(missing) = crate::snapshots::missing_required_snapshots(
+                store,
+                crate::snapshots::SubjectKind::Program,
+                &reference,
+            ) {
+                if !missing.is_empty() {
+                    warnings.push(format!(
+                        "{}: missing program snapshots: {}",
+                        shown,
+                        missing.join(", ")
+                    ));
+                }
+            }
+            if let Ok((platform_found, missing_platform, platform_problem)) =
+                crate::snapshots::platform_gap(store, &platform)
+            {
+                if !platform_found {
+                    if platform.trim().is_empty() {
+                        warnings.push(format!(
+                            "{}: platform rules missing: program has no platform",
+                            shown
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "{}: platform rules missing for {}: {}",
+                            shown,
+                            name_text_str(&platform),
+                            platform_problem
+                                .unwrap_or_else(|| "platform record not found".to_string())
+                        ));
+                    }
+                } else if !missing_platform.is_empty() {
+                    warnings.push(format!(
+                        "{}: missing platform rules for {}: {}",
+                        shown,
+                        name_text_str(&platform),
+                        missing_platform.join(", ")
+                    ));
+                }
+            }
         }
         let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
         if let Some(fetched) = meta.get("fetched_at") {

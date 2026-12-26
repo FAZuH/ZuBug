@@ -285,14 +285,17 @@ zb policy show example                     # policy.md path, metadata and policy
 zb policy fetch example                    # platform route when no --url (see Policy fetch)
 zb policy fetch example --url https://example.com/policy
 
-zb snapshot save example --kind scope --name scope --source https://example.com/scope --text "visible text" --html "<p>visible text</p>"
-zb snapshot save example --kind scope --name scope --source https://example.com/scope --payload-stdin   # {text, html} JSON on stdin
-zb snapshot fetch example --kind scope --name scope --url https://example.com/scope
-zb snapshot fetch example --platform hackerone --kind disclosure --name disclosure --url https://example.com/disclosure
-zb snapshot list example [--json]          # latest version, kept versions and sizes per kind and name
-zb snapshot show example --kind scope --name scope [--version N] [--form text|html]
+zb snapshot save --program example --kind scope --name scope --source https://example.com/scope --text "visible text" --html "<p>visible text</p>"
+zb snapshot save --program example --kind scope --name scope --source https://example.com/scope --payload-stdin   # {text, html} JSON on stdin
+zb snapshot save --program example --kind testing --name page --source https://example.com/testing --not-stated   # checked, page does not state this kind
+zb snapshot fetch --program example --kind scope --name scope --url https://example.com/scope
+zb snapshot fetch --platform hackerone --kind disclosure --name disclosure --url https://example.com/disclosure
+zb snapshot list --program example [--json]          # latest version, kept versions and sizes per kind and name
+zb snapshot gaps [--json]                            # programs missing required program snapshots or platform rules
+zb snapshot show --program example --kind scope --name scope [--version N] [--form text|html]
 #   ^ snapshot subject is --program REF or --platform ID; save/fetch/list/show map to the
-#   ^ MCP tools save_snapshot/fetch_snapshot (programs toolset) and list_snapshots/read_snapshot (default)
+#   ^ MCP tools save_snapshot/fetch_snapshot (programs toolset) and list_snapshots/read_snapshot (default);
+#   ^ gaps is list_records(kind="snapshot_gaps")
 
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
 zb gate check example --asset-from hunt <ref> --json --max-age-days 7
@@ -391,9 +394,9 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
 
 Every route also saves the fetched policy as the program snapshot
 `kind=rules, name=policy` (text plus raw HTML; the HackerOne and Bugcrowd API
-routes store empty HTML). Saving that snapshot moves the program onto the
-strict snapshot gate below; a fresh store can still use the old policy-only
-check until the first snapshot exists.
+routes store empty HTML). That snapshot counts as the program `rules` kind
+only; every program needs the full snapshot set and platform rules at the
+gate (see Snapshots), with no legacy policy-only exemption.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -414,40 +417,75 @@ exist.
 - Program kinds: `scope`, `program`, `rules`, `rewards`, `excluded`,
   `safe_harbor`, `testing`, `announcements`, `attachments`, `security`.
   Platform kinds: `code_of_conduct`, `disclosure`, `severity`, `excluded`.
-- `text` is the visible page text and `html` is the page HTML; `save_snapshot`
-  carries both, with at most 1 MiB per field and at least one non-empty. A
-  logged-in page that a server fetch cannot reach is rendered by the client's
-  browser and saved through `save_snapshot`; credentials stay outside the
-  snapshot. `fetch_snapshot` (and `zb snapshot fetch`) fetches a public page
-  over HTTP on the server, saves its text and raw HTML, and never logs in.
+  Required kinds are program `scope`, `program`, `rules`, `rewards`,
+  `excluded`, `safe_harbor`, `testing` and platform `code_of_conduct`,
+  `disclosure`, `severity`, `excluded`.
+- `text` is the visible page text and `html` is the page HTML. Each field is
+  limited to 8 MiB; at least one must be non-empty unless the snapshot is
+  checked, not stated (below). A logged-in page that a server fetch cannot
+  reach is rendered by the client's browser and saved through `save_snapshot`;
+  credentials stay outside the snapshot. `fetch_snapshot` (and `zb snapshot
+  fetch`) fetches a public page over HTTP on the server, saves its text and
+  raw HTML, and never logs in. Binary attachments and downloads are not
+  captured; `kind=attachments` stores the visible text/HTML of the attachments
+  page, not the files.
+- `save_snapshot` never takes rendered text or HTML as tool arguments. The
+  browser writes a capture `{text, html}` JSON file under the workspace
+  `.scratch` or the cache `work` folder (the only allowed roots; a symlink or
+  other path outside them is refused) and `save_snapshot` takes its path as
+  `file`. In a server workspace `zb mcp proxy` reads that file on the hunting
+  machine and carries its contents to the server in the private `payloadB64`
+  argument; the server decodes the payload and never reads a client path. A
+  direct HTTP `save_snapshot` call with `file` is refused (use `zb mcp proxy`),
+  and a stdio server reads the confined capture file itself. Capture files are
+  limited to 32 MiB; `zb snapshot save` keeps the CLI form (`--text`/`--html`,
+  `--payload-stdin`, `--not-stated`).
+- A page checked with no statement of a required kind may be saved as checked,
+  not stated with `notStated: true` (CLI `--not-stated`): it stores no text or
+  HTML, requires `source`, hashes with a `not_stated\0` prefix, and appears in
+  list output as `not_stated: true`. Normal saves refuse both fields empty.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
-  one NUL byte, then normalized `html`. Identical content refreshes the
-  `source` and `fetched_at` of the latest version without adding one; changed
-  content adds the next version and prunes older versions beyond
-  `snapshots.versions` in `config.json` (default 5, at least 1;
-  `zb config set snapshots.versions=N`).
-- `zb snapshot save|fetch|list|show` are the CLI leaves behind `save_snapshot`
-  and `fetch_snapshot` (`programs` toolset) and `list_snapshots` and
-  `read_snapshot` (`default` toolset). `save` takes `--program REF` or
-  `--platform ID`, `--kind`, `--name`, `--source`, and either `--text`/`--html`
-  or `--payload-stdin` with `{text, html}` JSON (`save_snapshot` reads bodies
-  from stdin, so a page is not limited by one argv argument). `show` takes
-  optional `--version N` and `--form text|html` (default `text`). The tools
-  return a list as `{total, items, next_offset}` pages and a long `read_snapshot`
-  body in character windows continued from `offset`.
+  one NUL byte, then normalized `html` (with `not_stated\0` in front for a
+  not-stated row). Identical content refreshes the `source` and `fetched_at`
+  of the latest version without adding one; changed content adds the next
+  version and prunes older versions beyond `snapshots.versions` in
+  `config.json` (default 5, at least 1; `zb config set snapshots.versions=N`).
+- `zb snapshot save|fetch|list|show|gaps` are the CLI leaves behind
+  `save_snapshot` and `fetch_snapshot` (`programs` toolset) and
+  `list_snapshots` and `read_snapshot` (`default` toolset); `gaps` is
+  `list_records` with `kind: "snapshot_gaps"`. The subjects are `--program
+  REF` or `--platform ID`. `show` takes optional `--version N` and `--form
+  text|html` (default `text`). The tools return a list as `{total, items,
+  next_offset}` pages and a long `read_snapshot` body in character windows
+  continued from `offset`. `zb snapshot gaps [--json]` (and `list_records`
+  `kind=snapshot_gaps`) lists every program missing required snapshots or
+  platform rules, with `program`, `missing_program_snapshots`, `platform`,
+  `platform_found`, `missing_platform_rules` and `platform_problem`; it is
+  the cheap way to see what is left to capture before running the gate.
 
-`zb gate check` requires the program snapshot kinds `scope`, `program`,
-`rules`, `rewards`, `excluded`, `safe_harbor`, `testing` and the platform
-snapshot kinds `code_of_conduct`, `disclosure`, `severity`, `excluded` as soon
-as any snapshot row exists for the program. Missing kinds BLOCK with
-`missing program snapshots: ...` and `missing platform rules for <platform>:
-...` (or `platform rules missing for <platform>: platform record not found`).
-A legacy program with no snapshot rows and a recorded `policy.fetched_at` keeps
-the old policy-only check so existing hunts do not break; `zb doctor` warns
-`legacy policy snapshot only; save page snapshots`. Any snapshot, including
-the `rules/policy` snapshot that `zb policy fetch` now saves, moves the program
-to the strict check.
+`zb gate check` requires every program to have all seven program snapshot
+kinds and the platform record to exist with all four platform snapshot kinds.
+There is no legacy policy-only path: every program is blocked immediately,
+including existing programs that only have the old policy snapshot. Missing
+kinds BLOCK with `missing program snapshots: ...` and `missing platform rules
+for <platform>: ...` (or `platform rules missing for <platform>: platform
+record not found`, or `platform rules missing: program has no platform`).
+`zb doctor` reports the same gaps per program (`<program dir>: missing program
+snapshots: ...` and `<program dir>: missing platform rules ...`, skipped for
+ineligible programs), and `zb snapshot gaps` lists all programs without
+filtering. Upgrade effect: previously huntable policy-only programs fail the
+gate with BLOCKED until their pages and platform rules are captured;
+`rules/policy` saved by `zb policy fetch` counts only as the `rules` kind and
+does not cover the other kinds.
+
+`fetch_snapshot` and the generic `fetch_policy --url` / `policy_url` route
+fetch only `http`/`https` URLs, including after redirects (at most 10 hops,
+each hop revalidated), and refuse a host resolving to loopback, private,
+link-local, unspecified, multicast or other local addresses.
+`ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
+`zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
+user-supplied URLs and also restrict curl to http/https.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
@@ -2003,7 +2041,8 @@ token file (mode `0600`), returns it once in JSON with
 value is never logged or stored in auth.db (only an audit timestamp is
 recorded).
 
-Bounds: 32 KiB request head, 1 MiB request body, 30 s read/write timeout,
+Bounds: 32 KiB request head, 1 MiB request body (48 MiB on `POST /mcp`, for
+snapshot capture payloads), 30 s read/write timeout,
 64 concurrent requests, 128 concurrent SSE streams and 64 concurrent file
 transfers (`503` beyond each; streams and transfers have their own budgets so
 they cannot starve requests), 15 s SSE keepalive, and
@@ -2745,10 +2784,10 @@ the payout gate, and a count of ineligible programs (never each one).
 staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` (or
 `BY_HAND`, live mode) and 3 on
 `RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
-reason without checking policy. Once any snapshot row exists for the program,
-the check also requires the required program and platform snapshot kinds (see
-Snapshots); a legacy policy-only program with no snapshot rows keeps the old
-check until its first snapshot.
+reason without checking policy. Every program is also checked for the required
+program snapshot kinds and platform rules (see Snapshots); there is no legacy
+policy-only exemption, so a program with only the old policy snapshot BLOCKS
+until its pages and platform rules are captured.
 
 Bound mode: `--asset-from finding|hunt <ref>` (also accepted as one token,
 `--asset-from finding:<ref>`) resolves the tested asset in code from the
@@ -3517,9 +3556,11 @@ does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
 Warnings: no workspace configured, policy snapshot older than 30 days, program
-without `policy.md` (ineligible programs are exempt), legacy program with a
-policy snapshot but no page snapshots (`legacy policy snapshot only; save page
-snapshots`), an open bounty program with no payout band recorded
+without `policy.md` (ineligible programs are exempt), missing required program
+page snapshots (`<program dir>: missing program snapshots: ...`) and missing
+platform rules (`<program dir>: missing platform rules ...` or `platform rules
+missing ...`) for every eligible program, an open bounty program with no payout
+band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
 `payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
