@@ -324,7 +324,7 @@ with open(transcript_path, encoding="utf-8") as handle:
             if isinstance(listed, list):
                 tools = str(len(listed))
                 names = [t.get("name", "") for t in listed if isinstance(t, dict)]
-                tools_names = "ok" if len(names) == len(listed) and all(not n.startswith("zb_") for n in names) else "fail"
+                tools_names = "ok" if len(names) == len(listed) and len(set(names)) == len(names) and all(not n.startswith("zb_") for n in names) else "fail"
                 tools_required = "ok" if all(name in names for name in required) else "fail"
         elif mid == 3:
             ping = "ok" if result == {} else "fail"
