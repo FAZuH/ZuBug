@@ -26,6 +26,9 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
   - action: skill
     resource: "zubug-workflow"
     effect: allow

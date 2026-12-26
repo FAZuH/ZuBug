@@ -197,6 +197,12 @@ permissions:
   - action: zb*_render_stages
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You are the `poc` verifier. You are independent of the finder. The hunter

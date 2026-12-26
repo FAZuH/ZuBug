@@ -125,6 +125,12 @@ permissions:
   - action: zb*_run_gate
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 You review a finding the way the program's triager reads it and the way the vendor's security team has to fix it. Your product is a defect list, not a rewrite.

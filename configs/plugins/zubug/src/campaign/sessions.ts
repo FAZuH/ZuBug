@@ -52,9 +52,11 @@ export function createSessionStarter(deps: SessionStarterDeps) {
   }
 
   return {
-    /** Creates and briefs the roles the assignment asks for, once per campaign. */
-    async ensure(campaign: Campaign): Promise<void> {
-      if (campaign.status !== "running") return
+    /** Creates and briefs the roles the assignment asks for, once per campaign.
+     *  Returns ids of saved roots whose session is gone, so their requests can be withdrawn. */
+    async ensure(campaign: Campaign): Promise<string[]> {
+      if (campaign.status !== "running") return []
+      const lost: string[] = []
       const assignment = campaign.assignment
       for (const role of ROLES) {
         const name = ROLE_NAME[role]
@@ -78,6 +80,7 @@ export function createSessionStarter(deps: SessionStarterDeps) {
             }
           }
           if (missing) {
+            lost.push(root.id)
             delete deps.state.sessions[root.id]
             const roots = deps.state.roots[campaign.id]
             if (roots) {
@@ -133,6 +136,7 @@ export function createSessionStarter(deps: SessionStarterDeps) {
           fail(`${key}:prompt`, `campaign ${name} session not briefed`, error)
         }
       }
+      return lost
     },
   }
 }

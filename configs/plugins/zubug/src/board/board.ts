@@ -1,7 +1,8 @@
 // The board front layer: lib's watcher with ZuBug's settings, host and routing.
-import { errorMessage, type InboxItem } from "../../lib/board.js"
+import { errorMessage, nameOf, type InboxItem } from "../../lib/board.js"
 import { RUN_EVENTS, systemClock, type Clock, type Host, type Notification } from "../../lib/host.js"
 import type { SessionState } from "../../lib/state.js"
+import { postMessage } from "../../lib/tasks.js"
 import { RUNTIME_VERSION, startWatcher, type Watcher } from "../../lib/watcher.js"
 import { discoverConnection } from "../config.js"
 import { MAX_WAKES } from "../events.js"
@@ -17,7 +18,7 @@ import { releasedChange, writeLabels } from "./labels.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
-import { isReviewAssistant } from "./tasks.js"
+import { isReviewAssistant, label, readTask } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
 import { addTools } from "./tools.js"
 
@@ -399,6 +400,43 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       if (session) session.lastRun = now()
     },
     stop,
+    /** Blocks a task for a needs-you request, labelled as the session's; returns the blocker's board name. */
+    async blockTask(sessionID: string, task: string, detail: string): Promise<string> {
+      const { entry } = await join(sessionID)
+      await watcher.tasks(entry).block(task, detail)
+      const warning = await writeLabels(watcher.client, entry.name, task, {
+        set: { "blocked-by": entry.name },
+        unset: ["block-ended"],
+      })
+      if (warning) options.log(new Error(warning))
+      return entry.name
+    },
+    /** Extends or unblocks a task as whoever blocked it (or the given board name). */
+    async extendBlock(task: string, by?: string): Promise<boolean> {
+      const message = await readTask(watcher.client, "observer", task)
+      if (message.task?.state !== "blocked") return false
+      const blocked = label(message, "blocked-by")
+      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
+      if (!actor) throw new Error(`#${task} has no known agent to act for`)
+      await watcher.client.post(actor, `/tasks/${task}/block-until`, {})
+      return true
+    },
+    async unblockTask(task: string, by?: string): Promise<void> {
+      const message = await readTask(watcher.client, "observer", task)
+      if (message.task?.state !== "blocked") return
+      const blocked = label(message, "blocked-by")
+      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
+      if (!actor) throw new Error(`#${task} has no known agent to act for`)
+      await watcher.client.post(actor, `/tasks/${task}/unblock`, {})
+    },
+    async postTask(task: string, by: string | undefined, text: string): Promise<void> {
+      if (!text.trim()) return
+      const message = await readTask(watcher.client, "observer", task)
+      const blocked = label(message, "blocked-by")
+      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
+      if (!actor) throw new Error(`#${task} has no known agent to act for`)
+      await postMessage(watcher.client, actor, { re: task }, text)
+    },
     /** Gives up the claims a session holds, for a campaign stop. */
     async releaseClaims(sessionID: string, note: string): Promise<void> {
       const entry = watcher.sessions[sessionID]

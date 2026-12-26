@@ -59,6 +59,42 @@ export interface Slot {
   ends: number
 }
 
+export type RequestKind = "permission" | "question" | "needs_you"
+
+/** One request sent or waiting to be sent to the server. */
+export interface PendingRequest {
+  id: string
+  kind: RequestKind
+  campaign: string
+  session: string
+  /** OpenCode's permission requestID or formID. */
+  opencode?: string
+  /** Form field keys and kinds, in the order of the contract's questions. */
+  keys?: string[]
+  multiple?: boolean[]
+  tool?: string
+  target?: string
+  detail?: string
+  questions?: unknown[]
+  /** A needs-you request's board task and the board name that blocked it. */
+  task?: string
+  by?: string
+  /** Whether the server accepted the PUT. */
+  sent: boolean
+  /** A PUT was attempted, so the server may hold this request even without a response. */
+  attempted?: boolean
+  /** When the PUT succeeded, ms. */
+  sentAt?: number
+  /** The server refused the PUT: refuse OpenCode with this reason, do not resend. */
+  refused?: string
+  /** Answered or cancelled locally: DELETE the server request, then drop it. */
+  closing?: boolean
+  created: number
+  deadline?: number
+  /** When its board block was last extended, ms. */
+  extendedAt?: number
+}
+
 export interface CampaignState {
   campaign: Campaign | null
   /** Sessions created for a campaign's roles, so a restart creates none twice. */
@@ -81,6 +117,10 @@ export interface CampaignState {
   findings: string[]
   /** Decision ids already acted on. */
   applied: string[]
+  /** Permissions, questions and needs-you requests, by server id. */
+  pending: Record<string, PendingRequest>
+  /** The server's auto-accept switch, as last heard. */
+  autoAccept: boolean
 }
 
 export const emptyState = (): CampaignState => ({
@@ -94,6 +134,8 @@ export const emptyState = (): CampaignState => ({
   slots: {},
   findings: [],
   applied: [],
+  pending: {},
+  autoAccept: false,
 })
 
 const number = (value: unknown): number | undefined =>
@@ -127,6 +169,41 @@ export function parseCampaignState(raw: unknown): CampaignState {
       }
     }
     if (Object.keys(roots).length > 0) state.roots[campaign] = roots
+  }
+  state.autoAccept = record.autoAccept === true
+  for (const [id, value] of Object.entries(asRecord(record.pending) ?? {})) {
+    const entry = asRecord(value)
+    if (!entry || typeof entry.id !== "string" || entry.id !== id) continue
+    const kind = entry.kind
+    if (kind !== "permission" && kind !== "question" && kind !== "needs_you") continue
+    if (typeof entry.campaign !== "string" || typeof entry.session !== "string") continue
+    state.pending[id] = {
+      id,
+      kind,
+      campaign: entry.campaign,
+      session: entry.session,
+      ...(typeof entry.opencode === "string" ? { opencode: entry.opencode } : {}),
+      ...(Array.isArray(entry.keys) ? { keys: texts(entry.keys) } : {}),
+      ...(Array.isArray(entry.multiple)
+        ? { multiple: entry.multiple.map((one) => one === true) }
+        : {}),
+      ...(typeof entry.tool === "string" ? { tool: entry.tool } : {}),
+      ...(typeof entry.target === "string" ? { target: entry.target } : {}),
+      ...(typeof entry.detail === "string" ? { detail: entry.detail } : {}),
+      ...(Array.isArray(entry.questions)
+        ? { questions: entry.questions.filter((one) => asRecord(one) !== undefined) }
+        : {}),
+      ...(typeof entry.task === "string" ? { task: entry.task } : {}),
+      ...(typeof entry.by === "string" ? { by: entry.by } : {}),
+      sent: entry.sent === true,
+      ...(entry.attempted === true ? { attempted: true } : {}),
+      ...(number(entry.sentAt) !== undefined ? { sentAt: number(entry.sentAt)! } : {}),
+      ...(typeof entry.refused === "string" ? { refused: entry.refused } : {}),
+      ...(entry.closing === true ? { closing: true } : {}),
+      created: number(entry.created) ?? 0,
+      ...(number(entry.deadline) !== undefined ? { deadline: number(entry.deadline)! } : {}),
+      ...(number(entry.extendedAt) !== undefined ? { extendedAt: number(entry.extendedAt)! } : {}),
+    }
   }
   for (const [sessionID, value] of Object.entries(asRecord(record.sessions) ?? {})) {
     const entry = asRecord(value)
