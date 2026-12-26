@@ -7,7 +7,7 @@ import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.
 import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
-import { slotSendProblem } from "./requests.js"
+import { fitsId, MAX_LIST_ITEMS, slotSendProblem } from "./requests.js"
 import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
 
@@ -172,6 +172,10 @@ export function createController(deps: ControllerDeps) {
     if (!(resumed ? resumed.counts : countsAsChild(entry, agent))) return
     // A follow-up to a subagent that still runs joins its run.
     if (target && Object.values(state.slots).some((slot) => slot.child === target)) return
+    if (Object.keys(state.slots).length >= MAX_LIST_ITEMS)
+      throw new Error(
+        `ZuBug campaign: no subagent slot, ${MAX_LIST_ITEMS} subagent slots are already held on this machine. Nothing new starts.`,
+      )
     const id = `s-${sessionID}-${callID}`
     const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
     if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
@@ -253,7 +257,7 @@ export function createController(deps: ControllerDeps) {
       call.zbTool === "create_finding" ? args?.path : call.zbTool === "update_finding" && moved ? args?.ref : undefined
     if (typeof given !== "string" || !given || !(await registry.resolve(call.sessionID))) return
     const ref = findingRef(given, call.result)
-    if (!state.findings.includes(ref)) state.findings.push(ref)
+    if (fitsId(ref) && !state.findings.includes(ref)) state.findings.push(ref)
     await persist()
   }
 
@@ -531,6 +535,15 @@ export function createController(deps: ControllerDeps) {
       counts: entry.counts,
       tokens: entry.tokens,
     }))
+    // The server bounds each list at 4096 entries and each id at 1 KiB; sending
+    // more would fail every check-in and leave the machine out of sync.
+    const slotIds = Object.keys(state.slots).filter(fitsId)
+    for (const id of Object.keys(state.slots)) if (!fitsId(id)) release(id)
+    if (slotIds.length > MAX_LIST_ITEMS) for (const id of slotIds.splice(MAX_LIST_ITEMS)) release(id)
+    const findings = state.findings.filter(fitsId)
+    if (findings.length !== state.findings.length) state.findings = findings
+    const applied = state.applied.filter(fitsId)
+    if (applied.length !== state.applied.length) state.applied = applied
     const [ready, zbVersion] = await Promise.all([deps.ready(), deps.zbVersion()])
     return {
       api: 1,
@@ -540,11 +553,11 @@ export function createController(deps: ControllerDeps) {
       ready,
       campaign: state.campaign?.id ?? null,
       sessions,
-      slots: Object.keys(state.slots),
-      findings: [...state.findings],
+      slots: slotIds.slice(0, MAX_LIST_ITEMS),
+      findings: findings.slice(0, MAX_LIST_ITEMS),
       quota_wait_until: null,
       warnings: [],
-      applied: [...state.applied],
+      applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }
 

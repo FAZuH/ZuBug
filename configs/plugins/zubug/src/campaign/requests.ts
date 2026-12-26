@@ -5,6 +5,7 @@ import type { Decision } from "./protocol.js"
 import type { PendingRequest } from "./state.js"
 
 export const ID_LIMIT = 1024
+export const MAX_LIST_ITEMS = 4096
 export const TEXT_LIMIT = 16 * 1024
 export const MAX_QUESTIONS = 64
 export const MAX_OPTIONS = 256
@@ -13,6 +14,9 @@ const bytes = (text: string): number => Buffer.byteLength(text, "utf8")
 const limitLabel = (limit: number): string => (limit % 1024 === 0 ? `${limit / 1024} KiB` : `${limit} bytes`)
 const tooLong = (label: string, text: string, limit: number): string | undefined =>
   bytes(text) > limit ? `${label} is too long for the server (max ${limitLabel(limit)}).` : undefined
+
+/** Whether a check-in list entry fits the server's 1 KiB id cap. */
+export const fitsId = (text: string): boolean => bytes(text) <= ID_LIMIT
 
 export interface RequestIds {
   id: string

@@ -188,6 +188,33 @@ describe("assignment", () => {
     expect(harness.userPrompts.at(-1)?.sessionID).toBe(recreated.id)
     expect(harness.server.last().sessions.map((one) => one.session)).toContain(recreated.id)
   })
+
+  test("a saved root whose session is gone is replaced once", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    const old = first.createdSessions.find((one) => one.input.agent === "coordinator")!.id
+    await first.stop()
+
+    const again = await startCampaign(server, {
+      storage,
+      project: first.project,
+      sessionNotFound: new Set([old]),
+      createdSessionPrefix: "replacement_",
+    })
+    await again.tick()
+    await again.tick()
+
+    expect(again.createdSessions).toHaveLength(1)
+    const replacement = again.createdSessions[0]!
+    expect(replacement.input.agent).toBe("coordinator")
+    expect(replacement.id).not.toBe(old)
+    expect(again.userPrompts).toEqual([expect.objectContaining({ sessionID: replacement.id })])
+    expect(server.last().sessions.map((one) => one.session)).toContain(replacement.id)
+    expect(server.last().sessions.map((one) => one.session)).not.toContain(old)
+  })
 })
 
 describe("the foreman agent", () => {

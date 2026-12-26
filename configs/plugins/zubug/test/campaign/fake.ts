@@ -254,6 +254,7 @@ export interface PluginOptions {
   forms?: Record<string, Array<Record<string, unknown>>>
   onInterrupt?: (sessionID: string) => Promise<void>
   sessionNotFound?: ReadonlySet<string>
+  createdSessionPrefix?: string
   sessionGetFails?: boolean
   seams?: Record<string, unknown>
 }
@@ -276,6 +277,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     storage,
     sessions,
     ...(options.sessionNotFound ? { sessionNotFound: options.sessionNotFound } : {}),
+    ...(options.createdSessionPrefix ? { createdSessionPrefix: options.createdSessionPrefix } : {}),
     ...(options.sessionGetFails ? { sessionGetFails: options.sessionGetFails } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.forms ? { forms: options.forms } : {}),

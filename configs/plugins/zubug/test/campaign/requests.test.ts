@@ -7,6 +7,8 @@ import { CAMPAIGN, fakeCampaignServer, startCampaign } from "./fake.ts"
 
 afterEach(cleanupAll)
 
+const ASSIGNED = { ...CAMPAIGN, assignment: { coordinator: true, orchestrator: true } }
+
 const PERMISSION = (fields: Record<string, unknown> = {}) => ({
   id: "per_1",
   sessionID: "ses_hunter",
@@ -69,6 +71,14 @@ async function hunting(server = fakeCampaignServer(), options: Parameters<typeof
   await harness.spawn(foreman, "ses_hunter")
   await harness.tick()
   return { harness, server, foreman, hunter: "ses_hunter" }
+}
+
+async function assigned(server = fakeCampaignServer(), options: Parameters<typeof startCampaign>[1] = {}) {
+  server.mode.campaign = ASSIGNED
+  const harness = await startCampaign(server, options)
+  await harness.tick()
+  const root = (agent: string) => harness.createdSessions.find((one) => one.input.agent === agent)!.id
+  return { harness, server, coordinator: root("coordinator"), foreman: root("foreman") }
 }
 
 /** A string over a byte limit, even though its JS length can be under it. */
@@ -460,6 +470,89 @@ describe("permissions", () => {
     expect(harness.formCancels[0]).toMatchObject({ formID: "frm_1" })
     expect(String(harness.formCancels[0]!.message)).toContain("timed out")
     expect(server.requestDeletes).toEqual([])
+  })
+})
+
+describe("campaign roots and scouts", () => {
+  test("a coordinator root's .env ask goes to the server with its session", async () => {
+    const { harness, server, coordinator } = await assigned()
+
+    await askPermission(harness, { id: "per_env", sessionID: coordinator, action: "read", resources: ["app.env"] })
+
+    expect(server.requestPuts).toEqual([
+      expect.objectContaining({
+        id: "r-hunt-box-1-per_env",
+        body: expect.objectContaining({
+          campaign: "c-3",
+          machine: "hunt-box-1",
+          session: coordinator,
+          kind: "permission",
+          tool: "read",
+        }),
+      }),
+    ])
+  })
+
+  test("a foreman root's permission ask is forwarded and a server decision replies in the root", async () => {
+    const { harness, server, foreman } = await assigned()
+    await askPermission(harness, { id: "per_root", sessionID: foreman })
+    server.mode.decisions = [{ id: "r-hunt-box-1-per_root", outcome: "approved_once" }]
+
+    await harness.tick()
+
+    expect(harness.permissionReplies).toEqual([
+      { sessionID: foreman, requestID: "per_root", decision: "once" },
+    ])
+  })
+
+  test("a coordinator->scout child's permission ask and needs-you request go to the server", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = { ...CAMPAIGN, assignment: { coordinator: true, orchestrator: false } }
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const coordinator = harness.createdSessions[0]!.id
+    await harness.spawn(coordinator, "ses_scout", "scout")
+
+    await askPermission(harness, { id: "per_scout", sessionID: "ses_scout", action: "read", resources: ["app.env"] })
+    const card = await harness.callTool("zubug_needs_you", "ses_scout", { detail: "Needs a second account." })
+
+    expect(card.content).toContain("filed")
+    expect(server.requestPuts.map((one) => ({ id: one.id, session: one.body.session, kind: one.body.kind }))).toEqual([
+      { id: "r-hunt-box-1-per_scout", session: "ses_scout", kind: "permission" },
+      { id: expect.stringMatching(/^r-hunt-box-1-ny_[0-9a-f]+$/), session: "ses_scout", kind: "needs_you" },
+    ])
+  })
+
+  test("a saved missing coordinator root withdraws its pending request and its replacement holds the next", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await assigned(server, { storage })
+    await askPermission(first.harness, {
+      id: "per_missing",
+      sessionID: first.coordinator,
+      action: "read",
+      resources: ["app.env"],
+    })
+    await first.harness.stop()
+
+    const again = await startCampaign(server, {
+      storage,
+      project: first.harness.project,
+      sessionNotFound: new Set([first.coordinator]),
+      createdSessionPrefix: "replacement_",
+    })
+    await again.tick()
+
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_missing"])
+    expect(again.createdSessions).toHaveLength(1)
+    const replacement = again.createdSessions[0]!.id
+    expect(replacement).not.toBe(first.coordinator)
+
+    await askPermission(again, { id: "per_new", sessionID: replacement, action: "read", resources: ["app.env"] })
+    expect(server.requestPuts.map((one) => ({ id: one.id, session: one.body.session })).at(-1)).toEqual({
+      id: "r-hunt-box-1-per_new",
+      session: replacement,
+    })
   })
 })
 

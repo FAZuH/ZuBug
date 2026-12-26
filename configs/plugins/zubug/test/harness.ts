@@ -121,6 +121,9 @@ export interface HarnessOptions {
   storage?: MemoryStorage
   // Session ids that session.get reports as missing ("Session not found").
   sessionNotFound?: ReadonlySet<string>
+  // Prefix for ids session.create answers, so a restarted harness cannot reuse
+  // an id the previous instance handed out.
+  createdSessionPrefix?: string
   sessionGetFails?: boolean
   env?: Record<string, string | undefined>
   // Plugin options, for the private test seams (_mcpFetch, _log).
@@ -225,7 +228,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
           throw new Error("create rejected")
         }
         const args = input ?? {}
-        const id = `ses_created_${++createdCount}`
+        const id = `${options.createdSessionPrefix ?? ""}ses_created_${++createdCount}`
         const agent = typeof args.agent === "string" ? args.agent : "build"
         options.sessions?.set(id, { agent })
         createdSessions.push({ id, input: args })
@@ -408,9 +411,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     // The execute.after hook, as the host would call it once a tool ran.
     executeAfter: (event: Record<string, unknown>): Promise<void> =>
       toolHook("execute.after", event as unknown as ExecuteBeforeEventLike),
-    callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
+    callTool: async (name: string, sessionID: string, input: unknown = {}): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
-        {},
+        input,
         {
           sessionID,
           agent: "build",
