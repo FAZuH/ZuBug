@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, or checking MCP tool parity. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, or running the board server tests and socket API on Node 22. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -8,9 +8,11 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose task tools run CLI leaves (19 in the `default` toolset, more behind
-`--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived process is
+`--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
 `zb serve`, an HTTP MCP server that `serve-probe` starts and stops inside a
-run. Otherwise verification means building the real binary once and
+run. Separately, `board-probe` starts the repo-local Agent Board server
+(`deploy/zb-serve/board/server.mjs`, Node 22) on a run-local Unix socket.
+Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
 playbook set this skill was generated under; a lane is its control surface
@@ -268,6 +270,12 @@ throughout). `--help` prints the same list.
   keep-list, and `zb gc register`/`registry list` roundtrip one remote
   hash with a pinned worktree never eligible; evidence lands in
   `<run>/evidence/gc-*`.
+- `scripts/control-zb board-probe <run>`: select Node 22 (the CI
+  version; `BOARD_NODE` overrides), run `npm ci` in
+  `deploy/zb-serve/board` of this worktree, run `node --test` on Node
+  22, then start `server.mjs` on a run-local `BOARD_DATA` and relative
+  `BOARD_SOCKET` and check `/healthz`, `/board/api/zubug/settings` and
+  `POST /board/api/tasks`; evidence lands in `<run>/evidence/board-*`.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
 - `scripts/control-zb ws-create <name>`: create
@@ -283,7 +291,9 @@ throughout). `--help` prints the same list.
 
 Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
 transcript (the probe fails loudly if `python3` is missing rather than
-guessing at the JSON), and `curl` for `serve-probe`.
+guessing at the JSON), `curl` for `serve-probe`, and Node 22 with `npm`
+for `board-probe` (`BOARD_NODE` names the binary; otherwise `node` on
+`PATH` or a `mise`-installed `22.x`).
 
 ## Gotchas
 
@@ -332,3 +342,8 @@ guessing at the JSON), and `curl` for `serve-probe`.
 - This skill is repo-local dev tooling. `install.sh` ships `configs/` plus
   the `zb` binary as `bin/zb` only, so nothing under `.opencode/skills/verify-zb/` is ever installed
   into a store or workspace.
+- `board-probe` runs `npm ci` in the worktree's `deploy/zb-serve/board`
+  (leaving untracked `node_modules` there) and needs Node 22, the CI
+  `setup-node` version; the board Dockerfile's Node 24 is runtime only.
+  Run it in a throwaway worktree; it drives the server on its Unix socket
+  and does not start Docker, Compose, the proxy or a `zb serve` store.

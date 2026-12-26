@@ -9,6 +9,7 @@ WS_PARENT="$REPO_ROOT/target/verify-ws"
 BIN=""
 PROBE_SERVER_RC=0
 DOCTOR_LOG=""
+BOARD_TMP_LINK=""
 
 # Every spawned zb process gets the same isolation the cargo/tear harnesses
 # use: scrub inherited ZUBUG_* and XDG_* overrides plus the test-only env
@@ -36,6 +37,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 19 tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 19 tools, path, one SSE event), SIGTERM exit 0
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
+  board-probe <run>      npm ci and node --test the board server on Node 22, then start it on a run-local socket and check health/settings/task
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
   ws-create <name>       create target/verify-ws/<name>/instance/{store,home,workspace,cache} plus evidence/; print ws path
   ws-list                list agent workspaces under target/verify-ws/ (one <name>\t<path> line each, sorted)
@@ -930,6 +932,196 @@ PY
   return 1
 }
 
+board_node_path() {
+  local candidate ver prefix
+  if [ -n "${BOARD_NODE:-}" ]; then
+    candidate=$BOARD_NODE
+    case "$candidate" in
+      */*) ;;
+      *) candidate=$(command -v "$candidate" 2>/dev/null || true) ;;
+    esac
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      ver=$("$candidate" --version 2>/dev/null || true)
+      case "$ver" in
+        v22.*) printf '%s\n' "$candidate"; return 0 ;;
+      esac
+      printf 'error: BOARD_NODE=%s is %s, not Node 22 (CI node-version)\n' "$BOARD_NODE" "${ver:-unreadable}" >&2
+      return 1
+    fi
+    printf 'error: BOARD_NODE=%s is not an executable node\n' "$BOARD_NODE" >&2
+    return 1
+  fi
+  if command -v node >/dev/null 2>&1; then
+    candidate=$(command -v node)
+    ver=$("$candidate" --version 2>/dev/null || true)
+    case "$ver" in
+      v22.*) printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  fi
+  if command -v mise >/dev/null 2>&1; then
+    ver=$(mise ls --installed node 2>/dev/null | awk '$2 ~ /^22\./ {print $2}' | sort -V | tail -1)
+    if [ -n "$ver" ]; then
+      prefix=$(mise where node@"$ver" 2>/dev/null || true)
+      candidate="$prefix/bin/node"
+      if [ -x "$candidate" ]; then
+        ver=$("$candidate" --version 2>/dev/null || true)
+        case "$ver" in
+          v22.*) printf '%s\n' "$candidate"; return 0 ;;
+        esac
+      fi
+    fi
+  fi
+  printf 'error: Node 22 (the CI node-version) not found; install it (mise install node@22) or set BOARD_NODE to a Node 22 binary\n' >&2
+  return 1
+}
+
+cmd_board_probe() {
+  local run boarddir node nodedir npm assertions log rc
+  local node22=missing npm_ci=fail tests=fail health=fail settings=fail task=fail
+  local data sock pid up code short_tmp cand
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  assertions="$run/evidence/board-assertions.txt"
+  : >"$assertions"
+  boarddir="$REPO_ROOT/deploy/zb-serve/board"
+  if [ ! -f "$boarddir/server.mjs" ] || [ ! -f "$boarddir/package-lock.json" ]; then
+    printf 'board_probe=no-board (missing %s/server.mjs or package-lock.json)\n' "$boarddir" >"$assertions"
+    printf 'FAIL board: no board server under %s\n' "$boarddir" >&2
+    return 1
+  fi
+  if ! node=$(board_node_path); then
+    printf 'node22=missing\n' >"$assertions"
+    printf 'FAIL board: Node 22 not found (see board-assertions.txt)\n' >&2
+    return 1
+  fi
+  nodedir=$(dirname -- "$node")
+  npm="$nodedir/npm"
+  if [ ! -x "$npm" ]; then
+    npm=$(command -v npm 2>/dev/null || true)
+  fi
+  node22=ok
+  mkdir -p "$run/instance/tmp" "$run/instance/npm-cache" || return 1
+  # The board tests put their temp dirs under TMPDIR and use a Unix socket inside
+  # them; a long absolute run path can exceed the socket path limit. A short
+  # symlink keeps the bytes under the run while the path stays short.
+  short_tmp=""
+  for _ in $(seq 1 20); do
+    cand="${TMPDIR:-/tmp}/vzb-$$-$RANDOM"
+    if [ -e "$cand" ] || [ -L "$cand" ]; then
+      continue
+    fi
+    if ln -s "$run/instance/tmp" "$cand" 2>/dev/null; then
+      short_tmp=$cand
+      BOARD_TMP_LINK=$cand
+      break
+    fi
+  done
+  if [ -z "$short_tmp" ]; then
+    printf 'node22=missing\n' >"$assertions"
+    printf 'FAIL board: could not create a short TMPDIR symlink for the board socket\n' >&2
+    return 1
+  fi
+  trap 'if [ -n "${BOARD_TMP_LINK:-}" ]; then rm -f -- "$BOARD_TMP_LINK"; fi' EXIT
+  {
+    printf 'node=%s\n' "$node"
+    printf 'node_version=%s\n' "$("$node" --version 2>/dev/null)"
+    printf 'npm=%s\n' "${npm:-missing}"
+    printf 'tmpdir=%s -> %s\n' "$short_tmp" "$run/instance/tmp"
+    printf 'board_dir=%s\n' "$boarddir"
+  } >"$run/evidence/board-env.txt"
+
+  log="$run/evidence/board-npm-ci.log"
+  if [ -n "$npm" ] && [ -x "$npm" ] && (
+      CDPATH= cd -- "$boarddir" &&
+        env PATH="$nodedir:$PATH" HOME="$run/instance/home" npm_config_cache="$run/instance/npm-cache" TMPDIR="$short_tmp" \
+          "$npm" ci
+    ) >"$log" 2>&1; then
+    npm_ci=ok
+  fi
+
+  log="$run/evidence/board-tests.log"
+  if (
+      CDPATH= cd -- "$boarddir" &&
+        env PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
+          "$node" --test
+    ) >"$log" 2>&1; then
+    tests=ok
+  fi
+
+  if [ "$npm_ci" = ok ]; then
+    data="$run/instance/board"
+    rm -rf -- "$data" || return 1
+    mkdir -p "$data" || return 1
+    sock="b.sock"
+    : >"$run/evidence/board-server.log"
+    (
+      CDPATH= cd -- "$data" || exit 127
+      exec env PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
+        BOARD_DATA="$data" BOARD_SOCKET="$sock" \
+        "$node" --disable-warning=ExperimentalWarning "$boarddir/server.mjs"
+    ) >"$run/evidence/board-server.out" 2>"$run/evidence/board-server.log" &
+    pid=$!
+    up=fail
+    for _ in $(seq 1 100); do
+      if grep -q 'board: listening' "$run/evidence/board-server.out" 2>/dev/null; then
+        up=ok
+        break
+      fi
+      if ! kill -0 "$pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.05
+    done
+    if [ "$up" = ok ]; then
+      code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-health.txt" -w '%{http_code}' \
+        --unix-socket "$sock" http://zubug/healthz || true)
+      if [ "$code" = 200 ]; then
+        health=ok
+      fi
+      code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-settings.json" -w '%{http_code}' \
+        --unix-socket "$sock" -H 'x-zubug-role: agent' -H 'x-board-profile: verify' \
+        http://zubug/board/api/zubug/settings || true)
+      if [ "$code" = 200 ] &&
+        grep -q '"claimMinutes":60' "$run/evidence/board-http-settings.json" &&
+        grep -q '"blockDays":3' "$run/evidence/board-http-settings.json"; then
+        settings=ok
+      fi
+      code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-task.json" -w '%{http_code}' \
+        --unix-socket "$sock" -H 'Content-Type: application/json' \
+        -H 'x-zubug-role: agent' -H 'x-board-profile: verify' \
+        -d '{"channel":"hunts/x","text":"verify board server"}' \
+        http://zubug/board/api/tasks || true)
+      if [ "$code" = 201 ] && grep -q '"task"' "$run/evidence/board-http-task.json"; then
+        task=ok
+      fi
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rc=$?
+  fi
+
+  {
+    printf 'node=%s\n' "$node22"
+    printf 'npm_ci=%s\n' "$npm_ci"
+    printf 'tests=%s\n' "$tests"
+    printf 'server_health=%s\n' "$health"
+    printf 'server_settings=%s\n' "$settings"
+    printf 'server_task=%s\n' "$task"
+  } >"$assertions"
+  cat "$assertions"
+  if [ "$node22" = ok ] && [ "$npm_ci" = ok ] && [ "$tests" = ok ] \
+    && [ "$health" = ok ] && [ "$settings" = ok ] && [ "$task" = ok ]; then
+    printf 'PASS board: Node 22, npm ci, node --test, server health/settings/task over a run-local socket\n'
+    printf 'evidence: %s/evidence/board-assertions.txt\n' "$run"
+    return 0
+  fi
+  printf 'FAIL board: probe assertions failed (see evidence/board-assertions.txt)\n' >&2
+  return 1
+}
+
 cmd_ws_create() {
   local name ws
   if [ $# -ne 1 ]; then
@@ -1082,6 +1274,7 @@ main() {
     mcp-probe) shift; cmd_mcp_probe "$@" ;;
     serve-probe) shift; cmd_serve_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
+    board-probe) shift; cmd_board_probe "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
     ws-create) shift; cmd_ws_create "$@" ;;
     ws-list) shift; cmd_ws_list "$@" ;;
