@@ -53,15 +53,14 @@ export function createSessionStarter(deps: SessionStarterDeps) {
 
   return {
     /** Creates and briefs the roles the assignment asks for, once per campaign.
-     *  A saved root whose session is gone is passed to `withdraw` before its
-     *  replacement is created and prompted, so its old requests close first. */
-    async ensure(campaign: Campaign, withdraw: (sessionID: string) => Promise<void>): Promise<void> {
+     *  Before any replacement is created or prompted, `withdraw` closes pending
+     *  requests of campaign sessions that are no longer rooted. */
+    async ensure(campaign: Campaign, withdraw: () => Promise<void>): Promise<void> {
       if (campaign.status !== "running") return
       const assignment = campaign.assignment
       const wanted = ROLES.filter((role) =>
         role === "coordinator" ? assignment?.coordinator === true : assignment?.orchestrator === true,
       )
-      const lost: string[] = []
       for (const role of wanted) {
         const root = deps.state.roots[campaign.id]?.[role]
         if (!root) continue
@@ -79,7 +78,6 @@ export function createSessionStarter(deps: SessionStarterDeps) {
           }
         }
         if (!missing) continue
-        lost.push(root.id)
         delete deps.state.sessions[root.id]
         const roots = deps.state.roots[campaign.id]
         if (roots) {
@@ -88,7 +86,11 @@ export function createSessionStarter(deps: SessionStarterDeps) {
         }
         await deps.persist()
       }
-      for (const sessionID of lost) await withdraw(sessionID)
+      try {
+        await withdraw()
+      } catch (error) {
+        deps.log(new Error(`campaign root requests: ${error instanceof Error ? error.message : String(error)}`))
+      }
       for (const role of wanted) {
         const name = ROLE_NAME[role]
         const agent = ROLE_AGENT[role]

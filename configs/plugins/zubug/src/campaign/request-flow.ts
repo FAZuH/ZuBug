@@ -541,6 +541,30 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     }
   }
 
+  /** A campaign session with no current root record, or one no longer known. */
+  const rootless = (sessionID: string, campaignID: string): boolean => {
+    const entry = state.sessions[sessionID]
+    if (!entry) return true
+    if (entry.role === "member") return false
+    return !Object.values(state.roots[campaignID] ?? {}).some((root) => root.id === sessionID)
+  }
+
+  /** Withdraws pending permission and question requests of rootless campaign sessions. */
+  const withdrawRootless = async (): Promise<void> => {
+    const campaignID = state.campaign?.id
+    if (!campaignID) return
+    for (const pending of Object.values(state.pending)) {
+      if (pending.kind !== "permission" && pending.kind !== "question") continue
+      if (pending.campaign !== campaignID || !rootless(pending.session, campaignID)) continue
+      try {
+        await closeServerRequest(pending)
+      } catch (error) {
+        // One failed withdrawal must not leave the rest pending.
+        sayFailure(pending.id, "campaign request withdraw", error)
+      }
+    }
+  }
+
   /** Finds an OpenCode ask for a decision whose local pending entry is missing. */
   const findOpenAsk = async (
     kind: "permission" | "question",
@@ -1030,6 +1054,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
   return {
     observe,
     sessionDeleted,
+    withdrawRootless,
     scan,
     afterAnswer,
     tick,
