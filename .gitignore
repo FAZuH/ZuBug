@@ -11,3 +11,4 @@ id_rsa*
 .tear-failures/
 auth.db
 auth.db-*
+deploy/zb-serve/board/node_modules/
