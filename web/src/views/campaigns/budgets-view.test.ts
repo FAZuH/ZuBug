@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { budgetsDraftOf } from "@/lib/campaigns";
+import { budgetsDraftOf, parseBudgets } from "@/lib/campaigns";
 import { saveBudgets } from "@/lib/campaigns-api";
 
-import { BudgetScopeFields, budgetSaveOutcome } from "./budgets-view";
+import { BudgetScopeFields, BudgetsForm, budgetSaveOutcome } from "./budgets-view";
 
 const settings = {
   fleet: {
@@ -25,7 +25,7 @@ test("the fleet budget fields label every budget and show the loaded values", ()
       scopeKey: "fleet",
       scopeLabel: "Fleet",
       draft,
-      errors: {},
+      errors: new Map(),
       disabled: false,
       onChange: () => {},
     }),
@@ -49,7 +49,7 @@ test("field errors are announced next to their field", () => {
       scopeKey: "fleet",
       scopeLabel: "Fleet",
       draft: { ...draft, findingsFilter: "price", findingsPrice: "" },
-      errors: { "fleet.findings_price": "Enter a price of zero or more." },
+      errors: new Map([["fleet.findings_price", "Enter a price of zero or more."]]),
       disabled: false,
       onChange: () => {},
     }),
@@ -64,13 +64,38 @@ test("a budget with no amount has its mode off and no findings filter", () => {
       scopeKey: "fleet",
       scopeLabel: "Fleet",
       draft: budgetsDraftOf({ fleet: {}, machines: {} }).fleet,
-      errors: {},
+      errors: new Map(),
       disabled: false,
       onChange: () => {},
     }),
   );
   expect(html.match(/<button[^>]*disabled[^>]*mode"/g)).toHaveLength(3);
   expect(html).not.toContain("Counts from");
+});
+
+test("the budgets form renders prototype-like machine names", () => {
+  const names = ["__proto__", "constructor", "toString"];
+  const parsed = parseBudgets(
+    JSON.parse(
+      '{"fleet":{},"machines":{"__proto__":{"tokens":{"limit":5,"mode":"warn"}},"constructor":{"tokens":{"limit":6,"mode":"warn"}},"toString":{"tokens":{"limit":7,"mode":"warn"}}}}',
+    ),
+  )!;
+  const html = renderToStaticMarkup(createElement(BudgetsForm, { settings: parsed, machines: names }));
+  for (const name of names) {
+    expect(html).toContain(name);
+    expect(html).toContain('id="machines.' + name + '-tokens"');
+  }
+  const scope = renderToStaticMarkup(
+    createElement(BudgetScopeFields, {
+      scopeKey: "machines.toString",
+      scopeLabel: "toString",
+      draft: budgetsDraftOf(parsed).machines.find((machine) => machine.name === "toString")!.scope,
+      errors: new Map([["machines.toString.tokens", "Enter millions above zero."]]),
+      disabled: false,
+      onChange: () => {},
+    }),
+  );
+  expect(scope).toContain("Enter millions above zero.");
 });
 
 test("a failed or unreadable budget save becomes an error, not saved", async () => {

@@ -20,6 +20,7 @@ export type RequestKind = "permission" | "question" | "needs_you";
 
 export interface PendingRequest {
   id: string;
+  campaign: string;
   machine: string;
   session: string;
   role: string;
@@ -69,6 +70,7 @@ export function parseRequest(value: unknown): PendingRequest | null {
   if (!raw || !text(raw.id) || (kind !== "permission" && kind !== "question" && kind !== "needs_you")) return null;
   return {
     id: text(raw.id),
+    campaign: text(raw.campaign),
     machine: text(raw.machine),
     session: text(raw.session),
     role: text(raw.role),
@@ -114,7 +116,11 @@ export function allowWords(tool: string): string {
 export function refusedWith(request: PendingRequest, pending: PendingRequest[]): number {
   return pending.filter(
     (other) =>
-      other.kind === "permission" && other.id !== request.id && other.session === request.session,
+      other.kind === "permission" &&
+      other.id !== request.id &&
+      other.campaign === request.campaign &&
+      other.machine === request.machine &&
+      other.session === request.session,
   ).length;
 }
 
@@ -138,8 +144,8 @@ function answerOf(question: Question, draft: AnswerDraft): string[] | null {
 }
 
 /** null until every question has an answer the server takes. */
-export function answersOf(questions: Question[], drafts: Record<number, AnswerDraft>): string[][] | null {
-  const answers = questions.map((question, i) => answerOf(question, drafts[i] ?? EMPTY_ANSWER));
+export function answersOf(questions: Question[], drafts: ReadonlyMap<number, AnswerDraft>): string[][] | null {
+  const answers = questions.map((question, i) => answerOf(question, drafts.get(i) ?? EMPTY_ANSWER));
   return answers.length > 0 && answers.every((a): a is string[] => a !== null) ? answers : null;
 }
 

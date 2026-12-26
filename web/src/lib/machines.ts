@@ -23,25 +23,25 @@ export interface Machine {
   warnings: MachineWarning[];
 }
 
-export const PROBLEM_WORDS: Record<string, string> = {
-  no_check_in: "not checking in",
-  version: "wrong zb version",
-  workspace: "no workspace",
-  model: "no model",
-  context_watch: "context watch not loaded",
-};
+export const PROBLEM_WORDS: ReadonlyMap<string, string> = new Map([
+  ["no_check_in", "not checking in"],
+  ["version", "wrong zb version"],
+  ["workspace", "no workspace"],
+  ["model", "no model"],
+  ["context_watch", "context watch not loaded"],
+]);
 
-export const WARNING_WORDS: Record<string, string> = {
-  woken_without_work: "woken without work",
-  gave_up: "gave up",
-};
+export const WARNING_WORDS: ReadonlyMap<string, string> = new Map([
+  ["woken_without_work", "woken without work"],
+  ["gave_up", "gave up"],
+]);
 
 export function problemWords(code: string): string {
-  return PROBLEM_WORDS[code] ?? code;
+  return PROBLEM_WORDS.get(code) ?? code;
 }
 
 export function warningWords(kind: string): string {
-  return WARNING_WORDS[kind] ?? kind;
+  return WARNING_WORDS.get(kind) ?? kind;
 }
 
 export function assignmentWords(assignment: Assignment): string {

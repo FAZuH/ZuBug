@@ -477,21 +477,21 @@ function scaled(value: string, factor: number): number | null {
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
 
-function buildScope(draft: BudgetScopeDraft, key: string, errors: Record<string, string>): BudgetScope {
+function buildScope(draft: BudgetScopeDraft, key: string, errors: Map<string, string>): BudgetScope {
   const scope: BudgetScope = {};
   if (draft.timeHours.trim()) {
     const limit = scaled(draft.timeHours, 3600);
-    if (limit === null) errors[key + ".time_seconds"] = "Enter hours above zero.";
+    if (limit === null) errors.set(key + ".time_seconds", "Enter hours above zero.");
     else scope.time_seconds = { limit, mode: draft.timeMode };
   }
   if (draft.tokensMillions.trim()) {
     const limit = scaled(draft.tokensMillions, 1_000_000);
-    if (limit === null) errors[key + ".tokens"] = "Enter millions above zero.";
+    if (limit === null) errors.set(key + ".tokens", "Enter millions above zero.");
     else scope.tokens = { limit, mode: draft.tokensMode };
   }
   if (draft.findingsCount.trim()) {
     const limit = wholeAboveZero(draft.findingsCount);
-    if (limit === null) errors[key + ".findings"] = "Enter a whole count above zero.";
+    if (limit === null) errors.set(key + ".findings", "Enter a whole count above zero.");
     else {
       const entry: FindingsBudget = { limit, mode: draft.findingsMode };
       if (draft.findingsCountsFrom) entry.counts_from = draft.findingsCountsFrom;
@@ -499,7 +499,7 @@ function buildScope(draft: BudgetScopeDraft, key: string, errors: Record<string,
       if (draft.findingsFilter === "price") {
         const price = Number(draft.findingsPrice);
         if (!draft.findingsPrice.trim() || !Number.isFinite(price) || price < 0) {
-          errors[key + ".findings_price"] = "Enter a price of zero or more.";
+          errors.set(key + ".findings_price", "Enter a price of zero or more.");
         } else entry.min_price_usd = price;
       }
       scope.findings = entry;
@@ -507,7 +507,7 @@ function buildScope(draft: BudgetScopeDraft, key: string, errors: Record<string,
   }
   if (draft.subagentsCount.trim()) {
     const limit = wholeAboveZero(draft.subagentsCount);
-    if (limit === null) errors[key + ".subagents"] = "Enter a whole count above zero.";
+    if (limit === null) errors.set(key + ".subagents", "Enter a whole count above zero.");
     else scope.subagents = { limit };
   }
   return scope;
@@ -515,11 +515,11 @@ function buildScope(draft: BudgetScopeDraft, key: string, errors: Record<string,
 
 export interface BudgetsDraftResult {
   settings: BudgetSettings | null;
-  errors: Record<string, string>;
+  errors: Map<string, string>;
 }
 
 export function parseBudgetsDraft(draft: BudgetsDraft): BudgetsDraftResult {
-  const errors: Record<string, string> = {};
+  const errors = new Map<string, string>();
   const fleet = buildScope(draft.fleet, "fleet", errors);
   // Every row is sent, also an empty one: only Remove takes a machine out.
   const machines = Object.fromEntries(
@@ -531,14 +531,14 @@ export function parseBudgetsDraft(draft: BudgetsDraft): BudgetsDraftResult {
     const percent = Number(draft.gracePercent);
     const seconds = Math.round(Number(draft.graceMinutes) * 60);
     // The server takes a whole percent from 100.
-    if (!Number.isSafeInteger(percent) || percent < 100) errors["grace.percent"] = "Enter a whole percent, 100 or more.";
+    if (!Number.isSafeInteger(percent) || percent < 100) errors.set("grace.percent", "Enter a whole percent, 100 or more.");
     if (!draft.graceMinutes.trim() || !Number.isSafeInteger(seconds) || seconds < 0) {
-      errors["grace.minutes"] = "Enter minutes of zero or more.";
+      errors.set("grace.minutes", "Enter minutes of zero or more.");
     }
     settings.warn_grace = { percent, seconds };
   }
 
-  return Object.keys(errors).length > 0 ? { settings: null, errors } : { settings, errors };
+  return errors.size > 0 ? { settings: null, errors } : { settings, errors };
 }
 
 export function addMachineToDraft(draft: BudgetsDraft, name: string): BudgetsDraft {

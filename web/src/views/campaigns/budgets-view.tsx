@@ -144,11 +144,11 @@ export function BudgetScopeFields({
   scopeKey: string;
   scopeLabel: string;
   draft: BudgetScopeDraft;
-  errors: Record<string, string>;
+  errors: ReadonlyMap<string, string>;
   disabled: boolean;
   onChange: (next: BudgetScopeDraft) => void;
 }) {
-  const error = (name: string) => errors[scopeKey + "." + name];
+  const error = (name: string) => errors.get(scopeKey + "." + name);
   const countsFrom = draft.findingsCountsFrom || COUNTS_FROM_VALUES[0];
 
   // A budget with no amount is off, and so is its mode.
@@ -279,10 +279,10 @@ export function budgetSaveOutcome(result: ActionResult<{ settings: BudgetSetting
   return { next: budgetsDraftOf(result.settings), error: "" };
 }
 
-function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machines: string[] }) {
+export function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machines: string[] }) {
   const [stored, setStored] = useState(() => budgetsDraftOf(settings));
   const [draft, setDraft] = useState<BudgetsDraft>(stored);
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -294,7 +294,7 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
 
   function change(next: BudgetsDraft) {
     setDraft(next);
-    setErrors({});
+    setErrors(new Map());
     setSaved(false);
     setSaveError("");
   }
@@ -407,7 +407,7 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
               id="grace-percent"
               label="Warn grace percent"
               value={draft.gracePercent}
-              error={errors["grace.percent"]}
+              error={errors.get("grace.percent")}
               disabled={saving}
               onChange={(gracePercent) => change({ ...draft, gracePercent })}
             />
@@ -419,7 +419,7 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
               label="Warn grace minutes"
               decimal
               value={draft.graceMinutes}
-              error={errors["grace.minutes"]}
+              error={errors.get("grace.minutes")}
               disabled={saving}
               onChange={(graceMinutes) => change({ ...draft, graceMinutes })}
             />

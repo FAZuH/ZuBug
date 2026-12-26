@@ -128,20 +128,60 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
   );
 }
 
+export interface MachinesListProps {
+  machines: Machine[];
+  now: number;
+  confirming: string | null;
+  busy: ReadonlySet<string>;
+  errors: ReadonlyMap<string, string>;
+  onToggle: (name: string, autoAccept: boolean) => void;
+  onConfirm: (name: string) => void;
+  onCancel: () => void;
+}
+
+export function MachinesList({
+  machines,
+  now,
+  confirming,
+  busy,
+  errors,
+  onToggle,
+  onConfirm,
+  onCancel,
+}: MachinesListProps) {
+  return (
+    <div className="space-y-3">
+      {machines.map((machine) => (
+        <MachineRow
+          key={machine.name}
+          machine={machine}
+          now={now}
+          confirming={confirming === machine.name}
+          busy={busy.has(machine.name)}
+          error={errors.get(machine.name) ?? ""}
+          onToggle={() => onToggle(machine.name, machine.auto_accept)}
+          onConfirm={() => onConfirm(machine.name)}
+          onCancel={onCancel}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function MachinesView() {
   const machines = useMachines();
   const now = useNow(10_000);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   async function change(name: string, next: boolean) {
     setBusy((old) => new Set(old).add(name));
-    setErrors((old) => ({ ...old, [name]: "" }));
+    setErrors((old) => new Map(old).set(name, ""));
     const result = await setAutoAccept(name, next);
     // Busy until the switch shows the server's answer.
     await machinesStore.refresh();
-    if (result.kind === "failed") setErrors((old) => ({ ...old, [name]: result.message }));
+    if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
     setConfirming((old) => (old === name ? null : old));
     setBusy((old) => new Set([...old].filter((other) => other !== name)));
   }
@@ -159,25 +199,20 @@ export function MachinesView() {
           {machines.data.length === 0 ? (
             <p className="text-sm text-muted-foreground">No machines.</p>
           ) : (
-            <div className="space-y-3">
-              {machines.data.map((machine) => (
-                <MachineRow
-                  key={machine.name}
-                  machine={machine}
-                  now={now}
-                  confirming={confirming === machine.name}
-                  busy={busy.has(machine.name)}
-                  error={errors[machine.name] ?? ""}
-                  onToggle={() => {
-                    // Turning it on asks first; turning it off goes at once.
-                    if (machine.auto_accept) void change(machine.name, false);
-                    else setConfirming(machine.name);
-                  }}
-                  onConfirm={() => void change(machine.name, true)}
-                  onCancel={() => setConfirming(null)}
-                />
-              ))}
-            </div>
+            <MachinesList
+              machines={machines.data}
+              now={now}
+              confirming={confirming}
+              busy={busy}
+              errors={errors}
+              onToggle={(name, autoAccept) => {
+                // Turning it on asks first; turning it off goes at once.
+                if (autoAccept) void change(name, false);
+                else setConfirming(name);
+              }}
+              onConfirm={(name) => void change(name, true)}
+              onCancel={() => setConfirming(null)}
+            />
           )}
         </>
       )}

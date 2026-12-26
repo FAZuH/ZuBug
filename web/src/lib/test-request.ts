@@ -3,6 +3,7 @@ import type { PendingRequest } from "./requests";
 
 export const pendingRequest = (over: Partial<PendingRequest> = {}): PendingRequest => ({
   id: "r-1",
+  campaign: "c-3",
   machine: "hunt-box-1",
   session: "ses_a",
   role: "hunter",

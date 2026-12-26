@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Machine } from "@/lib/machines";
 
-import { MachineRow } from "./machines-view";
+import { MachineRow, MachinesList } from "./machines-view";
 
 const machine: Machine = {
   name: "hunt-box-1",
@@ -93,5 +93,33 @@ describe("MachineRow", () => {
     expect(html).toContain('aria-label="Auto accept for boxU+202E-1"');
     expect(html).toContain("Allow auto accept for boxU+202E-1?");
     expect(html).toContain("boxU+202E-1");
+  });
+
+  test("the list renders prototype-like machine names and problem codes", () => {
+    const names = ["__proto__", "constructor", "toString"];
+    const machines = names.map((name) => ({
+      ...machine,
+      name,
+      problems: ["constructor", "__proto__"],
+      warnings: [{ kind: "toString", session: "__proto__", at: "2026-01-05T11:00:00Z" }],
+    }));
+    const html = renderToStaticMarkup(
+      createElement(MachinesList, {
+        machines,
+        now: props.now,
+        confirming: "__proto__",
+        busy: new Set(["constructor"]),
+        errors: new Map([["toString", "Could not change auto accept."]]),
+        onToggle: () => {},
+        onConfirm: () => {},
+        onCancel: () => {},
+      }),
+    );
+    for (const name of names) expect(html).toContain(name);
+    expect(html).toContain("Allow auto accept for __proto__?");
+    expect(html).toContain("Could not change auto accept.");
+    expect(html).toContain("constructor");
+    expect(html).toContain("toString");
+    expect(html).not.toContain("function");
   });
 });

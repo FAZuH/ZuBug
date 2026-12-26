@@ -122,7 +122,7 @@ const viewProps: RequestCardViewProps = {
   busy: false,
   error: "",
   message: "",
-  drafts: {},
+  drafts: new Map(),
   onMessage: () => {},
   onDraft: () => {},
   onDecide: () => {},
@@ -141,8 +141,11 @@ test("a failed decision shows the server's error on that card", () => {
 });
 
 test("a refresh keeps the typed message and answer in the card", () => {
-  const permission = renderView({ message: " Use the test account. " });
-  expect(permission).toContain('value=" Use the test account. "');
+  for (const machine of ["__proto__", "constructor", "toString"]) {
+    const permission = renderView({ request: pendingRequest({ machine, role: "toString", session: "__proto__" }), message: " Use the test account. " });
+    expect(permission).toContain(machine);
+    expect(permission).toContain('value=" Use the test account. "');
+  }
   const question = renderView({
     request: pendingRequest({
       kind: "question",
@@ -156,7 +159,7 @@ test("a refresh keeps the typed message and answer in the card", () => {
         },
       ],
     }),
-    drafts: { 0: { picked: [], typed: " account C " } },
+    drafts: new Map([[0, { picked: [], typed: " account C " }]]),
   });
   expect(question).toContain('value=" account C "');
 });

@@ -100,12 +100,12 @@ export interface RequestCardViewProps {
   now: number;
   /** What became of it; null while it waits. */
   closed: string | null;
-  /** Other permissions of the session, which close with a refusal. */
+  /** Other permissions of the same campaign, machine and session, which close with a refusal. */
   others: number;
   busy: boolean;
   error: string;
   message: string;
-  drafts: Record<number, AnswerDraft>;
+  drafts: ReadonlyMap<number, AnswerDraft>;
   onMessage: (value: string) => void;
   onDraft: (index: number, draft: AnswerDraft) => void;
   onDecide: (decision: Decision, outcome: string) => void;
@@ -199,7 +199,7 @@ export function RequestCardView({
             <QuestionFields
               key={i}
               question={question}
-              draft={drafts[i] ?? EMPTY_ANSWER}
+              draft={drafts.get(i) ?? EMPTY_ANSWER}
               onChange={(draft) => onDraft(i, draft)}
             />
           ))}
@@ -303,7 +303,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [drafts, setDrafts] = useState<Record<number, AnswerDraft>>({});
+  const [drafts, setDrafts] = useState<ReadonlyMap<number, AnswerDraft>>(() => new Map());
 
   async function decide(decision: Decision, outcome: string) {
     if (busy || closed !== null) return;
@@ -325,7 +325,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
       message={message}
       drafts={drafts}
       onMessage={setMessage}
-      onDraft={(index, draft) => setDrafts((old) => ({ ...old, [index]: draft }))}
+      onDraft={(index, draft) => setDrafts((old) => new Map(old).set(index, draft))}
       onDecide={(decision, outcome) => void decide(decision, outcome)}
     />
   );

@@ -63,6 +63,10 @@ test.each([
   ["model", "no model"],
   ["context_watch", "context watch not loaded"],
   ["new_problem", "new_problem"],
+  ["__proto__", "__proto__"],
+  ["constructor", "constructor"],
+  ["toString", "toString"],
+  ["hasOwnProperty", "hasOwnProperty"],
 ])("problem %s is worded %p", (code, words) => {
   expect(problemWords(code)).toBe(words);
 });
@@ -71,6 +75,9 @@ test.each([
   ["woken_without_work", "woken without work"],
   ["gave_up", "gave up"],
   ["new_warning", "new_warning"],
+  ["__proto__", "__proto__"],
+  ["constructor", "constructor"],
+  ["toString", "toString"],
 ])("warning %s is worded %p", (kind, words) => {
   expect(warningWords(kind)).toBe(words);
 });

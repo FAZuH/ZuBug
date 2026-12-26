@@ -17,20 +17,20 @@ export function PermissionsView() {
   const [store] = useState(() => new ResourceStore<RequestList>(browserHost, loadRequests, REQUEST_POLL_MS));
   const list = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [board, setBoard] = useState<{ from: RequestList | null; cards: Card[] }>({ from: null, cards: [] });
-  const [decided, setDecided] = useState<Record<string, string>>({});
+  const [decided, setDecided] = useState<ReadonlyMap<string, string>>(() => new Map());
   const now = useNow(5_000);
 
   if (list.data && list.data !== board.from) {
     setBoard({ from: list.data, cards: mergeCards(board.cards, list.data.requests) });
   }
 
-  const closed = (card: Card) => decided[card.key] ?? (card.gone ? "Closed" : null);
+  const closed = (card: Card) => decided.get(card.key) ?? (card.gone ? "Closed" : null);
   const anyClosed = board.cards.some((card) => closed(card) !== null);
 
   async function send(card: Card, decision: Decision, outcome: string) {
     const result = await decide(card.request.id, decision);
     if (result.kind === "ok") {
-      setDecided((old) => ({ ...old, [card.key]: outcomeText(result.data.outcome, outcome) }));
+      setDecided((old) => new Map(old).set(card.key, outcomeText(result.data.outcome, outcome)));
     }
     await store.refresh();
     void waitingStore.refresh();

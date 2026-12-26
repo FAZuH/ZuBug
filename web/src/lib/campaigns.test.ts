@@ -239,16 +239,19 @@ describe("parseBudgets", () => {
     });
   });
 
-  test("a machine named __proto__ stays an ordinary key through a round trip", () => {
-    const fromApi = parseBudgets(
-      JSON.parse('{"fleet":{},"machines":{"__proto__":{"tokens":{"limit":5,"mode":"warn"}}}}'),
-    );
-    expect(fromApi?.machines["__proto__"]).toEqual({ tokens: { limit: 5, mode: "warn" } });
-    expect(Object.prototype.hasOwnProperty.call(fromApi?.machines, "__proto__")).toBe(true);
-    expect(parseBudgetsDraft(budgetsDraftOf(fromApi!)).settings?.machines["__proto__"]).toEqual({
-      tokens: { limit: 5, mode: "warn" },
-    });
-  });
+  test.each(["__proto__", "constructor", "toString"])(
+    "a machine named %s stays an ordinary key through a round trip",
+    (name) => {
+      const body = JSON.parse('{"fleet":{},"machines":{}}');
+      body.machines = JSON.parse('{"' + name + '":{"tokens":{"limit":5,"mode":"warn"}}}');
+      const fromApi = parseBudgets(body);
+      expect(fromApi?.machines[name]).toEqual({ tokens: { limit: 5, mode: "warn" } });
+      expect(Object.prototype.hasOwnProperty.call(fromApi?.machines, name)).toBe(true);
+      expect(parseBudgetsDraft(budgetsDraftOf(fromApi!)).settings?.machines[name]).toEqual({
+        tokens: { limit: 5, mode: "warn" },
+      });
+    },
+  );
 
   test("a budget entry without a mode takes its kind's default", () => {
     const parsed = parseBudgets({
@@ -285,7 +288,7 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
       warn_grace: { percent: 115, seconds: 301 },
     };
     const result = parseBudgetsDraft(budgetsDraftOf(odd));
-    expect(result.errors).toEqual({});
+    expect(result.errors).toEqual(new Map());
     expect(result.settings).toEqual(odd);
   });
 
@@ -314,7 +317,7 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
       graceMinutes: "7.5",
     };
     const result = parseBudgetsDraft(edited);
-    expect(result.errors).toEqual({});
+    expect(result.errors).toEqual(new Map());
     expect(result.settings?.fleet).toEqual({
       time_seconds: { limit: 5400, mode: "force" },
       tokens: { limit: 2500000, mode: "soft" },
@@ -376,13 +379,13 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
     if (key === "fleet.tokens") draft.fleet.tokensMillions = value;
     if (key === "fleet.findings") draft.fleet.findingsCount = value;
     if (key === "fleet.subagents") draft.fleet.subagentsCount = value;
-    expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: { [key]: message } });
+    expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: new Map([[key, message]]) });
   });
 
   test("a price filter without a price is refused", () => {
     const draft = budgetsDraftOf(settings);
     draft.fleet = { ...draft.fleet, findingsFilter: "price", findingsPrice: "" };
-    expect(parseBudgetsDraft(draft).errors["fleet.findings_price"]).toBe("Enter a price of zero or more.");
+    expect(parseBudgetsDraft(draft).errors.get("fleet.findings_price")).toBe("Enter a price of zero or more.");
   });
 
   test.each([
@@ -393,7 +396,7 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
     ["negative minutes", "grace.minutes", "120", "-1", "Enter minutes of zero or more."],
   ])("warn grace with %s is refused", (_name, key, percent, minutes, message) => {
     const draft = { ...budgetsDraftOf(settings), gracePercent: percent, graceMinutes: minutes };
-    expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: { [key]: message } });
+    expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: new Map([[key, message]]) });
   });
 
   test("an empty warn grace is left out", () => {
