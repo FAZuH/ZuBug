@@ -82,7 +82,7 @@ pub(crate) fn dispatch(
         ["api", "campaigns", id] => match method {
             "GET" => respond(campaigns::get_campaign(&store, id, now), 200),
             "POST" => match parse_body(body) {
-                Ok(value) => respond(campaigns::update_campaign(&store, id, &value, now), 200),
+                Ok(value) => respond(campaigns::update_campaign(&store, id, &value), 200),
                 Err(response) => response,
             },
             "DELETE" => match campaigns::delete_campaign(&store, id) {
