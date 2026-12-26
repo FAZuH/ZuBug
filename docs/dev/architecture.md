@@ -10,6 +10,7 @@ members only, resolver 2). The `zb` binary is the `zb-cli` package in
 | --- | --- |
 | `crates/cli/` | Package `zb-cli`: library plus `[[bin]] zb`. CLI leaves live here, plus the wiring into the other crates (mcp executor, serve config resolution, hook registration in `run()`). |
 | `crates/core/` | Package `zb-core`: domain modules with no CLI/MCP/HTTP knowledge (util, cvss, severity, git, github, secrets, video, store, stages, evidence, scope, price). |
+| `crates/http/` | Package `zb-http`: the HTTP/1.1 client for calls to a server: URL and origin parsing, verified TLS, deadlines. No MCP, login or token storage. |
 | `crates/mcp/` | Package `zb-mcp`: MCP tool table, JSON-RPC dispatch, stdio loop. Dispatch goes through a `ToolExecutor` supplied by cli. |
 | `crates/server/` | Package `zb-server`: HTTP transport, `zb serve` routes/handlers, web UI API + embedded assets, web auth. |
 | `web/` | Vite/React frontend (package `zb-web`). `npm run build` emits into `crates/cli/web-dist/`, embedded by rust-embed. |
@@ -32,9 +33,10 @@ This is a developer detail; user-facing docs do not repeat it.
 ## Dependency direction
 
 ```
-cli -> server, cli -> mcp, cli -> core
+cli -> server, cli -> mcp, cli -> http, cli -> core
 server -> mcp, server -> core
 mcp -> core, mcp -> serde_json only
+http -> core, http -> rustls and rustls-native-certs only
 core -> external crates only
 ```
 
@@ -147,8 +149,8 @@ Rollout order (server first, so no live client is stranded):
 ## Tests
 
 - Unit tests inside modules in `crates/cli/src/`, `crates/core/src/`,
-  `crates/mcp/src/` (including the `CLI_LEAVES` coverage test), and
-  `crates/server/src/`.
+  `crates/http/src/`, `crates/mcp/src/` (including the `CLI_LEAVES` coverage
+  test), and `crates/server/src/`.
 - Black-box integration tests in `crates/cli/tests/` (they spawn the `zb`
   binary): `part*.rs` suites, `mcp.rs`, `hygiene.rs`, `serve_web.rs`.
 - Property/model tests: `crates/cli/tear-model/` (own `Cargo.toml`, not a
