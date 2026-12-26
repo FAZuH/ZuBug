@@ -169,6 +169,7 @@ const ENV_SCRUB_EXACT: &[&str] = &[
     "ZB_SKIP_MCP_CONNECT",
     "ZB_SKIP_DISCORD_SECRETS",
     "ZB_SKIP_WIKI_INIT",
+    "ZB_SKIP_BOOT_SERVICE",
     "FAZUH_AGENT_HOME",
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -200,6 +201,8 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("ZUBUG_CACHE", "")
         .env("ZUBUG_WEB_SECURE_COOKIE", "")
         .env("USER", "tester")
+        // Existing install tests never reach a real user systemd or service.
+        .env("ZB_SKIP_BOOT_SERVICE", "1")
         // Nothing listens here: no test reaches the real GitHub API.
         .env("ZB_GITHUB_API_BASE", "http://127.0.0.1:9")
         .env("no_proxy", "127.0.0.1")

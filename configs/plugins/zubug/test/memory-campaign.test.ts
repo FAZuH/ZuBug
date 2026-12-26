@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../src/campaign/index.ts"
 import { cleanupAll, flush, registerCleanup } from "./harness.ts"
 import { setLabels, startBoard, startPlugin, startProxy, taskOf, until } from "./board/world.ts"
-import { CAMPAIGN, fakeCampaignServer } from "./campaign/fake.ts"
+import { CAMPAIGN, fakeCampaignServer, forgetProcess } from "./campaign/fake.ts"
 import { AGENT_TOKEN, SUMMARIZER_TOKEN, startFakeOptmem, type FakeOptmem } from "./memory/fake.ts"
 
 afterEach(cleanupAll)
@@ -19,10 +19,14 @@ const sessionMap = () =>
     ["ses_hunter", { agent: "hunter", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
     ["ses_critic", { agent: "critic", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
     ["ses_review_desk", { agent: "review-desk", parentID: "ses_orc" }],
+    ["ses_foreman_root", { agent: "foreman", model: { id: "small-model", providerID: "fake" } }],
+    ["ses_coord_root", { agent: "coordinator", model: { id: "small-model", providerID: "fake" } }],
     ["ses_mine", { agent: "build" }],
   ])
 
 async function world() {
+  forgetProcess()
+  registerCleanup(forgetProcess)
   const board = await startBoard()
   const proxy = startProxy(board)
   const optmem = startFakeOptmem()
@@ -80,7 +84,9 @@ async function world() {
     })
     expect(response.status).toBe(201)
   }
-  return { board, proxy, server, optmem, plugin, tick, event, task, seed }
+  const register = (sessionID: string, role: "coordinator" | "orchestrator"): void =>
+    api!.register(sessionID, role)
+  return { board, proxy, server, optmem, plugin, tick, event, task, seed, register }
 }
 
 function contextEvent() {
@@ -134,7 +140,7 @@ describe("memory subagent in a campaign", () => {
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact about the session expiry" })
 
     const created = await until("a memory subagent session", () =>
-      plugin.createdSessions.find((session) => session.agent === "memory"),
+      plugin.createdSessions.find((session) => session.input.agent === "memory"),
     )
     const childID = String(created.id)
     // A host emits session.created for the child the plugin made, then the
@@ -182,7 +188,7 @@ describe("memory subagent in a campaign", () => {
     await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
     const created = await until("a memory subagent session", () =>
-      plugin.createdSessions.find((session) => session.agent === "memory"),
+      plugin.createdSessions.find((session) => session.input.agent === "memory"),
     )
     const childID = String(created.id)
     await event("session.created", { sessionID: childID, parentID: "ses_hunter", agent: "memory" })
@@ -205,7 +211,7 @@ describe("memory subagent in a campaign", () => {
 
 describe("memory summary child campaign gating", () => {
   const memoryChild = (plugin: Awaited<ReturnType<typeof world>>["plugin"]) =>
-    plugin.createdSessions.find((session) => session.agent === "memory")
+    plugin.createdSessions.find((session) => session.input.agent === "memory")
 
   test("a stopped campaign refuses the child until a later trigger", async () => {
     const { server, plugin, tick, task } = await world()
@@ -222,7 +228,7 @@ describe("memory summary child campaign gating", () => {
     await tick()
     await plugin.idle("ses_hunter")
     const created = await until("a memory summary child after the stop lifts", () => memoryChild(plugin))
-    expect(created.parentID).toBe("ses_hunter")
+    expect(created.input.parentID).toBe("ses_hunter")
     const slot = server.slotPuts.at(-1)!
     expect(slot.slot.startsWith("s-ses_hunter-memory-")).toBe(true)
     expect(slot.body).toEqual({ campaign: "c-3", machine: "box-a", session: "ses_hunter" })
@@ -281,6 +287,74 @@ describe("memory summary child campaign gating", () => {
     await until("the slot delete", () => server.slotDeletes.includes(slot))
     await tick()
     expect(server.last().slots).not.toContain(slot)
+  })
+})
+
+describe("campaign root sessions and memory", () => {
+  test("a foreman root session gets memory and its summary child counts under the cap", async () => {
+    const { server, plugin, tick, event, task, seed, register } = await world()
+    await seed(PROGRAM, "Root memory note: login redirects through /auth")
+    register("ses_foreman_root", "orchestrator")
+    register("ses_coord_root", "coordinator")
+    await tick()
+    const roots = server.last().sessions.filter((one) => one.session === "ses_foreman_root" || one.session === "ses_coord_root")
+    expect(roots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ session: "ses_foreman_root", role: "orchestrator", counts: false }),
+        expect.objectContaining({ session: "ses_coord_root", role: "coordinator", counts: false }),
+      ]),
+    )
+    await task("ses_foreman_root", PROGRAM, "root-login")
+
+    const hook = contextEvent()
+    await plugin.context("ses_foreman_root", hook)
+    expect(textOf(hook.system)).toContain("Root memory note: login redirects through /auth")
+    expect(hook.tools.zmemory_note).toBeDefined()
+    expect(hook.tools.zmemory_recall).toBeDefined()
+
+    expect(await plugin.call("ses_foreman_root", "zmemory_note", { text: "Foreman root fact one" })).toContain(
+      `in ${PROGRAM} memory`,
+    )
+    await plugin.call("ses_foreman_root", "zmemory_note", { text: "Foreman root fact two" })
+    const created = await until("a memory summary child of the foreman root", () =>
+      plugin.createdSessions.find((session) => session.input.agent === "memory"),
+    )
+    expect(created.input.parentID).toBe("ses_foreman_root")
+    const slot = server.slotPuts.at(-1)!
+    expect(slot.slot.startsWith("s-ses_foreman_root-memory-")).toBe(true)
+    expect(slot.body).toEqual({ campaign: "c-3", machine: "box-a", session: "ses_foreman_root" })
+
+    const childID = String(created.id)
+    await event("session.created", { sessionID: childID, parentID: "ses_foreman_root", agent: "memory" })
+    await tick()
+    expect(server.last().sessions.find((one) => one.session === childID)).toMatchObject({ role: "memory", counts: true })
+    expect(server.last().slots).toContain(slot.slot)
+  })
+
+  test("a coordinator root session gets no memory or memory tools", async () => {
+    const { server, optmem, plugin, tick, seed, register } = await world()
+    register("ses_coord_root", "coordinator")
+    await tick()
+    await seed(PROGRAM, "Coordinator root memory must stay hidden")
+    await seed(PROGRAM, "Coordinator root note must not trigger summaries")
+    const hook = contextEvent()
+    await plugin.context("ses_coord_root", hook)
+    expect(hook.system).toHaveLength(1)
+    expect(textOf(hook.system)).not.toContain("Coordinator root memory must stay hidden")
+    expect(hook.tools.zmemory_note).toBeUndefined()
+    expect(hook.tools.zmemory_recall).toBeUndefined()
+    expect(hook.tools.zmemory_due).toBeUndefined()
+    expect(hook.tools.zmemory_summary).toBeUndefined()
+    await expect(plugin.call("ses_coord_root", "zmemory_note", { text: "x" })).rejects.toThrow(/coordinator/)
+    await expect(plugin.call("ses_coord_root", "zmemory_recall", {})).rejects.toThrow(/coordinator/)
+    await plugin.idle("ses_coord_root")
+    await flush()
+    expect(plugin.createdSessions).toEqual([])
+    expect(optmem.requests.some((request) => request.path.startsWith("/due/"))).toBe(false)
+    expect(server.last().sessions.find((one) => one.session === "ses_coord_root")).toMatchObject({
+      role: "coordinator",
+      counts: false,
+    })
   })
 })
 

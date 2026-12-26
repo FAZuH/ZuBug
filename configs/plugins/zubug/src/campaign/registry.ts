@@ -8,7 +8,8 @@ import type { CampaignSession, CampaignState, RootRole } from "./state.js"
 const NOT_COUNTED = new Set(["review-desk", "review-assistant"])
 
 export const countsAsChild = (parent: CampaignSession, agent: string | undefined): boolean =>
-  (parent.role === "orchestrator" || parent.counts) && !(agent && NOT_COUNTED.has(agent))
+  (parent.role === "orchestrator" || parent.counts || (parent.role === "coordinator" && agent === "scout")) &&
+  !(agent && NOT_COUNTED.has(agent))
 
 export interface SessionSource {
   get(input: { sessionID: string }): Promise<unknown>

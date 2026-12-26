@@ -38,6 +38,15 @@ export interface CampaignSession {
   warnedAt?: number
 }
 
+export interface RootRecord {
+  /** The session created for a campaign role. */
+  id: string
+  /** Whether its opening brief was delivered. */
+  briefed: boolean
+}
+
+export type CampaignRoots = Partial<Record<RootRole, RootRecord>>
+
 export interface Slot {
   /** Who started the subagent. */
   session: string
@@ -88,6 +97,8 @@ export interface PendingRequest {
 
 export interface CampaignState {
   campaign: Campaign | null
+  /** Sessions created for a campaign's roles, so a restart creates none twice. */
+  roots: Record<string, CampaignRoots>
   sessions: Record<string, CampaignSession>
   /** The server's stop, as last heard. */
   stop: Stop | null
@@ -114,6 +125,7 @@ export interface CampaignState {
 
 export const emptyState = (): CampaignState => ({
   campaign: null,
+  roots: {},
   sessions: {},
   stop: null,
   limits: [],
@@ -146,6 +158,18 @@ export function parseCampaignState(raw: unknown): CampaignState {
   state.syncedTokens = number(record.syncedTokens) ?? 0
   state.findings = texts(record.findings)
   state.applied = texts(record.applied)
+  for (const [campaign, value] of Object.entries(asRecord(record.roots) ?? {})) {
+    const roles = asRecord(value)
+    if (!roles) continue
+    const roots: CampaignRoots = {}
+    for (const role of ["coordinator", "orchestrator"] as const) {
+      const entry = asRecord(roles[role])
+      if (typeof entry?.id === "string" && entry.id) {
+        roots[role] = { id: entry.id, briefed: entry.briefed === true }
+      }
+    }
+    if (Object.keys(roots).length > 0) state.roots[campaign] = roots
+  }
   state.autoAccept = record.autoAccept === true
   for (const [id, value] of Object.entries(asRecord(record.pending) ?? {})) {
     const entry = asRecord(value)

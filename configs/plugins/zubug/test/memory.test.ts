@@ -35,6 +35,7 @@ const sessionMap = (): Map<string, Sessions> => {
     ["ses_child", { agent: "hunter", parentID: "ses_a", model }],
     ["ses_multi", { agent: "hunter", model }],
     ["ses_critic", { agent: "critic", model }],
+    ["ses_coordinator", { agent: "coordinator", model }],
     ["ses_review_desk", { agent: "review-desk" }],
     ["ses_review_assistant", { agent: "review-assistant" }],
     ["ses_video_review", { agent: "video-review" }],
@@ -213,15 +214,27 @@ describe("memory context", () => {
     const { board, proxy, plugin, optmem } = await world({ memory: { contextTimeoutMs: 100 } })
     await seed(optmem, PROGRAM, "Board hang memory")
     const id = await plugin.create("ses_maker", { focus: "ses-a" })
-    // Let the watcher take a snapshot before the claim, then stop new snapshots.
-    await Bun.sleep(60)
+    // Let the watcher take a snapshot before the claim, then hold new snapshots.
+    await until("the board watcher polled", () => proxy.requests.some((request) => request.path === "/tasks"))
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
-    proxy.mode.before = (_method, path) => (path === "/tasks" ? gate : Promise.resolve())
-    await Bun.sleep(60)
+    let held = 0
+    proxy.mode.before = (_method, path) => {
+      if (path === "/tasks") {
+        held++
+        return gate
+      }
+      return Promise.resolve()
+    }
+    await until("the watcher to wait on the hanging board", () => held > 0)
     await plugin.task("ses_a", { action: "claim", id })
-    proxy.mode.before = (_method, path) =>
-      path === "/tasks" || path === `/messages/${id}` ? gate : Promise.resolve()
+    proxy.mode.before = (_method, path) => {
+      if (path === "/tasks" || path === `/messages/${id}`) {
+        held++
+        return gate
+      }
+      return Promise.resolve()
+    }
     const started = performance.now()
     const hook = event()
     try {
@@ -232,7 +245,7 @@ describe("memory context", () => {
     }
     expect(hook.system).toHaveLength(1)
     expect(textOf(hook.system)).not.toContain("Board hang memory")
-  }, 1000)
+  }, 10_000)
 
   test("works without memory when the server is unreachable or slower than the context budget", async () => {
     const { board, plugin, optmem } = await world({ memory: { contextTimeoutMs: 30 } })
@@ -386,6 +399,27 @@ describe("reviewing agents", () => {
   })
 })
 
+describe("campaign coordinator", () => {
+  test("a coordinator gets no memory, no work tools and no summary child", async () => {
+    const { plugin, optmem } = await world()
+    await seed(optmem, PROGRAM, "Coordinator must not see this program memory")
+    await seed(optmem, PROGRAM, "Coordinator must not summarize this note either")
+    const hook = event()
+    await plugin.context("ses_coordinator", hook)
+    expect(hook.system).toHaveLength(1)
+    expect(textOf(hook.system)).not.toContain("Coordinator must not see")
+    expect(hook.tools.zmemory_note).toBeUndefined()
+    expect(hook.tools.zmemory_recall).toBeUndefined()
+    expect(hook.tools.zmemory_due).toBeUndefined()
+    expect(hook.tools.zmemory_summary).toBeUndefined()
+    await expect(plugin.call("ses_coordinator", "zmemory_recall", {})).rejects.toThrow(/coordinator/)
+    await expect(plugin.call("ses_coordinator", "zmemory_note", { text: "x" })).rejects.toThrow(/coordinator/)
+    await plugin.idle("ses_coordinator")
+    await Bun.sleep(20)
+    expect(plugin.createdSessions).toEqual([])
+  })
+})
+
 describe("memory subagent", () => {
   test("the plugin starts a memory subagent for due jobs and it submits the summary", async () => {
     const { board, plugin, optmem } = await world()
@@ -395,12 +429,12 @@ describe("memory subagent", () => {
     await plugin.call("ses_a", "zmemory_note", { text: "Second fact: sessions expire after an hour" })
 
     const created = await until("a memory subagent session", () =>
-      plugin.createdSessions.find((session) => session.agent === "memory"),
+      plugin.createdSessions.find((session) => session.input.agent === "memory"),
     )
-    expect(created.parentID).toBe("ses_a")
-    expect(created.metadata).toMatchObject({ zubugMemoryProgram: PROGRAM })
-    expect(created.model).toEqual({ id: "small-model", providerID: "fake" })
-    const prompt = await until("the memory prompt", () => plugin.promptCalls.find((call) => call.sessionID === created.id))
+    expect(created.input.parentID).toBe("ses_a")
+    expect(created.input.metadata).toMatchObject({ zubugMemoryProgram: PROGRAM })
+    expect(created.input.model).toEqual({ id: "small-model", providerID: "fake" })
+    const prompt = await until("the memory prompt", () => plugin.userPrompts.find((call) => call.sessionID === created.id))
     expect(String(prompt.text)).toContain(`for ${PROGRAM}`)
     expect(String(prompt.text)).toContain("zmemory_due")
 
@@ -455,9 +489,9 @@ describe("memory subagent", () => {
     await plugin.call("ses_a", "zmemory_note", { text: "First fact for a cheaper model" })
     await plugin.call("ses_a", "zmemory_note", { text: "Second fact for a cheaper model" })
     const created = await until("a memory subagent session", () =>
-      plugin.createdSessions.find((session) => session.agent === "memory"),
+      plugin.createdSessions.find((session) => session.input.agent === "memory"),
     )
-    expect(created.model).toEqual(agentModel)
+    expect(created.input.model).toEqual(agentModel)
   })
 
   test("without a summarizer token note and recall stay on and no summary session starts", async () => {

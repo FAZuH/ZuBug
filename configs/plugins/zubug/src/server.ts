@@ -172,6 +172,9 @@ export interface SessionLike {
   // Used by campaigns only.
   interrupt?(input: { sessionID: string }): Promise<unknown>
   list?(input: { parentID: string }): Promise<unknown>
+  create?(input: { title?: string; agent?: string }): Promise<unknown>
+  prompt?(input: { sessionID: string; text: string }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
   form?: FormDomainLike
   hook(
     name: "prompt",
@@ -195,6 +198,10 @@ export interface SessionLike {
   ): Promise<RegistrationLike>
 }
 
+export interface AgentDomainLike {
+  list?(input?: { location?: { directory?: string } }): Promise<unknown>
+}
+
 export interface PluginContextLike {
   options?: Record<string, unknown>
   location?: { directory?: string }
@@ -206,6 +213,7 @@ export interface PluginContextLike {
   agent?: { get?(input: { agentID: string }): Promise<unknown> }
   permission?: PermissionDomainLike
   // What campaigns report about the machine.
+  agent?: AgentDomainLike
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
 }

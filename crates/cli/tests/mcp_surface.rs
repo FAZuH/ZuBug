@@ -849,6 +849,24 @@ const BOARD_TOOLS: [&str; 5] = [
     "zboard_inbox",
 ];
 
+/// The effects of the permission rules for one action, in file order.
+fn rule_effects<'a>(text: &'a str, action: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut current = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(found) = trimmed.strip_prefix("- action:") {
+            current = found.trim() == action;
+        } else if current {
+            if let Some(effect) = trimmed.strip_prefix("effect:") {
+                out.push(effect.trim());
+                current = false;
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn no_shipped_subagent_is_given_an_admin_tool() {
     let t = T::new();
@@ -872,9 +890,11 @@ fn no_shipped_subagent_is_given_an_admin_tool() {
         .iter()
         .filter(|(_, text)| {
             !text.contains("- action: zb*_*\n    resource: \"*\"\n    effect: deny\n")
-                || admin
-                    .keys()
-                    .any(|tool| text.contains(&format!("- action: zb*_{tool}\n")))
+                || admin.keys().any(|tool| {
+                    rule_effects(text, &format!("zb*_{tool}"))
+                        .iter()
+                        .any(|effect| *effect != "ask")
+                })
         })
         .map(|(path, _)| path.as_str())
         .collect();
@@ -913,9 +933,13 @@ fn shipped_agents_skills_and_plugin_match_the_surface() {
                 {
                     continue;
                 }
+                let asks = rule_effects(&text, &format!("zb{action}"))
+                    .iter()
+                    .all(|effect| *effect == "ask");
                 match action.strip_prefix("*_") {
                     Some("*") => {}
                     Some(tool) if registered.contains_key(tool) => {}
+                    Some(tool) if all.contains_key(tool) && asks => {}
                     _ => problems.push(format!(
                         "{}: rule zb{} matches no registered tool",
                         file, action

@@ -27,6 +27,8 @@ import { looksLikeCredential } from "./secrets.js"
 import { activeMemory, discoverMemory } from "./settings.js"
 
 export const MEMORY_AGENT_ID = "memory"
+/** Campaign coordinator: no board claims and works across programs, so it gets no memory. */
+export const COORDINATOR_AGENT_ID = "coordinator"
 export const MEMORY_NOTE_MAX_BYTES = 280
 export const MEMORY_PROGRAM_METADATA = "zubugMemoryProgram"
 export const DUE_INTERVAL_MS = 5 * 60_000
@@ -215,6 +217,9 @@ async function resolveAccess(
     if (!info) break
     if (current === sessionID) agent = info.agent
     if (isReviewing(info.agent)) reviewing = true
+    if (current === sessionID && agent === COORDINATOR_AGENT_ID) {
+      return { reviewing, programs: [], agent }
+    }
     const tagged = validProgram(info.metadata?.[MEMORY_PROGRAM_METADATA])
     if (tagged) {
       programs.add(tagged)
@@ -254,11 +259,12 @@ function chooseProgram(access: Access, wanted: string | undefined): string {
 
 function filterTools(tools: Record<string, unknown> | undefined, access: Access): void {
   if (!tools) return
-  const remove = access.reviewing
-    ? ALL_MEMORY_TOOLS
-    : access.agent === MEMORY_AGENT_ID
-      ? WORK_TOOLS
-      : SUMMARY_TOOLS
+  const remove =
+    access.reviewing || access.agent === COORDINATOR_AGENT_ID
+      ? ALL_MEMORY_TOOLS
+      : access.agent === MEMORY_AGENT_ID
+        ? WORK_TOOLS
+        : SUMMARY_TOOLS
   for (const name of remove) delete tools[name]
 }
 
@@ -383,7 +389,7 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
       const remaining = (): number => Math.max(0, deadline - Date.now())
       const access = await resolveAccess(ctx, options.board, event.sessionID, remaining)
       filterTools(event.tools, access)
-      if (access.reviewing) return
+      if (access.reviewing || access.agent === COORDINATOR_AGENT_ID) return
       if (access.programs.length !== 1) return
       const program = access.programs[0]!
       const left = remaining()
@@ -421,7 +427,7 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
     try {
       clearSummarySession(event.sessionID)
       const access = await resolveAccess(ctx, options.board, event.sessionID)
-      if (access.reviewing || access.agent === MEMORY_AGENT_ID) return
+      if (access.reviewing || access.agent === COORDINATOR_AGENT_ID || access.agent === MEMORY_AGENT_ID) return
       if (access.programs.length !== 1) return
       const program = access.programs[0]!
       rememberProgram(program, event.sessionID)
@@ -475,6 +481,7 @@ export async function startMemory(ctx: PluginContextLike, options: StartMemoryOp
     try {
       const access = await resolveAccess(ctx, options.board, sessionID)
       if (access.reviewing) throw new Error("Memory is not available to reviewing agents.")
+      if (access.agent === COORDINATOR_AGENT_ID) throw new Error("Memory is not available to the campaign coordinator.")
       return await run(access, sessionID)
     } catch (error) {
       throw new Error(client.sanitize(error))

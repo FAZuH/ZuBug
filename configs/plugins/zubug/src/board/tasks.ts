@@ -1,7 +1,7 @@
 // Reading the hunt channels.
 import { nameOf, type BoardClient, type Message } from "../../lib/board.js"
 import { PRINCIPAL } from "./names.js"
-import { CHANNELS, REVIEW_ASK, REVIEW_ASSISTANT } from "./settings.js"
+import { CHANNELS, COORDINATOR, REVIEW_ASK, REVIEW_ASSISTANT } from "./settings.js"
 
 const PAGE = 500
 const RANK: Record<string, number> = { high: 0, normal: 1, low: 2 }
@@ -33,6 +33,7 @@ export const readTask = async (client: BoardClient, as: string, id: string): Pro
   (await client.get<{ message: Message }>(as, `/messages/${id}`, { limit: 1 })).message
 
 export const isReviewAssistant = (session: { agent?: string }): boolean => session.agent === REVIEW_ASSISTANT
+export const isCoordinator = (session: { agent?: string }): boolean => session.agent === COORDINATOR
 /** A task the operator made, with no agent profile. */
 export const isOperator = (task: Message): boolean => task.by.actor === PRINCIPAL
 /** A review-ask task the operator made. */

@@ -470,10 +470,45 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (568 entries, 13 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (605 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
-const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
+const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
+* | * | ask
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+question | * | allow
+zubug_needs_you | * | allow
+skill | zubug-workflow | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+subagent | * | deny
+subagent | scout | allow
+shell | * | deny
+write | * | deny
+edit | * | deny
+webfetch | * | deny
+websearch | * | deny
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_get_status | * | allow
+zb*_add_hunt | * | allow
+zb*_update_hunt | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 # critic.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -982,6 +1017,8 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
+zb*_add_program | * | ask
+zb*_update_program | * | ask
 shell | zb file pull * | allow
 shell | zb file status | allow
 shell | zb file status * | allow
@@ -1194,6 +1231,13 @@ fn memory_tools_are_allowed_for_working_agents_and_denied_for_reviewing_agents()
                 "{name} must deny {tool}"
             );
         }
+    }
+    let coordinator = profile("coordinator");
+    for tool in ["zmemory_note", "zmemory_recall"] {
+        assert!(
+            coordinator.iter().any(|(a, r, e)| a == tool && r == "*" && e == "deny"),
+            "coordinator must deny {tool}"
+        );
     }
     let memory = profile("memory");
     assert!(memory.iter().any(|(a, _, e)| a == "zmemory_due" && e == "allow"));

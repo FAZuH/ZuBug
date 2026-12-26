@@ -4,10 +4,10 @@ import { asRecord } from "../json.js"
 import type { FormDomainLike, PermissionDomainLike } from "../server.js"
 import type { CampaignClient } from "./client.js"
 import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
-import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
+import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
-import { slotSendProblem } from "./requests.js"
+import { fitsId, MAX_LIST_ITEMS, slotSendProblem } from "./requests.js"
 import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
 
@@ -25,6 +25,8 @@ const SESSION_TOOLS = new Set([
 ])
 
 export interface SessionActions {
+  get?(input: { sessionID: string }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
   interrupt?(input: { sessionID: string }): Promise<unknown>
   synthetic(input: {
     sessionID: string
@@ -57,6 +59,7 @@ export interface ControllerDeps {
   ready: () => Promise<Ready>
   zbVersion: () => Promise<string>
   releaseClaims: (sessionID: string, note: string) => Promise<void>
+  sessions: { ensure(campaign: Campaign): Promise<string[]> }
   log: (error: unknown) => void
 }
 
@@ -176,6 +179,10 @@ export function createController(deps: ControllerDeps) {
     if (!(resumed ? resumed.counts : countsAsChild(entry, agent))) return
     // A follow-up to a subagent that still runs joins its run.
     if (target && Object.values(state.slots).some((slot) => slot.child === target)) return
+    if (Object.keys(state.slots).length >= MAX_LIST_ITEMS)
+      throw new Error(
+        `ZuBug campaign: no subagent slot, ${MAX_LIST_ITEMS} subagent slots are already held on this machine. Nothing new starts.`,
+      )
     const id = `s-${sessionID}-${callID}`
     const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
     if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
@@ -299,8 +306,58 @@ export function createController(deps: ControllerDeps) {
       call.zbTool === "create_finding" ? args?.path : call.zbTool === "update_finding" && moved ? args?.ref : undefined
     if (typeof given !== "string" || !given || !(await registry.resolve(call.sessionID))) return
     const ref = findingRef(given, call.result)
-    if (!state.findings.includes(ref)) state.findings.push(ref)
+    if (fitsId(ref) && !state.findings.includes(ref)) state.findings.push(ref)
     await persist()
+  }
+
+  const huntingRoot = (sessionID: string, entry: CampaignSession): boolean =>
+    entry.role === "orchestrator" &&
+    current(entry) &&
+    !entry.over &&
+    state.roots[entry.campaign]?.orchestrator?.id === sessionID
+
+  /** The hunting root must run as foreman: switch it back if something set another agent. */
+  const ensureForeman = async (sessionID: string): Promise<void> => {
+    if (!session.get)
+      throw new Error(
+        "ZuBug campaign: this OpenCode cannot read the hunting session's agent, so the turn is refused until it can be verified as foreman.",
+      )
+    let facts: Record<string, unknown> | undefined
+    try {
+      const answer = await session.get({ sessionID })
+      facts = asRecord(asRecord(answer)?.data ?? answer)
+    } catch (error) {
+      throw new Error(
+        `ZuBug campaign: could not read the hunting session to verify it is foreman; the turn is refused (${words(error)}).`,
+      )
+    }
+    const agent = typeof facts?.agent === "string" ? facts.agent : ""
+    if (!agent)
+      throw new Error(
+        "ZuBug campaign: the hunting session's agent could not be read, so the turn is refused until it is verified as foreman.",
+      )
+    if (agent === "foreman") return
+    if (!session.switchAgent)
+      throw new Error(
+        `ZuBug campaign: this hunting session is set to ${agent}, not foreman, and this OpenCode cannot switch its agent.`,
+      )
+    try {
+      await session.switchAgent({ sessionID, agent: "foreman" })
+    } catch (error) {
+      throw new Error(
+        `ZuBug campaign: this hunting session is set to ${agent}, not foreman, and switching it back failed: ${words(error)}`,
+      )
+    }
+  }
+
+  const ensureRootAgent = async (sessionID: string): Promise<void> => {
+    const entry = await registry.resolve(sessionID)
+    if (entry && huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
+  }
+
+  /** Before a user prompt is turned into a model request: the agent can still be switched. */
+  const beforePrompt = async (sessionID: string): Promise<void> => {
+    await ensureRootAgent(sessionID)
   }
 
   const beforeTurn = async (sessionID: string): Promise<void> => {
@@ -310,6 +367,7 @@ export function createController(deps: ControllerDeps) {
       throw new Error(
         `ZuBug campaign: this session is stopped (${entry.over ? `campaign ${entry.campaign} is over` : "a stop applies"}). No further model turns.`,
       )
+    if (huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
     markRunning(sessionID)
   }
 
@@ -341,7 +399,13 @@ export function createController(deps: ControllerDeps) {
       return
     }
     if (type === "session.deleted") {
-      releaseSlots((slot) => slot.child === sessionID)
+      releaseSlots((slot) => slot.child === sessionID || slot.session === sessionID)
+      for (const [campaign, roots] of Object.entries(state.roots)) {
+        for (const role of ["coordinator", "orchestrator"] as const) {
+          if (roots[role]?.id === sessionID) delete roots[role]
+        }
+        if (Object.keys(roots).length === 0) delete state.roots[campaign]
+      }
       delete state.sessions[sessionID]
       runtime.runs.delete(sessionID)
       await flow.sessionDeleted(sessionID)
@@ -365,6 +429,8 @@ export function createController(deps: ControllerDeps) {
 
   const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
     try {
+      // A synthetic message has no prompt hook: switch before asking for a turn.
+      await ensureRootAgent(sessionID)
       await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
       return true
     } catch (error) {
@@ -396,8 +462,8 @@ export function createController(deps: ControllerDeps) {
     const active = stop()
     const entries = Object.entries(state.sessions)
     for (const [sessionID, entry] of entries) {
-      if (entry.role !== "orchestrator" || !(entry.over || active?.interrupt) || discovered.has(entry.campaign)) continue
-      discovered.add(entry.campaign)
+      if ((entry.role !== "orchestrator" && entry.role !== "coordinator") || !(entry.over || active?.interrupt) || discovered.has(sessionID)) continue
+      discovered.add(sessionID)
       await registry.discover([sessionID])
     }
     const halted = Object.entries(state.sessions).filter(([, entry]) => latched(entry))
@@ -518,6 +584,15 @@ export function createController(deps: ControllerDeps) {
       counts: entry.counts,
       tokens: entry.tokens,
     }))
+    // The server bounds each list at 4096 entries and each id at 1 KiB; sending
+    // more would fail every check-in and leave the machine out of sync.
+    const slotIds = Object.keys(state.slots).filter(fitsId)
+    for (const id of Object.keys(state.slots)) if (!fitsId(id)) release(id)
+    if (slotIds.length > MAX_LIST_ITEMS) for (const id of slotIds.splice(MAX_LIST_ITEMS)) release(id)
+    const findings = state.findings.filter(fitsId)
+    if (findings.length !== state.findings.length) state.findings = findings
+    const applied = state.applied.filter(fitsId)
+    if (applied.length !== state.applied.length) state.applied = applied
     const [ready, zbVersion] = await Promise.all([deps.ready(), deps.zbVersion()])
     return {
       api: 1,
@@ -527,11 +602,11 @@ export function createController(deps: ControllerDeps) {
       ready,
       campaign: state.campaign?.id ?? null,
       sessions,
-      slots: Object.keys(state.slots),
-      findings: [...state.findings],
+      slots: slotIds.slice(0, MAX_LIST_ITEMS),
+      findings: findings.slice(0, MAX_LIST_ITEMS),
       quota_wait_until: null,
       warnings: [],
-      applied: [...state.applied],
+      applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }
 
@@ -596,6 +671,14 @@ export function createController(deps: ControllerDeps) {
     } catch (error) {
       fail(error)
     }
+    if (ok && state.campaign) {
+      try {
+        const lost = await deps.sessions.ensure(state.campaign)
+        for (const sessionID of lost) await flow.sessionDeleted(sessionID)
+      } catch (error) {
+        deps.log(new Error(`campaign sessions: ${error instanceof Error ? error.message : String(error)}`))
+      }
+    }
     if (accepted) await flow.afterAnswer(accepted, sent, mark)
     await flow.tick()
     await enforce()
@@ -609,6 +692,7 @@ export function createController(deps: ControllerDeps) {
   return {
     beforeTool,
     afterTool,
+    beforePrompt,
     beforeTurn,
     admitChild,
     onEvent,

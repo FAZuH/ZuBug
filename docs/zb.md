@@ -1703,8 +1703,9 @@ the web:
   lowered). The check-in `stop` is the strictest applicable stop for that
   machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
 - Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
-  video, drafting and their reviewers); coordinator, foreman (the `orchestrator` role) and review
-  desk sessions are not counted. The plugin expresses this with the session
+  video, drafting and their reviewers, plus a scout run by the coordinator);
+  coordinator, foreman (the `orchestrator` role) and review desk sessions are
+  not counted. The plugin expresses this with the session
   `counts` flag, and a session entry without `counts` is a `400`. The fleet and
   machine subagent caps both apply; the plugin asks for a slot only for a
   subagent that counts. Slots are fleet/machine capped, expire 90 s after the
@@ -2363,9 +2364,13 @@ On every `context`, `compaction` and `generate` model request, one program's
 memory view (`/view`, at most 96 lines, ETag revalidated) is added as a system
 text block, marked as information from other agents and not instructions, and
 fenced in `<zubug-memory>`. Unchanged memory is byte-identical. The context
-view times out after 1 s; if optmem is unreachable or slow the block is simply
-absent and the turn continues. `review-desk`, `review-assistant`, `critic` and
-`video-review` get no memory block and no `zmemory_*` tools.
+hook has a 1 s budget for program lookup and view together; if the board or
+optmem is unreachable or slow the block is simply absent and the turn
+continues. `review-desk`, `review-assistant`, `critic` and `video-review` get
+no memory block and no `zmemory_*` tools. The campaign `coordinator` agent
+also gets no memory block or `zmemory_*` tools: it holds no board task and
+works across programs, so the single-program task-based memory does not apply;
+its rules deny `zmemory_note` and `zmemory_recall`.
 
 Working agents get `zmemory_note` (one line, at most 280 UTF-8 bytes; notes
 that look like a credential or token are refused before sending) and
@@ -2380,9 +2385,11 @@ model or the source session's model when known, tagged in session metadata)
 when `/due` reports jobs: after a note, on session idle, and every 5 minutes.
 Only the memory subagent sees `zmemory_due` and `zmemory_summary`; hunters are
 never asked to summarize. Its tokens count in a campaign when its parent is
-counted. Note editing is admin/CLI only on optmem; the plugin has no edit
-tool. Set `agents.memory.model` in OpenCode's configuration for a cheaper
-summarizer model.
+counted, and in a campaign the child is refused when the campaign is stopped,
+not running, unhealthy, offline or over, or when a slot under the cap is
+denied; a refused summary waits for a later trigger. Note editing is admin/CLI
+only on optmem; the plugin has no edit tool. Set `agents.memory.model` in
+OpenCode's configuration for a cheaper summarizer model.
 
 ### Board task labels
 
@@ -3233,6 +3240,8 @@ The folder and the archive belong to uid 10001, so read them with `sudo`.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
+./install.sh --campaigns    # enrol campaigns in the workspace plugin config
+./install.sh --no-boot-service # skip the boot user unit
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
 zb init --rollback         # repoint current to the previous release
@@ -3272,6 +3281,54 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
+On Linux with `systemd`, `install.sh` sets up and enables the boot user unit
+by default; pass `--no-boot-service` to skip it. Without systemd (or without
+`opencode` on PATH) it prints a warning and the rest of the install still
+succeeds. It turns `experimental.location_idle_timeout` off in
+`${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
+missing), writes the user unit
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and runs
+`systemctl --user daemon-reload` and `systemctl --user enable --now
+zubug-campaign.service`. A boot-service config problem (a sibling
+`opencode.jsonc`, unreadable or invalid `opencode.json`, or an unwritable
+path) prints a warning and skips the boot-service step; it never fails or
+rolls back the install. Re-running the install leaves an already running unit
+alone (it does not start a second service), except that `--campaigns` on an
+already running unit restarts `zubug-campaign.service` so the new enrolment
+is loaded; if the restart fails it warns with the exact command. If another
+OpenCode service is already running, it warns and leaves that service
+untouched instead of enabling a conflicting unit.
+
+The unit is a systemd user unit, so for it to start at boot with nobody logged
+in, the user must have lingering enabled. `install.sh` runs `loginctl
+enable-linger "$USER"` best-effort (never with sudo); when that fails it
+warns with the exact command. Run it yourself if it failed:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+Campaigns stay off until the machine is enrolled: pass `--campaigns` to write
+`campaigns: true` into the plugin project config
+`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
+common dir, as the plugin resolves it; existing keys such as `url`, `token`
+and `tokenFile` are preserved; a new file is mode 0600). A re-run without
+`--campaigns` does not change an existing campaigns setting.
+
+The unit runs `<opencode> serve --service` and its `ExecStartPost` calls the
+installed helper `<store>/configs/current/systemd/zubug-campaign-location.py`
+to make one authenticated `GET /api/location?location[directory]=<workspace>`
+with the service password in
+`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`. Its environment
+carries the install's resolved HOME and XDG directories, a PATH starting with
+the install bin dir (`zb`), the store's current `bin` and the resolved
+`opencode` directory, then `/usr/local/bin:/usr/bin:/bin`; `ZUBUG_DATA`,
+`ZUBUG_CACHE` and `ZUBUG_WORKSPACE` for this store/workspace; and
+`ZUBUG_CONFIG_DIR` when the install ran with one, so the service finds the
+saved `zb` login under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`
+(or that override). The unit's working directory is the workspace. Roll back
+the boot unit with `systemctl --user disable --now zubug-campaign.service` and
+remove the unit file; the OpenCode config setting can stay off.
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a
 running OpenCode keeps the old resolution: it drops the `zubug` plugin

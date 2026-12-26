@@ -2,9 +2,17 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { CHECK_IN_MS, nextDelay } from "../../src/campaign/limits.ts"
 import { cleanupAll, memoryStorage, scratchDir } from "../harness.ts"
-import { fakeCampaignServer, serve, startCampaign, TOKEN, workspace } from "./fake.ts"
+import { CAMPAIGN as CAMPAIGN_BASE, fakeCampaignServer, serve, startCampaign, TOKEN, workspace } from "./fake.ts"
+
+const CAMPAIGN_WITH_ROLES = { ...CAMPAIGN_BASE, assignment: { coordinator: true, orchestrator: true } }
 
 afterEach(cleanupAll)
+
+const stateKey = (storage: ReturnType<typeof memoryStorage>): string =>
+  [...storage.data.keys()].find((key) => key.startsWith("zubug.campaign.v1:")) ??
+  (() => {
+    throw new Error("campaign state not found")
+  })()
 
 // With a server the board is on too: its tools and its `execute.after` hook.
 const BASE_REGISTRATIONS = ["context", "experimental.idle", "prompt", "tool", "tool", "tool.execute.after", "tool.execute.before"]
@@ -96,6 +104,7 @@ describe("check-in", () => {
     await harness.spawn("ses_hunter", "ses_poc", "poc")
     await harness.spawn(foreman, "ses_desk", "review-desk")
     await harness.spawn("ses_coord", "ses_look", "explore")
+    await harness.spawn("ses_coord", "ses_scout", "scout")
     harness.sessions.set("ses_mine", {})
     await harness.run("ses_mine")
     await harness.context("ses_mine")
@@ -110,6 +119,7 @@ describe("check-in", () => {
       { session: "ses_poc", parent: "ses_hunter", role: "poc", counts: true },
       { session: "ses_desk", parent: "ses_orc", role: "review-desk", counts: false },
       { session: "ses_look", parent: "ses_coord", role: "explore", counts: false },
+      { session: "ses_scout", parent: "ses_coord", role: "scout", counts: true },
     ])
   })
 
@@ -211,6 +221,114 @@ describe("check-in", () => {
     await harness.tick()
 
     expect(harness.errors).toEqual([])
+  })
+
+  test("a finding ref over the server's 1 KiB entry limit is dropped, not sent", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+
+    await harness.executeAfter({
+      sessionID: "ses_hunter",
+      tool: "zb-1a_create_finding",
+      status: "completed",
+      input: { path: `p/h/${"x".repeat(1024)}` },
+    })
+    await harness.tick()
+
+    expect(harness.server.last().findings).toEqual([])
+  })
+
+  test("a persisted overlong finding entry is dropped instead of blocking every check-in", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const key = stateKey(storage)
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      findings: [`p/h/${"x".repeat(1024)}`, "p/h/ok"],
+    })
+
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    expect(server.last().findings).toEqual(["p/h/ok"])
+  })
+
+  test.each(["findings", "applied"] as const)(
+    "a persisted %s list over 4096 is sent in bounded rounds",
+    async (field) => {
+      const server = fakeCampaignServer()
+      const storage = memoryStorage()
+      const first = await startCampaign(server, { storage })
+      await first.tick()
+      await first.stop()
+      const values = Array.from({ length: 4097 }, (_, index) =>
+        field === "findings" ? `p/h/f-${index}` : `r-hunt-box-1-per_${index}`,
+      )
+      const key = stateKey(storage)
+      storage.data.set(key, { ...(storage.data.get(key) as object), [field]: values })
+
+      const again = await startCampaign(server, { storage, project: first.project })
+      await again.tick()
+      expect(server.last()[field]).toHaveLength(4096)
+      await again.tick()
+      expect(server.last()[field]).toEqual([values[4096]])
+      await again.tick()
+      expect(server.last()[field]).toEqual([])
+    },
+  )
+
+  test("persisted slots over 4096 are trimmed and released before check-in", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const at = Date.parse("2026-01-05T12:00:00Z")
+    const slots = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, index) => [
+        `s-ses_a-call_${index}`,
+        { session: "ses_a", campaign: "c-3", at, ends: 0 },
+      ]),
+    )
+    const key = stateKey(storage)
+    storage.data.set(key, { ...(storage.data.get(key) as object), slots })
+
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    expect(server.last().slots).toHaveLength(4096)
+    expect(server.slotDeletes).toEqual(["s-ses_a-call_4096"])
+    expect(Object.keys((storage.data.get(key) as { slots: object }).slots)).toHaveLength(4096)
+  })
+
+  test("a new subagent slot is refused while 4096 slots are held", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = CAMPAIGN_WITH_ROLES
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    const foreman = first.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    await first.stop()
+    const at = Date.parse("2026-01-05T12:00:00Z")
+    const slots = Object.fromEntries(
+      Array.from({ length: 4096 }, (_, index) => [
+        `s-ses_other-call_${index}`,
+        { session: "ses_other", campaign: "c-3", at, ends: 0 },
+      ]),
+    )
+    const key = stateKey(storage)
+    storage.data.set(key, { ...(storage.data.get(key) as object), slots })
+
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+    const puts = server.slotPuts.length
+
+    await expect(again.before(foreman, "subagent", { agent: "hunter", description: "x", prompt: "hunt" }, "call_new")).rejects.toThrow("4096")
+    expect(server.slotPuts).toHaveLength(puts)
   })
 
   test("a failing server is logged once, not on every round", async () => {
