@@ -557,8 +557,9 @@ if "init" in args:
 raise SystemExit(0)
 "#;
 
-fn run_fake_campaigns_probe(
+fn run_fake_probe(
     t: &T,
+    subcommand: &str,
     mode: &str,
     doctor_json: &str,
 ) -> (i32, String, String, PathBuf) {
@@ -575,20 +576,28 @@ fn run_fake_campaigns_probe(
     fs::write(&doctor, doctor_json).unwrap();
     let out = Command::new("bash")
         .arg(&control)
-        .args(["campaigns-probe", run.to_str().unwrap()])
+        .args([subcommand, run.to_str().unwrap()])
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("ZB_BINARY_PATH", &fake)
         .env("FAKE_ZB_MODE", mode)
         .env("FAKE_ZB_DOCTOR", &doctor)
         .output()
-        .expect("spawn campaigns-probe");
+        .expect("spawn probe");
     (
         out.status.code().unwrap_or(1),
         String::from_utf8_lossy(&out.stdout).to_string(),
         String::from_utf8_lossy(&out.stderr).to_string(),
         run,
     )
+}
+
+fn run_fake_campaigns_probe(
+    t: &T,
+    mode: &str,
+    doctor_json: &str,
+) -> (i32, String, String, PathBuf) {
+    run_fake_probe(t, "campaigns-probe", mode, doctor_json)
 }
 
 #[test]
@@ -671,6 +680,205 @@ fn verify_zb_campaigns_probe_fails_unreadable_schema_version() {
     assert!(
         !run.join("evidence/campaigns-serve.log").exists(),
         "unreadable schema must not start zb serve"
+    );
+}
+
+#[test]
+fn verify_zb_campaign_requests_probe_skips_schema_below_6() {
+    let t = T::new();
+    let (code, out, err, run) = run_fake_probe(
+        &t,
+        "campaign-requests-probe",
+        "skip-no-serve",
+        r#"{"errors":[],"warnings":[],"info":["store.db: schema version 5"]}"#,
+    );
+    assert_eq!(code, 0, "skip probe failed: {out}\n{err}");
+    assert!(
+        out.contains("SKIP campaign-requests: store schema version 5 is below 6"),
+        "missing SKIP line:\n{out}\n{err}"
+    );
+    let assertions = fs::read_to_string(run.join("evidence/campaign-requests-assertions.txt"))
+        .unwrap_or_default();
+    assert!(
+        assertions.trim().is_empty(),
+        "skip must write no route assertions:\n{assertions}"
+    );
+    let log =
+        fs::read_to_string(run.join("evidence/campaign-requests-probe.log")).unwrap_or_default();
+    assert!(
+        log.contains("skip: store schema version 5 is below 6"),
+        "missing skip reason log: {log}"
+    );
+    assert!(
+        !run.join("evidence/campaign-requests-serve.log").exists(),
+        "skip must not start zb serve"
+    );
+    assert!(
+        !run.join("evidence/campaign-requests-discord.json").exists(),
+        "skip must not start the fake Discord server"
+    );
+}
+
+#[test]
+fn verify_zb_campaign_requests_probe_runs_schema_6_and_fails_404() {
+    let t = T::new();
+    let (code, out, err, run) = run_fake_probe(
+        &t,
+        "campaign-requests-probe",
+        "run",
+        r#"{"errors":[],"warnings":[],"info":["store.db: schema version 6"]}"#,
+    );
+    assert_ne!(code, 0, "404 route must fail:\n{out}\n{err}");
+    assert!(!out.contains("SKIP campaign-requests"), "schema 6 must not skip:\n{out}");
+    let assertions = fs::read_to_string(run.join("evidence/campaign-requests-assertions.txt"))
+        .unwrap_or_default();
+    assert!(
+        assertions.lines().any(|line| line == "server_start=ok"),
+        "schema 6 probe should start the server:\n{assertions}\n{err}"
+    );
+    assert!(
+        assertions.lines().any(|line| line == "web_version=fail"),
+        "missing 404 route must record fail:\n{assertions}\n{err}"
+    );
+    let detail = fs::read_to_string(run.join("evidence/campaign-requests-detail.log"))
+        .unwrap_or_default();
+    assert!(
+        detail.contains("web_version: status=404 want=200"),
+        "missing 404 detail:\n{detail}"
+    );
+}
+
+#[test]
+fn verify_zb_campaign_requests_probe_fails_unreadable_schema_version() {
+    let t = T::new();
+    let (code, out, err, run) = run_fake_probe(
+        &t,
+        "campaign-requests-probe",
+        "run",
+        r#"{"errors":[],"warnings":[],"info":["store.db: missing schema_version"]}"#,
+    );
+    assert_ne!(code, 0, "unreadable schema must fail:\n{out}\n{err}");
+    assert!(!out.contains("SKIP campaign-requests"), "unreadable schema must not skip:\n{out}");
+    assert!(
+        err.contains("FAIL campaign-requests: cannot read store schema version"),
+        "missing unreadable schema error:\n{err}"
+    );
+    let assertions = fs::read_to_string(run.join("evidence/campaign-requests-assertions.txt"))
+        .unwrap_or_default();
+    assert!(
+        assertions.lines().any(|line| line == "schema_read=fail"),
+        "unreadable schema should record fail:\n{assertions}"
+    );
+    assert!(
+        !run.join("evidence/campaign-requests-serve.log").exists(),
+        "unreadable schema must not start zb serve"
+    );
+}
+
+fn pids_with_cmdline_containing(needle: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            if String::from_utf8_lossy(&cmdline).contains(needle) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+#[test]
+fn verify_zb_campaign_requests_probe_reaps_servers_on_sigterm() {
+    let t = T::new();
+    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let (code, out, err) = run_control_zb(&control, &[], &["new-run"]);
+    assert_eq!(code, 0, "new-run failed: {err}");
+    let run = PathBuf::from(out.trim());
+    assert!(run.is_dir(), "new-run printed {}: {}", out, err);
+    t.own_cleanup(run.clone());
+
+    let fake = t.tmp.join("fake-zb");
+    let pidfile = t.tmp.join("fake-zb.pid");
+    fs::write(
+        &fake,
+        "#!/usr/bin/env bash\nif [ \"${1:-}\" = \"--root\" ] && [ \"${3:-}\" = \"doctor\" ]; then\n  printf '{\"errors\":[],\"warnings\":[],\"info\":[\"store.db: schema version 6\"]}\\n'\n  exit 0\nfi\nif [ \"${1:-}\" = \"--root\" ] && [ \"${3:-}\" = \"init\" ]; then\n  touch \"$2/.zubug\"\n  exit 0\nfi\nif [ \"${1:-}\" = \"--root\" ] && [ \"${3:-}\" = \"serve\" ]; then\n  printf '%s\\n' \"$$\" > \"$FAKE_ZB_PIDFILE\"\n  trap 'exit 0' TERM INT\n  while :; do sleep 0.1; done\nfi\nexit 0\n",
+    )
+    .unwrap();
+    set_mode(&fake, 0o755);
+
+    let mut child = Command::new("bash")
+        .arg(&control)
+        .args(["campaign-requests-probe", run.to_str().unwrap()])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("ZB_BINARY_PATH", &fake)
+        .env("FAKE_ZB_PIDFILE", &pidfile)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn campaign-requests-probe");
+    let mut server_pid = None;
+    let mut discord_pid = None;
+    let discord_script = run.join("instance/fake-discord.py");
+    let needle = discord_script.display().to_string();
+    for _ in 0..500 {
+        if server_pid.is_none() {
+            if let Ok(text) = fs::read_to_string(&pidfile) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    server_pid = Some(pid);
+                }
+            }
+        }
+        if discord_pid.is_none() {
+            if let Some(pid) = pids_with_cmdline_containing(&needle).into_iter().next() {
+                discord_pid = Some(pid);
+            }
+        }
+        if server_pid.is_some() && discord_pid.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let server_pid = server_pid.expect("fake zb serve should have started");
+    let discord_pid = discord_pid.expect("fake Discord server should have started");
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM to campaign-requests-probe");
+    assert!(sent.success(), "kill -TERM failed");
+    let exit = child.wait().expect("wait campaign-requests-probe");
+    assert!(!exit.success(), "interrupted campaign-requests-probe should exit nonzero");
+    let server_proc = PathBuf::from(format!("/proc/{server_pid}"));
+    let discord_proc = PathBuf::from(format!("/proc/{discord_pid}"));
+    let mut gone = false;
+    for _ in 0..300 {
+        if !server_proc.exists() && !discord_proc.exists() {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !gone {
+        for pid in [server_pid, discord_pid] {
+            if PathBuf::from(format!("/proc/{pid}")).exists() {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+    assert!(
+        gone,
+        "server pid {server_pid} or Discord pid {discord_pid} survived SIGTERM to campaign-requests-probe"
     );
 }
 
