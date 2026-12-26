@@ -7,6 +7,7 @@ import { browserHost } from "@/lib/poller";
 import { mergeCards, outcomeText, refusedWith, type Card, type Decision, type RequestList } from "@/lib/requests";
 import { decide, loadRequests } from "@/lib/requests-api";
 import { useNow } from "@/lib/use-now";
+import { visibleText } from "@/lib/visible";
 import { ResourceStore } from "@/views/overview/resource-store";
 import { REQUEST_POLL_MS, waitingStore } from "./data";
 import { RequestCard } from "./request-card";
@@ -43,7 +44,7 @@ export function PermissionsView() {
         <ViewTitle>Permissions</ViewTitle>
         {/* In this row, so a failed refresh does not push the cards down. */}
         {list.data && list.error && (
-          <p role="alert" title={list.error} className="mr-auto min-w-0 truncate text-sm text-destructive">
+          <p role="alert" title={visibleText(list.error)} className="mr-auto min-w-0 truncate text-sm text-destructive">
             Not updating
           </p>
         )}

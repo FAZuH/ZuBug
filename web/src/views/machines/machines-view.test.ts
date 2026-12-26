@@ -22,6 +22,8 @@ const machine: Machine = {
 
 const props = { now: Date.parse("2026-01-05T11:35:05Z"), confirming: false, busy: false, error: "", onToggle: () => {}, onConfirm: () => {}, onCancel: () => {} };
 
+const switchTag = (html: string) => html.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ?? "";
+
 describe("MachineRow", () => {
   test("shows every problem and warning in the page's words", () => {
     const html = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
@@ -52,7 +54,13 @@ describe("MachineRow", () => {
     expect(off).toContain('role="switch"');
     expect(off).toContain('aria-checked="false"');
     expect(off).toContain('aria-label="Auto accept for hunt-box-1"');
+    expect(off).toContain("bg-muted");
+    expect(off).toContain("translate-x-1");
+    expect(off).not.toContain("bg-primary");
     expect(on).toContain('aria-checked="true"');
+    expect(on).toContain("bg-primary");
+    expect(on).toContain("translate-x-6");
+    expect(on).not.toContain("bg-muted");
     expect(on).toContain("Healthy");
   });
 
@@ -61,13 +69,29 @@ describe("MachineRow", () => {
     expect(html).toContain("Allow auto accept for hunt-box-1?");
     expect(html).toContain("Turn on");
     expect(html).toContain("Cancel");
+    const on = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, auto_accept: true }, confirming: true }),
+    );
+    expect(on).not.toContain("Allow auto accept for hunt-box-1?");
   });
 
   test("a busy machine disables the switch and shows its error", () => {
     const html = renderToStaticMarkup(
       createElement(MachineRow, { ...props, machine, busy: true, confirming: true, error: "Could not change auto accept." }),
     );
-    expect(html).toContain("disabled");
+    expect(switchTag(html)).toContain(' disabled=""');
     expect(html).toContain("Could not change auto accept.");
+    expect(switchTag(renderToStaticMarkup(createElement(MachineRow, { ...props, machine })))).not.toContain(' disabled=""');
+  });
+
+  test("the machine name and its labels spell out hidden characters", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, name: "box\u202e-1" }, confirming: true }),
+    );
+    expect(html).not.toContain("\u202e");
+    expect(html).toContain('aria-label="boxU+202E-1"');
+    expect(html).toContain('aria-label="Auto accept for boxU+202E-1"');
+    expect(html).toContain("Allow auto accept for boxU+202E-1?");
+    expect(html).toContain("boxU+202E-1");
   });
 });

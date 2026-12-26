@@ -2,6 +2,7 @@
 import { useId, useState, type ReactNode } from "react";
 
 import { ExactBlock, Visible } from "@/components/exact-text";
+import { ErrorText } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ActionResult } from "@/lib/campaigns-api";
@@ -11,12 +12,14 @@ import {
   answersOf,
   canApprove,
   EMPTY_ANSWER,
+  messageOf,
   type AnswerDraft,
   type Decision,
   type PendingRequest,
   type Question,
 } from "@/lib/requests";
 import { cn } from "@/lib/utils";
+import { visibleText } from "@/lib/visible";
 
 const TOUCH = "pointer-coarse:min-h-11";
 const PROSE = "text-sm whitespace-pre-wrap [overflow-wrap:anywhere] [unicode-bidi:isolate]";
@@ -92,35 +95,38 @@ function QuestionFields({
   );
 }
 
-export interface RequestCardProps {
+export interface RequestCardViewProps {
   request: PendingRequest;
   now: number;
   /** What became of it; null while it waits. */
   closed: string | null;
   /** Other permissions of the session, which close with a refusal. */
   others: number;
-  /** `outcome` is what the card says once the server took the decision. */
-  onDecide: (decision: Decision, outcome: string) => Promise<ActionResult>;
+  busy: boolean;
+  error: string;
+  message: string;
+  drafts: Record<number, AnswerDraft>;
+  onMessage: (value: string) => void;
+  onDraft: (index: number, draft: AnswerDraft) => void;
+  onDecide: (decision: Decision, outcome: string) => void;
 }
 
-export function RequestCard({ request, now, closed, others, onDecide }: RequestCardProps) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [drafts, setDrafts] = useState<Record<number, AnswerDraft>>({});
+export function RequestCardView({
+  request,
+  now,
+  closed,
+  others,
+  busy,
+  error,
+  message,
+  drafts,
+  onMessage,
+  onDraft,
+  onDecide,
+}: RequestCardViewProps) {
   const off = busy || closed !== null;
   const left = request.deadline === null ? null : Date.parse(request.deadline) - now;
-
-  async function decide(decision: Decision, outcome: string) {
-    if (off) return;
-    setBusy(true);
-    setError("");
-    const result = await onDecide(decision, outcome);
-    setBusy(false);
-    if (result.kind === "failed") setError(result.message);
-  }
-
-  const withMessage = message.trim() ? { message: message.trim() } : {};
+  const withMessage = messageOf(message);
 
   const messageField = (label: string, placeholder: string) => (
     <Input
@@ -128,7 +134,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
       placeholder={placeholder}
       value={message}
       disabled={off}
-      onChange={(e) => setMessage(e.target.value)}
+      onChange={(e) => onMessage(e.target.value)}
       className={cn(FIELD, "flex-1")}
     />
   );
@@ -155,7 +161,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
           <Button
             type="button"
             disabled={off || !approvable}
-            onClick={() => void decide({ decision: "approve_once" }, "Approved once")}
+            onClick={() => onDecide({ decision: "approve_once" }, "Approved once")}
             className={TOUCH}
           >
             Approve once
@@ -164,7 +170,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
             type="button"
             variant="outline"
             disabled={off || !approvable}
-            onClick={() => void decide({ decision: "approve_campaign" }, "Allowed for the campaign")}
+            onClick={() => onDecide({ decision: "approve_campaign" }, "Allowed for the campaign")}
             className={cn("h-auto min-h-9 py-2 whitespace-normal", TOUCH)}
           >
             {allowWords(request.tool)}
@@ -176,7 +182,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => void decide({ decision: "refuse", ...withMessage }, "Refused")}
+            onClick={() => onDecide({ decision: "refuse", ...withMessage }, "Refused")}
             className={REFUSE}
           >
             Refuse{others > 0 && ` +${others} ${others === 1 ? "other" : "others"}`}
@@ -194,7 +200,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
               key={i}
               question={question}
               draft={drafts[i] ?? EMPTY_ANSWER}
-              onChange={(draft) => setDrafts((old) => ({ ...old, [i]: draft }))}
+              onChange={(draft) => onDraft(i, draft)}
             />
           ))}
         </fieldset>
@@ -202,7 +208,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
           <Button
             type="button"
             disabled={off || !answers}
-            onClick={() => answers && void decide({ decision: "answer", answers }, "Answered")}
+            onClick={() => answers && onDecide({ decision: "answer", answers }, "Answered")}
             className={TOUCH}
           >
             Answer
@@ -211,7 +217,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => void decide({ decision: "refuse" }, "Refused")}
+            onClick={() => onDecide({ decision: "refuse" }, "Refused")}
             className={REFUSE}
           >
             Refuse
@@ -233,7 +239,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
           <Button
             type="button"
             disabled={off}
-            onClick={() => void decide({ decision: "done", ...withMessage }, "Done")}
+            onClick={() => onDecide({ decision: "done", ...withMessage }, "Done")}
             className={TOUCH}
           >
             Done
@@ -242,7 +248,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
             type="button"
             variant="outline"
             disabled={off}
-            onClick={() => void decide({ decision: "refuse", ...withMessage }, "Dismissed")}
+            onClick={() => onDecide({ decision: "refuse", ...withMessage }, "Dismissed")}
             className={REFUSE}
           >
             Dismiss
@@ -254,7 +260,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
 
   return (
     <article
-      aria-label={"Request from " + request.machine}
+      aria-label={"Request from " + visibleText(request.machine)}
       className={cn("space-y-3 rounded-lg border bg-card p-4", closed !== null && "opacity-60")}
     >
       <div className="flex items-baseline justify-between gap-3">
@@ -276,10 +282,51 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
       </div>
       {body}
       {error && (
-        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
+        <ErrorText>
           <Visible text={error} />
-        </p>
+        </ErrorText>
       )}
     </article>
+  );
+}
+
+export interface RequestCardProps {
+  request: PendingRequest;
+  now: number;
+  closed: string | null;
+  others: number;
+  /** `outcome` is what the card says once the server took the decision. */
+  onDecide: (decision: Decision, outcome: string) => Promise<ActionResult>;
+}
+
+export function RequestCard({ request, now, closed, others, onDecide }: RequestCardProps) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [drafts, setDrafts] = useState<Record<number, AnswerDraft>>({});
+
+  async function decide(decision: Decision, outcome: string) {
+    if (busy || closed !== null) return;
+    setBusy(true);
+    setError("");
+    const result = await onDecide(decision, outcome);
+    setBusy(false);
+    if (result.kind === "failed") setError(result.message);
+  }
+
+  return (
+    <RequestCardView
+      request={request}
+      now={now}
+      closed={closed}
+      others={others}
+      busy={busy}
+      error={error}
+      message={message}
+      drafts={drafts}
+      onMessage={setMessage}
+      onDraft={(index, draft) => setDrafts((old) => ({ ...old, [index]: draft }))}
+      onDecide={(decision, outcome) => void decide(decision, outcome)}
+    />
   );
 }

@@ -194,13 +194,14 @@ export function parseBudgets(body: unknown): BudgetSettings | null {
   if (!raw) return null;
   if (!rec(raw.fleet) && !rec(raw.machines) && !rec(raw.warn_grace)) return null;
   const fleet = parseScope(raw.fleet);
-  const machines: Record<string, BudgetScope> = {};
   const machineMap = rec(raw.machines);
-  if (machineMap) {
-    for (const [name, scope] of Object.entries(machineMap)) {
-      if (name) machines[name] = parseScope(scope);
-    }
-  }
+  const machines: Record<string, BudgetScope> = Object.fromEntries(
+    machineMap
+      ? Object.entries(machineMap)
+          .filter(([name]) => name)
+          .map(([name, scope]) => [name, parseScope(scope)])
+      : [],
+  );
   const settings: BudgetSettings = { fleet, machines };
   const grace = rec(raw.warn_grace);
   if (grace && finite(grace.percent) && finite(grace.seconds)) {
@@ -328,7 +329,7 @@ export function parseCampaignDetail(body: unknown): CampaignDetail | null {
 
 export function findingPath(ref: string): string | null {
   const parts = ref.split("/");
-  if (parts.length !== 3 || parts.some((part) => !part)) return null;
+  if (parts.length !== 3 || parts.some((part) => !part || part === "." || part === "..")) return null;
   return "/findings/" + parts.map(enc).join("/");
 }
 
@@ -385,13 +386,21 @@ export function usageText(limit: Limit): string {
   return formatBudgetAmount(limit.budget, limit.used) + " / " + formatBudgetAmount(limit.budget, limit.limit);
 }
 
-export function limitsByScope(limits: Limit[]): { scope: string; limits: Limit[] }[] {
-  const groups = new Map<string, Limit[]>();
+export interface LimitScopeGroup {
+  key: string;
+  scope: string;
+  limits: Limit[];
+}
+
+export function limitsByScope(limits: Limit[]): LimitScopeGroup[] {
+  const groups = new Map<string, LimitScopeGroup>();
   for (const limit of limits) {
-    const scope = scopeName(limit);
-    groups.set(scope, [...(groups.get(scope) ?? []), limit]);
+    const key = limit.scope === "fleet" ? "fleet" : "machine:" + (limit.machine ?? "");
+    const group = groups.get(key) ?? { key, scope: scopeName(limit), limits: [] };
+    group.limits.push(limit);
+    groups.set(key, group);
   }
-  return [...groups].map(([scope, list]) => ({ scope, limits: list }));
+  return [...groups.values()];
 }
 
 // ------- budget form <-> API -------

@@ -114,11 +114,13 @@ export function allowWords(tool: string): string {
 export function refusedWith(request: PendingRequest, pending: PendingRequest[]): number {
   return pending.filter(
     (other) =>
-      other.kind === "permission" &&
-      other.id !== request.id &&
-      other.machine === request.machine &&
-      other.session === request.session,
+      other.kind === "permission" && other.id !== request.id && other.session === request.session,
   ).length;
+}
+
+/** Any non-blank message as typed; blank means none. */
+export function messageOf(message: string): { message?: string } {
+  return message.trim() ? { message } : {};
 }
 
 export interface AnswerDraft {
@@ -130,7 +132,7 @@ export const EMPTY_ANSWER: AnswerDraft = { picked: [], typed: "" };
 
 function answerOf(question: Question, draft: AnswerDraft): string[] | null {
   const picked = question.options.map((option) => option.label).filter((label) => draft.picked.includes(label));
-  const typed = question.custom ? draft.typed.trim() : "";
+  const typed = question.custom && draft.typed.trim() ? draft.typed : "";
   const answer = [...new Set(typed ? [...picked, typed] : picked)];
   return answer.length === 0 || (!question.multiple && answer.length > 1) ? null : answer;
 }

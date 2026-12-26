@@ -1,6 +1,6 @@
 // /campaigns: the current one first with Stop or Resume, then the prepared one
 // with Start, Edit and Discard, then the past ones.
-import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
+import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { enc } from "@/lib/api";
@@ -34,11 +34,7 @@ function CurrentCard({ campaign }: { campaign: Campaign }) {
     <article aria-label={"Campaign " + campaign.id} className={CARD}>
       <CampaignHeader campaign={campaign} title={<CampaignLink campaign={campaign} />} />
       <ProgramLine campaign={campaign} />
-      {detail.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {detail.error}
-        </p>
-      )}
+      {detail.error && <ErrorText>{detail.error}</ErrorText>}
       {detail.data ? (
         <>
           <Stops stops={detail.data.stops} />
@@ -83,11 +79,7 @@ export function CampaignsView() {
         <LoadingRows />
       ) : (
         <>
-          {campaigns.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {campaigns.error}
-            </p>
-          )}
+          {campaigns.error && <ErrorText>{campaigns.error}</ErrorText>}
           {list.length === 0 ? (
             <p className="text-sm text-muted-foreground">No campaigns.</p>
           ) : (

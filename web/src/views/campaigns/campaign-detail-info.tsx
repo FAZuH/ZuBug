@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { ExactBlock, Visible } from "@/components/exact-text";
-import { EYEBROW_CLASS } from "@/components/shared";
+import { EYEBROW_CLASS, ErrorText } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { revokeGrant } from "@/lib/campaigns-api";
 import { findingPath, waitingWords, type CampaignDetail, type Grant } from "@/lib/campaigns";
@@ -52,11 +52,7 @@ function Grants({ campaign, grants, revocable }: { campaign: string; grants: Gra
           </li>
         ))}
       </ul>
-      {error && (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ErrorText>{error}</ErrorText>}
     </section>
   );
 }

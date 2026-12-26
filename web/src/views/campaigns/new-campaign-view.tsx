@@ -1,7 +1,7 @@
 // /campaigns/new: the prepared campaign's fields, created in one POST.
 import { useState, type FormEvent } from "react";
 
-import { ViewTitle } from "@/components/shared";
+import { ErrorText, ViewTitle } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { enc } from "@/lib/api";
 import { createCampaign } from "@/lib/campaigns-api";
@@ -63,11 +63,7 @@ export function NewCampaignView() {
         <Button type="submit" disabled={busy} className="max-sm:w-full pointer-coarse:min-h-11">
           {busy ? "Creating…" : "Create campaign"}
         </Button>
-        {saveError && (
-          <p role="alert" className="text-sm text-destructive">
-            {saveError}
-          </p>
-        )}
+        {saveError && <ErrorText>{saveError}</ErrorText>}
       </form>
     </div>
   );

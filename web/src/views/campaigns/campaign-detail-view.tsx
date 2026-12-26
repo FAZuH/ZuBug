@@ -1,7 +1,7 @@
 // /campaigns/{id}: what the campaign is doing and its fields.
 import { useState, type FormEvent } from "react";
 
-import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
+import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { updateCampaign } from "@/lib/campaigns-api";
 import {
@@ -78,11 +78,7 @@ function CampaignEditor({ campaign }: { campaign: Campaign }) {
       <p role="status" className="sr-only">
         {saved ? "Saved." : ""}
       </p>
-      {saveError && (
-        <p role="alert" className="text-sm text-destructive">
-          {saveError}
-        </p>
-      )}
+      {saveError && <ErrorText>{saveError}</ErrorText>}
     </form>
   );
 }
@@ -117,11 +113,7 @@ export function CampaignDetailView({ id }: { id: string }) {
         title={<ViewTitle>Campaign {campaign.id}</ViewTitle>}
         onDiscarded={() => navigate("/campaigns")}
       />
-      {detail.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {detail.error}
-        </p>
-      )}
+      {detail.error && <ErrorText>{detail.error}</ErrorText>}
       {campaign.status === "prepared" ? [editor, info] : [info, editor]}
     </div>
   );

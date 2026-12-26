@@ -204,8 +204,8 @@ It reads and saves /board/api/zubug/settings; a server without that route has
 no box.
 
 Campaigns (/campaigns, /campaigns/new, /campaigns/{id}, /campaigns/budgets) and
-Machines (/machines) are admin only. The campaign list and current detail and
-the machine list refresh about every ten seconds while visible. The campaign
+Machines (/machines) are admin only. The campaign list, every campaign detail
+and the machine list refresh about every ten seconds while visible. The campaign
 form holds only the fields the admin changed, so a refresh updates the others
 and never overwrites typed text. After an action its buttons stay disabled
 until the new state is on screen. Budgets are saved whole: every listed machine
@@ -215,11 +215,11 @@ in src/lib/campaigns.ts and src/lib/machines.ts.
 
 Permissions (/permissions) is admin only, with the waiting count on its nav
 item and in the Overview strip; reviewers never call the route. Cards keep
-their place and typed text across the ten-second refresh; a decision disabled
+their place and typed text across the ten-second refresh; a decision disables
 the card until the new list answers, and a 409 shows the server's error on that
 card. Request text is shown as plain text through src/lib/visible.ts, which
-spells out control, bidi, zero-width and look-alike characters where a command
-or path is decided on. Rules live in src/lib/requests.ts.
+spells out control, bidi, zero-width, tab and look-alike characters where a
+command or path is decided on. Rules live in src/lib/requests.ts.
 
 ## Fonts
 

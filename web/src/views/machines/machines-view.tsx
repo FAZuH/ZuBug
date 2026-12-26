@@ -1,14 +1,16 @@
 // /machines: one row per machine with its health, work, warnings and auto accept.
 import { useState } from "react";
 
+import { Visible } from "@/components/exact-text";
 import { InlineConfirm } from "@/components/inline-confirm";
-import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
+import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { setAutoAccept } from "@/lib/campaigns-api";
 import { ago } from "@/lib/format";
 import { assignmentWords, problemWords, warningWords, type Machine } from "@/lib/machines";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
+import { visibleText } from "@/lib/visible";
 import { machinesStore, useMachines } from "./data";
 
 const BADGE_OK = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
@@ -35,10 +37,12 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
   const work = assignmentWords(machine.assignment);
   const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
-    <article aria-label={machine.name} className="space-y-3 rounded-lg border bg-card p-4">
+    <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="min-w-0 font-mono text-sm font-semibold break-all">{machine.name}</h2>
+          <h2 className="min-w-0 font-mono text-sm font-semibold break-all">
+            <Visible text={machine.name} />
+          </h2>
           {badges.map((badge) => (
             <Badge
               key={badge}
@@ -53,7 +57,7 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
           type="button"
           role="switch"
           aria-checked={machine.auto_accept}
-          aria-label={"Auto accept for " + machine.name}
+          aria-label={"Auto accept for " + visibleText(machine.name)}
           disabled={busy}
           onClick={onToggle}
           className="ml-auto inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
@@ -78,7 +82,7 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
 
       {confirming && !machine.auto_accept && (
         <InlineConfirm
-          question={"Allow auto accept for " + machine.name + "?"}
+          question={"Allow auto accept for " + visibleText(machine.name) + "?"}
           confirmLabel="Turn on"
           busy={busy}
           busyLabel="Turning on…"
@@ -88,9 +92,9 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
         />
       )}
       {error && (
-        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
-          {error}
-        </p>
+        <ErrorText>
+          <Visible text={error} />
+        </ErrorText>
       )}
 
       <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -108,7 +112,9 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
           {machine.warnings.map((warning, i) => (
             <li key={i} className="flex flex-wrap items-baseline gap-x-3 text-sm [overflow-wrap:anywhere]">
               <span className="text-amber-300">{warningWords(warning.kind)}</span>
-              <span className="font-mono text-[11px] break-all text-muted-foreground">{warning.session}</span>
+              <span className="font-mono text-[11px] break-all text-muted-foreground">
+                <Visible text={warning.session} />
+              </span>
               {warning.at && (
                 <span className="text-xs text-muted-foreground">
                   <Ago ts={warning.at} now={now} />
@@ -149,11 +155,7 @@ export function MachinesView() {
         <LoadingRows count={4} />
       ) : (
         <>
-          {machines.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {machines.error}
-            </p>
-          )}
+          {machines.error && <ErrorText>{machines.error}</ErrorText>}
           {machines.data.length === 0 ? (
             <p className="text-sm text-muted-foreground">No machines.</p>
           ) : (

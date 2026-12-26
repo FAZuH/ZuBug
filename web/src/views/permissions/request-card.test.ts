@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PendingRequest } from "@/lib/requests";
 import { pendingRequest } from "@/lib/test-request";
 
-import { RequestCard } from "./request-card";
+import { RequestCard, RequestCardView, type RequestCardViewProps } from "./request-card";
 
 const NOW = Date.parse("2026-01-05T10:48:00Z");
 
@@ -50,6 +50,19 @@ describe("a permission", () => {
   test("spells out a character that would hide part of the command", () => {
     const html = render({ target: "rm \u202etxt.exe" });
     expect(html).toContain("U+202E");
+    expect(html).not.toContain("\u202e");
+  });
+
+  test("spells out a tab in the exact target and keeps newlines", () => {
+    const html = render({ target: "printf 'a\tb'\nnext" });
+    expect(html).toContain("U+0009");
+    expect(html).not.toContain("\t");
+    expect(html.match(/aria-hidden="true"/g)).toHaveLength(2);
+  });
+
+  test("the card label spells out hidden characters in the machine name", () => {
+    const html = render({ machine: "box\u202e-1" });
+    expect(html).toContain('aria-label="Request from boxU+202E-1"');
     expect(html).not.toContain("\u202e");
   });
 
@@ -99,6 +112,53 @@ describe("a permission", () => {
     expect(html).not.toContain("min left");
     expect(Object.values(buttons(html))).toEqual([true, true, true]);
   });
+});
+
+const viewProps: RequestCardViewProps = {
+  request: pendingRequest(),
+  now: NOW,
+  closed: null,
+  others: 0,
+  busy: false,
+  error: "",
+  message: "",
+  drafts: {},
+  onMessage: () => {},
+  onDraft: () => {},
+  onDecide: () => {},
+};
+
+const renderView = (over: Partial<typeof viewProps> = {}) =>
+  renderToStaticMarkup(createElement(RequestCardView, { ...viewProps, ...over }));
+
+test("a failed decision shows the server's error on that card", () => {
+  const html = renderView({ error: "The request was already decided.", closed: "Closed" });
+  const article = html.slice(html.indexOf("<article"), html.indexOf("</article>") + 10);
+  expect(article).toContain('role="alert"');
+  expect(article).toContain("The request was already decided.");
+  expect(article).toContain(">Closed</p>");
+  expect(Object.values(buttons(html))).toEqual([true, true, true]);
+});
+
+test("a refresh keeps the typed message and answer in the card", () => {
+  const permission = renderView({ message: " Use the test account. " });
+  expect(permission).toContain('value=" Use the test account. "');
+  const question = renderView({
+    request: pendingRequest({
+      kind: "question",
+      questions: [
+        {
+          header: "Account",
+          question: "Which?",
+          options: [{ label: "account A", description: "" }],
+          multiple: false,
+          custom: true,
+        },
+      ],
+    }),
+    drafts: { 0: { picked: [], typed: " account C " } },
+  });
+  expect(question).toContain('value=" account C "');
 });
 
 test("a question cannot be answered before something is chosen", () => {

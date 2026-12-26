@@ -3,8 +3,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { budgetsDraftOf } from "@/lib/campaigns";
+import { saveBudgets } from "@/lib/campaigns-api";
 
-import { BudgetScopeFields } from "./budgets-view";
+import { BudgetScopeFields, budgetSaveOutcome } from "./budgets-view";
 
 const settings = {
   fleet: {
@@ -70,4 +71,35 @@ test("a budget with no amount has its mode off and no findings filter", () => {
   );
   expect(html.match(/<button[^>]*disabled[^>]*mode"/g)).toHaveLength(3);
   expect(html).not.toContain("Counts from");
+});
+
+test("a failed or unreadable budget save becomes an error, not saved", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "store is busy" }), { status: 409 })) as unknown as typeof fetch;
+    expect(budgetSaveOutcome(await saveBudgets(settings))).toEqual({ next: null, error: "store is busy" });
+
+    globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
+    expect(budgetSaveOutcome(await saveBudgets(settings))).toEqual({
+      next: null,
+      error: "The server's answer was not understood.",
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a readable budget save replaces the stored draft", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(settings), { status: 200 })) as unknown as typeof fetch;
+    expect(budgetSaveOutcome(await saveBudgets(settings))).toEqual({
+      next: budgetsDraftOf(settings),
+      error: "",
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

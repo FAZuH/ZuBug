@@ -1,7 +1,7 @@
 // /campaigns/budgets: the standing fleet and per-machine budgets, saved whole.
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
+import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -11,7 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { loadBudgets, loadMachines, saveBudgets } from "@/lib/campaigns-api";
+import { loadBudgets, loadMachines, saveBudgets, type ActionResult } from "@/lib/campaigns-api";
 import {
   addMachineToDraft,
   BUDGET_MODE_NAMES,
@@ -114,9 +114,9 @@ function NumberField({
         className="w-full pointer-coarse:h-11"
       />
       {error && (
-        <p id={id + "-error"} role="alert" className="mt-1 text-[13px] text-destructive">
+        <ErrorText id={id + "-error"} className="mt-1 text-[13px]">
           {error}
-        </p>
+        </ErrorText>
       )}
     </div>
   );
@@ -268,6 +268,17 @@ export function BudgetScopeFields({
   );
 }
 
+export interface BudgetSaveOutcome {
+  next: BudgetsDraft | null;
+  error: string;
+}
+
+/** A save only becomes the stored draft when the server's answer can be read. */
+export function budgetSaveOutcome(result: ActionResult<{ settings: BudgetSettings }>): BudgetSaveOutcome {
+  if (result.kind === "failed") return { next: null, error: result.message };
+  return { next: budgetsDraftOf(result.settings), error: "" };
+}
+
 function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machines: string[] }) {
   const [stored, setStored] = useState(() => budgetsDraftOf(settings));
   const [draft, setDraft] = useState<BudgetsDraft>(stored);
@@ -283,6 +294,7 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
 
   function change(next: BudgetsDraft) {
     setDraft(next);
+    setErrors({});
     setSaved(false);
     setSaveError("");
   }
@@ -302,10 +314,10 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
     setSaving(true);
     const result = await saveBudgets(parsed.settings);
     setSaving(false);
-    if (result.kind === "failed") return setSaveError(result.message);
-    const next = budgetsDraftOf(result.settings ?? parsed.settings);
-    setStored(next);
-    setDraft(next);
+    const outcome = budgetSaveOutcome(result);
+    if (!outcome.next) return setSaveError(outcome.error);
+    setStored(outcome.next);
+    setDraft(outcome.next);
     setSaved(true);
   }
 
@@ -422,11 +434,7 @@ function BudgetsForm({ settings, machines }: { settings: BudgetSettings; machine
       <p role="status" className="sr-only">
         {saved ? "Saved." : ""}
       </p>
-      {saveError && (
-        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
-          {saveError}
-        </p>
-      )}
+      {saveError && <ErrorText>{saveError}</ErrorText>}
     </form>
   );
 }

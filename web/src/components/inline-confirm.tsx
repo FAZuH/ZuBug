@@ -1,5 +1,6 @@
 // Inline confirmation, like the MCP token reset: a question and the two buttons.
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 export function InlineConfirm({
   question,
@@ -20,7 +21,10 @@ export function InlineConfirm({
 }) {
   return (
     <div className="space-y-2">
-      <p role="alert" className={destructive ? "text-sm text-destructive" : "text-sm"}>
+      <p
+        role="alert"
+        className={cn(destructive ? "text-sm text-destructive" : "text-sm", "min-w-0 [overflow-wrap:anywhere]")}
+      >
         {question}
       </p>
       <div className="flex flex-wrap gap-2">

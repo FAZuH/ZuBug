@@ -25,7 +25,8 @@ export function pieces(value: string, exact: boolean): Piece[] {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
     // foreign: not ASCII, so it may only look like the letter it seems to be.
-    const hidden = HIDDEN.test(char) && (exact || !WRITING.test(char));
+    // A tab looks like a space in a block, so an exact text spells it out too.
+    const hidden = (HIDDEN.test(char) || (exact && char === "\t")) && (exact || !WRITING.test(char));
     const kind = hidden ? "hidden" : exact && code > 0x7e ? "foreign" : "text";
     const last = out[out.length - 1];
     if (kind === "hidden") out.push({ kind, text: "U+" + code.toString(16).toUpperCase().padStart(4, "0") });
@@ -33,4 +34,11 @@ export function pieces(value: string, exact: boolean): Piece[] {
     else out.push({ kind, text: char });
   }
   return out;
+}
+
+/** The same spelled-out text as a plain string, for labels and titles. */
+export function visibleText(value: string, exact = false): string {
+  return pieces(value, exact)
+    .map((piece) => piece.text)
+    .join("");
 }

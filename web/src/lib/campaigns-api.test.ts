@@ -172,7 +172,10 @@ test("saving budgets posts the whole object and reads the answer back", async ()
 
 test("saving budgets with an unreadable answer confirms nothing", async () => {
   answer({});
-  expect(await saveBudgets({ fleet: {}, machines: {} })).toEqual({ kind: "ok", settings: null });
+  expect(await saveBudgets({ fleet: {}, machines: {} })).toEqual({
+    kind: "failed",
+    message: "The server's answer was not understood.",
+  });
 });
 
 test("auto accept posts the new value and a refusal keeps the server's error", async () => {

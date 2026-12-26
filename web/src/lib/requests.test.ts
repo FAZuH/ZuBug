@@ -5,6 +5,7 @@ import {
   answersOf,
   canApprove,
   mergeCards,
+  messageOf,
   outcomeText,
   parseRequestList,
   refusedWith,
@@ -52,7 +53,7 @@ test.each([
   expect(allowWords(tool)).toBe(words);
 });
 
-test("a refusal closes the other permissions of the same machine and session", () => {
+test("a refusal closes the other permissions of the same session, on any machine", () => {
   const first = request({ id: "r-1" });
   const pending = [
     first,
@@ -61,7 +62,13 @@ test("a refusal closes the other permissions of the same machine and session", (
     request({ id: "r-4", machine: "hunt-box-2" }),
     request({ id: "r-5", kind: "question" }),
   ];
-  expect(refusedWith(first, pending)).toBe(1);
+  expect(refusedWith(first, pending)).toBe(2);
+});
+
+test("a message is kept as typed when it has text, and left out when blank", () => {
+  expect(messageOf(" Use the test account. ")).toEqual({ message: " Use the test account. " });
+  expect(messageOf(" \t\n ")).toEqual({});
+  expect(messageOf("")).toEqual({});
 });
 
 test("only the admin's own refusal reads as refused", () => {
@@ -92,7 +99,11 @@ describe("answersOf", () => {
     const answers = answersOf([question({ multiple: true, custom: true })], {
       0: { picked: ["account B", "account A"], typed: " account C " },
     });
-    expect(answers).toEqual([["account A", "account B", "account C"]]);
+    expect(answers).toEqual([["account A", "account B", " account C "]]);
+  });
+
+  test("blank typed text is not an answer", () => {
+    expect(answersOf([question({ custom: true })], { 0: { picked: [], typed: " \t " } })).toBeNull();
   });
 
   test("a single choice takes exactly one", () => {

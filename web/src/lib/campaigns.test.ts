@@ -200,6 +200,8 @@ test("findingPath encodes a three-part ref and refuses anything else", () => {
   );
   expect(findingPath("example/acme")).toBeNull();
   expect(findingPath("example//idor")).toBeNull();
+  expect(findingPath("example/acme/..")).toBeNull();
+  expect(findingPath("example/./idor")).toBeNull();
 });
 
 test.each<[Omit<Stop, "since" | "interrupt">, string]>([
@@ -234,6 +236,17 @@ describe("parseBudgets", () => {
       fleet: { tokens: { limit: 10, mode: "soft" }, time_seconds: { limit: 60, mode: "warn" } },
       machines: { "hunt-box-1": { subagents: { limit: 2 }, findings: { limit: 1, mode: "soft" } } },
       warn_grace: { percent: 110, seconds: 60 },
+    });
+  });
+
+  test("a machine named __proto__ stays an ordinary key through a round trip", () => {
+    const fromApi = parseBudgets(
+      JSON.parse('{"fleet":{},"machines":{"__proto__":{"tokens":{"limit":5,"mode":"warn"}}}}'),
+    );
+    expect(fromApi?.machines["__proto__"]).toEqual({ tokens: { limit: 5, mode: "warn" } });
+    expect(Object.prototype.hasOwnProperty.call(fromApi?.machines, "__proto__")).toBe(true);
+    expect(parseBudgetsDraft(budgetsDraftOf(fromApi!)).settings?.machines["__proto__"]).toEqual({
+      tokens: { limit: 5, mode: "warn" },
     });
   });
 
@@ -535,5 +548,17 @@ test("limits are grouped by scope, fleet and each machine, with used against lim
   expect(groups).toEqual([
     ["Fleet", ["1.25M / 5M", "1 / 3"]],
     ["hunt-box-1", ["1 h 30 min / 4 h"]],
+  ]);
+});
+
+test("a machine named Fleet keeps its own group and key", () => {
+  const limits: Limit[] = [
+    { scope: "fleet", budget: "tokens", limit: 5_000_000, used: 1_250_000 },
+    { scope: "machine", machine: "Fleet", budget: "tokens", limit: 2_000_000, used: 500_000 },
+  ];
+  const groups = limitsByScope(limits);
+  expect(groups.map((group) => [group.key, group.scope, group.limits.length])).toEqual([
+    ["fleet", "Fleet", 1],
+    ["machine:Fleet", "Fleet", 1],
   ]);
 });

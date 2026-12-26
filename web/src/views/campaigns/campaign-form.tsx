@@ -1,7 +1,7 @@
 // The campaign fields shared by /campaigns/new and /campaigns/{id}.
 import { useEffect, useId, useState } from "react";
 
-import { ErrorAlert } from "@/components/shared";
+import { ErrorAlert, ErrorText } from "@/components/shared";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -262,9 +262,9 @@ export function CampaignFields({
               <span className="text-sm text-muted-foreground">min</span>
             </div>
             {errors.permissionTimeout && (
-              <p id={timeoutErrorId} role="alert" className="text-[13px] text-destructive">
+              <ErrorText id={timeoutErrorId} className="text-[13px]">
                 {errors.permissionTimeout}
-              </p>
+              </ErrorText>
             )}
           </div>
         ) : (

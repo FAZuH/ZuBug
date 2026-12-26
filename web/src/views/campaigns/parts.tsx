@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { InlineConfirm } from "@/components/inline-confirm";
+import { ErrorText } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { enc } from "@/lib/api";
@@ -156,11 +157,7 @@ export function CampaignHeader({
           onCancel={() => setConfirming(null)}
         />
       )}
-      {error && (
-        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
-          {error}
-        </p>
-      )}
+      {error && <ErrorText>{error}</ErrorText>}
     </div>
   );
 }
@@ -213,7 +210,7 @@ export function Limits({ limits }: { limits: Limit[] }) {
   return (
     <ul aria-label="Limits" className="space-y-4">
       {limitsByScope(limits).map((group) => (
-        <li key={group.scope} className="grid gap-x-4 gap-y-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
+        <li key={group.key} className="grid gap-x-4 gap-y-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
           <span className="font-mono text-xs break-all text-muted-foreground">{group.scope}</span>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
             {group.limits.map((limit) => (

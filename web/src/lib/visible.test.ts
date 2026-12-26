@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 
-import { pieces } from "./visible";
+import { pieces, visibleText } from "./visible";
 
 const hidden = (text: string) => ({ kind: "hidden" as const, text });
 
@@ -22,13 +22,19 @@ test.each([
   ["a blank braille pattern", "\u2800", "U+2800"],
   ["a tag character", "\u{e0041}", "U+E0041"],
   ["a lone surrogate", "\ud800", "U+D800"],
+  ["a tab", "\t", "U+0009"],
 ])("in a command %s is spelled out", (_name, char, code) => {
   expect(pieces("a" + char + "b", true)).toEqual([{ kind: "text", text: "a" }, hidden(code), { kind: "text", text: "b" }]);
 });
 
-test("spaces, tabs and newlines stay as they are", () => {
-  const command = "  printf 'a'\n\tdone  ";
-  expect(pieces(command, true)).toEqual([{ kind: "text", text: command }]);
+test("spaces and newlines stay as they are, and read-only text keeps its tabs", () => {
+  expect(pieces("  printf 'a'\n  done  ", true)).toEqual([{ kind: "text", text: "  printf 'a'\n  done  " }]);
+  expect(pieces("a\tb", false)).toEqual([{ kind: "text", text: "a\tb" }]);
+});
+
+test("a plain string label spells out what the screen shows", () => {
+  expect(visibleText("box\u202e-1")).toBe("boxU+202E-1");
+  expect(visibleText("a\tb", true)).toBe("aU+0009b");
 });
 
 test("a letter that only looks like an ASCII one is marked in a command", () => {
@@ -60,7 +66,7 @@ describe("any command", () => {
         .map((p) => (p.kind === "hidden" ? String.fromCodePoint(parseInt(p.text.slice(2), 16)) : p.text))
         .join("");
       expect(rebuilt).toBe(value);
-      for (const p of shown) if (p.kind === "text") expect(p.text).toMatch(/^[\x20-\x7e\n\t]*$/);
+      for (const p of shown) if (p.kind === "text") expect(p.text).toMatch(/^[\x20-\x7e\n]*$/);
     }),
   );
 });

@@ -119,10 +119,11 @@ export const revokeGrant = (campaign: string, grant: string) =>
 
 export async function saveBudgets(
   settings: BudgetSettings,
-): Promise<ActionResult<{ settings: BudgetSettings | null }>> {
+): Promise<ActionResult<{ settings: BudgetSettings }>> {
   const result = await send("POST", budgetsUrl, settings, "Could not save the budgets.");
   if (result.kind === "failed") return result;
-  return { kind: "ok", settings: parseBudgets(result.data) };
+  const saved = parseBudgets(result.data);
+  return saved ? { kind: "ok", settings: saved } : failed(NOT_UNDERSTOOD);
 }
 
 export const setAutoAccept = (name: string, autoAccept: boolean) =>

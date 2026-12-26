@@ -1605,6 +1605,20 @@ controls: use **Your password** to change it. Each reviewer row has:
   or underscores, starting with a letter or digit; `admin`, `operator` and
   `agent` answer **That name is taken.**
 
+**Campaigns, Machines and Permissions** (admin only). **Campaigns** lists the
+running or stopped one first, then the prepared one and past ones, with
+**Start**, **Stop**/**Resume** and **Discard** as the state allows; its detail
+edits instruction, targets and permission timeout and, while prepared,
+programs and coordinator, and shows stops, limits, waiting, counted findings
+and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
+and warn grace as one object. **Machines** shows each machine's health,
+check-in, version, assigned work, warnings and **Auto accept**, which asks to
+confirm when turned on. **Permissions** lists the admin's waiting permissions,
+questions and needs-you requests, with the pending count on its nav item and
+in the Overview strip; a decision disables its card, a 409 shows the server's
+error on that card, and request text is plain text with hidden characters
+spelled out. A reviewer never sees or calls these screens.
+
 **Finding page → Reviewers** (admin only). The box lists active assignments
 with **Take back** on each; **Assign a reviewer** picks an enabled reviewer,
 then **Assign**. Taking one back ends access from the next request and keeps
