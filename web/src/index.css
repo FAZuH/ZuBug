@@ -403,13 +403,6 @@
     background: none;
     padding: 0;
   }
-  .review-markdown pre code.hljs {
-    background: transparent;
-    padding: 0;
-    overflow-x: visible;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-  }
   .review-markdown .markdown-diagram {
     display: block;
     max-width: 100%;
@@ -501,4 +494,13 @@
       font-size: 13.5px;
     }
   }
+}
+
+/* Unlayered, after the imported highlight theme: one box and one padding win. */
+.review-markdown pre code.hljs {
+  background: transparent;
+  padding: 0;
+  overflow-x: visible;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
