@@ -48,7 +48,7 @@ export function warningWords(kind: string): string {
 export function assignmentWords(assignment: Assignment): string {
   const words: string[] = [];
   if (assignment.coordinator) words.push("coordinator");
-  if (assignment.orchestrator) words.push("orchestrator");
+  if (assignment.orchestrator) words.push("foreman");
   return words.join(", ");
 }
 

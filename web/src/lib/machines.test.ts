@@ -93,10 +93,10 @@ test("the problem and warning words never say lane, expired or lapsed", () => {
   expect(words).not.toMatch(/lane|expired|lapsed/i);
 });
 
-test("assigned work lists coordinator and orchestrator, or none", () => {
+test("assigned work lists coordinator and foreman, or none", () => {
   expect(assignmentWords({ coordinator: true, orchestrator: false })).toBe("coordinator");
-  expect(assignmentWords({ coordinator: false, orchestrator: true })).toBe("orchestrator");
-  expect(assignmentWords({ coordinator: true, orchestrator: true })).toBe("coordinator, orchestrator");
+  expect(assignmentWords({ coordinator: false, orchestrator: true })).toBe("foreman");
+  expect(assignmentWords({ coordinator: true, orchestrator: true })).toBe("coordinator, foreman");
   expect(assignmentWords({ coordinator: false, orchestrator: false })).toBe("");
 });
 

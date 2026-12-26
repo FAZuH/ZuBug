@@ -60,7 +60,7 @@ describe("MachineRow", () => {
     expect(html).toContain("hunt-box-1");
     expect(html).toContain('<time title="2026-01-05T11:30:05Z">5 min ago</time>');
     expect(html).toContain("0.7.0");
-    expect(html).toContain("coordinator, orchestrator");
+    expect(html).toContain("coordinator, foreman");
     expect(html).not.toContain("<a ");
   });
 

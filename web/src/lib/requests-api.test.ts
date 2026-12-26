@@ -26,8 +26,8 @@ test("a decision is posted for the request on the card", async () => {
 });
 
 test("a late decision shows what the server said", async () => {
-  answer({ error: "the request has expired" }, 409);
-  expect(await decide("r-1", { decision: "refuse" })).toEqual({ kind: "failed", message: "the request has expired" });
+  answer({ error: "the request ran out" }, 409);
+  expect(await decide("r-1", { decision: "refuse" })).toEqual({ kind: "failed", message: "the request ran out" });
 });
 
 test("the pending list reads its route and keeps a server refusal", async () => {
