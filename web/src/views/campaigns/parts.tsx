@@ -77,8 +77,9 @@ export function CampaignHeader({
   );
   const asked = confirming !== null && buttons[confirming] ? confirming : null;
 
-  // A question asked in one state does not come back in a later one.
+  // A question or error from one state does not come back in a later one.
   useEffect(() => setConfirming(null), [campaign.status]);
+  useEffect(() => setError(""), [campaign.status, buttons.startBlocked]);
 
   async function act(run: () => Promise<ActionResult>, discarding = false) {
     setBusy(true);

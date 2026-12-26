@@ -56,7 +56,7 @@ export function MachineRow({ machine, now, confirming, busy, error, onToggle, on
           aria-label={"Auto accept for " + machine.name}
           disabled={busy}
           onClick={onToggle}
-          className="inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
+          className="ml-auto inline-flex items-center gap-2 rounded-md py-1 text-sm text-muted-foreground disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11"
         >
           Auto accept
           <span
