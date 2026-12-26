@@ -28,9 +28,9 @@ describe("assignment", () => {
     expect(coordinator!.input.agent).toBe("coordinator")
     expect(coordinator!.input.title).toContain("c-3")
     expect(coordinator!.input.title).toContain("coordinator")
-    expect(orchestrator!.input.agent).toBeUndefined()
+    expect(orchestrator!.input.agent).toBe("foreman")
     expect(orchestrator!.input.title).toContain("c-3")
-    expect(orchestrator!.input.title).toContain("orchestrator")
+    expect(orchestrator!.input.title).toContain("foreman")
     expect(harness.userPrompts.map((one) => one.sessionID)).toEqual([coordinator!.id, orchestrator!.id])
     for (const one of harness.userPrompts) briefed(one.text)
 
@@ -60,8 +60,8 @@ describe("assignment", () => {
     await harness.tick()
 
     expect(harness.createdSessions).toHaveLength(1)
-    expect(harness.createdSessions[0]!.input.title).toContain(role)
-    expect(harness.createdSessions[0]!.input.agent).toBe(role === "coordinator" ? "coordinator" : undefined)
+    expect(harness.createdSessions[0]!.input.title).toContain(role === "orchestrator" ? "foreman" : role)
+    expect(harness.createdSessions[0]!.input.agent).toBe(role === "coordinator" ? "coordinator" : "foreman")
     expect(harness.server.last().sessions.map((one) => one.role)).toEqual([role])
   })
 
@@ -156,14 +156,81 @@ describe("assignment", () => {
 
     await harness.tick()
     expect(harness.createdSessions).toHaveLength(1)
-    expect(harness.createdSessions[0]!.input.title).toContain("orchestrator")
+    expect(harness.createdSessions[0]!.input.title).toContain("foreman")
 
     await harness.tick()
     expect(harness.createdSessions).toHaveLength(2)
     expect(harness.createdSessions.map((one) => one.input.title)).toEqual([
-      expect.stringContaining("orchestrator"),
+      expect.stringContaining("foreman"),
       expect.stringContaining("coordinator"),
     ])
     expect(harness.errors.filter((error) => error.includes("coordinator session not created"))).toHaveLength(1)
+  })
+})
+
+describe("the foreman agent", () => {
+  test("a workspace without the foreman agent gets no hunting session and is reported not ready", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    harness.readiness.foreman = false
+    harness.readiness.coordinator = false
+
+    await harness.tick()
+
+    expect(harness.createdSessions).toEqual([])
+    expect(harness.createdSessions.some((one) => one.input.agent !== "foreman" && one.input.agent !== "coordinator")).toBe(false)
+    expect(harness.server.last().ready.workspace).toBe(false)
+    expect(harness.errors.some((error) => error.includes("foreman agent is not available"))).toBe(true)
+  })
+
+  test("with only the foreman missing, the coordinator may still be created but no hunting session", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    harness.readiness.foreman = false
+
+    await harness.tick()
+
+    expect(harness.createdSessions.map((one) => one.input.agent)).toEqual(["coordinator"])
+    expect(harness.server.last().ready.workspace).toBe(false)
+  })
+
+  test("a hunting session found on another agent is switched back to foreman before its next turn", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    harness.sessions.set(foreman, { agent: "tester" })
+
+    await harness.context(foreman)
+
+    expect(harness.switchCalls).toEqual([{ sessionID: foreman, agent: "foreman" }])
+    expect(harness.sessions.get(foreman)?.agent).toBe("foreman")
+  })
+
+  test("a session opened by the user is never switched", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    harness.sessions.set("ses_user", { agent: "tester" })
+
+    await harness.context("ses_user")
+
+    expect(harness.switchCalls).toEqual([])
+  })
+
+  test("a failed switch back refuses the turn", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    harness.sessions.set(foreman, { agent: "tester" })
+    harness.failSwitchAgent(1)
+
+    await expect(harness.context(foreman)).rejects.toThrow("not foreman")
   })
 })

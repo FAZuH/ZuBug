@@ -7,7 +7,7 @@
 | `configs/skills/` | zubug-workflow, triage-findings, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production. |
 | `configs/commands/` | Slash commands for the workspace: best-finding, check-scope, invalidate-finding, report-stats. |
 | `configs/plugins/` | discord-notify (`discord-notify.ts`) and the zubug OpenCode plugin (`zubug/`), hot-loaded from the workspace `.opencode/plugins/`. |
-| `configs/systemd/` | Templates for `zb-gc.service`/`zb-gc.timer` and the `zubug-campaign-location.py` helper that `install.sh --boot-service` uses to load a workspace into `opencode serve --service`. |
+| `configs/systemd/` | Templates for `zb-gc.service`/`zb-gc.timer` and the `zubug-campaign-location.py` helper that `install.sh` (default boot service) uses to load a workspace into `opencode serve --service`. |
 | `crates/cli/` | Store CLI: a Rust crate (binary `zb`) in the root workspace. Build and test with `cargo test --workspace --manifest-path Cargo.toml`. |
 | `install.sh` | Installer: downloads (or takes `ZB_BINARY_PATH`) the `zb` binary, renders a release into the store, then runs `zb init`. |
 | `zb evidence package`/`check` (in `crates/cli/`) | Deterministic stored-entry evidence ZIP + sidecar for one finding. |

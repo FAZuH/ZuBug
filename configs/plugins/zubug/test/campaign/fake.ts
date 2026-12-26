@@ -138,7 +138,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
   const errors: string[] = []
   const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
   // A test can fail one readiness probe without changing the rest.
-  const readiness = { model: true, contextWatch: true }
+  const readiness = { model: true, contextWatch: true, foreman: true, coordinator: true }
   let api: CampaignApi | undefined
   // Each instance stands for a fresh process: the runtime a hot reload would keep goes.
   forgetProcess()
@@ -151,6 +151,15 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {
+      agent: {
+        list: async () => ({
+          location: { directory: project },
+          data: [
+            ...(readiness.coordinator ? [{ id: "coordinator" }] : []),
+            ...(readiness.foreman ? [{ id: "foreman" }] : []),
+          ],
+        }),
+      },
       model: {
         default: async () => {
           if (!readiness.model) throw new Error("model unavailable")

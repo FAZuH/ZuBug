@@ -168,7 +168,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const userPrompts: Array<Record<string, unknown>> = []
   let createFailures = 0
   let promptFailures = 0
+  let switchFailures = 0
   let createdCount = 0
+  const switchCalls: Array<Record<string, unknown>> = []
   const ctx = {
     ...options.context,
     options: { _events: options.events ?? false, ...options.options },
@@ -214,6 +216,19 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         }
         userPrompts.push(input ?? {})
         return { id: "msg_created" }
+      },
+      switchAgent: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("switchAgent")
+        if (switchFailures > 0) {
+          switchFailures -= 1
+          throw new Error("switch rejected")
+        }
+        switchCalls.push(input ?? {})
+        const sessionID = String(input?.sessionID ?? "")
+        const agent = String(input?.agent ?? "")
+        const facts = options.sessions?.get(sessionID)
+        if (facts) facts.agent = agent
+        else options.sessions?.set(sessionID, { agent })
       },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
@@ -271,6 +286,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     },
     createdSessions,
     userPrompts,
+    switchCalls,
+    failSwitchAgent: (times = 1) => {
+      switchFailures = times
+    },
     failCreate: (times = 1) => {
       createFailures = times
     },

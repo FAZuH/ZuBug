@@ -97,6 +97,33 @@ describe("subagent slots", () => {
     await expect(harness.before(foreman, "subagent", { agent: "review-desk" })).rejects.toThrow("unreachable")
   })
 
+  test("a scout run by the coordinator takes a slot, counts and stops with the campaign", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    harness.api()!.register("ses_coord", "coordinator")
+    await harness.spawn("ses_coord", "ses_scout", "scout")
+    await harness.tick()
+
+    expect(harness.server.slotPuts).toEqual([
+      { slot: "s-ses_coord-call_ses_scout", body: { campaign: "c-3", machine: "hunt-box-1", session: "ses_coord" } },
+    ])
+    const listed = harness.server.last().sessions
+    expect(listed.find((one) => one.session === "ses_coord")?.counts).toBe(false)
+    expect(listed.find((one) => one.session === "ses_scout")).toMatchObject({
+      parent: "ses_coord",
+      role: "scout",
+      counts: true,
+    })
+    expect(foreman).toBe("ses_orc")
+
+    harness.server.stop({ mode: "force", interrupt: true })
+    await harness.tick()
+
+    expect(harness.interrupts).toContain("ses_scout")
+    expect(harness.interrupts).not.toContain("ses_coord")
+    await expect(harness.context("ses_scout")).rejects.toThrow("stopped")
+  })
+
   test("the review desk takes no slot", async () => {
     const harness = await startCampaign()
     const foreman = await harness.foreman()

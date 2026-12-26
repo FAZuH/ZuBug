@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-26 (552 entries, 13 agents). This snapshot encodes
+// captured from the tree on 2026-12-26 (555 entries, 13 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
@@ -483,6 +483,7 @@ skill | zubug-workflow | allow
 skill | zubug-data | allow
 skill | zubug-scope | allow
 subagent | * | deny
+subagent | scout | allow
 shell | * | deny
 write | * | deny
 edit | * | deny
@@ -973,6 +974,8 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
+zb*_add_program | * | ask
+zb*_update_program | * | ask
 shell | zb file pull * | allow
 shell | zb file status | allow
 shell | zb file status * | allow

@@ -22,6 +22,8 @@ const SESSION_TOOLS = new Set([
 ])
 
 export interface SessionActions {
+  get?(input: { sessionID: string }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
   interrupt?(input: { sessionID: string }): Promise<unknown>
   synthetic(input: {
     sessionID: string
@@ -210,6 +212,37 @@ export function createController(deps: ControllerDeps) {
     await persist()
   }
 
+  const huntingRoot = (sessionID: string, entry: CampaignSession): boolean =>
+    entry.role === "orchestrator" &&
+    current(entry) &&
+    !entry.over &&
+    state.roots[entry.campaign]?.orchestrator?.id === sessionID
+
+  /** The hunting root must run as foreman: switch it back if something set another agent. */
+  const ensureForeman = async (sessionID: string): Promise<void> => {
+    if (!session.get) return
+    let facts: Record<string, unknown> | undefined
+    try {
+      const answer = await session.get({ sessionID })
+      facts = asRecord(asRecord(answer)?.data ?? answer)
+    } catch {
+      return
+    }
+    const agent = typeof facts?.agent === "string" ? facts.agent : ""
+    if (!agent || agent === "foreman") return
+    if (!session.switchAgent)
+      throw new Error(
+        `ZuBug campaign: this hunting session is set to ${agent}, not foreman, and this OpenCode cannot switch its agent.`,
+      )
+    try {
+      await session.switchAgent({ sessionID, agent: "foreman" })
+    } catch (error) {
+      throw new Error(
+        `ZuBug campaign: this hunting session is set to ${agent}, not foreman, and switching it back failed: ${words(error)}`,
+      )
+    }
+  }
+
   const beforeTurn = async (sessionID: string): Promise<void> => {
     const entry = await registry.resolve(sessionID)
     if (!entry) return
@@ -217,6 +250,7 @@ export function createController(deps: ControllerDeps) {
       throw new Error(
         `ZuBug campaign: this session is stopped (${entry.over ? `campaign ${entry.campaign} is over` : "a stop applies"}). No further model turns.`,
       )
+    if (huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
     markRunning(sessionID)
   }
 
@@ -298,8 +332,8 @@ export function createController(deps: ControllerDeps) {
     const active = stop()
     const entries = Object.entries(state.sessions)
     for (const [sessionID, entry] of entries) {
-      if (entry.role !== "orchestrator" || !(entry.over || active?.interrupt) || discovered.has(entry.campaign)) continue
-      discovered.add(entry.campaign)
+      if ((entry.role !== "orchestrator" && entry.role !== "coordinator") || !(entry.over || active?.interrupt) || discovered.has(sessionID)) continue
+      discovered.add(sessionID)
       await registry.discover([sessionID])
     }
     const halted = Object.entries(state.sessions).filter(([, entry]) => latched(entry))

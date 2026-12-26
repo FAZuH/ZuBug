@@ -1701,8 +1701,9 @@ the web:
   lowered). The check-in `stop` is the strictest applicable stop for that
   machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
 - Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
-  video, drafting and their reviewers); coordinator, foreman (the `orchestrator` role) and review
-  desk sessions are not counted. The plugin expresses this with the session
+  video, drafting and their reviewers, plus a scout run by the coordinator);
+  coordinator, foreman (the `orchestrator` role) and review desk sessions are
+  not counted. The plugin expresses this with the session
   `counts` flag, and a session entry without `counts` is a `400`. The fleet and
   machine subagent caps both apply; the plugin asks for a slot only for a
   subagent that counts. Slots are fleet/machine capped, expire 90 s after the
@@ -3185,7 +3186,8 @@ The folder and the archive belong to uid 10001, so read them with `sudo`.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
-./install.sh --boot-service # also write and enable the campaign boot user unit (opt-in, Linux)
+./install.sh --campaigns    # enrol campaigns in the workspace plugin config
+./install.sh --no-boot-service # skip the boot user unit
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
 zb init --rollback         # repoint current to the previous release
@@ -3225,18 +3227,25 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
-`--boot-service` is the opt-in campaign enrolment and boot step (never run
-without the flag). It needs `opencode` and `python3` on PATH and systemd on
-Linux. It writes `campaigns: true` into the plugin project config
-`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
-common dir, as the plugin resolves it; existing keys such as `url`, `token`
-and `tokenFile` are preserved; a new file is mode 0600), turns
-`experimental.location_idle_timeout` off in
+On Linux with `systemd`, `install.sh` sets up and enables the boot user unit
+by default; pass `--no-boot-service` to skip it. Without systemd (or without
+`opencode` on PATH) it prints a warning and the rest of the install still
+succeeds. It turns `experimental.location_idle_timeout` off in
 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
 missing; it refuses when a sibling `opencode.jsonc` exists), writes the user
 unit `${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and
-when `systemctl` is present runs `systemctl --user daemon-reload` and
-`systemctl --user enable --now zubug-campaign.service`.
+runs `systemctl --user daemon-reload` and `systemctl --user enable --now
+zubug-campaign.service`. Re-running the install leaves an already running
+unit alone (it does not start a second service); if another OpenCode service
+is already running, it warns and leaves that service untouched instead of
+enabling a conflicting unit.
+
+Campaigns stay off until the machine is enrolled: pass `--campaigns` to write
+`campaigns: true` into the plugin project config
+`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
+common dir, as the plugin resolves it; existing keys such as `url`, `token`
+and `tokenFile` are preserved; a new file is mode 0600). A re-run without
+`--campaigns` does not change an existing campaigns setting.
 
 The unit runs `<opencode> serve --service` and its `ExecStartPost` calls the
 installed helper `<store>/configs/current/systemd/zubug-campaign-location.py`
@@ -3249,12 +3258,9 @@ the install bin dir (`zb`), the store's current `bin` and the resolved
 `ZUBUG_CACHE` and `ZUBUG_WORKSPACE` for this store/workspace; and
 `ZUBUG_CONFIG_DIR` when the install ran with one, so the service finds the
 saved `zb` login under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`
-(or that override). The unit's working directory is the workspace. Without
-`systemctl` the install warns and leaves the unit for the user to enable. Roll
-back with `systemctl --user disable --now zubug-campaign.service` and remove
-the unit file and the `campaigns` key; the OpenCode config setting can stay
-off.
-
+(or that override). The unit's working directory is the workspace. Roll back
+the boot unit with `systemctl --user disable --now zubug-campaign.service` and
+remove the unit file; the OpenCode config setting can stay off.
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a
 running OpenCode keeps the old resolution: it drops the `zubug` plugin

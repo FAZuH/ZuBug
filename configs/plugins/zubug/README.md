@@ -208,7 +208,11 @@ On a check-in where a running campaign assigns this machine a
 campaign and persists it (`roots` in `zubug.campaign.v1:<origin>` in
 `ctx.storage`), so a restart creates and briefs none twice. The coordinator uses
 the shipped `coordinator` agent; the hunting session (the `orchestrator` role)
-uses the shipped `foreman` agent. The first prompt gives each the campaign's
+uses the shipped `foreman` agent. If the workspace lacks the `foreman` agent
+(an old install), no hunting session is created under another agent and the
+check-in reports `ready.workspace` false. A hunting session later found on a
+different agent is switched back to `foreman` with `session.switchAgent` before
+its next turn; sessions opened by hand are never switched. The first prompt gives each the campaign's
 programs, targets, instruction and `task_label`; a prompt that fails is tried
 again on later rounds while the campaign runs. A campaign session's descendants
 follow through `session.get`, `session.list`, `session.created` and the

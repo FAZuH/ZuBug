@@ -14,11 +14,15 @@ export interface SessionStarterDeps {
   state: CampaignState
   registry: Registry
   session: SessionCreator
+  /** Whether the workspace's OpenCode exposes this agent id. */
+  hasAgent?: (agent: string) => Promise<boolean>
   persist: () => Promise<void>
   log: (error: unknown) => void
 }
 
 const ROLES: RootRole[] = ["coordinator", "orchestrator"]
+const ROLE_AGENT: Record<RootRole, string> = { coordinator: "coordinator", orchestrator: "foreman" }
+const ROLE_NAME: Record<RootRole, string> = { coordinator: "coordinator", orchestrator: "foreman" }
 
 /** The opening instruction of a campaign root session. */
 export function campaignBrief(campaign: Campaign, role: RootRole): string {
@@ -32,8 +36,8 @@ export function campaignBrief(campaign: Campaign, role: RootRole): string {
   lines.push(
     "",
     role === "coordinator"
-      ? "Turn this campaign into hunts and board tasks. Every task carries the task label; you do not hunt."
-      : "Run this campaign's board tasks. Take only tasks with the task label; do not hunt outside them.",
+      ? "Turn this campaign into hunts and board tasks. For each requested program, run scout to check it and update its record, then create tasks. Every task carries the task label; you do not hunt or look for new programs on your own."
+      : "You are the campaign foreman. Run this campaign's board tasks. Take only tasks with the task label; do not hunt outside them.",
   )
   return lines.join("\n")
 }
@@ -52,28 +56,35 @@ export function createSessionStarter(deps: SessionStarterDeps) {
       if (campaign.status !== "running") return
       const assignment = campaign.assignment
       for (const role of ROLES) {
+        const name = ROLE_NAME[role]
+        const agent = ROLE_AGENT[role]
         const wanted = role === "coordinator" ? assignment?.coordinator === true : assignment?.orchestrator === true
         if (!wanted) continue
         const key = `${campaign.id}:${role}`
         let root = deps.state.roots[campaign.id]?.[role]
         if (!root) {
           if (!deps.session.create) {
-            fail(`${key}:create`, `campaign ${role} session not created`, new Error("the host has no session.create"))
+            fail(`${key}:create`, `campaign ${name} session not created`, new Error("the host has no session.create"))
+            continue
+          }
+          if (deps.hasAgent && !(await deps.hasAgent(agent).catch(() => false))) {
+            // Never fall back to another agent: old installs lack the agent file.
+            fail(`${key}:agent`, `campaign ${name} session not created`, new Error(`the ${agent} agent is not available in this workspace`))
             continue
           }
           let created: unknown
           try {
             created = await deps.session.create({
-              title: `ZuBug campaign ${campaign.id} ${role}`,
-              ...(role === "coordinator" ? { agent: "coordinator" } : {}),
+              title: `ZuBug campaign ${campaign.id} ${name}`,
+              agent,
             })
           } catch (error) {
-            fail(`${key}:create`, `campaign ${role} session not created`, error)
+            fail(`${key}:create`, `campaign ${name} session not created`, error)
             continue
           }
           const id = asRecord(created)?.id
           if (typeof id !== "string" || !id) {
-            fail(`${key}:create`, `campaign ${role} session not created`, new Error("session.create answered without an id"))
+            fail(`${key}:create`, `campaign ${name} session not created`, new Error("session.create answered without an id"))
             continue
           }
           root = { id, briefed: false }
@@ -85,7 +96,7 @@ export function createSessionStarter(deps: SessionStarterDeps) {
         }
         if (root.briefed) continue
         if (!deps.session.prompt) {
-          fail(`${key}:prompt`, `campaign ${role} session not briefed`, new Error("the host has no session.prompt"))
+          fail(`${key}:prompt`, `campaign ${name} session not briefed`, new Error("the host has no session.prompt"))
           continue
         }
         try {
@@ -93,7 +104,7 @@ export function createSessionStarter(deps: SessionStarterDeps) {
           root.briefed = true
           await deps.persist()
         } catch (error) {
-          fail(`${key}:prompt`, `campaign ${role} session not briefed`, error)
+          fail(`${key}:prompt`, `campaign ${name} session not briefed`, error)
         }
       }
     },

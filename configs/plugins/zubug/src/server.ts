@@ -132,6 +132,7 @@ export interface SessionLike {
   list?(input: { parentID: string }): Promise<unknown>
   create?(input: { title?: string; agent?: string }): Promise<unknown>
   prompt?(input: { sessionID: string; text: string }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,
@@ -146,6 +147,10 @@ export interface SessionLike {
   ): Promise<RegistrationLike>
 }
 
+export interface AgentDomainLike {
+  list?(input?: { location?: { directory?: string } }): Promise<unknown>
+}
+
 export interface PluginContextLike {
   options?: Record<string, unknown>
   location?: { directory?: string }
@@ -154,6 +159,7 @@ export interface PluginContextLike {
   session: SessionLike
   tool: ToolDomainLike
   // What campaigns report about the machine.
+  agent?: AgentDomainLike
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
 }

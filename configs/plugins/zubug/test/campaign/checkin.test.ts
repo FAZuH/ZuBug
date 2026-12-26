@@ -96,6 +96,7 @@ describe("check-in", () => {
     await harness.spawn("ses_hunter", "ses_poc", "poc")
     await harness.spawn(foreman, "ses_desk", "review-desk")
     await harness.spawn("ses_coord", "ses_look", "explore")
+    await harness.spawn("ses_coord", "ses_scout", "scout")
     harness.sessions.set("ses_mine", {})
     await harness.run("ses_mine")
     await harness.context("ses_mine")
@@ -110,6 +111,7 @@ describe("check-in", () => {
       { session: "ses_poc", parent: "ses_hunter", role: "poc", counts: true },
       { session: "ses_desk", parent: "ses_orc", role: "review-desk", counts: false },
       { session: "ses_look", parent: "ses_coord", role: "explore", counts: false },
+      { session: "ses_scout", parent: "ses_coord", role: "scout", counts: true },
     ])
   })
 
