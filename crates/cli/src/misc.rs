@@ -215,7 +215,7 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             if let Some(origin) = server_obj.get("origin") {
                 let ok = origin
                     .as_str()
-                    .map(|s| crate::client::parse_origin(s).is_ok())
+                    .map(|s| zb_http::parse_origin(s).is_ok())
                     .unwrap_or(false);
                 if !ok {
                     problems.push(
@@ -403,7 +403,7 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                     if value.is_empty() {
                         return zb_err("server.origin must not be empty");
                     }
-                    let origin = crate::client::parse_origin(value)
+                    let origin = zb_http::parse_origin(value)
                         .map_err(|e| format!("server.origin: {}", e))?;
                     server_obj.insert("origin".to_string(), Value::String(origin.normalized()));
                 }

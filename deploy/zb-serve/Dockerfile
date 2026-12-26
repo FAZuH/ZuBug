@@ -23,10 +23,12 @@ ARG ZB_BIN_SHA256=""
 COPY Cargo.toml Cargo.lock ./
 COPY crates/cli/Cargo.toml ./crates/cli/
 COPY crates/core/Cargo.toml ./crates/core/
+COPY crates/http/Cargo.toml ./crates/http/
 COPY crates/mcp/Cargo.toml ./crates/mcp/
 COPY crates/server/Cargo.toml ./crates/server/
 COPY crates/cli/src ./crates/cli/src
 COPY crates/core/src ./crates/core/src
+COPY crates/http/src ./crates/http/src
 COPY crates/mcp/src ./crates/mcp/src
 COPY crates/mcp/ui ./crates/mcp/ui
 COPY crates/server/src ./crates/server/src

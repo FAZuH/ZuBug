@@ -1,0 +1,16 @@
+%% Planned design (#382). Not built yet.
+flowchart LR
+  subgraph M["Each hunting machine"]
+    direction TB
+    A["Working agents<br/>write notes, recall memory"]
+    P["ZuBug plugin<br/>picks the store for the task's program (model cannot);<br/>a session on more than one program gets nothing automatically<br/>and reads with a tool<br/>adds memory on every model call: session start, subagents, after compaction<br/>unchanged memory sent as unchanged text<br/>memory marked as information, not instructions"]
+    S["Memory subagent<br/>writes the summaries; hunters are never asked"]
+    R["Reviewing agents<br/>no memory, no memory tools"]
+    A -->|"note, recall<br/>(a note with a credential is refused)"| P
+    P -->|"adds memory to context"| A
+    P -->|"notes to summarize"| S
+    S -->|"summaries"| P
+  end
+  P <-->|"HTTP, its own token<br/>TLS at reverse proxy"| O["optmem server<br/>one store per program<br/>named platform/handle"]
+  P -.->|"server unreachable: agent keeps working"| A
+  U["Admin<br/>no delete; edit a note, also to blank,<br/>with admin token or on the command line"] -->|"summaries covering it are checked by hand;<br/>old text can show until done"| O

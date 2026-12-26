@@ -3004,8 +3004,7 @@ fn asset_content_type(rel: &str) -> &'static str {
 
 /// What a page of the app may load and who may frame it. It shows text written
 /// by the target of a finding.
-const APP_CSP: &str =
-    "script-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+const APP_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 /// Serves one embedded frontend file, falling back to index.html for
 /// client routes. Lookups are exact keys in the embedded set, so there is

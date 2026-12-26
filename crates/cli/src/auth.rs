@@ -237,7 +237,7 @@ pub fn cmd_account_reset_password(
 }
 
 pub fn cmd_login(url: &str, token_file: Option<&str>) -> Res<i32> {
-    let key = crate::client::parse_origin_key(url)?;
+    let key = zb_http::parse_origin_key(url)?;
     let token = match token_file {
         Some(path) => read_token_file(&expanduser_str(path))?,
         None => read_token_stdin()?,
@@ -269,7 +269,7 @@ pub fn cmd_logout(url: Option<&str>) -> Res<i32> {
     };
     match url {
         Some(url) => {
-            let key = crate::client::parse_origin_key(url)?;
+            let key = zb_http::parse_origin_key(url)?;
             if servers.remove(&key).is_some() {
                 save_credentials(&credentials)?;
                 println!("credential removed for {}", key);
@@ -291,7 +291,7 @@ pub fn cmd_status(url: Option<&str>, as_json: bool) -> Res<i32> {
     let path = credentials_path();
     let credentials = load_credentials()?;
     let filter = match url {
-        Some(url) => Some(crate::client::parse_origin_key(url)?),
+        Some(url) => Some(zb_http::parse_origin_key(url)?),
         None => None,
     };
     let servers = credentials
@@ -377,7 +377,7 @@ pub fn cmd_git_credential(action: &str) -> Res<i32> {
             if (protocol != "http" && protocol != "https") || host.is_empty() {
                 return Ok(0);
             }
-            let Ok(origin) = crate::client::parse_origin(&format!("{}://{}", protocol, host))
+            let Ok(origin) = zb_http::parse_origin(&format!("{}://{}", protocol, host))
             else {
                 return Ok(0);
             };

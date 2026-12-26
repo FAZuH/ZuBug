@@ -9,8 +9,9 @@ use serde_json::Value;
 use zb_core::files::*;
 use zb_core::secrets::redact;
 use zb_core::store::is_sha256_hex;
+use zb_http::Transfer;
 
-use crate::client::{parse_url, saved_client, HttpClient, Transfer};
+use crate::client::{parse_mcp_url, saved_client, ServerClient};
 use crate::util::*;
 
 /// How long the server may take to start an answer: it hashes what it is
@@ -20,7 +21,7 @@ const MAX_LISTING_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ERROR_BYTES: u64 = 64 * 1024;
 
 pub struct Remote {
-    client: HttpClient,
+    client: ServerClient,
     /// What the server serves below, `""` unless a proxy adds a prefix.
     prefix: String,
     origin: String,
@@ -75,7 +76,7 @@ impl Remote {
     /// The server a workspace's zb entry names, such as `http://host:port/mcp`
     /// or `https://host/mcp`.
     pub fn new(server: &str) -> Res<Remote> {
-        let url = parse_url(server)?;
+        let url = parse_mcp_url(server)?;
         let path = url.path.trim_end_matches('/');
         let prefix = path.strip_suffix("/mcp").unwrap_or(path).to_string();
         let origin = format!("{}{}", url.key(), prefix);

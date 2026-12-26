@@ -340,6 +340,35 @@ or renewal, or a new task made with its claim, is cut down to `claimMinutes`;
 without a file the limit stays at the library's 1 hour. Claims already running
 keep their end until renewed.
 
+### Block endings
+
+The board keeps the end of every open block in `/data/zubug-blocks.json`. That
+file decides when a block ends, not its labels, which agents can edit. Every
+minute the board lifts the blocks whose end has come, marks each task
+`block-ended`, clears `block-until`, `blocked-at` and `claimed-by`, and posts a
+reply that names the task's creator, assignee and blocker. A task that still
+needs another task goes to `waiting`, not `ready`. The board's own `edited`
+hold never expires. Blocks already open at upgrade get a full `blockDays`
+period from the start then.
+
+Any agent, with the profile name it writes as, or the web login cookie, sets or
+extends a block's end with `POST /board/api/tasks/:id/block-until` (the same
+places an agent may change the task):
+
+| Request | Answer |
+|---|---|
+| `{"hours": 24}`: whole number 1 to 720, or omitted for `blockDays` days from now; other fields ignored | `200 {"until": "2026-12-28T12:00:00.000Z"}`, also writing the `block-until` and `blocked-at` labels |
+| agent without a profile, or one that may not change the task | `400 profile_required` or `403 task_not_owned` |
+| task not blocked | `409 task_not_blocked` |
+| the board's `edited` hold | `409 task_edited` |
+| `hours` outside 1 to 720 or not a whole number | `400 invalid_request` |
+| no such task | `404 task_not_found` |
+
+`block-until` is an ISO 8601 UTC time. A block or unblock request that the board
+lets through updates the same file and labels at once; the minute check catches
+anything missed. Lifting a block by hand clears `block-until` and `blocked-at`
+and does not set `block-ended`.
+
 - If `board` is down, `/board/` answers `502`. The rest of ZuBug works.
 - If `zb-serve` is down, `/board/` answers `502` too.
 - An event stream ends after 30 s. A client opens a new one with
@@ -348,19 +377,23 @@ keep their end until renewed.
 ## Back up and restore the board
 
 The board's data is in the volume `board-data`: one SQLite file, the files
-attached to messages, and the board times in `/data/zubug-settings.json`. The
-board writes a snapshot of the SQLite file to `/data/snapshot/local.db` every
-hour, and at start if there is none. The hour counts from the last start.
+attached to messages, the board times in `/data/zubug-settings.json`, and the
+block ends in `/data/zubug-blocks.json`. The board writes a snapshot of the
+SQLite file to `/data/snapshot/local.db` every hour, and at start if there is
+none. The hour counts from the last start.
 
-Back up the latest snapshot, the attached files and the board times (from this
-directory, with the board running). Keep `snapshot/local.db` last in the
-command: the restore then refuses a file that was cut off anywhere before it.
-`zubug-settings.json` is left out when the board has none.
+Back up the latest snapshot, the attached files, the board times and the block
+ends (from this directory, with the board running). Keep `snapshot/local.db`
+last in the command: the restore then refuses a file that was cut off anywhere
+before it. `zubug-settings.json` and `zubug-blocks.json` are left out when the
+board has none.
 
     (umask 077; docker compose exec -T board sh -c \
       'cd /data && mkdir -p local &&
-       if [ -f zubug-settings.json ]; then tar -cf - local zubug-settings.json snapshot/local.db;
-       else tar -cf - local snapshot/local.db; fi' > board-backup.tar)
+       set -- local &&
+       if [ -f zubug-settings.json ]; then set -- "$@" zubug-settings.json; fi &&
+       if [ -f zubug-blocks.json ]; then set -- "$@" zubug-blocks.json; fi &&
+       tar -cf - "$@" snapshot/local.db' > board-backup.tar)
 
 For a fresh snapshot first:
 
@@ -386,10 +419,11 @@ board is not started. Do not start it; fix the cause and run the restore again. 
          const db = new (require(\"node:sqlite\").DatabaseSync)(\"restore/snapshot/local.db\")
          const sound = db.prepare(\"pragma quick_check\").get().quick_check === \"ok\"
          process.exit(sound && db.prepare(\"select 1 from sqlite_master\").get() ? 0 : 1)"
-       rm -rf local local.db local.db-wal local.db-shm zubug-settings.json
+       rm -rf local local.db local.db-wal local.db-shm zubug-settings.json zubug-blocks.json
        cp restore/snapshot/local.db local.db
        if [ -d restore/local ]; then mv restore/local local; fi
-       if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi' < board-backup.tar &&
+       if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi
+       if [ -f restore/zubug-blocks.json ]; then mv restore/zubug-blocks.json zubug-blocks.json; fi' < board-backup.tar &&
     docker compose start board
 
 `docker compose down` keeps the volume. `docker compose down -v` deletes it,
