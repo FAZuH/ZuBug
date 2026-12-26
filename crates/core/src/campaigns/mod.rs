@@ -51,6 +51,14 @@ pub(super) fn with_tx<T>(
     Ok(value)
 }
 
+pub(super) fn with_conn<T>(
+    store: &Store,
+    f: impl FnOnce(&Connection) -> CampaignResult<T>,
+) -> CampaignResult<T> {
+    let conn = open_conn(store)?;
+    f(&conn)
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct CampaignRow {
     pub seq: i64,
@@ -339,19 +347,15 @@ pub(super) fn delete_stop(
 pub(super) fn machine_problems(data: &Value, now: DateTime<Utc>) -> Vec<String> {
     let mut problems = Vec::new();
     let last_check_in = data.get("last_check_in").and_then(Value::as_str);
-    let mut checked_in_recently = false;
     match last_check_in.and_then(|text| parse_timestamp(text).ok()) {
         Some(seen) => {
             let age = (now - seen).num_seconds();
             if age > MACHINE_OFFLINE_SECONDS {
                 problems.push("no_check_in".to_string());
-            } else {
-                checked_in_recently = true;
             }
         }
         None => problems.push("no_check_in".to_string()),
     }
-    let _ = checked_in_recently;
     if last_check_in.is_some() {
         let api_supported = data
             .get("api_supported")
@@ -382,6 +386,10 @@ pub(super) fn machine_problems(data: &Value, now: DateTime<Utc>) -> Vec<String> 
         }
     }
     problems
+}
+
+pub(super) fn machine_healthy(data: &Value, now: DateTime<Utc>) -> bool {
+    machine_problems(data, now).is_empty()
 }
 
 pub(super) fn machine_assignment(conn: &Connection, name: &str) -> CampaignResult<(bool, bool)> {
@@ -448,6 +456,15 @@ fn coordinator_value(value: &Value) -> CampaignResult<Value> {
     }
 }
 
+fn require_known_coordinator(conn: &Connection, coordinator: &Value) -> CampaignResult<()> {
+    if let Value::String(name) = coordinator {
+        if load_machine(conn, name)?.is_none() {
+            return Err(invalid(format!("unknown coordinator machine: {name}")));
+        }
+    }
+    Ok(())
+}
+
 fn timeout_value(value: &Value) -> CampaignResult<i64> {
     value
         .as_i64()
@@ -486,21 +503,32 @@ fn changed_budget_keys(old: &BudgetSettings, new: &BudgetSettings) -> BTreeSet<B
 }
 
 pub fn get_budgets(store: &Store) -> CampaignResult<Value> {
-    with_tx(store, |tx| Ok(load_settings(tx)?.to_json()))
+    with_conn(store, |conn| Ok(load_settings(conn)?.to_json()))
 }
 
 pub fn set_budgets(store: &Store, value: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
     let new_settings = BudgetSettings::from_json(value)?;
-    with_tx(store, |tx| {
-        let old = load_settings(tx)?;
+    let plans = with_conn(store, |conn| {
+        let old = load_settings(conn)?;
         let changed = changed_budget_keys(&old, &new_settings);
-        save_settings(tx, &new_settings)?;
-        for row in active_campaigns(tx)? {
-            let mut row = row;
-            budget::evaluate_budgets(store, tx, &mut row, &new_settings, now, &changed)?;
+        let mut plans = Vec::new();
+        for row in active_campaigns(conn)? {
+            let stops = load_stops(conn, &row.id)?;
+            let snapshot = budget::load_snapshot(store, conn, &row, &new_settings, now)?;
+            let plan =
+                budget::plan_budget_changes(&row, &snapshot, &stops, &now_text(now), &changed);
+            plans.push((row.id, plan));
         }
-        Ok(new_settings.to_json())
-    })
+        Ok(plans)
+    })?;
+    with_tx(store, |tx| {
+        save_settings(tx, &new_settings)?;
+        for (id, plan) in &plans {
+            budget::apply_budget_plan_tx(tx, id, plan)?;
+        }
+        Ok(())
+    })?;
+    Ok(new_settings.to_json())
 }
 
 pub fn create_campaign(store: &Store, body: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
@@ -540,6 +568,7 @@ pub fn create_campaign(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         if prepared.is_some() {
             return Err(conflict("a prepared campaign already exists"));
         }
+        require_known_coordinator(tx, &coordinator)?;
         let mut data = json!({
             "id": "",
             "status": "prepared",
@@ -569,12 +598,7 @@ pub fn create_campaign(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
     })
 }
 
-pub fn update_campaign(
-    store: &Store,
-    id: &str,
-    body: &Value,
-    _now: DateTime<Utc>,
-) -> CampaignResult<Value> {
+pub fn update_campaign(store: &Store, id: &str, body: &Value) -> CampaignResult<Value> {
     let Some(obj) = body.as_object() else {
         return Err(invalid("campaign body must be a JSON object"));
     };
@@ -608,6 +632,9 @@ pub fn update_campaign(
             return Err(conflict(
                 "programs and coordinator can change only while prepared",
             ));
+        }
+        if let Some(coordinator) = &coordinator {
+            require_known_coordinator(tx, coordinator)?;
         }
         let Some(data) = row.data.as_object_mut() else {
             return Err(internal("campaign data is not an object"));
@@ -695,7 +722,14 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
             .filter(|name| !name.trim().is_empty())
             .map(str::to_string)
         {
-            Some(name) => name,
+            Some(name) => {
+                let data = load_machine(tx, &name)?
+                    .ok_or_else(|| conflict("coordinator machine is not healthy"))?;
+                if !machine_healthy(&data, now) {
+                    return Err(conflict("coordinator machine is not healthy"));
+                }
+                name
+            }
             None => {
                 let mut stmt = tx
                     .prepare("SELECT name, data FROM campaign_machines ORDER BY name")
@@ -725,8 +759,6 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
         }
         ensure_join(tx, &row.id, &coordinator, &now_string)?;
         save_campaign(tx, &row)?;
-        let settings = load_settings(tx)?;
-        budget::evaluate_budgets(store, tx, &mut row, &settings, now, &BTreeSet::new())?;
         Ok(row.data)
     })
 }
@@ -759,8 +791,6 @@ pub fn stop_campaign(
                 "only a running or stopped campaign can be stopped",
             ));
         }
-        let settings = load_settings(tx)?;
-        budget::evaluate_budgets(store, tx, &mut row, &settings, now, &BTreeSet::new())?;
         if row.status == "running" {
             set_campaign_status(&mut row, "stopped");
         }
@@ -775,68 +805,53 @@ pub fn stop_campaign(
         };
         upsert_stop(tx, &stop)?;
         save_campaign(tx, &row)?;
-        Ok(row.data)
-    })
+        Ok(())
+    })?;
+    let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
+    Ok(evaluated.campaign.data)
 }
 
 pub fn resume_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
+    let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
+    if evaluated.campaign.status == "prepared" || evaluated.campaign.status == "ended" {
+        return Err(conflict("only a running or stopped campaign can resume"));
+    }
+    let settings = evaluated.snapshot.settings.clone();
+    let snapshot = &evaluated.snapshot;
     let mut conn = open_conn(store)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| db_err("begin transaction", e))?;
-    let mut row = load_campaign(&tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
-    if row.status == "prepared" || row.status == "ended" {
-        return Err(conflict("only a running or stopped campaign can resume"));
-    }
-    let settings = load_settings(&tx)?;
-    budget::evaluate_budgets(store, &tx, &mut row, &settings, now, &BTreeSet::new())?;
     tx.execute(
         "DELETE FROM campaign_stops WHERE campaign = ?1 AND cause = 'admin'",
-        params![row.id],
+        params![id],
     )
     .map_err(|e| db_err("resume admin stop", e))?;
-    for stop in load_stops(&tx, &row.id)? {
+    for stop in load_stops(&tx, id)? {
         if stop.cause != StopCause::Budget {
             continue;
         }
-        let key = stop.key();
         let spec = settings.spec(stop.scope, &stop.machine, &stop.budget);
         let remove = match spec {
             None => true,
-            Some(spec) => {
-                let used = budget::usage_for_budget(
-                    store,
-                    &tx,
-                    &row,
-                    &settings,
-                    stop.scope,
-                    &stop.machine,
-                    &stop.budget,
-                    Some(spec),
-                    now,
-                )?;
-                used < spec.limit
-            }
+            Some(spec) => snapshot.used_for_key(&stop.key()) < spec.limit,
         };
         if remove {
-            delete_stop(&tx, &row.id, &key, StopCause::Budget)?;
+            delete_stop(&tx, id, &stop.key(), StopCause::Budget)?;
         }
     }
-    let remaining_fleet: Vec<CampaignStop> = load_stops(&tx, &row.id)?
+    let mut row = load_campaign(&tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
+    let remaining_fleet: Vec<CampaignStop> = load_stops(&tx, id)?
         .into_iter()
         .filter(|stop| stop.scope == StopScope::Fleet)
         .collect();
     if let Some(stop) = remaining_fleet.first() {
-        if row.status == "running" {
+        if row.status != "stopped" {
             set_campaign_status(&mut row, "stopped");
+            save_campaign(&tx, &row)?;
         }
-        save_campaign(&tx, &row)?;
         tx.commit().map_err(|e| db_err("commit resume", e))?;
-        let reason = match stop.cause {
-            StopCause::Admin => "admin stop remains".to_string(),
-            StopCause::Budget => format!("fleet {} budget reached", stop.budget),
-        };
-        return Err(conflict(reason));
+        return Err(conflict(format!("fleet {} budget reached", stop.budget)));
     }
     if row.status == "stopped" {
         set_campaign_status(&mut row, "running");
@@ -848,13 +863,15 @@ pub fn resume_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignR
 }
 
 pub fn get_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
-    with_tx(store, |tx| {
-        let mut row = load_campaign(tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
-        let settings = load_settings(tx)?;
-        if row.status == "running" || row.status == "stopped" {
-            budget::evaluate_budgets(store, tx, &mut row, &settings, now, &BTreeSet::new())?;
-        }
-        budget::campaign_detail_value(store, tx, &row, &settings, now)
+    let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
+    with_conn(store, |conn| {
+        budget::campaign_detail_value(
+            conn,
+            &evaluated.campaign,
+            &evaluated.snapshot,
+            &evaluated.stops,
+            now,
+        )
     })
 }
 
@@ -864,15 +881,20 @@ pub fn list_campaigns(
     offset: i64,
     now: DateTime<Utc>,
 ) -> CampaignResult<Value> {
-    with_tx(store, |tx| {
-        let settings = load_settings(tx)?;
-        for mut row in active_campaigns(tx)? {
-            budget::evaluate_budgets(store, tx, &mut row, &settings, now, &BTreeSet::new())?;
-        }
-        let total: i64 = tx
+    let active_ids: Vec<String> = with_conn(store, |conn| {
+        Ok(active_campaigns(conn)?
+            .into_iter()
+            .map(|row| row.id)
+            .collect())
+    })?;
+    for id in active_ids {
+        budget::evaluate_campaign(store, &id, now, &BTreeSet::new())?;
+    }
+    with_conn(store, |conn| {
+        let total: i64 = conn
             .query_row("SELECT COUNT(*) FROM campaigns", [], |row| row.get(0))
             .map_err(|e| db_err("count campaigns", e))?;
-        let mut stmt = tx
+        let mut stmt = conn
             .prepare(
                 "SELECT seq, id, status, data FROM campaigns
                  ORDER BY seq DESC LIMIT ?1 OFFSET ?2",
@@ -908,13 +930,13 @@ pub fn list_machines(
     offset: i64,
     now: DateTime<Utc>,
 ) -> CampaignResult<Value> {
-    with_tx(store, |tx| {
-        let total: i64 = tx
+    with_conn(store, |conn| {
+        let total: i64 = conn
             .query_row("SELECT COUNT(*) FROM campaign_machines", [], |row| {
                 row.get(0)
             })
             .map_err(|e| db_err("count machines", e))?;
-        let mut stmt = tx
+        let mut stmt = conn
             .prepare("SELECT name, data FROM campaign_machines ORDER BY name LIMIT ?1 OFFSET ?2")
             .map_err(|e| db_err("list machines", e))?;
         let rows = stmt
@@ -926,7 +948,7 @@ pub fn list_machines(
         for row in rows {
             let (name, text) = row.map_err(|e| db_err("list machines", e))?;
             let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            machines.push(machine_value(tx, &name, &data, now)?);
+            machines.push(machine_value(conn, &name, &data, now)?);
         }
         Ok(json!({
             "count": machines.len(),

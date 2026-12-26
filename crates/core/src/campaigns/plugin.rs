@@ -15,9 +15,11 @@ use super::load_campaign;
 use super::load_join;
 use super::load_machine;
 use super::load_settings;
+use super::machine_healthy;
 use super::model::*;
 use super::now_text;
 use super::save_machine;
+use super::with_conn;
 use super::with_tx;
 use super::CampaignRow;
 use crate::store::Store;
@@ -49,6 +51,12 @@ struct CheckIn {
     findings: Vec<String>,
     quota_wait_until: Option<String>,
     warnings: Vec<Value>,
+}
+
+struct WrittenCheckIn {
+    auto_accept: bool,
+    resolved: Option<(String, String)>,
+    gone_slots: Vec<String>,
 }
 
 fn required_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
@@ -91,12 +99,15 @@ fn parse_ready(obj: &Map<String, Value>) -> CampaignResult<Ready> {
     let Some(value) = obj.get("ready") else {
         return Ok(Ready::default());
     };
+    if value.is_null() {
+        return Ok(Ready::default());
+    }
     let Some(map) = value.as_object() else {
         return Err(invalid("ready must be an object"));
     };
     let flag = |key: &str| -> CampaignResult<bool> {
         match map.get(key) {
-            None => Ok(false),
+            None | Some(Value::Null) => Ok(false),
             Some(Value::Bool(flag)) => Ok(*flag),
             Some(_) => Err(invalid(format!("ready.{key} must be true or false"))),
         }
@@ -112,6 +123,9 @@ fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>
     let Some(value) = obj.get("sessions") else {
         return Ok(Vec::new());
     };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
     let Some(items) = value.as_array() else {
         return Err(invalid("sessions must be a list"));
     };
@@ -132,14 +146,14 @@ fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>
             Some(_) => return Err(invalid("sessions[].parent must be a string or null")),
         };
         let role = match entry.get("role") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(Value::String(role)) => Some(role.clone()),
-            Some(_) => return Err(invalid("sessions[].role must be a string")),
+            Some(_) => return Err(invalid("sessions[].role must be a string or null")),
         };
         let state = match entry.get("state") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(Value::String(state)) => Some(state.clone()),
-            Some(_) => return Err(invalid("sessions[].state must be a string")),
+            Some(_) => return Err(invalid("sessions[].state must be a string or null")),
         };
         let tokens = match entry.get("tokens") {
             None | Some(Value::Null) => SessionTokens::default(),
@@ -161,6 +175,9 @@ fn parse_warnings(obj: &Map<String, Value>) -> CampaignResult<Vec<Value>> {
     let Some(value) = obj.get("warnings") else {
         return Ok(Vec::new());
     };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
     let Some(items) = value.as_array() else {
         return Err(invalid("warnings must be a list"));
     };
@@ -189,7 +206,6 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let sessions = parse_sessions(obj)?;
     let slots = parse_string_array(obj, "slots")?;
     let findings = parse_string_array(obj, "findings")?;
-    let _applied = parse_string_array(obj, "applied")?;
     let ready = parse_ready(obj)?;
     let camp = match obj.get("campaign") {
         None | Some(Value::Null) => None,
@@ -318,16 +334,12 @@ fn upsert_session(
             campaign,
             machine,
             report.session,
-            compact(&data),
+            crate::util::compact_json(&data),
             now_string
         ],
     )
     .map_err(|e| db_err("save session", e))?;
     Ok(())
-}
-
-fn compact(value: &Value) -> String {
-    crate::util::compact_json(value)
 }
 
 fn resolve_work(
@@ -376,12 +388,11 @@ fn resolve_work(
     }
 }
 
-fn apply_check_in(
-    store: &Store,
+fn apply_check_in_writes(
     tx: &rusqlite::Transaction<'_>,
-    check_in: CheckIn,
+    check_in: &CheckIn,
     now: DateTime<Utc>,
-) -> CampaignResult<Value> {
+) -> CampaignResult<WrittenCheckIn> {
     let now_string = now_text(now);
     let machine = check_in.machine.clone();
     let old_machine = load_machine(tx, &machine)?;
@@ -399,7 +410,8 @@ fn apply_check_in(
     to_object(&mut data, "machine")?;
 
     let boot_changed = match (&check_in.boot_id, old_boot.as_deref()) {
-        (Some(new_boot), Some(old_boot)) => !old_boot.is_empty() && old_boot != new_boot,
+        (Some(new_boot), Some(old_boot)) => old_boot != new_boot,
+        (Some(_), None) => true,
         _ => false,
     };
     if boot_changed {
@@ -409,10 +421,6 @@ fn apply_check_in(
         )
         .map_err(|e| db_err("free slots on boot", e))?;
     }
-
-    let resolved = resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?;
-    let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
-    let session_campaign = resolved_id.clone().unwrap_or_default();
 
     if let Some(map) = data.as_object_mut() {
         map.insert("name".to_string(), json!(machine));
@@ -434,7 +442,10 @@ fn apply_check_in(
                 "context_watch": check_in.ready.context_watch,
             }),
         );
-        map.insert("warnings".to_string(), Value::Array(check_in.warnings));
+        map.insert(
+            "warnings".to_string(),
+            Value::Array(check_in.warnings.clone()),
+        );
         map.insert(
             "quota_wait_until".to_string(),
             check_in
@@ -448,6 +459,24 @@ fn apply_check_in(
         } else {
             map.entry("boot_id".to_string()).or_insert(Value::Null);
         }
+        map.entry("auto_accept".to_string())
+            .or_insert_with(|| json!(false));
+    }
+    let healthy = machine_healthy(&data, now);
+    if !healthy {
+        tx.execute(
+            "DELETE FROM campaign_slots WHERE machine = ?1",
+            params![machine],
+        )
+        .map_err(|e| db_err("free slots for unhealthy machine", e))?;
+    }
+    let resolved = if healthy {
+        resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
+    } else {
+        None
+    };
+    let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
+    if let Some(map) = data.as_object_mut() {
         map.insert(
             "campaign".to_string(),
             resolved_id
@@ -455,8 +484,6 @@ fn apply_check_in(
                 .map(Value::String)
                 .unwrap_or(Value::Null),
         );
-        map.entry("auto_accept".to_string())
-            .or_insert_with(|| json!(false));
     }
     let auto_accept = data
         .get("auto_accept")
@@ -464,6 +491,12 @@ fn apply_check_in(
         .unwrap_or(false);
     save_machine(tx, &machine, &data)?;
 
+    tx.execute(
+        "DELETE FROM campaign_sessions WHERE campaign = '' AND machine = ?1",
+        params![machine],
+    )
+    .map_err(|e| db_err("clear non-campaign sessions", e))?;
+    let session_campaign = resolved_id.clone().unwrap_or_default();
     for report in &check_in.sessions {
         upsert_session(tx, &session_campaign, &machine, report, &now_string)?;
     }
@@ -516,23 +549,37 @@ fn apply_check_in(
         .map_err(|e| db_err("renew slot", e))?;
     }
 
-    let settings = load_settings(tx)?;
-    let mut campaign: Option<(CampaignRow, String)> = resolved;
-    if let Some((row, _)) = campaign.as_mut() {
-        if row.status == "running" || row.status == "stopped" {
-            budget::evaluate_budgets(
-                store,
-                tx,
-                row,
-                &settings,
-                now,
-                &std::collections::BTreeSet::new(),
-            )?;
-        }
-    }
+    Ok(WrittenCheckIn {
+        auto_accept,
+        resolved: resolved.map(|(row, joined_at)| (row.id, joined_at)),
+        gone_slots,
+    })
+}
 
-    let campaign_value = match &campaign {
-        Some((row, joined_at)) => {
+pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
+    let Some(obj) = body.as_object() else {
+        return Err(invalid("check-in body must be a JSON object"));
+    };
+    let machine = required_string(obj, "machine")?;
+    let api = obj.get("api").and_then(Value::as_i64);
+    if api != Some(PLUGIN_API) {
+        return Err(record_unsupported_api(store, &machine, obj, now));
+    }
+    let check_in = parse_check_in(body)?;
+    let written = with_tx(store, |tx| apply_check_in_writes(tx, &check_in, now))?;
+    let settings = with_conn(store, load_settings)?;
+    let evaluated = match &written.resolved {
+        Some((campaign_id, _)) => Some(budget::evaluate_campaign(
+            store,
+            campaign_id,
+            now,
+            &std::collections::BTreeSet::new(),
+        )?),
+        None => None,
+    };
+    let campaign_value = match (&evaluated, &written.resolved) {
+        (Some(evaluated), Some((_, joined_at))) => {
+            let row = &evaluated.campaign;
             let coordinator = row
                 .data
                 .get("coordinator_machine")
@@ -552,22 +599,21 @@ fn apply_check_in(
                 "joined_at": joined_at,
             })
         }
-        None => Value::Null,
+        _ => Value::Null,
     };
-    let stop = match &campaign {
-        Some((row, _)) => {
-            budget::strictest_stop_for_machine(store, tx, row, &settings, &machine, now)?
+    let stop = match &evaluated {
+        Some(evaluated) => {
+            budget::strictest_stop_for_machine(&evaluated.snapshot, &evaluated.stops, &machine, now)
                 .unwrap_or(Value::Null)
         }
         None => Value::Null,
     };
-    let limits = match &campaign {
-        Some((row, _)) => {
-            budget::limits_for_machines(store, tx, row, &settings, now, &[machine.clone()])?
+    let limits = match &evaluated {
+        Some(evaluated) => {
+            budget::limits_from_snapshot(&evaluated.snapshot, std::slice::from_ref(&machine))
         }
         None => Vec::new(),
     };
-
     Ok(json!({
         "campaign": campaign_value,
         "stop": stop,
@@ -576,24 +622,11 @@ fn apply_check_in(
             "percent": settings.warn_grace_percent,
             "seconds": settings.warn_grace_seconds,
         },
-        "auto_accept": auto_accept,
-        "gone_slots": gone_slots,
+        "auto_accept": written.auto_accept,
+        "gone_slots": written.gone_slots,
         "open_requests": [],
         "decisions": [],
     }))
-}
-
-pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
-    let Some(obj) = body.as_object() else {
-        return Err(invalid("check-in body must be a JSON object"));
-    };
-    let machine = required_string(obj, "machine")?;
-    let api = obj.get("api").and_then(Value::as_i64);
-    if api != Some(PLUGIN_API) {
-        return Err(record_unsupported_api(store, &machine, obj, now));
-    }
-    let check_in = parse_check_in(body)?;
-    with_tx(store, |tx| apply_check_in(store, tx, check_in, now))
 }
 
 pub fn plugin_slot_put(
@@ -611,8 +644,30 @@ pub fn plugin_slot_put(
     let campaign_id = required_string(obj, "campaign")?;
     let machine = required_string(obj, "machine")?;
     let session = required_string(obj, "session")?;
+    budget::evaluate_campaign(store, &campaign_id, now, &std::collections::BTreeSet::new())?;
     let now_string = now_text(now);
     with_tx(store, |tx| {
+        let campaign =
+            load_campaign(tx, &campaign_id)?.ok_or_else(|| not_found("campaign not found"))?;
+        if campaign.status != "running" {
+            return Ok(json!({"granted": false, "reason": "stopped"}));
+        }
+        if budget::has_applicable_stop(tx, &campaign.id, &machine)? {
+            return Ok(json!({"granted": false, "reason": "stopped"}));
+        }
+        let machine_data = load_machine(tx, &machine)?;
+        let healthy = machine_data
+            .as_ref()
+            .is_some_and(|data| machine_healthy(data, now));
+        if !healthy {
+            return Ok(json!({"granted": false, "reason": "unhealthy"}));
+        }
+        let settings = load_settings(tx)?;
+        tx.execute(
+            "DELETE FROM campaign_slots WHERE expires_at <= ?1",
+            params![now_string],
+        )
+        .map_err(|e| db_err("expire slots", e))?;
         let existing: Option<(String, String, String, String)> = tx
             .query_row(
                 "SELECT campaign, machine, session, expires_at FROM campaign_slots WHERE slot = ?1",
@@ -621,45 +676,25 @@ pub fn plugin_slot_put(
             )
             .optional()
             .map_err(|e| db_err("load slot", e))?;
+        let mut existing_grant: Option<String> = None;
         if let Some((slot_campaign, slot_machine, slot_session, expires_at)) = existing {
             if expires_at > now_string {
                 if slot_campaign == campaign_id
                     && slot_machine == machine
                     && slot_session == session
                 {
-                    return Ok(json!({"granted": true, "expires_at": expires_at}));
+                    existing_grant = Some(expires_at);
+                } else {
+                    return Err(conflict("slot belongs to another session"));
                 }
-                return Err(conflict("slot belongs to another session"));
+            } else {
+                tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
+                    .map_err(|e| db_err("expire slot", e))?;
             }
-            tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
-                .map_err(|e| db_err("expire slot", e))?;
         }
-        let mut campaign =
-            load_campaign(tx, &campaign_id)?.ok_or_else(|| not_found("campaign not found"))?;
-        let settings = load_settings(tx)?;
-        if campaign.status == "running" || campaign.status == "stopped" {
-            budget::evaluate_budgets(
-                store,
-                tx,
-                &mut campaign,
-                &settings,
-                now,
-                &std::collections::BTreeSet::new(),
-            )?;
-        }
-        if campaign.status != "running" {
-            return Ok(json!({"granted": false, "reason": "stopped"}));
-        }
-        if budget::has_applicable_stop(tx, &campaign.id, &machine)? {
-            return Ok(json!({"granted": false, "reason": "stopped"}));
-        }
-        tx.execute(
-            "DELETE FROM campaign_slots WHERE expires_at <= ?1",
-            params![now_string],
-        )
-        .map_err(|e| db_err("expire slots", e))?;
+        let own = if existing_grant.is_some() { 1 } else { 0 };
         if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
-            let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)?;
+            let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)? - own;
             if used >= spec.limit {
                 return Ok(json!({"granted": false, "reason": "fleet_cap"}));
             }
@@ -669,10 +704,14 @@ pub fn plugin_slot_put(
             .get(&machine)
             .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
         {
-            let used = budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)?;
+            let used =
+                budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
             if used >= spec.limit {
                 return Ok(json!({"granted": false, "reason": "machine_cap"}));
             }
+        }
+        if let Some(expires_at) = existing_grant {
+            return Ok(json!({"granted": true, "expires_at": expires_at}));
         }
         let expires_at = now_text(now + Duration::seconds(SLOT_TTL_SECONDS));
         tx.execute(

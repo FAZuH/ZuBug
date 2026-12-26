@@ -2487,9 +2487,10 @@ impl Store {
         let target = self
             .record_target(path)
             .ok_or_else(|| format!("not a store record path: {}", path.display()))?;
-        let conn = self.open_db()?;
+        let mut conn = self.open_db()?;
         let text = json_dumps(data);
         let context = path.display().to_string();
+        let mut created_event: Option<(String, Value)> = None;
         match &target {
             RecordTarget::Platform(id) => conn
                 .execute(
@@ -2523,15 +2524,38 @@ impl Store {
                 platform,
                 handle,
                 slug,
-            } => conn
-                .execute(
+            } => {
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|e| sql_err(&context, e))?;
+                let existed: i64 = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3)",
+                        params![platform, handle, slug],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| sql_err(&context, e))?;
+                tx.execute(
                     "INSERT INTO findings (platform, handle, slug, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(platform, handle, slug) DO UPDATE SET data = excluded.data",
                     params![platform, handle, slug, text],
                 )
                 .map(|_| ())
-                .map_err(|e| sql_err(&context, e))?,
+                .map_err(|e| sql_err(&context, e))?;
+                if existed == 0 {
+                    if let Some((program, event)) = finding_creation_event(data, slug)? {
+                        insert_event_row(&tx, &program, &event)?;
+                        created_event = Some((program, event));
+                    }
+                }
+                tx.commit().map_err(|e| sql_err(&context, e))?;
+            }
             RecordTarget::ProgramEvents { .. } | RecordTarget::Ledger => {
                 return zb_err(format!("{}: not a single-record path", path.display()))
+            }
+        }
+        if let Some((program, event)) = created_event {
+            if let Some(hook) = EVENT_DISPATCH_HOOK.get() {
+                hook(self, &program, &event);
             }
         }
         Ok(())
@@ -2686,12 +2710,7 @@ impl Store {
 
     pub fn append_event_record(&self, program: &str, record: &Value) -> Res<()> {
         let conn = self.open_db()?;
-        conn.execute(
-            "INSERT INTO events (program, data) VALUES (?1, ?2)",
-            params![program, compact_json(record)],
-        )
-        .map(|_| ())
-        .map_err(|e| sql_err("events", e))
+        insert_event_row(&conn, program, record)
     }
 
     pub fn read_events(&self, program: &str) -> Res<Vec<Value>> {
@@ -3533,6 +3552,43 @@ pub fn hunt_slug_of(dir_name: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn insert_event_row(conn: &Connection, program: &str, record: &Value) -> Res<()> {
+    conn.execute(
+        "INSERT INTO events (program, data) VALUES (?1, ?2)",
+        params![program, compact_json(record)],
+    )
+    .map(|_| ())
+    .map_err(|e| sql_err("events", e))
+}
+
+fn finding_creation_event(data: &Value, slug: &str) -> Res<Option<(String, Value)>> {
+    let Some(program_ref) = get_str(data, "program").filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    if split_program_ref(&program_ref).is_err() {
+        return Ok(None);
+    }
+    let finding = get_str(data, "id")
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| slug.to_string());
+    let state = data.get("state").cloned().unwrap_or(Value::Null);
+    let event = make_obj(vec![
+        ("ts", Value::String(utc_now())),
+        ("event", Value::String("finding_set".to_string())),
+        ("actor", Value::String(actor_name())),
+        ("finding", Value::String(finding)),
+        (
+            "data",
+            make_obj(vec![
+                ("state_from", Value::Null),
+                ("state_to", state),
+            ]),
+        ),
+    ]);
+    refuse_secrets(&event)?;
+    Ok(Some((program_ref, event)))
 }
 
 pub fn actor_name() -> String {
