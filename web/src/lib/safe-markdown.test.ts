@@ -65,3 +65,84 @@ test("tables and code are rendered", () => {
   expect(markup).toContain("<table");
   expect(markup).toContain("<pre");
 });
+
+test("code highlighting adds classes, not attributes", () => {
+  const markup = tags(render('```bash\nif true; then echo "hi"; fi\n```'));
+  expect(markup).toContain('class="hljs language-bash"');
+  expect(markup).toMatch(/class="hljs-keyword"/);
+});
+
+test.each([
+  '```" ><img src=x onerror=alert(1)>\ncode\n```',
+  "```js onload=alert(1)\ncode\n```",
+  "```<svg/onload=alert(1)>\ncode\n```",
+  "```js\n<script>alert(1)</script>\n```",
+  '```mermaid" onclick="alert(1)\nflowchart TD\nA-->B\n```',
+  '~~~js"><iframe src=//evil.example.net></iframe>\ncode\n~~~',
+])("a hostile code fence language stays inert for %j", (text) => {
+  const markup = tags(render(text));
+  expect(markup).not.toMatch(/<(script|img|iframe|svg|style|link|video|audio|object|embed|form|base|meta)\b/i);
+  expect(markup).not.toMatch(/\s(on\w+|src|srcset|action|style)=/i);
+  expect(markup).not.toMatch(/href="(?!https?:|mailto:)/i);
+});
+
+test("mermaid shows its source until a diagram renders", () => {
+  const html = render("```mermaid\nflowchart TD\n  A --> B\n```");
+  expect(tags(html)).toContain("<pre");
+  expect(tags(html)).toContain("<code");
+  expect(tags(html)).not.toContain("<img");
+  expect(html).toContain("flowchart TD");
+});
+
+test.each([
+  "```mermaid\nflowchart TD\n  A --> B\n  click A \"https://example.invalid/\"\n```",
+  '```mermaid\nflowchart TD\n  A@{ img: "http://example.invalid/pixel.png", w: 100, h: 100 }\n```',
+  '```mermaid\n%%{init: {"securityLevel":"loose","htmlLabels":true,"themeCSS":"*{background:url(http://example.invalid/x)}"}}%%\nflowchart TD\n  A --> B\n```',
+  "```mermaid\n---\nconfig:\n  securityLevel: loose\n  htmlLabels: true\n---\nflowchart TD\n  A --> B\n```",
+  "```mermaid\nflowchart TD\n" + "  A --> B\n".repeat(6000) + "```",
+])("a hostile mermaid fence stays inert source for %#", (text) => {
+  const markup = tags(render(text));
+  expect(markup).not.toMatch(/<(script|img|iframe|svg|style|link|video|audio|object|embed|form|base|meta)\b/i);
+  expect(markup).not.toMatch(/\s(on\w+|src|srcset|action|style)=/i);
+  expect(markup).not.toMatch(/href="(?!https?:|mailto:)/i);
+  expect(markup).toContain("<pre");
+});
+
+test("heading and footnote ids are unique and prefixed", () => {
+  const html = render("# Root\n# Same\n# Same\n# fn-1\n\nnote[^1]\n\n[^1]: def");
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+  expect(ids.length).toBeGreaterThan(0);
+  expect(html).not.toMatch(/\sid="(?!md-)/);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(html).toContain('id="md-h-same"');
+  expect(html).toContain('id="md-h-same-1"');
+  expect(html).toContain('id="md-h-fn-1"');
+  expect(html).toContain('id="md-fn-1"');
+  expect(html).toContain('id="md-footnote-label"');
+  expect(html).not.toContain('id="root"');
+});
+
+test("a heading link stays inside the document", () => {
+  const html = render("[jump](#second)\n\n# Second");
+  expect(html).toContain('data-md-target="md-h-second"');
+  expect(tags(html)).not.toContain("<a");
+  expect(tags(html)).not.toContain('href="#');
+});
+
+test("footnote links stay inside the document", () => {
+  const html = render("note[^1]\n\n[^1]: def");
+  expect(html).toContain('data-md-target="md-fn-1"');
+  expect(html).toContain('data-md-target="md-fnref-1"');
+  expect(html).toContain('id="md-fnref-1"');
+  expect(tags(html)).not.toContain("href=");
+});
+
+test("GitHub callouts render with hostile body as text", () => {
+  const html = render("> [!WARNING]\n> <script>alert(1)</script> [x](https://example.test/)");
+  expect(html).toContain("markdown-alert-warning");
+  expect(html).toContain("WARNING");
+  expect(html).toContain("&lt;script&gt;");
+  expect(tags(html)).not.toContain("<script");
+  expect(tags(html)).not.toMatch(/\son\w+=/i);
+  expect(tags(html)).not.toMatch(/href="(?!https?:|mailto:)/i);
+});

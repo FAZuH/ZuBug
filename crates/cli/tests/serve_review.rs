@@ -516,7 +516,9 @@ fn app_pages_carry_a_content_security_policy() {
         let response = http_request(web.serve.port, "GET", path, &[], None);
         assert_eq!(
             response.header("content-security-policy"),
-            Some("script-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
+            Some(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+            ),
             "{path}"
         );
     }

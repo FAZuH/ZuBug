@@ -1370,8 +1370,10 @@ password from a terminal prompt or stdin, never argv; it ends that account's
 sessions and, for `admin`, updates the legacy `credential` copy. Behind a TLS
 proxy, set `ZUBUG_WEB_SECURE_COOKIE=1` so the cookie also carries `Secure`; the
 server cannot see the TLS itself. Every page of the app is sent with
-`Content-Security-Policy: script-src 'self'; frame-ancestors 'none';
-object-src 'none'; base-uri 'none'`.
+`Content-Security-Policy: default-src 'self'; script-src 'self';
+style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;
+font-src 'self' data:; connect-src 'self'; frame-ancestors 'none';
+object-src 'none'; base-uri 'none'; form-action 'self'`.
 
 After the session check, one gate refuses a reviewer every `/api` route and
 method not in this table (`403`, so a new route is admin-only until listed):
