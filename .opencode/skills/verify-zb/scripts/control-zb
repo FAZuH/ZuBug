@@ -17,7 +17,7 @@ BOARD_TMP_LINK=""
 ENV_SCRUB_ARGS=()
 while IFS= read -r _env_name; do
   case "$_env_name" in
-    XDG_* | ZUBUG_* | TMPDIR | DISCORD_NOTIFY_SECRETS_FILE | ZB_BUGCROWD_TOKEN_FILE | ZB_BUGCROWD_API_TOKEN | ZB_AGENT_ID | ZB_BINARY_PATH | ZB_SKIP_MCP_CONNECT | ZB_SKIP_DISCORD_SECRETS | ZB_SKIP_WIKI_INIT | FAZUH_AGENT_HOME)
+    XDG_* | ZUBUG_* | BOARD_* | NODE_OPTIONS | TMPDIR | DISCORD_NOTIFY_SECRETS_FILE | ZB_BUGCROWD_TOKEN_FILE | ZB_BUGCROWD_API_TOKEN | ZB_AGENT_ID | ZB_BINARY_PATH | ZB_SKIP_MCP_CONNECT | ZB_SKIP_DISCORD_SECRETS | ZB_SKIP_WIKI_INIT | FAZUH_AGENT_HOME)
       ENV_SCRUB_ARGS+=(-u "$_env_name")
       ;;
   esac
@@ -978,7 +978,8 @@ board_node_path() {
 cmd_board_probe() {
   local run boarddir node nodedir npm assertions log rc
   local node22=missing npm_ci=fail tests=fail health=fail settings=fail task=fail
-  local data sock pid up code short_tmp cand
+  local tests_passed=0 data sock pid up code short_tmp cand pass_count fail_count parsed
+  local test_file part all_tests_ok
   if [ $# -ne 1 ]; then
     usage >&2
     return 2
@@ -1006,10 +1007,17 @@ cmd_board_probe() {
   mkdir -p "$run/instance/tmp" "$run/instance/npm-cache" || return 1
   # The board tests put their temp dirs under TMPDIR and use a Unix socket inside
   # them; a long absolute run path can exceed the socket path limit. A short
-  # symlink keeps the bytes under the run while the path stays short.
+  # symlink keeps the bytes under the run while the path stays short. The tests
+  # add /bb-XXXXXX/b.sock (18 chars), and sun_path is 108 with the NUL, so the
+  # symlink path itself must stay at most 89 chars.
   short_tmp=""
   for _ in $(seq 1 20); do
     cand="${TMPDIR:-/tmp}/vzb-$$-$RANDOM"
+    if [ "$(( ${#cand} + 18 ))" -ge 108 ]; then
+      printf 'node22=missing\n' >"$assertions"
+      printf 'FAIL board: TMPDIR is too long for the board tests'"'"' Unix socket path (need a short TMPDIR)\n' >&2
+      return 1
+    fi
     if [ -e "$cand" ] || [ -L "$cand" ]; then
       continue
     fi
@@ -1036,19 +1044,43 @@ cmd_board_probe() {
   log="$run/evidence/board-npm-ci.log"
   if [ -n "$npm" ] && [ -x "$npm" ] && (
       CDPATH= cd -- "$boarddir" &&
-        env PATH="$nodedir:$PATH" HOME="$run/instance/home" npm_config_cache="$run/instance/npm-cache" TMPDIR="$short_tmp" \
+        env "${ENV_SCRUB_ARGS[@]}" PATH="$nodedir:$PATH" HOME="$run/instance/home" npm_config_cache="$run/instance/npm-cache" TMPDIR="$short_tmp" \
           "$npm" ci
     ) >"$log" 2>&1; then
     npm_ci=ok
   fi
 
   log="$run/evidence/board-tests.log"
-  if (
-      CDPATH= cd -- "$boarddir" &&
-        env PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
-          "$node" --test
-    ) >"$log" 2>&1; then
-    tests=ok
+  : >"$log"
+  tests=fail
+  if [ ! -f "$boarddir/server.test.mjs" ] || [ ! -f "$boarddir/block-expiry.test.mjs" ]; then
+    printf 'missing board test file: need server.test.mjs and block-expiry.test.mjs in %s\n' "$boarddir" >>"$log"
+  else
+    all_tests_ok=ok
+    for test_file in server.test.mjs block-expiry.test.mjs; do
+      part="$run/evidence/.board-tests-$test_file.$$"
+      if (
+          CDPATH= cd -- "$boarddir" &&
+            env "${ENV_SCRUB_ARGS[@]}" PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
+              "$node" --test --test-reporter=tap "$test_file"
+        ) >"$part" 2>&1; then
+        pass_count=$(sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' "$part" | tail -1)
+        fail_count=$(sed -n 's/^# fail \([0-9][0-9]*\)$/\1/p' "$part" | tail -1)
+        if [ -n "$pass_count" ] && [ "$pass_count" -gt 0 ] && [ "$fail_count" = 0 ]; then
+          tests_passed=$((tests_passed + pass_count))
+        else
+          all_tests_ok=fail
+        fi
+        cat "$part" >>"$log"
+      else
+        all_tests_ok=fail
+        cat "$part" >>"$log"
+      fi
+      rm -f -- "$part"
+    done
+    if [ "$all_tests_ok" = ok ]; then
+      tests=ok
+    fi
   fi
 
   if [ "$npm_ci" = ok ]; then
@@ -1059,7 +1091,7 @@ cmd_board_probe() {
     : >"$run/evidence/board-server.log"
     (
       CDPATH= cd -- "$data" || exit 127
-      exec env PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
+      exec env "${ENV_SCRUB_ARGS[@]}" PATH="$nodedir:$PATH" HOME="$run/instance/home" TMPDIR="$short_tmp" \
         BOARD_DATA="$data" BOARD_SOCKET="$sock" \
         "$node" --disable-warning=ExperimentalWarning "$boarddir/server.mjs"
     ) >"$run/evidence/board-server.out" 2>"$run/evidence/board-server.log" &
@@ -1078,24 +1110,54 @@ cmd_board_probe() {
     if [ "$up" = ok ]; then
       code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-health.txt" -w '%{http_code}' \
         --unix-socket "$sock" http://zubug/healthz || true)
-      if [ "$code" = 200 ]; then
+      if [ "$code" = 200 ] && [ "$(cat "$run/evidence/board-http-health.txt")" = "ok" ]; then
         health=ok
       fi
       code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-settings.json" -w '%{http_code}' \
         --unix-socket "$sock" -H 'x-zubug-role: agent' -H 'x-board-profile: verify' \
         http://zubug/board/api/zubug/settings || true)
-      if [ "$code" = 200 ] &&
-        grep -q '"claimMinutes":60' "$run/evidence/board-http-settings.json" &&
-        grep -q '"blockDays":3' "$run/evidence/board-http-settings.json"; then
-        settings=ok
+      if [ "$code" = 200 ]; then
+        parsed=$(python3 - "$run/evidence/board-http-settings.json" <<'PYEOF'
+import json, sys
+try:
+    body = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    body = None
+expected = {"claimMinutes": 60, "claimWarnMinutes": 20, "blockDays": 3, "blockWarnHours": 24}
+print("ok" if body == expected else "fail")
+PYEOF
+)
+        if [ "$parsed" = ok ]; then
+          settings=ok
+        fi
       fi
       code=$(CDPATH= cd -- "$data" && curl -s -o "$run/evidence/board-http-task.json" -w '%{http_code}' \
         --unix-socket "$sock" -H 'Content-Type: application/json' \
         -H 'x-zubug-role: agent' -H 'x-board-profile: verify' \
         -d '{"channel":"hunts/x","text":"verify board server"}' \
         http://zubug/board/api/tasks || true)
-      if [ "$code" = 201 ] && grep -q '"task"' "$run/evidence/board-http-task.json"; then
-        task=ok
+      if [ "$code" = 201 ]; then
+        parsed=$(python3 - "$run/evidence/board-http-task.json" <<'PYEOF'
+import json, sys
+try:
+    body = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    body = None
+task = body.get("task") if isinstance(body, dict) else None
+ok = (
+    isinstance(task, dict)
+    and isinstance(task.get("id"), str)
+    and task.get("channel") == "hunts/x"
+    and task.get("text") == "verify board server"
+    and isinstance(task.get("task"), dict)
+    and task["task"].get("state") == "ready"
+)
+print("ok" if ok else "fail")
+PYEOF
+)
+        if [ "$parsed" = ok ]; then
+          task=ok
+        fi
       fi
     fi
     kill -TERM "$pid" 2>/dev/null || true
@@ -1107,6 +1169,7 @@ cmd_board_probe() {
     printf 'node=%s\n' "$node22"
     printf 'npm_ci=%s\n' "$npm_ci"
     printf 'tests=%s\n' "$tests"
+    printf 'tests_passed=%s\n' "$tests_passed"
     printf 'server_health=%s\n' "$health"
     printf 'server_settings=%s\n' "$settings"
     printf 'server_task=%s\n' "$task"
