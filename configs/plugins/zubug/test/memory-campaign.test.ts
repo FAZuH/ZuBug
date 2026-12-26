@@ -1,0 +1,262 @@
+// Interactions between per-program memory and campaign sessions: a memory
+// subagent is a normal counted descendant, needs-you parking drops its task from
+// the session's programs, and reviewing agents still see no memory.
+import { afterEach, describe, expect, test } from "bun:test"
+import type { CampaignApi } from "../src/campaign/index.ts"
+import { cleanupAll, flush, registerCleanup } from "./harness.ts"
+import { setLabels, startBoard, startPlugin, startProxy, taskOf, until } from "./board/world.ts"
+import { fakeCampaignServer } from "./campaign/fake.ts"
+import { AGENT_TOKEN, SUMMARIZER_TOKEN, startFakeOptmem, type FakeOptmem } from "./memory/fake.ts"
+
+afterEach(cleanupAll)
+
+const PROGRAM = "example/acme"
+const OTHER = "example/beta"
+
+const sessionMap = () =>
+  new Map<string, { agent?: string; parentID?: string; model?: { id: string; providerID: string } }>([
+    ["ses_orc", { agent: "foreman" }],
+    ["ses_hunter", { agent: "hunter", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
+    ["ses_critic", { agent: "critic", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
+    ["ses_review_desk", { agent: "review-desk", parentID: "ses_orc" }],
+    ["ses_mine", { agent: "build" }],
+  ])
+
+async function world() {
+  const board = await startBoard()
+  const proxy = startProxy(board)
+  const optmem = startFakeOptmem()
+  registerCleanup(optmem.stop)
+  const server = fakeCampaignServer()
+  proxy.mode.campaigns = (request) => {
+    const headers = new Headers(request.headers)
+    headers.set("authorization", "Bearer campaign-token-000111222")
+    return server.handle(new Request(request, { headers }))
+  }
+  const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
+  let api: CampaignApi | undefined
+  const plugin = await startPlugin(proxy, {
+    sessions: sessionMap(),
+    env: {
+      ZUBUG_MEMORY_URL: optmem.url,
+      ZUBUG_MEMORY_TOKEN: AGENT_TOKEN,
+      ZUBUG_MEMORY_SUMMARIZER_TOKEN: SUMMARIZER_TOKEN,
+    },
+    campaign: {
+      manual: true,
+      now: () => clock.now,
+      zbVersion: async () => "0.7.0",
+      onStart: (started: CampaignApi) => (api = started),
+    },
+  })
+  const tick = async (): Promise<void> => {
+    await flush()
+    await api!.tick()
+    await api!.settled()
+    await flush()
+  }
+  const event = async (type: string, data: Record<string, unknown>): Promise<void> => {
+    plugin.emitData(type, data)
+    await flush()
+    await flush()
+    await api?.settled()
+  }
+  await tick()
+  api!.register("ses_orc", "orchestrator")
+  for (const sessionID of ["ses_hunter", "ses_critic", "ses_review_desk"])
+    await event("session.created", { sessionID, parentID: "ses_orc", agent: sessionMap().get(sessionID)!.agent })
+  await tick()
+  const task = async (sessionID: string, program: string, focus: string): Promise<string> => {
+    const id = await plugin.create("ses_mine", { focus })
+    await setLabels(board, id, { set: { program, campaign: "c-3" } })
+    if (sessionID) await plugin.task(sessionID, { action: "claim", id })
+    return id
+  }
+  const seed = async (program: string, text: string): Promise<void> => {
+    const response = await fetch(`${optmem.url}/note/${program}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${AGENT_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    })
+    expect(response.status).toBe(201)
+  }
+  return { board, proxy, server, optmem, plugin, tick, event, task, seed }
+}
+
+function contextEvent() {
+  return {
+    system: [{ type: "text", text: "base system" }],
+    tools: {
+      read: { description: "read" },
+      zmemory_note: {},
+      zmemory_recall: {},
+      zmemory_due: {},
+      zmemory_summary: {},
+    },
+  }
+}
+
+const textOf = (system: Array<{ type?: string; text?: string }> | undefined): string =>
+  (system ?? []).map((part) => part.text ?? "").join("\n")
+
+const permission = (id: string, sessionID: string) => ({
+  id,
+  sessionID,
+  action: "shell",
+  resources: ["curl", "https://app.example.com/export"],
+  source: { type: "tool", messageID: "msg_1", id: "call_mem" },
+  metadata: {},
+})
+
+const questionForm = (id: string, sessionID: string) => ({
+  id,
+  sessionID,
+  title: "Questions",
+  metadata: { kind: "question" },
+  fields: [
+    {
+      key: "q0",
+      title: "Account",
+      description: "Which account should be used?",
+      type: "select",
+      custom: false,
+      options: [{ value: "test", label: "test" }],
+    },
+  ],
+})
+
+describe("memory subagent in a campaign", () => {
+  test("it is a counted campaign session and its requests go through the campaign", async () => {
+    const { board, server, plugin, tick, event, task, seed } = await world()
+    await seed(PROGRAM, "The login redirects through /auth")
+    await task("ses_hunter", PROGRAM, "login")
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact about the login flow" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact about the session expiry" })
+
+    const created = await until("a memory subagent session", () =>
+      plugin.createdSessions.find((session) => session.agent === "memory"),
+    )
+    const childID = String(created.id)
+    // A host emits session.created for the child the plugin made, then the
+    // child's prompt runs a turn through the context hook.
+    await event("session.created", { sessionID: childID, parentID: "ses_hunter", agent: "memory" })
+    await plugin.context(childID, contextEvent())
+    await tick()
+
+    expect(server.last().sessions.find((one) => one.session === childID)).toMatchObject({
+      parent: "ses_hunter",
+      role: "memory",
+      counts: true,
+    })
+
+    await event("permission.asked", { permission: permission("per_mem", childID) })
+    expect(server.requestPuts.at(-1)?.body).toMatchObject({
+      session: childID,
+      kind: "permission",
+      tool: "shell",
+    })
+
+    await event("form.created", { form: questionForm("frm_mem", childID) })
+    expect(server.requestPuts.at(-1)?.body).toMatchObject({
+      session: childID,
+      kind: "question",
+    })
+
+    const parked = await task(childID, PROGRAM, "parked")
+    const answer = await plugin.call(childID, "zubug_needs_you", {
+      detail: "Needs the operator to open an account.",
+      task: parked,
+    })
+    expect(answer).toContain("parked")
+    expect(server.requestPuts.at(-1)?.body).toMatchObject({
+      session: childID,
+      kind: "needs_you",
+      task: parked,
+    })
+    expect((await taskOf(board, parked)).message.labels["blocked-by"]).toBe(await plugin.nameOf(childID))
+  })
+
+  test("auto accept answers a memory subagent's permission once and sends no request", async () => {
+    const { server, plugin, tick, event, task } = await world()
+    await task("ses_hunter", PROGRAM, "login")
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
+    const created = await until("a memory subagent session", () =>
+      plugin.createdSessions.find((session) => session.agent === "memory"),
+    )
+    const childID = String(created.id)
+    await event("session.created", { sessionID: childID, parentID: "ses_hunter", agent: "memory" })
+    await plugin.context(childID, contextEvent())
+
+    server.mode.autoAccept = true
+    await tick()
+    const before = server.requestPuts.length
+
+    await event("permission.asked", { permission: permission("per_mem_auto", childID) })
+
+    expect(plugin.permissionReplies).toContainEqual({
+      sessionID: childID,
+      requestID: "per_mem_auto",
+      decision: "once",
+    })
+    expect(server.requestPuts.length).toBe(before)
+  })
+})
+
+describe("needs-you and program memory", () => {
+  test("parking the only task drops its program, and another claim gets that program's memory", async () => {
+    const { board, optmem, plugin, task, seed } = await world()
+    await seed(PROGRAM, "Alpha memory line")
+    await seed(OTHER, "Beta memory line")
+    const first = await task("ses_hunter", PROGRAM, "alpha")
+
+    const before = contextEvent()
+    await plugin.context("ses_hunter", before)
+    expect(textOf(before.system)).toContain("Alpha memory line")
+    expect(textOf(before.system)).not.toContain("Beta memory line")
+
+    await plugin.call("ses_hunter", "zubug_needs_you", {
+      detail: "Needs the operator for a test account.",
+      task: first,
+    })
+    expect((await taskOf(board, first)).message.task.state).toBe("blocked")
+
+    const parked = contextEvent()
+    await plugin.context("ses_hunter", parked)
+    expect(textOf(parked.system)).not.toContain("Alpha memory line")
+    await expect(plugin.call("ses_hunter", "zmemory_recall", { program: PROGRAM })).rejects.toThrow(
+      /no board work on program/,
+    )
+
+    await task("ses_hunter", OTHER, "beta")
+    const second = contextEvent()
+    await plugin.context("ses_hunter", second)
+    expect(textOf(second.system)).toContain("Beta memory line")
+    expect(textOf(second.system)).not.toContain("Alpha memory line")
+    await expect(plugin.call("ses_hunter", "zmemory_recall", { program: PROGRAM })).rejects.toThrow(
+      /Its programs: example\/beta/,
+    )
+    const recalled = await plugin.call("ses_hunter", "zmemory_recall", { program: OTHER })
+    expect(recalled).toContain("Beta memory line")
+    expect(optmem.notes(OTHER).length).toBe(1)
+  })
+})
+
+describe("reviewing agents in a campaign", () => {
+  test.each([
+    ["ses_critic", "critic"],
+    ["ses_review_desk", "review-desk"],
+  ])("%s still gets no memory and no memory tools", async (sessionID, agent) => {
+    const { plugin, task, seed } = await world()
+    await seed(PROGRAM, "Hidden from reviewers")
+    await task(sessionID, PROGRAM, agent)
+    const hook = contextEvent()
+    await plugin.context(sessionID, hook)
+    expect(textOf(hook.system)).not.toContain("Hidden from reviewers")
+    expect(hook.tools.zmemory_note).toBeUndefined()
+    expect(hook.tools.zmemory_recall).toBeUndefined()
+    expect(hook.tools.zmemory_due).toBeUndefined()
+    expect(hook.tools.zmemory_summary).toBeUndefined()
+    await expect(plugin.call(sessionID, "zmemory_recall", {})).rejects.toThrow(/reviewing/)
+  })
+})
