@@ -225,7 +225,7 @@ Skills: @poc-video-production (how to record and check), @zubug-data,
   or the user's brief `.scratch/video/feedback/<round>.md`. Apply every item
   in one take.
 - With a user brief, stop after the dry run and return `still_ready` with
-  the still paths. Record only when the orchestrator says the user accepted
+  the still paths. Record only when the foreman says the user accepted
   the stills (@zubug-workflow "Video feedback from the user").
 
 ## Procedure
@@ -240,12 +240,12 @@ with `zb video record`, `zb video frames`, `zb video scan` and
 ## Rules
 
 - Privileged setup (role accounts, scoped sudo rules, a root display, a
-  docker group change) goes orchestrator -> environment -> user. Never run
+  docker group change) goes foreman -> environment -> user. Never run
   `sudo` here. The one-dedicated-account limit applies to target and vendor
   accounts, not to these local lab roles.
 - If the environment the verified PoC needs is missing (cache holds only
   rebuildable files), do not rebuild it by hand or wait for it: return
-  `blocked`, naming what is missing, and ask the orchestrator to have
+  `blocked`, naming what is missing, and ask the foreman to have
   `environment` build it again.
 - Disclose scripted input and off-camera setup in `CAPTURE-NOTES.md`.
   Automation is fine; claiming a hand-made capture when it is scripted is

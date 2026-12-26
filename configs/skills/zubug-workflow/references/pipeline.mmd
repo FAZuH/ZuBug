@@ -10,7 +10,7 @@ flowchart LR
 
     hunter --> poc
     poc -->|PASS| pocv["poc-video"]
-    poc -->|"BLOCKED / NEEDS_APPROVAL"| orch["orchestrator + user"]
+    poc -->|"BLOCKED / NEEDS_APPROVAL"| orch["foreman + user"]
     orch -->|approval| poc
     orch -->|rework| hunter
     poc -->|NEGATIVE| closed["hunt closed-negative"]

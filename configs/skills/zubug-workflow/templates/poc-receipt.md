@@ -6,4 +6,4 @@ with its `section`, `checklist` or `verdict` part; `render_stages(ref: <ref>)` r
 `.scratch/stages/30_POC.md` and `.scratch/stages/30_POC_RECEIPT.md`. The
 view shape lives in the Rust renderers; `check_finding` warns B12 on
 drift. The poc agent still returns its own STATE receipt line to the
-orchestrator.
+foreman.

@@ -128,4 +128,4 @@ On submission day, before the packet is called ready:
 | critic | Mandatory out-of-scope counterargument on the tested asset itself. |
 | drafter | Submission-day live recheck; record the evidence in `DRAFT.md`. |
 | review-desk | Readiness includes a passed, current live recheck; no payout band or submit-link answer for a finding until then. |
-| orchestrator | GateTest and GateMission consume these verdicts; a parent row never inherits, only an explicit wildcard, bare repository owner or org row matches. |
+| foreman | GateTest and GateMission consume these verdicts; a parent row never inherits, only an explicit wildcard, bare repository owner or org row matches. |

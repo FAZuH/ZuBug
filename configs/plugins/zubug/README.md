@@ -207,7 +207,7 @@ Sessions become campaign sessions when the campaign code registers a root
 (`coordinator` or `orchestrator`, stored in `zubug.campaign.v1:<origin>` in
 `ctx.storage`); their descendants follow through `session.get`, `session.list`,
 `session.created` and the `subagent` result. Counted sessions are the descendants of
-an orchestrator, except `review-desk` and `review-assistant`. Every other session is
+the foreman session (the `orchestrator` role), except `review-desk` and `review-assistant`. Every other session is
 left alone and never reported.
 
 - `POST /plugin/check-in` every 5 s at first, backing off to 60 s (to 30 s while
@@ -235,10 +235,10 @@ left alone and never reported.
 - `interrupt: true` latches every counted session first (the `context` hook throws
   and fails the turn before a model call), then interrupts each, kills their
   background shell process groups (`shell.created` pid, SIGTERM then SIGKILL after
-  3 s) and releases their board claims; this repeats each round. The orchestrator
+  3 s) and releases their board claims; this repeats each round. The foreman
   is never latched or interrupted. A campaign that ended or was replaced stops its
   counted sessions the same way. When the stop is lifted the latch goes and the
-  orchestrator is told to continue (`resume: true`). Board notices do not resume a
+  foreman is told to continue (`resume: true`). Board notices do not resume a
   latched session.
 - Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
   woken for those only). Leaving the label off a task a campaign needs makes it
