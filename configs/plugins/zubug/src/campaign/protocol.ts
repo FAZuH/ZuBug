@@ -1,0 +1,189 @@
+// The wire shapes of the campaign routes under /plugin/*, and their parsing.
+import { asRecord } from "../json.js"
+
+export type Mode = "warn" | "soft" | "force"
+
+export interface Stop {
+  scope: "fleet" | "machine"
+  cause: "admin" | "budget"
+  budget?: string
+  mode: Mode
+  since?: string
+  interrupt: boolean
+}
+
+export interface Limit {
+  scope: string
+  budget: string
+  limit: number
+  used: number
+  mode?: Mode
+}
+
+export interface Campaign {
+  id: string
+  status: string
+  task_label?: string
+  programs: string[]
+  instruction?: string
+  targets: string[]
+  joined_at?: string
+  assignment?: { coordinator: boolean; orchestrator: boolean }
+}
+
+export interface WarnGrace {
+  percent: number
+  seconds: number
+}
+
+export const DEFAULT_GRACE: WarnGrace = { percent: 120, seconds: 300 }
+
+export interface Tokens {
+  input: number
+  output: number
+  reasoning: number
+  cache_read: number
+  cache_write: number
+}
+
+export interface Ready {
+  workspace: boolean
+  model: boolean
+  context_watch: boolean
+}
+
+export interface SessionReport {
+  session: string
+  parent: string | null
+  role: string
+  state: "running" | "idle" | "ended"
+  counts: boolean
+  tokens: Tokens
+}
+
+export interface CheckIn {
+  api: 1
+  machine: string
+  boot_id: string
+  zb_version: string
+  ready: Ready
+  campaign: string | null
+  sessions: SessionReport[]
+  slots: string[]
+  findings: string[]
+  quota_wait_until: null
+  warnings: never[]
+  applied: string[]
+}
+
+export interface Answer {
+  campaign: Campaign | null
+  stop: Stop | null
+  limits: Limit[]
+  warnGrace: WarnGrace
+  autoAccept: boolean
+  goneSlots: string[]
+}
+
+const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined)
+const number = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? value : undefined
+const texts = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : []
+const mode = (value: unknown): Mode | undefined =>
+  value === "warn" || value === "soft" || value === "force" ? value : undefined
+
+export function parseCampaign(raw: unknown): Campaign | undefined {
+  const record = asRecord(raw)
+  const id = text(record?.id)
+  if (!record || !id) return undefined
+  const assignment = asRecord(record.assignment)
+  return {
+    id,
+    status: text(record.status) ?? "",
+    ...(text(record.task_label) ? { task_label: text(record.task_label)! } : {}),
+    programs: texts(record.programs),
+    targets: texts(record.targets),
+    ...(text(record.instruction) ? { instruction: text(record.instruction)! } : {}),
+    ...(text(record.joined_at) ? { joined_at: text(record.joined_at)! } : {}),
+    ...(assignment
+      ? { assignment: { coordinator: assignment.coordinator === true, orchestrator: assignment.orchestrator === true } }
+      : {}),
+  }
+}
+
+export function parseStop(raw: unknown): Stop | undefined {
+  const record = asRecord(raw)
+  if (!record) return undefined
+  const budget = text(record.budget)
+  return {
+    scope: record.scope === "machine" ? "machine" : "fleet",
+    cause: record.cause === "budget" ? "budget" : "admin",
+    ...(budget ? { budget } : {}),
+    // A mode this version does not know is taken as the strictest one.
+    mode: mode(record.mode) ?? "force",
+    ...(text(record.since) ? { since: text(record.since)! } : {}),
+    interrupt: record.interrupt === true,
+  }
+}
+
+export function parseLimits(raw: unknown): Limit[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((value) => {
+    const record = asRecord(value)
+    const budget = text(record?.budget)
+    const limit = number(record?.limit)
+    if (!record || !budget || limit === undefined) return []
+    const stopMode = mode(record.mode)
+    return [
+      {
+        scope: text(record.scope) ?? "fleet",
+        budget,
+        limit,
+        used: number(record.used) ?? 0,
+        ...(stopMode ? { mode: stopMode } : {}),
+      },
+    ]
+  })
+}
+
+export function parseGrace(raw: unknown): WarnGrace {
+  const record = asRecord(raw)
+  return {
+    percent: number(record?.percent) ?? DEFAULT_GRACE.percent,
+    seconds: number(record?.seconds) ?? DEFAULT_GRACE.seconds,
+  }
+}
+
+/** `undefined` for anything that is not a check-in answer. */
+export function parseAnswer(raw: unknown): Answer | undefined {
+  const record = asRecord(raw)
+  if (!record || !("campaign" in record)) return undefined
+  const campaign = record.campaign === null ? null : parseCampaign(record.campaign)
+  if (campaign === undefined) return undefined
+  return {
+    campaign,
+    stop: parseStop(record.stop) ?? null,
+    limits: parseLimits(record.limits),
+    warnGrace: parseGrace(record.warn_grace),
+    autoAccept: record.auto_accept === true,
+    goneSlots: texts(record.gone_slots),
+  }
+}
+
+export const NO_TOKENS: Tokens = { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 }
+
+/** OpenCode's `{input, output, reasoning, cache: {read, write}}`, never lower than `before`. */
+export function raiseTokens(before: Tokens, raw: unknown): Tokens {
+  const record = asRecord(raw)
+  if (!record) return before
+  const cache = asRecord(record.cache)
+  const high = (old: number, value: unknown): number => Math.max(old, number(value) ?? 0)
+  return {
+    input: high(before.input, record.input),
+    output: high(before.output, record.output),
+    reasoning: high(before.reasoning, record.reasoning),
+    cache_read: high(before.cache_read, cache?.read),
+    cache_write: high(before.cache_write, cache?.write),
+  }
+}

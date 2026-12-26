@@ -6,6 +6,7 @@ import { postMessage } from "../../lib/tasks.js"
 import type { Watcher } from "../../lib/watcher.js"
 import type { PluginContextLike, RegistrationLike } from "../server.js"
 import { act, claim } from "./actions.js"
+import type { CampaignLabel } from "./board.js"
 import { waitedFor } from "./checks.js"
 import { channelOf, create } from "./create.js"
 import { explain } from "./errors.js"
@@ -32,6 +33,8 @@ export interface ToolContext {
   programs: Programs
   token: () => string | undefined
   log: (error: unknown) => void
+  /** Set on a machine that takes campaign work. */
+  campaignLabel?: CampaignLabel
   /** Added below: the thread as text, marked read. */
   thread: (as: string, id: string, query?: { limit?: number; after?: string }) => Promise<string>
 }
@@ -137,7 +140,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       action === "create"
         ? await create(context, entry, input)
         : action === "claim"
-          ? await claim(context, session, entry, input)
+          ? await claim(context, session, entry, input, await context.campaignLabel?.(sessionID))
           : await act(context, sessionID, session, entry, action, input)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }

@@ -45,6 +45,7 @@ Precedence, highest first:
 | Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
 | Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
+| Campaigns | `ZUBUG_CAMPAIGNS` env | `plugin.json` `campaigns` | `config.env` `ZUBUG_CAMPAIGNS` | off |
 
 `plugin.json` is a JSON object, `config.env` is `KEY=VALUE` lines (comments
 ignored, surrounding quotes stripped). The token file is read and trimmed; a
@@ -195,6 +196,61 @@ is kept watched until then. A task whose block ended is taken only by number.
 `lib.json`. Never edit it here: change it there, then run
 `python3 scripts/board-lib.py update <commit>`. CI runs `board-lib.py check`.
 
+## Campaigns
+
+Off unless the machine is enrolled (`campaigns` above). Only the plugin instance of
+the workspace location (`<project>/.zubug` with `"role": "workspace"`) checks in, and
+only with a server URL configured; every other location and every unenrolled machine
+behaves as above, with no `/plugin/*` request and no campaign hooks.
+
+Sessions become campaign sessions when the campaign code registers a root
+(`coordinator` or `orchestrator`, stored in `zubug.campaign.v1:<origin>` in
+`ctx.storage`); their descendants follow through `session.get`, `session.list`,
+`session.created` and the `subagent` result. Counted sessions are the descendants of
+an orchestrator, except `review-desk` and `review-assistant`. Every other session is
+left alone and never reported.
+
+- `POST /plugin/check-in` every 5 s at first, backing off to 60 s (to 30 s while
+  slots are held, capped there until one succeeds), with `api: 1`, machine name,
+  a per-process `boot_id`, `zb_version` from `zb --version`, truthful `ready`
+  (`workspace`, `model`, `context_watch`), sessions, slots, findings,
+  `quota_wait_until: null` and `warnings: []`. A 404 or non-JSON answer means a
+  server without campaigns: quiet, back off. A failed check-in means offline.
+- Tokens are the session's running totals, mapped to `cache_read`/`cache_write`,
+  never lowered. Findings are refs from `create_finding`, and `update_finding`
+  whose `set` includes a `state=` entry, in campaign sessions. Endings and
+  findings are listed until a check-in succeeds.
+- A counted subagent's `subagent` call takes slot `s-<caller session>-<call id>`
+  first (`PUT /plugin/slots/{slot}`); a refusal throws its reason at the model, an
+  unreachable server throws too. A follow-up to a running subagent takes no new
+  slot, and resuming a stopped one is refused. A slot is renewed by check-in and
+  released when the child ends with nothing left to wake it, when the call fails,
+  or after 60 s idle. A slot the server dropped (`gone_slots`) is taken again for a
+  child that still runs.
+- While a stop applies (any mode) campaign sessions cannot start subagents or claim
+  board tasks; also with no campaign, one that is not running, or an unreachable
+  server. Campaign sessions cannot create or prompt sessions, or create, update or
+  resume automations. Nothing else is disabled. `warn` sends running counted
+  sessions a wrap-up message with `resume: false` every 60 s; `soft` refuses only.
+- `interrupt: true` latches every counted session first (the `context` hook throws
+  and fails the turn before a model call), then interrupts each, kills their
+  background shell process groups (`shell.created` pid, SIGTERM then SIGKILL after
+  3 s) and releases their board claims; this repeats each round. The orchestrator
+  is never latched or interrupted. A campaign that ended or was replaced stops its
+  counted sessions the same way. When the stop is lifted the latch goes and the
+  orchestrator is told to continue (`resume: true`). Board notices do not resume a
+  latched session.
+- Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
+  woken for those only). Leaving the label off a task a campaign needs makes it
+  unclaimable by campaign sessions.
+- Offline: the last `limits` are kept and time and tokens are checked locally from
+  the last successful check-in (a `warn` interrupt follows its grace time);
+  `auto_accept` is treated as off. A stop or campaign from the last answer still
+  applies. A restart loads the state before the first hook runs.
+
+`ctx.options._campaign` seams used by tests: `manual`, `intervalMs`, `now`,
+`zbVersion`, `onStart(api)`.
+
 ## Tests
 
 `bun test` in this directory (CI runs it in the `web` job). `test/board/` runs
@@ -203,6 +259,8 @@ the board server of `deploy/zb-serve/board/`: run `npm ci` there first.
 endpoint: hooks are callable, `synthetic` records injections, and the MCP
 transport answers the handshake and any tool a test registers, so nothing
 sleeps and no server is needed. `test/e2e.test.ts` drives both channels in one
-scenario (presence push and event injection). Fixtures are created under the
+scenario (presence push and event injection). `test/campaign/` drives the campaign rules against a
+fake `/plugin/*` server (and the board server for label filtering, released claims
+and wakes). Fixtures are created under the
 repository `.scratch/` (gitignored) and removed after each test; heartbeat and
 poller tests use Bun's fake timers.
