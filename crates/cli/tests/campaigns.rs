@@ -315,6 +315,38 @@ impl Web {
             text.as_deref().map(str::as_bytes),
         )
     }
+    fn plugin(&self, method: &str, path: &str, body: Option<&Value>) -> HttpResponse {
+        let auth = format!("Bearer {TOKEN}");
+        let text = body.map(Value::to_string);
+        let mut headers = vec![("Authorization", auth.as_str())];
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json"));
+        }
+        http_request(
+            self.serve.port,
+            method,
+            path,
+            &headers,
+            text.as_deref().map(str::as_bytes),
+        )
+    }
+}
+
+fn checkin_body(campaign: Option<&str>) -> Value {
+    json!({
+        "api": 1,
+        "machine": "hunt-box-1",
+        "boot_id": "b-1",
+        "zb_version": zb_core::API_VERSION,
+        "ready": {"workspace": true, "model": true, "context_watch": true},
+        "campaign": campaign,
+        "sessions": [],
+        "slots": [],
+        "findings": [],
+        "quota_wait_until": null,
+        "warnings": [],
+        "applied": [],
+    })
 }
 
 #[test]
@@ -599,4 +631,174 @@ fn web_campaign_routes_follow_the_contract_and_are_admin_only() {
         &[("Authorization", "Bearer wrong-token")],
     );
     assert_eq!(wrong.status, 401);
+}
+
+#[test]
+fn plugin_routes_require_bearer_refuse_origin_and_update_machines() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let body = checkin_body(None);
+
+    let missing = http_request(
+        web.serve.port,
+        "POST",
+        "/plugin/check-in",
+        &[("Content-Type", "application/json")],
+        Some(body.to_string().as_bytes()),
+    );
+    assert_eq!(missing.status, 401);
+    let wrong_cookie = web.request(
+        "POST",
+        "/plugin/check-in",
+        Some(&web.admin),
+        Some(&body),
+        &[],
+    );
+    assert_eq!(wrong_cookie.status, 401, "web session is not plugin auth");
+    let origin = http_request(
+        web.serve.port,
+        "POST",
+        "/plugin/check-in",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", "Bearer campaign-wrong"),
+            ("Origin", "http://elsewhere.example"),
+        ],
+        Some(body.to_string().as_bytes()),
+    );
+    assert_eq!(origin.status, 401);
+    let origin_ok = http_request(
+        web.serve.port,
+        "POST",
+        "/plugin/check-in",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {TOKEN}")),
+            ("Origin", "http://elsewhere.example"),
+        ],
+        Some(body.to_string().as_bytes()),
+    );
+    assert_eq!(origin_ok.status, 403, "{}", origin_ok.text());
+
+    let response = web.plugin("POST", "/plugin/check-in", Some(&body));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["limits"], json!([]));
+    assert_eq!(response["open_requests"], json!([]));
+    assert_eq!(response["decisions"], json!([]));
+    assert_eq!(response["gone_slots"], json!([]));
+
+    let machines = web.admin("GET", "/api/machines", None).json();
+    assert_eq!(machines["count"], json!(1));
+    assert_eq!(machines["machines"][0]["healthy"], json!(true));
+
+    let mut bad_api = body.clone();
+    bad_api["api"] = json!(99);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&bad_api));
+    assert_eq!(response.status, 409, "{}", response.text());
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let machine = &machines["machines"][0];
+    assert_eq!(machine["healthy"], json!(false));
+    assert_eq!(machine["problems"], json!(["version"]));
+
+    let mut missing_counts = body.clone();
+    missing_counts["sessions"] = json!([{
+        "session": "ses_a1",
+        "parent": null,
+        "role": "hunter",
+        "state": "running",
+        "tokens": {"input": 1, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
+    }]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&missing_counts));
+    assert_eq!(response.status, 400, "{}", response.text());
+}
+
+#[test]
+fn plugin_slots_follow_the_contract_and_are_bearer_only() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let budgets = web.admin(
+        "POST",
+        "/api/budgets",
+        Some(&json!({
+            "fleet": {"subagents": {"limit": 1}},
+            "machines": {}
+        })),
+    );
+    assert_eq!(budgets.status, 200, "{}", budgets.text());
+    let campaign = web
+        .admin(
+            "POST",
+            "/api/campaigns",
+            Some(&json!({
+                "programs": ["example-platform/example-program"],
+                "instruction": "Look at the export features.",
+                "targets": [],
+                "coordinator_machine": "hunt-box-1"
+            })),
+        )
+        .json();
+    let id = campaign["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let unauth = http_request(
+        web.serve.port,
+        "PUT",
+        "/plugin/slots/s-1",
+        &[("Content-Type", "application/json")],
+        Some(slot_body.to_string().as_bytes()),
+    );
+    assert_eq!(unauth.status, 401);
+    let denied = web.request(
+        "PUT",
+        "/plugin/slots/s-1",
+        Some(&web.admin),
+        Some(&slot_body),
+        &[],
+    );
+    assert_eq!(denied.status, 401);
+
+    let granted = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
+    assert_eq!(granted.status, 200, "{}", granted.text());
+    let granted = granted.json();
+    assert_eq!(granted["granted"], json!(true));
+    assert!(granted["expires_at"].is_string());
+    let repeated = web
+        .plugin("PUT", "/plugin/slots/s-1", Some(&slot_body))
+        .json();
+    assert_eq!(repeated, granted);
+    let capped = web.plugin(
+        "PUT",
+        "/plugin/slots/s-2",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"})),
+    );
+    assert_eq!(
+        capped.json(),
+        json!({"granted": false, "reason": "fleet_cap"})
+    );
+
+    let check_in = web.plugin(
+        "POST",
+        "/plugin/check-in",
+        Some(&{
+            let mut body = checkin_body(Some(&id));
+            body["slots"] = json!(["s-1"]);
+            body
+        }),
+    );
+    assert_eq!(check_in.status, 200, "{}", check_in.text());
+    assert_eq!(check_in.json()["gone_slots"], json!([]));
+
+    let delete = web.plugin("DELETE", "/plugin/slots/s-1", None);
+    assert_eq!(delete.status, 204, "{}", delete.text());
+    let regrant = web.plugin(
+        "PUT",
+        "/plugin/slots/s-2",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"})),
+    );
+    assert_eq!(regrant.json()["granted"], json!(true));
 }

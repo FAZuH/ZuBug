@@ -6,6 +6,7 @@ use zb_core::store::Store;
 use crate::httpd;
 use crate::web::clamp_limit;
 use crate::web::err_response;
+use crate::web::path_segments;
 use crate::web::q_i64;
 use crate::web::QueryMap;
 use crate::web::WebState;
@@ -127,4 +128,37 @@ pub(crate) fn dispatch(
         _ => return None,
     };
     Some(response)
+}
+
+pub(crate) fn plugin_dispatch(
+    st: &WebState,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> httpd::Response {
+    let store = Store::new(st.root.clone());
+    let now = campaigns::utc_now();
+    let owned = path_segments(path);
+    let seg: Vec<&str> = owned.iter().map(String::as_str).collect();
+    match seg.as_slice() {
+        ["plugin", "check-in"] => match method {
+            "POST" => match parse_body(body) {
+                Ok(value) => respond(campaigns::plugin_check_in(&store, &value, now), 200),
+                Err(response) => response,
+            },
+            _ => allowed("POST"),
+        },
+        ["plugin", "slots", slot] => match method {
+            "PUT" => match parse_body(body) {
+                Ok(value) => respond(campaigns::plugin_slot_put(&store, slot, &value, now), 200),
+                Err(response) => response,
+            },
+            "DELETE" => match campaigns::plugin_slot_delete(&store, slot) {
+                Ok(()) => httpd::Response::empty(204),
+                Err(err) => error_response(err),
+            },
+            _ => allowed("PUT, DELETE"),
+        },
+        _ => err_response(404, "not found"),
+    }
 }

@@ -86,6 +86,19 @@ compose up -d --wait --wait-timeout 120
 printf '{"password":"%s"}' "$PASSWORD" |
   expect "login setup" 200 "$(status -c "$WORK/cookies" -H 'Content-Type: application/json' --data-binary @- "$BASE/api/auth/setup")"
 
+# The proxy passes /plugin/* through with the bearer token and the server
+# refuses a browser Origin on those routes.
+API_VERSION=$(curl -s --max-time 20 "$BASE/api/version" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["api_version"])')
+printf '{"api":1,"machine":"proxy-test-box","boot_id":"b-1","zb_version":"%s","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}' "$API_VERSION" >"$WORK/checkin.json"
+checkin() { status -H 'Content-Type: application/json' --data-binary @"$WORK/checkin.json" "$@"; }
+expect "plugin check-in without token" 401 "$(checkin "$BASE/plugin/check-in")"
+expect "plugin check-in with login cookie" 401 "$(checkin -b "$WORK/cookies" "$BASE/plugin/check-in")"
+expect "plugin check-in through proxy" 200 "$(checkin -H "@$WORK/bearer" "$BASE/plugin/check-in")"
+expect "plugin check-in foreign origin" 403 "$(checkin -H "@$WORK/bearer" -H 'Origin: http://elsewhere.example' "$BASE/plugin/check-in")"
+expect "plugin slot without token" 401 "$(status -X PUT -H 'Content-Type: application/json' -d '{"campaign":"c-1","machine":"proxy-test-box","session":"ses_a1"}' "$BASE/plugin/slots/s-1")"
+expect "plugin machine visible" "proxy-test-box" "$(curl -s --max-time 20 -b "$WORK/cookies" "$BASE/api/machines" | json 'd["machines"][0]["name"]')"
+
 # Without a login or token nothing under /board/ answers, and a page leads to the login.
 expect "api without login" 401 "$(status "$BASE/board/api/tasks")"
 expect "post without login" 401 "$(status -X POST "$BASE/board/api/tasks")"
