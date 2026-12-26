@@ -1709,9 +1709,10 @@ the web:
 (`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
 or `gave_up`). A machine is healthy when it checked in within 120 s, its
 `zb_version` has the server's major/minor version, and its readiness reports
-`workspace`, `model` and `context_watch` all true. An unhealthy machine gets no
-campaign (check-in answers `campaign: null`) and its slots in `check-in.slots`
-are freed; `POST /api/machines/<name>`
+`workspace`, `model` and `context_watch` all true. An unhealthy machine frees
+its slots in `check-in.slots` and gets no work (`campaign.assignment: null` if
+it has joined the live campaign, otherwise `campaign: null`); it does not join
+while unhealthy. `POST /api/machines/<name>`
 takes `{"auto_accept": true|false}` and stores the switch; it defaults off.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
@@ -1744,8 +1745,11 @@ It answers the campaign this machine has work for (or `null`), the strictest
 `warn_grace`, `auto_accept`, `gone_slots` for listed slots the server no longer
 holds, and empty `open_requests` and `decisions` lists until the permissions
 step. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
-`task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine gets no
-campaign; its slots are freed and listed in `gone_slots`. An unsupported `api`
+`task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine frees its
+slots and lists them in `gone_slots`: if it has joined the live campaign it
+still gets `campaign` (with its status), `stop` and `limits`, with
+`campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
+does not join while unhealthy. An unsupported `api`
 is `409`, records the machine's `version` problem and frees its slots; every
 session needs `counts`. The required fields are `api`, `machine`, each session's `session`
 and `counts`; every other top-level field is optional and accepts `null` as
@@ -1768,7 +1772,8 @@ The plugin chooses the slot id, so repeating the same id returns the same
 grant without taking another slot; the refusal checks (stopped campaign,
 applicable stop, machine health, reached cap) run before a repeat is granted.
 A stopped campaign, an applicable stop, an unhealthy machine or a reached cap
-refuses. `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+refuses (`stopped` wins over `unhealthy` when a stopped campaign or applicable
+stop applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 ### Web accounts and reviewers
 
