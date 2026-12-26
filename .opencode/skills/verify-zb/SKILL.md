@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, or checking MCP tool parity. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, or verifying the budgets, campaigns, machines and plugin HTTP routes. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -9,8 +9,8 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose task tools run CLI leaves (19 in the `default` toolset, more behind
 `--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived process is
-`zb serve`, an HTTP MCP server that `serve-probe` starts and stops inside a
-run. Otherwise verification means building the real binary once and
+`zb serve`, the HTTP MCP and web server that `serve-probe` and
+`campaigns-probe` start and stop inside a run. Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
 playbook set this skill was generated under; a lane is its control surface
@@ -260,6 +260,13 @@ throughout). `--help` prints the same list.
   a run-local 0600 token, assert 401s, initialize, 19 tools, a `get_path`
   call, one SSE program event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
+- `scripts/control-zb campaigns-probe <run>`: start `zb serve` on loopback with
+  a run-local 0600 token and cover the admin-only `/api/budgets`,
+  `/api/campaigns*` and `/api/machines*` routes, the bearer
+  `/plugin/check-in` and `/plugin/slots/{slot}` routes, and the
+  `/api/auth/check` role contract the proxy uses for `/board/*`; evidence
+  lands in `<run>/evidence/campaigns-*`; exit nonzero on any failed
+  assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -281,16 +288,16 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
-Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
-transcript (the probe fails loudly if `python3` is missing rather than
-guessing at the JSON), and `curl` for `serve-probe`.
+Dependencies: `cargo` for `build`, `python3` to parse the MCP and campaigns
+probe transcripts (the probes fail loudly if `python3` is missing rather than
+guessing at the JSON), and `curl` for `serve-probe` and `campaigns-probe`.
 
 ## Gotchas
 
 - No TUI and no daemon. `zb mcp` speaks one compact JSON-RPC message per
   line on stdio and exits 0 on EOF; `zb serve` is the one long-lived
-  process, and only `serve-probe` starts it (loopback, ephemeral port,
-  run-local token) and stops it with SIGTERM.
+  process, and only `serve-probe` and `campaigns-probe` start it (loopback,
+  ephemeral port, run-local token) and stop it with SIGTERM.
 - `--root` pins the store only. Without also scrubbing inherited
   `XDG_*`/`ZUBUG_*` overrides, pinning `HOME` and emptying
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution can pick a host XDG or ZUBUG path
@@ -332,3 +339,9 @@ guessing at the JSON), and `curl` for `serve-probe`.
 - This skill is repo-local dev tooling. `install.sh` ships `configs/` plus
   the `zb` binary as `bin/zb` only, so nothing under `.opencode/skills/verify-zb/` is ever installed
   into a store or workspace.
+- The SPA shell at `GET /` is embedded from the gitignored
+  `crates/cli/web-dist/` build, so a fresh worktree without
+  `cd web && npm ci && npm run build` answers `404` on `GET /` while the
+  API and MCP routes work normally. Record that as a missing `web-dist`
+  precondition and skip the static-shell check; do not attribute it to a
+  server change (feature 07).
