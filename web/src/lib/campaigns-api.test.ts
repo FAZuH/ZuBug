@@ -90,15 +90,25 @@ test("loading a campaign detail, budgets, machines and program choices read thei
   ]);
 });
 
-test("creating a campaign posts all inputs and returns the campaign", async () => {
+test("creating a campaign posts all inputs and returns its id", async () => {
   answer({ campaign: { id: "c-4", status: "prepared", programs: [], targets: [] } }, 201);
   const result = await createCampaign(input);
-  expect(result.kind === "ok" && result.campaign.id).toBe("c-4");
+  expect(result).toEqual({ kind: "ok", id: "c-4" });
   expect([calls[0].url, calls[0].init.method, calls[0].init.body]).toEqual([
     "/api/campaigns",
     "POST",
     JSON.stringify(input),
   ]);
+});
+
+test("a create answer with only an id is enough to open the campaign", async () => {
+  answer({ id: "c-9" }, 201);
+  expect(await createCampaign(input)).toEqual({ kind: "ok", id: "c-9" });
+});
+
+test("a create answer without a campaign id confirms nothing", async () => {
+  answer({ ok: true }, 201);
+  expect(await createCampaign(input)).toEqual({ kind: "failed", message: "The server's answer was not understood." });
 });
 
 test("a 409 on create shows the server's error", async () => {

@@ -117,15 +117,16 @@ function jsonBody(method: string, body?: unknown): RequestInit {
 }
 
 export type CampaignCreateResult =
-  | { kind: "ok"; campaign: Campaign }
+  | { kind: "ok"; id: string }
   | { kind: "failed"; message: string };
 
 export async function createCampaign(input: CampaignFullInput): Promise<CampaignCreateResult> {
   const result = await send(campaignsUrl, jsonBody("POST", input), "Could not create the campaign.");
   if (result.kind === "failed") return result;
   const campaign = parseCampaign(result.data.campaign ?? result.data);
-  if (!campaign) return { kind: "failed", message: "The server's answer was not understood." };
-  return { kind: "ok", campaign };
+  const id = campaign?.id ?? (typeof result.data.id === "string" ? result.data.id : "");
+  if (!id) return { kind: "failed", message: "The server's answer was not understood." };
+  return { kind: "ok", id };
 }
 
 export type CampaignUpdateResult =

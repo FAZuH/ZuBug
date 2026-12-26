@@ -114,7 +114,7 @@ export const DEFAULT_BUDGET_MODES: Record<"time_seconds" | "tokens" | "findings"
   findings: "soft",
 };
 
-export const BUDGET_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export const BUDGET_SEVERITIES = ["critical", "high", "medium", "low", "info", "unknown"] as const;
 export type BudgetSeverity = (typeof BUDGET_SEVERITIES)[number];
 
 export const COUNTS_FROM_VALUES = ["poc_verified", "verified"] as const;

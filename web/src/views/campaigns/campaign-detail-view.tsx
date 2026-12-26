@@ -187,7 +187,7 @@ function CampaignDetailBody({ detail }: { detail: CampaignDetail }) {
       <div className="flex flex-wrap items-center gap-3">
         <Link
           to="/campaigns"
-          className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "-ml-2 text-muted-foreground hover:text-foreground")}
+          className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "-ml-2 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11")}
         >
           ← Campaigns
         </Link>

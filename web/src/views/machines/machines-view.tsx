@@ -2,7 +2,8 @@
 import { useState, type ReactNode } from "react";
 
 import { InlineConfirm } from "@/components/inline-confirm";
-import { ErrorAlert, LoadingRows, RefreshButton, ViewTitle } from "@/components/shared";
+import { PixelButton } from "@/components/pixel-button";
+import { ErrorAlert, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { setAutoAccept } from "@/lib/campaigns-api";
 import {
@@ -177,7 +178,9 @@ export function MachinesView() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <ViewTitle>Machines</ViewTitle>
-        <RefreshButton onClick={() => void machinesStore.refresh()} />
+        <PixelButton icon="refresh" onClick={() => void machinesStore.refresh()}>
+          Refresh
+        </PixelButton>
       </div>
 
       {machines.data === null && machines.error ? (
