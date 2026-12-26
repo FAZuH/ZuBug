@@ -308,6 +308,12 @@ permissions:
   - action: zb*_plan_gc
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
 ---
 
 One task, one program surface. You prove or disprove a

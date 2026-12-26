@@ -9,6 +9,7 @@ import { createController, type Controller } from "./controller.js"
 import { CHECK_IN_MS } from "./limits.js"
 import { enrolled, isWorkspace, readiness, zbVersion } from "./machine.js"
 import { createRegistry } from "./registry.js"
+import type { BoardActions } from "./request-flow.js"
 import { campaignRuntime } from "./runtime.js"
 import { emptyState, parseCampaignState, type CampaignState, type RootRole } from "./state.js"
 
@@ -23,6 +24,11 @@ const EVENT_TYPES = [
   "shell.created",
   "shell.exited",
   "shell.deleted",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
 ]
 
 /** What a running campaign code offers to whoever creates campaign sessions. */
@@ -98,12 +104,16 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
   const registry = createRegistry(() => state, ctx.session, () => void persist())
   let version: Promise<string> | undefined
   let release: (sessionID: string, note: string) => Promise<void> = async () => {}
+  let boardActions: BoardActions | undefined
   const controller: Controller = createController({
     state,
     runtime,
     registry,
     client: createClient(options.projectDir, origin),
     session: ctx.session,
+    ...(ctx.permission ? { permission: ctx.permission } : {}),
+    ...(ctx.session.form ? { form: ctx.session.form } : {}),
+    board: () => boardActions,
     machine: machineName(),
     now,
     persist,
@@ -123,6 +133,34 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
     await hook("execute.after", (event) => controller.afterTool({ ...event, zbTool: zbToolName(event.tool) })),
     await ctx.session.hook("context", (event) => controller.beforeTurn(event.sessionID)),
   ]
+  if (typeof ctx.tool?.transform === "function") {
+    registrations.push(
+      await ctx.tool.transform((editor) => {
+        editor.add({
+          name: "zubug_needs_you",
+          description:
+            "Ask the operator for something only they can do, such as creating an account. Parks the task and tells you to take other work; the answer and message are posted on the task's thread. Never include passwords, tokens or other secrets: describe the need, or give a deadbolt:// reference only when the operator sent one.",
+          input: {
+            type: "object",
+            properties: {
+              detail: { type: "string", description: "What only the operator can do, without secrets" },
+              task: { type: "string", description: "The board task number to park while you wait" },
+            },
+            required: ["detail"],
+            additionalProperties: false,
+          },
+          options: { codemode: false },
+          async execute(input: unknown, call: { sessionID: string }) {
+            const result = await controller.needsYou(String(call.sessionID), input)
+            return { content: result.content, metadata: { title: result.title } }
+          },
+        })
+      }),
+    )
+  }
+  await controller.scan().catch((error: unknown) => {
+    options.log(new Error(`campaign request scan: ${error instanceof Error ? error.message : String(error)}`))
+  })
 
   const events = ctx.event.subscribe({ types: EVENT_TYPES })[Symbol.asyncIterator]()
   void (async () => {
@@ -159,8 +197,9 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
   return {
     taskLabel: controller.taskLabel,
     /** Starts the loop. `releaseClaims` gives up the board claims of a stopped session. */
-    start(releaseClaims: typeof release): void {
+    start(releaseClaims: typeof release, actions?: BoardActions): void {
       release = releaseClaims
+      boardActions = actions
       seams.onStart?.({
         register(sessionID, role) {
           if (!state.campaign) throw new Error("no campaign to register a session for")
@@ -175,6 +214,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
     },
     async stop(): Promise<void> {
       // Last write: a round still on its way must not overwrite what the next instance saves.
+      controller.close()
       await persist()
       stopped = true
       if (timer !== undefined) clearTimeout(timer)

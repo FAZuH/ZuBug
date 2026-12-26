@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-26 (524 entries, 12 agents). This snapshot encodes
+// captured from the tree on 2026-12-26 (542 entries, 12 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
@@ -515,6 +515,8 @@ zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
 zb*_score_cvss | * | allow
 zb*_run_gate | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -561,6 +563,8 @@ zb*_set_receipt | * | allow
 zb*_render_stages | * | allow
 zb*_package_evidence | * | allow
 zb*_attach_file | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -620,6 +624,8 @@ zboard_post | * | allow
 zboard_read | * | allow
 zboard_inbox | * | allow
 zb*_register_gc | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # foreman.md
 * | * | allow
 # hunter.md
@@ -725,6 +731,8 @@ zb*_package_evidence | * | allow
 zb*_read_wiki | * | allow
 zb*_add_wiki_note | * | allow
 zb*_plan_gc | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -793,6 +801,8 @@ zboard_read | * | allow
 zboard_inbox | * | allow
 zb*_set_video | * | allow
 zb*_attach_file | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # poc.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -859,6 +869,8 @@ zb*_check_repo | * | allow
 zb*_run_gate | * | allow
 zb*_set_poc | * | allow
 zb*_render_stages | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 # research-synthesis.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -899,6 +911,8 @@ shell | zb finding attach * | deny
 shell | zb ledger add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
+question | * | allow
+zubug_needs_you | * | allow
 # review-assistant.md
 * | * | deny
 zb*_get_record | * | allow
@@ -964,6 +978,8 @@ shell | zb vendor set * | deny
 shell | zb program add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
+question | * | allow
+zubug_needs_you | * | allow
 # video-review.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -1009,6 +1025,8 @@ zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
+question | * | allow
+zubug_needs_you | * | allow
 "##;
 
 struct FixtureDir {
