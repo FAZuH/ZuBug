@@ -211,8 +211,12 @@ the shipped `coordinator` agent; the hunting session (the `orchestrator` role)
 uses the shipped `foreman` agent. If the workspace lacks the `foreman` agent
 (an old install), no hunting session is created under another agent and the
 check-in reports `ready.workspace` false. A hunting session later found on a
-different agent is switched back to `foreman` with `session.switchAgent` before
-its next turn; sessions opened by hand are never switched. The first prompt gives each the campaign's
+different agent is switched back to `foreman` with `session.switchAgent`: the
+`prompt` hook does it before a user prompt starts a turn, campaign notices do
+it before they send a synthetic message, and the `context` hook catches any
+other resumed turn (its running request already chose the old agent, so that
+switch takes effect on the following turn). Sessions opened by hand are never
+switched. The first prompt gives each the campaign's
 programs, targets, instruction and `task_label`; a prompt that fails is tried
 again on later rounds while the campaign runs. A campaign session's descendants
 follow through `session.get`, `session.list`, `session.created` and the
