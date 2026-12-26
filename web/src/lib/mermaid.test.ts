@@ -7,13 +7,10 @@ import {
   MERMAID_CONFIG,
   SYSTEM_FONT_STACK,
   mermaidDataUrl,
-  mermaidModelLoadsResource,
-  mermaidSourceAllowed,
-  mermaidSourceLoadsResource,
   mermaidSvgSize,
-  mermaidTextLoadsResource,
   sanitizeMermaidSvg,
 } from "./mermaid";
+import { MERMAID_FRAME_CSP, mermaidFrameDocument } from "./mermaid-frame-doc";
 
 mermaid.initialize(MERMAID_CONFIG);
 
@@ -39,6 +36,18 @@ test("mermaid fixes security-sensitive keys and denies directives from changing 
   );
 });
 
+test("the hidden mermaid frame gets a stricter document policy before its script", () => {
+  expect(MERMAID_FRAME_CSP).toContain("default-src 'none'");
+  expect(MERMAID_FRAME_CSP).toContain("script-src 'self'");
+  expect(MERMAID_FRAME_CSP).toContain("img-src data:");
+  const doc = mermaidFrameDocument("@font-face{font-family:X;src:url(/a.woff2)}", '/assets/frame.js?a="b"');
+  const meta = doc.indexOf('http-equiv="Content-Security-Policy"');
+  const script = doc.indexOf("<script");
+  expect(meta).toBeGreaterThan(-1);
+  expect(script).toBeGreaterThan(meta);
+  expect(doc).toContain("&quot;b&quot;");
+});
+
 test("a safe diagram SVG keeps its shapes, local references and size", () => {
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><g><path d="M0 0L10 10"/><rect width="120" height="80" fill="url(#grad)"/></g></svg>';
@@ -58,74 +67,6 @@ test("a linked node keeps its layout attributes when the link is removed", () =>
   expect(clean).toContain('data-look="classic"');
   expect(clean).toContain('id="source-node"');
   expect(clean).not.toMatch(/<a\b|xlink:href|href=|target=|rel=/i);
-});
-
-const IMAGE_MODEL_CASES: [string, string][] = [
-  ["quoted key", 'flowchart LR\n  A@{"img": "http://example.invalid/pixel.png", "w": 20, "h": 20} --> B'],
-  ["brace in label", 'flowchart LR\n  A@{ label: "x } y", img: "http://example.invalid/pixel.png", w: 20, h: 20 } --> B'],
-  ["hex escape key", 'flowchart LR\n  A@{"\\x69mg": "http://example.invalid/pixel.png", "w": 20, "h": 20} --> B'],
-  ["unicode escape key", 'flowchart LR\n  A@{"im\\u0067": "http://example.invalid/pixel.png", "w": 20, "h": 20} --> B'],
-  ["yaml anchor", 'flowchart LR\n  A@{ img: &pix "http://example.invalid/pixel.png", w: 20, h: 20 } --> B'],
-  ["multiline metadata", 'flowchart LR\n  A@{\nimg: "http://example.invalid/pixel.png"\nw: 20\nh: 20\n} --> B'],
-  ["yaml tag", 'flowchart LR\n  A@{ img: !!str "http://example.invalid/pixel.png" } --> B'],
-];
-
-test.each(IMAGE_MODEL_CASES)("mermaid parsed model refuses image source for %s", async (_name, source) => {
-  const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
-  expect(mermaidModelLoadsResource(diagram.db)).toBe(true);
-});
-
-test.each([
-  [
-    "click link",
-    'flowchart LR\n  A --> B\n  click A "http://example.invalid/clicked"',
-  ],
-  ["plain graph", "flowchart LR\n  A --> B"],
-])("mermaid parsed model allows diagram without images for %s", async (_name, source) => {
-  const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
-  expect(mermaidModelLoadsResource(diagram.db)).toBe(false);
-});
-
-test("model guard allows label text that names an image", () => {
-  const db = { vertices: new Map([["A", { text: "image: http://example.invalid/" }]]) };
-  expect(mermaidModelLoadsResource(db)).toBe(false);
-});
-
-test("model guard refuses remote sequence participant icons but allows embedded ones", () => {
-  const actor = (icon: string) => ({ state: { records: { actors: new Map([["A", { properties: { icon } }]]) } } });
-  expect(mermaidModelLoadsResource(actor("http://example.invalid/seq.png"))).toBe(true);
-  expect(mermaidModelLoadsResource(actor("//example.invalid/seq.png"))).toBe(true);
-  expect(mermaidModelLoadsResource(actor("@local"))).toBe(false);
-});
-
-test.each([
-  ["architecture icon text", { nodes: new Map([["db", { iconText: "<img src='http://example.invalid/arch.png'>" }]]) }, true],
-  [
-    "class math label",
-    { classes: { A: { label: "$$x$$ <img src='http://example.invalid/class.png'>" } } },
-    true,
-  ],
-  ["entity obfuscated icon text", { nodes: new Map([["db", { iconText: "&#60;img src='http://example.invalid/arch.png'&#62;" }]]) }, true],
-  [
-    "style url label",
-    { nodes: new Map([["db", { iconText: "<span style='background:url(http://example.invalid/style.png)'>x</span>" }]]) },
-    true,
-  ],
-  ["local gradient label", { nodes: new Map([["db", { iconText: "<span style='fill:url(#grad)'>x</span>" }]]) }, false],
-])("model guard checks dangerous label HTML for %s", (_name, db, unsafe) => {
-  expect(mermaidModelLoadsResource(db)).toBe(unsafe);
-});
-
-test("eventmodeling source with loading HTML or CSS is refused", () => {
-  expect(mermaidSourceLoadsResource('eventmodeling\ndata Foo {\n<img src="http://example.invalid/em.png">\n}\n')).toBe(true);
-  expect(mermaidSourceLoadsResource('eventmodeling\ndata Foo {\n<span style="background:url(http://example.invalid/em.png)">x</span>\n}\n')).toBe(true);
-  expect(mermaidSourceLoadsResource("eventmodeling\n  tf 01 evt Start")).toBe(false);
-});
-
-test("mermaid source allows the size limit and refuses one character over it", () => {
-  expect(mermaidSourceAllowed("flowchart LR\n  A --> B")).toBe(true);
-  expect(mermaidSourceAllowed("x".repeat(MAX_MERMAID_SOURCE))).toBe(true);
-  expect(mermaidSourceAllowed("x".repeat(MAX_MERMAID_SOURCE + 1))).toBe(false);
 });
 
 test("a foreignObject label keeps safe text and attributes", () => {
@@ -196,10 +137,6 @@ test("obfuscated style and namespaced event attributes are rejected", () => {
   );
   expect(clean).not.toBeNull();
   expect(clean).not.toMatch(/example\.invalid|xlink:on|onload|style=/i);
-});
-
-test("model text check ignores local CSS url references", () => {
-  expect(mermaidTextLoadsResource('<span style="fill:url(#grad)">x</span>')).toBe(false);
 });
 
 test("a mermaid data URL only carries a sanitized SVG image", () => {

@@ -1,30 +1,9 @@
-// A mermaid fence is just source until its diagram renders. Mermaid is a separate
-// chunk, imported only when this component mounts, and the result is shown only as
-// an inert SVG image: hostile diagrams cannot run scripts, add links or load URLs.
+// A mermaid fence is just source until its diagram renders. Mermaid runs in a
+// hidden frame with its own CSP; only the sanitised SVG image reaches this page.
 import { useEffect, useState, type ReactNode } from "react";
 
-import {
-  MERMAID_CONFIG,
-  mermaidDataUrl,
-  mermaidModelLoadsResource,
-  mermaidSourceAllowed,
-  mermaidSourceLoadsResource,
-  mermaidSvgSize,
-  sanitizeMermaidSvg,
-} from "@/lib/mermaid";
-
-let mermaidLoader: Promise<typeof import("mermaid").default> | null = null;
-let renderCounter = 0;
-
-function loadMermaid() {
-  if (mermaidLoader === null) {
-    mermaidLoader = import("mermaid").then(({ default: mermaid }) => {
-      mermaid.initialize(MERMAID_CONFIG);
-      return mermaid;
-    });
-  }
-  return mermaidLoader;
-}
+import { renderMermaidInFrame } from "@/lib/mermaid-frame";
+import { mermaidDataUrl, mermaidSvgSize, sanitizeMermaidSvg } from "@/lib/mermaid";
 
 interface Rendered {
   src: string;
@@ -38,21 +17,10 @@ export function MermaidDiagram({ source, fallback }: { source: string; fallback:
   useEffect(() => {
     let cancelled = false;
     setDiagram(null);
-    if (!mermaidSourceAllowed(source)) return;
 
     void (async () => {
       try {
-        const mermaid = await loadMermaid();
-        if (cancelled) return;
-        const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
-        if (cancelled) return;
-        if (
-          mermaidModelLoadsResource(diagram.db) ||
-          (diagram.type === "eventmodeling" && mermaidSourceLoadsResource(source))
-        )
-          return;
-        const id = `md-mermaid-${++renderCounter}`;
-        const { svg } = await mermaid.render(id, source);
+        const svg = await renderMermaidInFrame(source);
         if (cancelled) return;
         const clean = sanitizeMermaidSvg(svg);
         if (clean === null) return;

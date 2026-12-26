@@ -48,12 +48,6 @@ export const MERMAID_CONFIG: MermaidConfig = {
   secure: [...MERMAID_SECURE_KEYS],
 };
 
-export function mermaidSourceAllowed(source: string): boolean {
-  return source.length <= MAX_MERMAID_SOURCE;
-}
-
-/** The root guard runs after mermaid parses the diagram and before any render call. */
-
 const SVG_TAGS = new Set([
   "svg",
   "g",
@@ -183,63 +177,6 @@ function decodeForCheck(input: string): string {
 
 const CSS_UNSAFE =
   /(?:url\s*\(\s*(['"]?)(?!#)|(?:-webkit-)?image-set\s*\(|@import\b|@charset\b|@namespace\b|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|behavior\s*:|-moz-binding\s*:)/i;
-
-const LOADING_TAG =
-  /<\s*(?:img|image|picture|video|audio|source|track|iframe|frame|frameset|embed|object|applet|link|style|script|svg|use|input|portal|mglyph|base|meta)\b/i;
-const RESOURCE_ATTR = /<[^>]*\b(?:src|srcset|poster|background|srcdoc|data)\s*=/i;
-const NON_ANCHOR_HREF = /<\s*(?!\/)(?!a\b)[^>]*\b(?:href|xlink:href)\s*=/i;
-
-/** HTML or CSS that can make Mermaid load a resource when a label is inserted as HTML. */
-export function mermaidTextLoadsResource(text: string): boolean {
-  const decoded = decodeForCheck(text).replace(/\/\*[\s\S]*?\*\//g, "");
-  return LOADING_TAG.test(decoded) || RESOURCE_ATTR.test(decoded) || NON_ANCHOR_HREF.test(decoded) || CSS_UNSAFE.test(decoded);
-}
-
-export function mermaidSourceLoadsResource(source: string): boolean {
-  return mermaidTextLoadsResource(source);
-}
-
-/** Refuse any parsed model that carries an image field, a remote participant icon or loading label HTML. */
-export function mermaidModelLoadsResource(db: unknown): boolean {
-  const seen = new WeakSet<object>();
-  const visit = (value: unknown, key: string | undefined, parentKey: string | undefined): boolean => {
-    if (typeof value === "string") {
-      if ((key === "img" || key === "image") && value.trim().length > 0) return true;
-      if (key === "icon" && parentKey === "properties" && value.trim().length > 0 && !value.trim().startsWith("@")) return true;
-      return mermaidTextLoadsResource(value);
-    }
-    if (typeof value !== "object" || value === null) {
-      if ((key === "img" || key === "image") && value !== undefined && value !== null && value !== "") return true;
-      return false;
-    }
-    if (seen.has(value)) return false;
-    seen.add(value);
-    if (value instanceof Map) {
-      for (const [entryKey, entryValue] of value) {
-        if (visit(entryValue, String(entryKey), key)) return true;
-      }
-      return false;
-    }
-    if (value instanceof Set) {
-      for (const entryValue of value) {
-        if (visit(entryValue, undefined, key)) return true;
-      }
-      return false;
-    }
-    if (Array.isArray(value)) {
-      for (const entryValue of value) {
-        if (visit(entryValue, key, parentKey)) return true;
-      }
-      return false;
-    }
-    for (const [property, propertyValue] of Object.entries(value)) {
-      if (typeof propertyValue === "function") continue;
-      if (visit(propertyValue, property, key)) return true;
-    }
-    return false;
-  };
-  return visit(db, undefined, undefined);
-}
 
 function sanitizeCss(css: string): string {
   const normalized = decodeForCheck(css).replace(/\/\*[\s\S]*?\*\//g, "");

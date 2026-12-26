@@ -24,6 +24,10 @@ export default defineConfig({
     outDir: path.resolve(__dirname, "../crates/cli/web-dist"),
     emptyOutDir: true,
   },
+  worker: {
+    // The hidden mermaid frame loads its worker entry as an ES module.
+    format: "es",
+  },
   server: {
     proxy: {
       "/api": { target: serveTarget },
