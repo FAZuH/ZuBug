@@ -14,7 +14,7 @@ import {
   type Account,
 } from "@/lib/accounts-api";
 
-function AccountRow({ account, onChanged }: { account: Account; onChanged: (account: Account) => void }) {
+export function AccountRow({ account, onChanged }: { account: Account; onChanged: (account: Account) => void }) {
   const [editing, setEditing] = useState(false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -92,7 +92,7 @@ function AccountRow({ account, onChanged }: { account: Account; onChanged: (acco
                 size="sm"
                 disabled={busy}
                 aria-expanded={editing}
-                aria-label={"Set a new password for " + account.name}
+                aria-label={"Set new password for " + account.name}
                 onClick={() => {
                   setEditing((v) => !v);
                   setPassword("");
