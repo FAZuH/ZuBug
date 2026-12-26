@@ -83,6 +83,14 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     void guarded.then(() => busy.delete(guarded))
     return promise
   }
+  type SendResult = { ok: boolean; reason?: string }
+  type SendOutcome = { result: SendResult; refused?: string }
+  /** Single-flight send per request id. */
+  const sends = new Map<string, Promise<SendResult>>()
+  /** The raw PUT of one request id while it is on the wire. */
+  const puts = new Map<string, Promise<void>>()
+  /** Single-flight withdrawal per request id. */
+  const withdraws = new Map<string, Promise<void>>()
 
   const permissionDetailsOf = (permission: PermissionLike) => {
     const source = asRecord(permission.source)
@@ -198,29 +206,51 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     await persist()
   }
 
-  /** The ask is answered or gone in OpenCode: withdraw it on the server. */
-  const closeServerRequest = async (pending: PendingRequest): Promise<void> => {
-    // The PUT response may have been lost after the server committed it.
-    if (pending.sent || pending.attempted) {
+  /**
+   * Marks a pending request closing and withdraws it on the server. A DELETE
+   * waits for any PUT of the same id to settle, and a failed DELETE stays
+   * closing so the next tick retries it.
+   */
+  const closeServerRequest = (pending: PendingRequest): Promise<void> => {
+    const active = withdraws.get(pending.id)
+    if (active) return active
+    const task = (async () => {
       try {
-        await track(client.deleteRequest(pending.id))
-      } catch (error) {
-        const badId = /HTTP 400/.test(words(error))
-        if (!badId) {
-          pending.closing = true
-          sayFailure(pending.id, "campaign request withdraw", error)
-          await persist()
+        if (state.pending[pending.id] !== pending) return
+        if (!pending.sent && !pending.attempted && !puts.has(pending.id)) {
+          await dropPending(pending.id)
           return
         }
+        pending.closing = true
+        await persist()
+        for (;;) {
+          const inFlight = puts.get(pending.id)
+          if (!inFlight) break
+          await inFlight.catch(() => undefined)
+        }
+        if (state.pending[pending.id] !== pending) return
+        try {
+          await track(client.deleteRequest(pending.id))
+        } catch (error) {
+          const badId = /HTTP 400/.test(words(error))
+          if (!badId) {
+            sayFailure(pending.id, "campaign request withdraw", error)
+            return
+          }
+        }
+        await dropPending(pending.id)
+      } finally {
+        withdraws.delete(pending.id)
       }
-    }
-    await dropPending(pending.id)
+    })()
+    withdraws.set(pending.id, task)
+    return task
   }
 
   const refuseLocally = async (pending: PendingRequest, message: string): Promise<boolean> => {
     const opencode = pending.opencode
     if (!opencode) {
-      await dropPending(pending.id)
+      await closeServerRequest(pending)
       return true
     }
     const done =
@@ -228,12 +258,14 @@ export function createRequestFlow(deps: RequestFlowDeps) {
         ? await replyPermission(pending.session, opencode, "reject", message)
         : await cancelForm(pending.session, opencode, message)
     if (!done) return false
-    if (pending.sent || pending.attempted) await closeServerRequest(pending)
-    else await dropPending(pending.id)
+    await closeServerRequest(pending)
     return true
   }
 
-  const sendPending = async (pending: PendingRequest): Promise<{ ok: boolean; reason?: string }> => {
+  const attemptSend = async (pending: PendingRequest): Promise<SendOutcome> => {
+    if (state.pending[pending.id] !== pending || pending.closing) {
+      return { result: { ok: false, reason: "the request was withdrawn before it was sent" } }
+    }
     const base = {
       campaign: pending.campaign,
       machine: deps.machine,
@@ -290,14 +322,22 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       if (pending.kind !== "needs_you") {
         pending.refused = message
         await persist()
-        if (await refuseLocally(pending, message)) await persist()
+        return { result: { ok: false, reason: message }, refused: message }
       }
-      return { ok: false, reason: message }
+      return { result: { ok: false, reason: message } }
     }
     const seq = ++comm
+    pending.attempted = true
+    await persist()
+    if (pending.closing || state.pending[pending.id] !== pending) {
+      return { result: { ok: false, reason: "the request was withdrawn before it was sent" } }
+    }
+    let release!: () => void
+    const fence = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    puts.set(pending.id, fence)
     try {
-      pending.attempted = true
-      await persist()
       const answer = await track(client.putRequest(pending.id, body))
       pending.sent = true
       pending.sentAt = now()
@@ -318,7 +358,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
         pending.detail = typeof answer?.detail === "string" ? answer.detail : redactSecrets(pending.detail ?? "")
       }
       await persist()
-      return { ok: true }
+      return { result: { ok: true } }
     } catch (error) {
       const status = /HTTP (\d{3})/.exec(words(error))?.[1]
       const permanent = status !== undefined && ["400", "403", "404", "409"].includes(status)
@@ -327,12 +367,37 @@ export function createRequestFlow(deps: RequestFlowDeps) {
         const message = `The ZuBug server refused the request (${reason}).`
         pending.refused = message
         await persist()
-        if (await refuseLocally(pending, message)) await persist()
-        return { ok: false, reason: message }
+        return { result: { ok: false, reason: message }, refused: message }
       }
       sayFailure(pending.id, "campaign request", error)
-      return { ok: false, reason }
+      return { result: { ok: false, reason } }
+    } finally {
+      puts.delete(pending.id)
+      release()
     }
+  }
+
+  const sendPending = (pending: PendingRequest): Promise<SendResult> => {
+    const active = sends.get(pending.id)
+    if (active) return active
+    const task = (async (): Promise<SendResult> => {
+      try {
+        let outcome: SendOutcome
+        try {
+          outcome = await attemptSend(pending)
+        } catch (error) {
+          sayFailure(pending.id, "campaign request", error)
+          return { ok: false, reason: words(error) }
+        }
+        if (state.pending[pending.id] !== pending || pending.closing) return outcome.result
+        if (outcome.refused && (await refuseLocally(pending, outcome.refused))) await persist()
+        return outcome.result
+      } finally {
+        sends.delete(pending.id)
+      }
+    })()
+    sends.set(pending.id, task)
+    return task
   }
 
   const trackPermission = async (raw: unknown): Promise<void> => {
@@ -940,9 +1005,9 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     state.pending[id] = pending
     await persist()
     const sent = await sendPending(pending)
-    if (!sent.ok) {
-      await dropPending(id)
-      throw new Error(`ZuBug campaign: the needs-you request could not be filed: ${sent.reason ?? "the server did not accept it"}`)
+    if (!sent.ok || pending.closing || state.pending[id] !== pending) {
+      if (state.pending[id] === pending) await closeServerRequest(pending)
+      throw new Error(`ZuBug campaign: the needs-you request could not be filed: ${sent.reason ?? "the request was withdrawn"}`)
     }
     if (task && board) {
       try {
@@ -951,8 +1016,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
         pending.extendedAt = now()
         await persist()
       } catch (error) {
-        await client.deleteRequest(id).catch(() => undefined)
-        await dropPending(id)
+        await closeServerRequest(pending)
         throw new Error(`ZuBug campaign: task #${task} could not be parked: ${words(error)}`)
       }
     }

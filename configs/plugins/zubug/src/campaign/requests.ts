@@ -75,6 +75,8 @@ export function permissionSendProblem(fields: PermissionSendFields): string | un
   const tool = tooLong("tool", fields.tool, TEXT_LIMIT)
   if (tool) return tool
   if (fields.target.trim() === "") return "target is required."
+  const target = tooLong("target", fields.target, TEXT_LIMIT)
+  if (target) return `${target} The server truncates it and cannot approve it.`
   return undefined
 }
 

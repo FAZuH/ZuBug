@@ -169,6 +169,56 @@ describe("needs you", () => {
     expect(plugin.tools.has("zubug_needs_you")).toBe(true)
   })
 
+  test("a needs-you request whose PUT response was lost is withdrawn, retrying DELETE until it works", async () => {
+    const { server, plugin, tick } = await setup()
+    server.mode.requestFailAfterCommit = 500
+    server.mode.requestDeleteFail = 500
+
+    await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "Need help" })).rejects.toThrow(
+      /could not be filed/,
+    )
+    const request = server.requestPuts.at(-1)!.id
+    expect(server.openIds()).toEqual([request])
+    expect(server.requestDeletes).toEqual([])
+    expect(
+      server.requests.filter((one) => one.method === "DELETE" && one.path === `/plugin/requests/${request}`),
+    ).toHaveLength(1)
+
+    server.mode.requestFailAfterCommit = null
+    server.mode.requestDeleteFail = null
+    await tick()
+    await tick()
+
+    expect(server.requestDeletes).toEqual([request])
+    expect(server.openIds()).toEqual([])
+  })
+
+  test("a needs-you request whose task cannot be parked is withdrawn, retrying DELETE until it works", async () => {
+    const { proxy, server, plugin, tick, labelledTask } = await setup()
+    const id = await labelledTask("park-fail")
+    await plugin.task("ses_hunter", { action: "claim", id })
+    proxy.mode.failing = /^POST \/board\/api\/tasks\/\d+\/block$/
+    server.mode.requestDeleteFail = 500
+
+    await expect(plugin.call("ses_hunter", "zubug_needs_you", { detail: "Need help", task: id })).rejects.toThrow(
+      /could not be parked/,
+    )
+    const request = server.requestPuts.at(-1)!.id
+    expect(server.openIds()).toEqual([request])
+    expect(server.requestDeletes).toEqual([])
+    expect(
+      server.requests.filter((one) => one.method === "DELETE" && one.path === `/plugin/requests/${request}`),
+    ).toHaveLength(1)
+
+    proxy.mode.failing = undefined
+    server.mode.requestDeleteFail = null
+    await tick()
+    await tick()
+
+    expect(server.requestDeletes).toEqual([request])
+    expect(server.openIds()).toEqual([])
+  })
+
   test("while open the task's block is extended", async () => {
     const { proxy, clock, tick, open } = await setup()
     const { id } = await open()

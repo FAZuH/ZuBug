@@ -1,5 +1,6 @@
 // Permissions, questions and needs-you requests: what goes to the server, what
 // is applied back, and what is never done (never "always", never auto-approved offline).
+import { Buffer } from "node:buffer"
 import { afterEach, describe, expect, test } from "bun:test"
 import { cleanupAll, memoryStorage } from "../harness.ts"
 import { CAMPAIGN, fakeCampaignServer, startCampaign } from "./fake.ts"
@@ -75,6 +76,30 @@ const over = (limit: number): string => "é".repeat(Math.floor(limit / 2) + 1)
 
 const putAttempts = (server: ReturnType<typeof fakeCampaignServer>): number =>
   server.requests.filter((one) => one.method === "PUT" && one.path.startsWith("/plugin/requests/")).length
+
+const deletes = (server: ReturnType<typeof fakeCampaignServer>): number =>
+  server.requests.filter((one) => one.method === "DELETE" && one.path.startsWith("/plugin/requests/")).length
+
+const waitFor = async (check: () => boolean, ms = 4000): Promise<void> => {
+  const end = performance.now() + ms
+  for (;;) {
+    if (check()) return
+    if (performance.now() > end) throw new Error("timed out waiting")
+    await Bun.sleep(5)
+  }
+}
+
+const storedPending = (
+  harness: Awaited<ReturnType<typeof startCampaign>>,
+  id: string,
+): Record<string, unknown> | undefined => {
+  for (const [key, value] of harness.storage.data) {
+    if (!key.startsWith("zubug.campaign.v1:") || !value || typeof value !== "object") continue
+    const pending = (value as { pending?: Record<string, Record<string, unknown>> }).pending
+    if (pending?.[id]) return pending[id]
+  }
+  return undefined
+}
 
 describe("permissions", () => {
   test("a campaign session's shell ask is sent with the full command from execute.before", async () => {
@@ -582,17 +607,30 @@ describe("server request limits", () => {
     expect(String(harness.permissionReplies[0]!.message)).toMatch(/target is required/)
   })
 
-  test("an overlong target and detail are still sent because the server truncates them", async () => {
+  test("a shell target over 16 KiB is refused locally because the server cannot approve it", async () => {
     const { harness, server } = await hunting()
     const command = "a".repeat(16 * 1024 + 50)
-    const detail = "b".repeat(4 * 1024 + 50)
     await harness.before("ses_hunter", "shell", { command }, "call_1")
+
+    await askPermission(harness)
+
+    expect(server.requestPuts).toEqual([])
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]).toMatchObject({ decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/target.*16 KiB/)
+    expect(String(harness.permissionReplies[0]!.message)).toMatch(/approv/i)
+  })
+
+  test("an overlong detail is still sent and the server's truncated copy is kept", async () => {
+    const { harness, server } = await hunting()
+    const detail = "b".repeat(4 * 1024 + 50)
 
     await askPermission(harness, { message: detail })
 
     expect(server.requestPuts).toHaveLength(1)
-    expect(server.requestPuts[0]!.body.target).toBe(command)
     expect(server.requestPuts[0]!.body.detail).toBe(detail)
+    const pending = storedPending(harness, "r-hunt-box-1-per_1")
+    expect(Buffer.byteLength(String(pending?.detail), "utf8")).toBe(4 * 1024)
     expect(harness.permissionReplies).toEqual([])
   })
 
@@ -738,34 +776,37 @@ describe("question limits", () => {
 })
 
 describe("uncertain PUT and decision lookup", () => {
-  test("a permission whose PUT errored is withdrawn when answered in OpenCode", async () => {
+  test("a permission whose PUT committed but lost its response is withdrawn when answered in OpenCode", async () => {
     const { harness, server } = await hunting()
-    server.mode.requestFail = 500
+    server.mode.requestFailAfterCommit = 500
     await askPermission(harness)
-    expect(server.requestPuts).toEqual([])
-    server.mode.requestFail = null
+    expect(server.requestPuts).toHaveLength(1)
+    expect(server.openIds()).toEqual(["r-hunt-box-1-per_1"])
+    server.mode.requestFailAfterCommit = null
 
     await harness.event("permission.replied", { sessionID: "ses_hunter", requestID: "per_1" })
 
     expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+    expect(server.openIds()).toEqual([])
   })
 
-  test("a permission whose PUT errored is withdrawn when its session goes", async () => {
+  test("a permission whose PUT committed but lost its response is withdrawn when its session goes", async () => {
     const { harness, server } = await hunting()
-    server.mode.requestFail = 500
+    server.mode.requestFailAfterCommit = 500
     await askPermission(harness)
-    server.mode.requestFail = null
+    server.mode.requestFailAfterCommit = null
 
     await harness.event("session.deleted", { sessionID: "ses_hunter" })
 
     expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+    expect(server.openIds()).toEqual([])
   })
 
-  test("a permission whose PUT errored is withdrawn when the local timer fires", async () => {
+  test("a permission whose PUT committed but lost its response is withdrawn when the local timer fires", async () => {
     const { harness, server } = await hunting()
-    server.mode.requestFail = 500
+    server.mode.requestFailAfterCommit = 500
     await askPermission(harness)
-    server.mode.requestFail = null
+    server.mode.requestFailAfterCommit = null
     harness.clock.now += 31 * 60_000
 
     await harness.tick()
@@ -773,6 +814,7 @@ describe("uncertain PUT and decision lookup", () => {
     expect(harness.permissionReplies[0]).toMatchObject({ requestID: "per_1", decision: "reject" })
     expect(String(harness.permissionReplies[0]!.message)).toContain("timed out")
     expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+    expect(server.openIds()).toEqual([])
   })
 
   test("a decision whose open-ask lookup failed is retried, not marked applied", async () => {
@@ -805,5 +847,120 @@ describe("uncertain PUT and decision lookup", () => {
     expect(again.permissionReplies).toEqual([
       { sessionID: "ses_hunter", requestID: "per_1", decision: "once" },
     ])
+  })
+})
+
+describe("withdrawal fence", () => {
+  test("a withdrawal waits for an in-flight retried PUT before deleting", async () => {
+    const { harness, server } = await hunting()
+    server.mode.requestFail = 500
+    await askPermission(harness, { id: "per_1" })
+    expect(putAttempts(server)).toBe(1)
+    server.mode.requestFail = null
+    let release!: () => void
+    server.mode.requestPutGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    const ticking = harness.tick()
+    await waitFor(() => putAttempts(server) === 2)
+    harness.emitData("permission.replied", { sessionID: "ses_hunter", requestID: "per_1" })
+    await waitFor(() => storedPending(harness, "r-hunt-box-1-per_1")?.closing === true)
+    expect(deletes(server)).toBe(0)
+    release()
+    await ticking
+    await waitFor(() => server.requestDeletes.includes("r-hunt-box-1-per_1"))
+    await waitFor(() => storedPending(harness, "r-hunt-box-1-per_1") === undefined)
+    expect(server.openIds()).toEqual([])
+  })
+
+  test("a withdrawal waits for the first PUT when it is sent on a later check-in", async () => {
+    const { harness, server } = await hunting()
+    server.mode.status = "down"
+    await harness.tick()
+    server.mode.status = "up"
+    let release!: () => void
+    server.mode.requestPutGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    await askPermission(harness)
+    expect(putAttempts(server)).toBe(0)
+    const ticking = harness.tick()
+    await waitFor(() => putAttempts(server) === 1)
+    harness.emitData("permission.replied", { sessionID: "ses_hunter", requestID: "per_1" })
+    await waitFor(() => storedPending(harness, "r-hunt-box-1-per_1")?.closing === true)
+    expect(deletes(server)).toBe(0)
+    release()
+    await ticking
+    await waitFor(() => server.requestDeletes.includes("r-hunt-box-1-per_1"))
+    await waitFor(() => storedPending(harness, "r-hunt-box-1-per_1") === undefined)
+    expect(server.openIds()).toEqual([])
+  })
+})
+
+describe("server response fields", () => {
+  test("the server's deadline replaces the local permission timeout", async () => {
+    const server = fakeCampaignServer()
+    server.mode.requestDeadline = "2026-01-05T12:05:00Z"
+    const { harness } = await hunting(server)
+    await askPermission(harness)
+    expect(harness.permissionReplies).toEqual([])
+
+    harness.clock.now += 6 * 60_000
+    await harness.tick()
+
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]).toMatchObject({ requestID: "per_1", decision: "reject" })
+    expect(String(harness.permissionReplies[0]!.message)).toContain("timed out")
+    expect(server.requestDeletes).toEqual(["r-hunt-box-1-per_1"])
+  })
+
+  test("a non-default campaign timeout sets both the server deadline and the local timeout", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = { ...CAMPAIGN, permission_timeout_minutes: 5 }
+    const { harness } = await hunting(server)
+    await askPermission(harness)
+    expect(storedPending(harness, "r-hunt-box-1-per_1")?.deadline).toBe(Date.parse("2026-01-05T12:05:00Z"))
+
+    harness.clock.now += 6 * 60_000
+    await harness.tick()
+
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(String(harness.permissionReplies[0]!.message)).toContain("timed out")
+  })
+
+  test("the server's masked target and detail replace the raw request fields", async () => {
+    const { harness, server } = await hunting()
+    const secret = "sk-abcdefgh12345678"
+    await harness.before(
+      "ses_hunter",
+      "shell",
+      { command: `curl -H 'Authorization: ${secret}' https://app.example.com` },
+      "call_1",
+    )
+
+    await askPermission(harness, { message: `using ${secret}` })
+
+    expect(server.requestPuts[0]!.body.target).toContain(secret)
+    const pending = storedPending(harness, "r-hunt-box-1-per_1")
+    expect(String(pending?.target)).not.toContain(secret)
+    expect(String(pending?.target)).toContain("sk-a...")
+    expect(String(pending?.detail)).not.toContain(secret)
+  })
+
+  test("the server's redacted question text replaces the mapped question", async () => {
+    const { harness, server } = await hunting()
+    const secret = "sk-abcdefgh12345678"
+    const form = QUESTION_FORM()
+    form.form.fields[0].description = `Which ${secret} color?`
+
+    await askForm(harness, form)
+
+    expect(server.requestPuts[0]!.body.questions).toBeDefined()
+    const pending = storedPending(harness, "r-hunt-box-1-frm_1")
+    const questions = pending?.questions as Array<{ question?: string }> | undefined
+    expect(questions?.[0]?.question ?? "").not.toContain(secret)
+    expect(questions?.[0]?.question ?? "").toContain("sk-a...")
   })
 })

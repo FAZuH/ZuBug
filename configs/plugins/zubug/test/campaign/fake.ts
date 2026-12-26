@@ -1,10 +1,12 @@
 // A campaign server answering /plugin/* as the frozen contract says, over real
 // HTTP, and one plugin instance against it with its clock and check-ins driven
 // by the test.
+import { Buffer } from "node:buffer"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import type { CheckIn } from "../../src/campaign/protocol.ts"
+import { redactDeep, redactSecrets, TEXT_LIMIT } from "../../src/campaign/requests.ts"
 import { fakeMcp, flush, memoryStorage, registerCleanup, scratchRepo, setupPlugin, type MemoryStorage } from "../harness.ts"
 
 export const TOKEN = "campaign-token-000111222"
@@ -35,6 +37,10 @@ export function fakeCampaignServer() {
     decisions: [] as object[],
     requestDeadline: null as string | null,
     requestFail: null as number | null,
+    requestFailAfterCommit: null as number | null,
+    requestDeleteFail: null as number | null,
+    requestPutGate: undefined as Promise<void> | undefined,
+    now: Date.parse("2026-01-05T12:00:00Z"),
   }
   const checkIns: CheckIn[] = []
   const slotPuts: Array<{ slot: string; body: Record<string, unknown> }> = []
@@ -43,7 +49,70 @@ export function fakeCampaignServer() {
   const requestDeletes: string[] = []
   const appliedIds = new Set<string>()
   const openRequests = new Map<string, { id: string; kind: string; task: string | null }>()
+  const requestRows = new Map<string, Record<string, unknown>>()
   const requests: Array<{ method: string; path: string; authorization: string; origin: string | null }> = []
+  const DETAIL_LIMIT = 4 * 1024
+
+  const prepareText = (raw: string, limit: number) => {
+    const redactedText = redactSecrets(raw)
+    let text = redactedText
+    let truncated = false
+    if (Buffer.byteLength(text, "utf8") > limit) {
+      truncated = true
+      let used = 0
+      let cut = ""
+      for (const char of text) {
+        const size = Buffer.byteLength(char, "utf8")
+        if (used + size > limit) break
+        used += size
+        cut += char
+      }
+      text = cut
+    }
+    return { text, truncated, redacted: redactedText !== raw }
+  }
+
+  const requestResponse = (id: string, body: Record<string, unknown>): Record<string, unknown> => {
+    const kind = typeof body.kind === "string" ? body.kind : ""
+    const text = (value: unknown): string => (typeof value === "string" ? value : "")
+    const tool = kind === "permission" ? redactSecrets(text(body.tool)) : ""
+    const target =
+      kind === "permission"
+        ? prepareText(text(body.target), TEXT_LIMIT)
+        : { text: "", truncated: false, redacted: false }
+    const detail = prepareText(text(body.detail), DETAIL_LIMIT)
+    const questions = kind === "question" ? redactDeep(Array.isArray(body.questions) ? body.questions : []) : []
+    const task = kind === "needs_you" && text(body.task).trim() !== "" ? text(body.task).trim() : null
+    const campaign = mode.campaign as Record<string, unknown> | null
+    const configured = campaign?.permission_timeout_minutes
+    const minutes =
+      typeof configured === "number" && Number.isFinite(configured) && configured > 0 ? configured : 30
+    const deadline =
+      kind === "needs_you"
+        ? null
+        : mode.requestDeadline ?? new Date(mode.now + minutes * 60_000).toISOString()
+    return {
+      id,
+      campaign: text(body.campaign),
+      machine: text(body.machine),
+      session: text(body.session),
+      role: "",
+      kind,
+      tool,
+      target: target.text,
+      target_truncated: target.truncated,
+      target_redacted: target.redacted,
+      detail: detail.text,
+      detail_truncated: detail.truncated,
+      detail_redacted: detail.redacted,
+      questions,
+      task,
+      created_at: new Date(mode.now).toISOString(),
+      deadline,
+      status: "pending",
+      outcome: null,
+    }
+  }
 
   const handle = async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname
@@ -94,17 +163,28 @@ export function fakeCampaignServer() {
       if (mode.requestFail !== null) return Response.json({ error: "made to fail" }, { status: mode.requestFail })
       const body = (await request.json()) as Record<string, unknown>
       requestPuts.push({ id, body })
-      if (typeof body.kind === "string") {
+      if (mode.requestPutGate) await mode.requestPutGate
+      if (!requestRows.has(id) && typeof body.kind === "string") {
         const task = typeof body.task === "string" ? body.task : null
-        if (!openRequests.has(id)) openRequests.set(id, { id, kind: body.kind, task })
+        openRequests.set(id, { id, kind: body.kind, task })
+        requestRows.set(id, requestResponse(id, body))
       }
-      return Response.json({ id, status: "pending", deadline: mode.requestDeadline })
+      if (mode.requestFailAfterCommit !== null)
+        return Response.json({ error: "response lost after commit" }, { status: mode.requestFailAfterCommit })
+      return Response.json(requestRows.get(id) ?? { id, status: "pending", deadline: null })
     }
     if (requestId && request.method === "DELETE") {
+      if (mode.requestDeleteFail !== null)
+        return Response.json({ error: "made to fail" }, { status: mode.requestDeleteFail })
       if (mode.requestFail !== null) return Response.json({ error: "made to fail" }, { status: mode.requestFail })
       const id = decodeURIComponent(requestId)
       requestDeletes.push(id)
       openRequests.delete(id)
+      const row = requestRows.get(id)
+      if (row?.status === "pending") {
+        row.status = "withdrawn"
+        row.outcome = null
+      }
       return new Response(null, { status: 204 })
     }
     return Response.json({ error: "not found" }, { status: 404 })
@@ -118,7 +198,9 @@ export function fakeCampaignServer() {
     slotDeletes,
     requestPuts,
     requestDeletes,
+    requestRows,
     requests,
+    openIds: () => [...openRequests.keys()],
     last: (): CheckIn => checkIns.at(-1)!,
     stop(fields: Record<string, unknown>) {
       mode.stop = { scope: "fleet", cause: "budget", budget: "tokens", mode: "soft", since: "2026-01-05T11:30:00Z", interrupt: false, ...fields }
