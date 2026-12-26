@@ -2078,7 +2078,7 @@ impl Store {
     /// Open the store database read-write. Missing databases are an error:
     /// only `zb init` creates one, so a command never silently starts an
     /// empty store.
-    fn open_db(&self) -> Res<Connection> {
+    pub(crate) fn open_db(&self) -> Res<Connection> {
         let (path, flags) = match &self.read_db {
             Some(db) => (db.clone(), OpenFlags::SQLITE_OPEN_READ_ONLY),
             None => (self.db_path(), OpenFlags::SQLITE_OPEN_READ_WRITE),
