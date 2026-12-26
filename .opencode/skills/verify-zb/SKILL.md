@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane). Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, or verifying the budgets, campaigns, machines and plugin HTTP routes. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, or verifying the budgets, campaigns, machines and plugin HTTP routes. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -8,9 +8,12 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose task tools run CLI leaves (19 in the `default` toolset, more behind
-`--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived process is
+`--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
 `zb serve`, the HTTP MCP and web server that `serve-probe` and
-`campaigns-probe` start and stop inside a run. Otherwise verification means building the real binary once and
+`campaigns-probe` start and stop inside a run. Separately, `board-probe`
+starts the repo-local Agent Board server
+(`deploy/zb-serve/board/server.mjs`, Node 22) on a run-local Unix socket.
+Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
 playbook set this skill was generated under; a lane is its control surface
@@ -94,7 +97,7 @@ overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
 `DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
 `ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
-does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`), so parallel
+does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `gc-probe`, `board-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
 `cleanup` does for a run; the run model above is unchanged.
@@ -212,6 +215,10 @@ Everything the helper drives lands in `<run>/evidence/`:
   `serve-http-*.json` responses from `serve-probe`. The server token and the
   curl auth-header file live at `instance/server-token` and
   `instance/auth-header` (both 0600, removed with `cleanup`).
+- `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
+  `board-tests.log`, `board-server.out`, `board-server.log`,
+  `board-http-health.txt`, `board-http-settings.json` and
+  `board-http-task.json` from `board-probe`.
 
 Proof standard: capture the action and the resulting state, not just the
 final screen. After a mutation, read the record back through a second user
@@ -275,6 +282,15 @@ throughout). `--help` prints the same list.
   keep-list, and `zb gc register`/`registry list` roundtrip one remote
   hash with a pinned worktree never eligible; evidence lands in
   `<run>/evidence/gc-*`.
+- `scripts/control-zb board-probe <run>`: select Node 22 (the CI
+  version; `BOARD_NODE` overrides), run `npm ci` in
+  `deploy/zb-serve/board` of this worktree, run explicit
+  `node --test` calls for `server.test.mjs` and `block-expiry.test.mjs`
+  on Node 22 and require a positive TAP pass count for each, then start
+  `server.mjs` on a run-local `BOARD_DATA` and relative `BOARD_SOCKET`
+  and check `/healthz`, exact default `/board/api/zubug/settings` JSON
+  and a created `/board/api/tasks` task; evidence lands in
+  `<run>/evidence/board-*`.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
 - `scripts/control-zb ws-create <name>`: create
@@ -288,9 +304,12 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
-Dependencies: `cargo` for `build`, `python3` to parse the MCP and campaigns
-probe transcripts (the probes fail loudly if `python3` is missing rather than
-guessing at the JSON), and `curl` for `serve-probe` and `campaigns-probe`.
+Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
+transcript, board JSON responses and the campaigns probe (the probes fail
+loudly if `python3` is missing rather than guessing at the JSON), `curl`
+for `serve-probe`, `board-probe` and `campaigns-probe`, and Node 22 with
+`npm` for `board-probe` (`BOARD_NODE` names the binary; otherwise `node`
+on `PATH` or a `mise`-installed `22.x`).
 
 ## Gotchas
 
@@ -345,3 +364,16 @@ guessing at the JSON), and `curl` for `serve-probe` and `campaigns-probe`.
   API and MCP routes work normally. Record that as a missing `web-dist`
   precondition and skip the static-shell check; do not attribute it to a
   server change (feature 07).
+- `board-probe` runs `npm ci` in the worktree's `deploy/zb-serve/board`
+  (leaving untracked `node_modules` there, ignored by the repo
+  `.gitignore`) and needs Node 22, the CI `setup-node` version; the board
+  Dockerfile's Node 24 is runtime only. Run it in a throwaway worktree;
+  it drives the server on its Unix socket and does not start Docker,
+  Compose, the proxy or a `zb serve` store. It unsets inherited
+  `BOARD_*` knobs (including `BOARD_CLOCK_FILE`, `BOARD_SNAPSHOT_SECONDS`,
+  `BOARD_BLOCK_CHECK_SECONDS`) and `NODE_OPTIONS` for `npm ci`, the tests
+  and the server. The tests' short `TMPDIR` symlink under
+  `${TMPDIR:-/tmp}` is an accepted deviation from the repo rule against
+  writing there (the socket path limit); it is removed on normal exit,
+  including SIGTERM, but a SIGKILL leaves it, and a `TMPDIR` too long for
+  the socket fails the probe before creating it.

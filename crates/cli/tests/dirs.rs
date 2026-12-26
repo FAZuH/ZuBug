@@ -177,6 +177,12 @@ fn hostile_env(bin: &str, root: &Path, home: &Path) -> Vec<(String, String)> {
         ("ZUBUG_INSTALL_REEXEC".to_string(), "1".to_string()),
         ("ZUBUG_SERVE_PORT".to_string(), "9999".to_string()),
         ("ZUBUG_SERVE_BIND".to_string(), "10.9.9.9".to_string()),
+        ("BOARD_DATA".to_string(), path("board-data")),
+        ("BOARD_SOCKET".to_string(), path("board-socket")),
+        ("BOARD_CLOCK_FILE".to_string(), path("board-clock")),
+        ("BOARD_SNAPSHOT_SECONDS".to_string(), "1".to_string()),
+        ("BOARD_BLOCK_CHECK_SECONDS".to_string(), "1".to_string()),
+        ("NODE_OPTIONS".to_string(), "--require /hostile".to_string()),
     ];
     for (key, sub) in [
         ("XDG_CONFIG_HOME", "xdg-config"),
@@ -219,6 +225,12 @@ fn verify_zb_harness_scrubs_hostile_env() {
         "ZUBUG_INSTALL_REEXEC",
         "ZUBUG_SERVE_PORT",
         "ZUBUG_SERVE_BIND",
+        "BOARD_DATA",
+        "BOARD_SOCKET",
+        "BOARD_CLOCK_FILE",
+        "BOARD_SNAPSHOT_SECONDS",
+        "BOARD_BLOCK_CHECK_SECONDS",
+        "NODE_OPTIONS",
     ];
     for key in scrubbed_keys {
         assert!(
