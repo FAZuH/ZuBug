@@ -108,7 +108,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/auth/setup | only when no credential exists, else 409 | First-run password creation for the admin account; sets the session cookie |
 | POST /api/auth/login | name (empty is admin) + password | Sets the session cookie; generic 401 on failure |
 | POST /api/auth/logout | session | Deletes the session row and clears the cookie |
-| POST /api/auth/password | session | Change own password {current_password, new_password}; wrong current is 403, short is 400; other sessions end |
+| POST /api/auth/password | session | Change own password {current_password, new_password}; wrong current is 403, short is 400; other sessions end and a fresh session cookie keeps this browser signed in |
 | GET /api/accounts | admin | Account list {accounts[{name, role, disabled, created_at}]} |
 | POST /api/accounts | admin | Create a reviewer {name, password}; 400 bad name or short password, 409 taken |
 | POST /api/accounts/{name} | admin | Disable or enable {disabled: true\|false}; admin 400, unknown 404 |
