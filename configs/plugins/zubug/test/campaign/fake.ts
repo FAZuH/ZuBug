@@ -136,6 +136,8 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
   const sessions: Sessions = options.sessions ?? new Map()
   const errors: string[] = []
   const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
+  // A test can fail one readiness probe without changing the rest.
+  const readiness = { model: true, contextWatch: true }
   let api: CampaignApi | undefined
   // Each instance stands for a fresh process: the runtime a hot reload would keep goes.
   forgetProcess()
@@ -148,9 +150,17 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {
-      model: { default: async () => ({ data: { id: "m1", providerID: "fake" } }) },
+      model: {
+        default: async () => {
+          if (!readiness.model) throw new Error("model unavailable")
+          return { data: { id: "m1", providerID: "fake" } }
+        },
+      },
       plugin: {
-        list: async () => ({ data: options.plugins ?? [{ id: "opencode-context-watch", state: { status: "active" } }] }),
+        list: async () => {
+          if (!readiness.contextWatch) throw new Error("plugins unavailable")
+          return { data: options.plugins ?? [{ id: "opencode-context-watch", state: { status: "active" } }] }
+        },
       },
     },
     options: {
@@ -218,6 +228,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     sessions,
     errors,
     clock,
+    readiness,
     api: () => api,
     tick,
     event,

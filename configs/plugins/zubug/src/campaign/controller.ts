@@ -72,7 +72,8 @@ function findingRef(given: string, result: unknown): string {
 export function createController(deps: ControllerDeps) {
   const { state, runtime, registry, client, session, now, persist } = deps
   const loadedAt = now()
-  let online = true
+  // Not synced until a check-in succeeds: persisted limits and stops apply from the first hook.
+  let online = false
   /** Whether the last failure was already logged. */
   let failing = false
   let delay = 0
@@ -96,7 +97,7 @@ export function createController(deps: ControllerDeps) {
     const active = stop()
     if (active) return `a stop applies: ${describe(active)}. Finish or hand off what you have; do not retry.`
     if (campaign.status !== "running") return `campaign ${campaign.id} is not running.`
-    if (!online) return "the ZuBug server is unreachable, so nothing new starts. Try again later."
+    if (!online) return "the ZuBug server is unreachable or this machine is not ready, so nothing new starts. Try again later."
     return undefined
   }
 
@@ -414,12 +415,31 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
+  const healthy = (sent: CheckIn): boolean =>
+    sent.ready.workspace && sent.ready.model && sent.ready.context_watch && sent.zb_version.trim() !== ""
+
   const accept = (answer: Answer, sent: CheckIn): void => {
+    // An unhealthy machine gets no campaign from the server; that is not the
+    // campaign ending. Keep the last known campaign and limits, start nothing
+    // new (offline), and leave its sessions working for when it returns.
+    if (answer.campaign === null && !healthy(sent)) {
+      online = false
+      failing = false
+      return
+    }
     online = true
     failing = false
+    for (const entry of Object.values(state.sessions)) {
+      if (answer.campaign === null) entry.over = true
+      else if (entry.campaign !== answer.campaign.id || answer.campaign.status === "ended") entry.over = true
+      // The same campaign returning after a readiness blip leaves its sessions working.
+      else if (entry.over) {
+        entry.over = false
+        // The latch that ending it put in place goes too; a stop still applies by itself.
+        entry.latched = false
+      }
+    }
     state.campaign = answer.campaign
-    for (const entry of Object.values(state.sessions))
-      if (!current(entry) || answer.campaign?.status === "ended") entry.over = true
     if (!answer.stop) delete state.stopSeenAt
     else if (state.stopSeenAt === undefined || state.stop?.mode !== answer.stop.mode) state.stopSeenAt = now()
     state.stop = answer.stop

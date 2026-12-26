@@ -303,6 +303,76 @@ describe("sessions by other tools", () => {
   )
 })
 
+describe("restart", () => {
+  test("persisted limits apply before the first check-in, including time passed while down", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
+    server.mode.limits = [{ scope: "fleet", budget: "time_seconds", limit: 100, used: 10, mode: "force" }]
+    const first = await startCampaign(server, { storage, seams: { now: () => clock.now } })
+    const orchestrator = await first.orchestrator()
+    await first.spawn(orchestrator, "ses_hunter")
+    await first.stop()
+    server.mode.status = "down"
+    clock.now += 200_000
+
+    const again = await startCampaign(server, { storage, project: first.project, sessions: first.sessions, seams: { now: () => clock.now } })
+
+    await expect(again.context("ses_hunter")).rejects.toThrow("stopped")
+  })
+
+  test("nothing new starts before the first check-in succeeds after a restart", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.orchestrator()
+    await first.stop()
+
+    const again = await startCampaign(server, { storage, project: first.project, sessions: first.sessions })
+
+    await expect(again.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("unreachable")
+    await again.tick()
+    await again.before("ses_orc", "subagent", { agent: "hunter" })
+  })
+})
+
+describe("a readiness blip", () => {
+  test("the same campaign returning leaves its sessions working", async () => {
+    const harness = await hunting()
+    harness.server.mode.campaign = null
+    await harness.tick()
+
+    harness.server.mode.campaign = CAMPAIGN
+    await harness.tick()
+
+    await harness.context("ses_hunter")
+    await harness.before("ses_orc", "subagent", { agent: "hunter" })
+  })
+
+  test.each(["model", "contextWatch"] as const)("a transient %s failure does not end or interrupt campaign sessions", async (probe) => {
+    const harness = await hunting()
+    const shell = backgroundShell()
+    await harness.event("shell.created", shellCreated("sh_1", shell.pid, "ses_hunter"))
+    harness.readiness[probe] = false
+    harness.server.mode.campaign = null
+
+    await harness.tick()
+
+    expect(harness.server.last().ready).toMatchObject(probe === "model" ? { model: false } : { context_watch: false })
+    expect(harness.interrupts).toEqual([])
+    expect(await Promise.race([shell.ended, Bun.sleep(200).then(() => "running")])).toBe("running")
+    await harness.context("ses_hunter")
+    await expect(harness.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("ZuBug campaign")
+
+    harness.readiness[probe] = true
+    harness.server.mode.campaign = CAMPAIGN
+    await harness.tick()
+
+    await harness.context("ses_hunter")
+    await harness.before("ses_orc", "subagent", { agent: "hunter" })
+  })
+})
+
 describe("server unreachable", () => {
   test.each([
     ["time", { scope: "fleet", budget: "time_seconds", limit: 100, used: 90, mode: "force" }, 11_000, undefined],

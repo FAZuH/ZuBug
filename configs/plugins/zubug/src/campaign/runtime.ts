@@ -42,8 +42,10 @@ export function killShells(runtime: CampaignRuntime, session: string): void {
     if (shell.session !== session) continue
     signal(shell.pid, "SIGTERM")
     setTimeout(() => {
+      // Only the shell still tracked under this id: an exited or replaced shell
+      // must not be signalled again by a reused process id.
+      if (runtime.shells.get(id) !== shell) return
       signal(shell.pid, "SIGKILL")
-      // So that a missed exit event cannot make this signal a reused process id later.
       runtime.shells.delete(id)
     }, KILL_AFTER_MS).unref?.()
   }
