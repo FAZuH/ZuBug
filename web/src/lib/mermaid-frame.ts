@@ -33,7 +33,6 @@ function clearReadyTimer(): void {
 }
 
 function resetFrame(error = new Error("mermaid frame reset")): void {
-  frameFailure = { at: Date.now(), error };
   clearReadyTimer();
   for (const entry of pendingRenders.values()) {
     clearTimeout(entry.timer);
@@ -45,6 +44,12 @@ function resetFrame(error = new Error("mermaid frame reset")): void {
   frame?.remove();
   frame = null;
   readyPromise = null;
+}
+
+// Only a frame that cannot start holds off the next one; a slow diagram fails alone.
+function failFrameStart(error: Error): void {
+  frameFailure = { at: Date.now(), error };
+  resetFrame(error);
 }
 
 function onMessage(event: MessageEvent): void {
@@ -131,7 +136,7 @@ function createFrame(): Promise<void> {
     resolveReady = resolve;
   });
   readyTimer = setTimeout(() => {
-    if (frame === iframe) resetFrame(new Error("mermaid frame did not become ready"));
+    if (frame === iframe) failFrameStart(new Error("mermaid frame did not become ready"));
   }, MERMAID_FRAME_READY_TIMEOUT_MS);
   return loadFrameScriptUrl().then(
     (scriptUrl) => {
@@ -140,7 +145,7 @@ function createFrame(): Promise<void> {
       document.body.append(iframe);
     },
     (error: unknown) => {
-      if (frame === iframe) resetFrame();
+      if (frame === iframe) failFrameStart(new Error("mermaid frame script did not load"));
       throw error;
     },
   );
