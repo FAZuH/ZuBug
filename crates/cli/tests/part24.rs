@@ -961,12 +961,39 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
 
-    let (code, _out, err) = t.run_env(
-        &["mcp", "connect", "--http", "https://127.0.0.1:8765"],
-        &[("OPENCODE_CONFIG_DIR", &config_dir.display().to_string())],
+    let (code, out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--http",
+            "https://127.0.0.1:8765",
+            "--json",
+        ],
+        &[
+            ("PATH", &empty_path.display().to_string()),
+            ("OPENCODE_CONFIG_DIR", &config_dir.display().to_string()),
+        ],
     );
-    assert_eq!(code, 1);
-    assert!(err.contains("http"), "{}", err);
+    assert_eq!(code, 0, "{} {}", out, err);
+    let config = t.read_json(&project);
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    let (_, entry) = servers.iter().next().unwrap();
+    assert_eq!(
+        entry["command"],
+        json!([
+            zb_bin(),
+            "mcp",
+            "proxy",
+            "--url",
+            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+        ])
+    );
+    let text = fs::read_to_string(&project).unwrap();
+    assert!(!text.contains("token"), "{}", text);
 }
 
 #[test]

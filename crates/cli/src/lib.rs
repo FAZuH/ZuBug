@@ -572,7 +572,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     leaf_help(
                         "mcp proxy",
                         "--url URL",
-                        "  Bridge stdio MCP to a remote zb serve endpoint: reads the credential saved by zb auth login for the URL origin and forwards each JSON-RPC message over HTTP, streaming server notifications back to stdout.\n",
+                        "  Bridge stdio MCP to a remote zb serve endpoint (http:// or https://): reads the credential saved by zb auth login for the URL's scheme, host and port and forwards each JSON-RPC message over HTTP or verified HTTPS, streaming server notifications back. An https URL verifies the certificate and host name against the system trust store; there is no skip-verify option and no fallback to http.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -590,7 +590,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     leaf_help(
                         "mcp connect",
                         "[--json] [--workspace PATH] [--http URL] [--remote DEST --remote-store PATH]",
-                        "  Register this zb binary as a suffixed zb-<hash> local MCP server in the workspace project OpenCode config (<workspace>/.opencode/opencode.json; --workspace defaults to the current directory; locked merge, idempotent, stale zb entries pruned, global config never written), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL, register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
+                        "  Register this zb binary as a suffixed zb-<hash> local MCP server in the workspace project OpenCode config (<workspace>/.opencode/opencode.json; --workspace defaults to the current directory; locked merge, idempotent, stale zb entries pruned, global config never written), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL (http:// or https://), register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config; https verifies the certificate and host name against the system trust store. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;

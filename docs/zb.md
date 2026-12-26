@@ -1013,11 +1013,17 @@ For `finding git-init` and `commit` the message names `commit_finding`; for
 `zb serve` and `zb mcp` pin their own store for the commands they run, so their
 tools are not affected.
 
-To add a platform or a program on the server, register the admin toolset:
+`zb mcp connect --http` accepts an `http://` or `https://` URL, for example
+with the admin toolset:
 
 ```bash
-zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
+zb mcp connect --http 'http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,admin'
+zb mcp connect --http 'https://hunt-host.example/mcp?toolsets=default,stages,wiki,ops,admin'
 ```
+
+An `https://` URL verifies the server certificate and host name against the
+system trust store; there is no skip-verify option and no fallback to plain
+http.
 
 A URL with its own `toolsets=` is registered as given. The connection serves the
 whole workspace: the shipped subagents deny zb tools they do not list, but the
@@ -1296,9 +1302,12 @@ there is no CORS surface for MCP, files or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
-tailnet, or behind a TLS terminator; https origins work for `zb auth` and
-finding git sync through a git subprocess, while the MCP HTTP client
-(`zb mcp connect --http`, `zb mcp proxy`) stays http-only.
+tailnet, or behind a TLS terminator; https origins work for `zb auth`,
+finding git sync through a git subprocess, and the MCP HTTP client
+(`zb mcp connect --http`, `zb mcp proxy`). For https the client verifies
+the certificate chain and host name (DNS name or IP address) against the
+system trust store (`SSL_CERT_FILE` and `SSL_CERT_DIR` are honored), with
+no insecure/skip-verify flag and no fallback from https to http.
 
 The same listener also serves the web UI and its API. `GET /`
 serves the embedded frontend build (see web/; Docker builds run
@@ -1724,15 +1733,22 @@ credential without a token in argv or config. Direct git without zb auth
 can prompt with the token as the Basic password or use a `0600` include
 file carrying `Authorization: Bearer <token>` as shown above.
 
-`zb mcp connect --http http://127.0.0.1:8765` registers the stdio proxy
+`zb mcp connect --http http://127.0.0.1:8765` (or an `https://` URL; the
+default port is 443 and the certificate and host name are verified against
+the system trust store) registers the stdio proxy
 with OpenCode instead of a direct server: the entry is
 `{"type": "local", "command": [<this zb>, "mcp", "proxy", "--url",
 "http://127.0.0.1:8765/mcp"], "timeout": {"execution": 180000}}`, and
-`zb mcp proxy --url <url>` reads the saved credential and forwards each
+`zb mcp proxy --url <url>` reads the saved credential for the URL's scheme,
+host and port and forwards each
 stdio message to the HTTP endpoint, streaming server notifications back.
-The OpenCode config therefore never contains the token. The entry lands in
-the same project config (`<workspace>/.opencode/opencode.json`) under the
-workspace's suffixed zb name, like the local and `--remote` entries.
+An `http://` login is not used for an `https://` URL or the reverse, the
+client never follows redirects (a 3xx is an error), and a wrong scheme,
+host or port is refused. Plain `http://` remains supported with the same
+behaviour as before. The OpenCode config therefore never contains the token.
+The entry lands in the same project config
+(`<workspace>/.opencode/opencode.json`) under the workspace's suffixed zb
+name, like the local and `--remote` entries.
 `zb mcp proxy` bounds each request to 120 s total across DNS resolution,
 connect, write and read (a stalled or slow-dripping server fails on that
 deadline, and the connect phase keeps its 5 s cap). A transport or HTTP

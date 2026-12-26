@@ -2,8 +2,11 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::util::*;
 
@@ -19,6 +22,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpUrl {
+    pub scheme: String,
     pub host: String,
     pub port: u16,
     pub path: String,
@@ -35,7 +39,11 @@ impl HttpUrl {
 
     /// The per-server credential key: scheme, host and port, no path.
     pub fn key(&self) -> String {
-        format!("http://{}", self.authority())
+        format!("{}://{}", self.scheme, self.authority())
+    }
+
+    fn is_https(&self) -> bool {
+        self.scheme == "https"
     }
 }
 
@@ -184,15 +192,13 @@ pub fn parse_url(input: &str) -> Res<HttpUrl> {
         return zb_err("url is empty");
     }
     let lower = text.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return zb_err(
-            "zb speaks plain http only (it has no TLS): terminate TLS in front of it, or use a trusted network such as a tailnet, and pass the http:// URL",
-        );
-    }
-    if !lower.starts_with("http://") {
-        return zb_err("url must start with http://");
-    }
-    let rest = &text["http://".len()..];
+    let (scheme, default_port, rest) = if lower.starts_with("https://") {
+        ("https", 443u16, &text["https://".len()..])
+    } else if lower.starts_with("http://") {
+        ("http", 80u16, &text["http://".len()..])
+    } else {
+        return zb_err("url must start with http:// or https://");
+    };
     let (authority, path) = match rest.find('/') {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
@@ -215,7 +221,7 @@ pub fn parse_url(input: &str) -> Res<HttpUrl> {
         let host = &after_bracket[..end];
         let tail = &after_bracket[end + 1..];
         let port = if tail.is_empty() {
-            80
+            default_port
         } else {
             let Some(port_text) = tail.strip_prefix(':') else {
                 return zb_err("url has trailing text after the IPv6 host");
@@ -235,7 +241,7 @@ pub fn parse_url(input: &str) -> Res<HttpUrl> {
         }
         (host.to_string(), parse_port(port_text)?)
     } else {
-        (authority.to_string(), 80)
+        (authority.to_string(), default_port)
     };
     if host.contains(|c: char| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#'))
     {
@@ -250,6 +256,7 @@ pub fn parse_url(input: &str) -> Res<HttpUrl> {
         return zb_err("url path is malformed");
     }
     Ok(HttpUrl {
+        scheme: scheme.to_string(),
         host: host.to_ascii_lowercase(),
         port,
         path,
@@ -312,29 +319,48 @@ fn timeout_error(total: Duration) -> String {
     format!("request timed out after {}s", total.as_secs_f64())
 }
 
+enum Transport {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
 struct DeadlineStream {
-    stream: TcpStream,
+    transport: Transport,
     deadline: Option<Deadline>,
 }
 
 impl DeadlineStream {
     fn new(stream: TcpStream, deadline: Deadline) -> Self {
         DeadlineStream {
-            stream,
+            transport: Transport::Plain(stream),
             deadline: Some(deadline),
+        }
+    }
+
+    fn new_tls(stream: StreamOwned<ClientConnection, TcpStream>, deadline: Deadline) -> Self {
+        DeadlineStream {
+            transport: Transport::Tls(Box::new(stream)),
+            deadline: Some(deadline),
+        }
+    }
+
+    fn tcp(&self) -> &TcpStream {
+        match &self.transport {
+            Transport::Plain(stream) => stream,
+            Transport::Tls(stream) => &stream.sock,
         }
     }
 
     fn set_streaming_timeouts(&mut self, timeout: Duration) -> Res<()> {
         self.set_streaming_read_timeout(timeout)?;
-        self.stream
+        self.tcp()
             .set_write_timeout(Some(timeout))
             .map_err(|e| os_error_text(&e))
     }
 
     fn set_streaming_read_timeout(&mut self, timeout: Duration) -> Res<()> {
         self.deadline = None;
-        self.stream
+        self.tcp()
             .set_read_timeout(Some(timeout))
             .map_err(|e| os_error_text(&e))
     }
@@ -347,9 +373,9 @@ impl DeadlineStream {
             .remaining()
             .map_err(|message| io::Error::new(io::ErrorKind::TimedOut, message))?;
         if write {
-            self.stream.set_write_timeout(Some(remaining))
+            self.tcp().set_write_timeout(Some(remaining))
         } else {
-            self.stream.set_read_timeout(Some(remaining))
+            self.tcp().set_read_timeout(Some(remaining))
         }
     }
 
@@ -376,7 +402,11 @@ impl DeadlineStream {
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.arm_timeout(false)?;
-        let read = match self.stream.read(buf) {
+        let read = match &mut self.transport {
+            Transport::Plain(stream) => stream.read(buf),
+            Transport::Tls(stream) => stream.read(buf),
+        };
+        let read = match read {
             Ok(read) => read,
             Err(e) => return Err(self.map_timeout(e)),
         };
@@ -388,7 +418,11 @@ impl Read for DeadlineStream {
 impl Write for DeadlineStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.arm_timeout(true)?;
-        let written = match self.stream.write(buf) {
+        let written = match &mut self.transport {
+            Transport::Plain(stream) => stream.write(buf),
+            Transport::Tls(stream) => stream.write(buf),
+        };
+        let written = match written {
             Ok(written) => written,
             Err(e) => return Err(self.map_timeout(e)),
         };
@@ -397,7 +431,15 @@ impl Write for DeadlineStream {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        self.arm_timeout(true)?;
+        let flushed = match &mut self.transport {
+            Transport::Plain(stream) => stream.flush(),
+            Transport::Tls(stream) => stream.flush(),
+        };
+        match flushed {
+            Ok(()) => self.check_deadline(),
+            Err(e) => Err(self.map_timeout(e)),
+        }
     }
 }
 
@@ -445,6 +487,39 @@ pub struct HttpClient {
     url: HttpUrl,
     token: String,
     session: Arc<Mutex<Option<String>>>,
+    tls: Arc<OnceLock<Res<Arc<ClientConfig>>>>,
+}
+
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn build_tls_config() -> Res<Arc<ClientConfig>> {
+    let loaded = rustls_native_certs::load_native_certs();
+    let mut roots = RootCertStore::empty();
+    let mut added = 0usize;
+    for cert in loaded.certs {
+        if roots.add(cert).is_ok() {
+            added += 1;
+        }
+    }
+    if added == 0 {
+        let detail = match loaded.errors.first() {
+            Some(error) => format!(": {error}"),
+            None => String::new(),
+        };
+        return zb_err(format!(
+            "cannot load the system trust store for https (no trusted certificates found){detail}"
+        ));
+    }
+    let provider = Arc::new(ring_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("cannot configure TLS: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
 }
 
 /// A saved token is interpolated into a header line: refuse anything that
@@ -464,7 +539,12 @@ impl HttpClient {
             url,
             token,
             session: Arc::new(Mutex::new(None)),
+            tls: Arc::new(OnceLock::new()),
         }
+    }
+
+    fn tls_config(&self) -> Res<Arc<ClientConfig>> {
+        self.tls.get_or_init(build_tls_config).clone()
     }
 
     fn capture_session(&self, reply: &HttpReply) {
@@ -489,10 +569,17 @@ impl HttpClient {
         let mut last: Option<io::Error> = None;
         for addr in addrs {
             let timeout = deadline.remaining()?.min(CONNECT_TIMEOUT);
-            match TcpStream::connect_timeout(&addr, timeout) {
-                Ok(stream) => return Ok(DeadlineStream::new(stream, deadline)),
-                Err(e) => last = Some(e),
+            let tcp = match TcpStream::connect_timeout(&addr, timeout) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            if self.url.is_https() {
+                return self.wrap_tls(tcp, deadline);
             }
+            return Ok(DeadlineStream::new(tcp, deadline));
         }
         if deadline.remaining().is_err() {
             return zb_err(timeout_error(deadline.total));
@@ -502,6 +589,40 @@ impl HttpClient {
             authority,
             last.map(|e| os_error_text(&e))
                 .unwrap_or_else(|| "no address".to_string())
+        ))
+    }
+
+    fn wrap_tls(&self, tcp: TcpStream, deadline: Deadline) -> Res<DeadlineStream> {
+        let authority = self.url.authority();
+        let config = self.tls_config()?;
+        let server_name = ServerName::try_from(self.url.host.clone())
+            .map_err(|_| format!("invalid TLS server name: {}", self.url.host))?;
+        let mut connection = ClientConnection::new(config, server_name)
+            .map_err(|e| format!("cannot start TLS for {}: {}", authority, e))?;
+        let handshake_deadline = Deadline::new(deadline.remaining()?.min(CONNECT_TIMEOUT));
+        let mut stream = DeadlineStream::new(tcp, handshake_deadline);
+        while connection.is_handshaking() {
+            match connection.complete_io(&mut stream) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::TimedOut
+                        || e.kind() == io::ErrorKind::WouldBlock =>
+                {
+                    return zb_err(timeout_error(handshake_deadline.total));
+                }
+                Err(e) => {
+                    return zb_err(format!("TLS handshake with {} failed: {}", authority, e));
+                }
+            }
+        }
+        let tcp = match stream.transport {
+            Transport::Plain(tcp) => tcp,
+            Transport::Tls(_) => unreachable!("plain handshake stream"),
+        };
+        Ok(DeadlineStream::new_tls(
+            StreamOwned::new(connection, tcp),
+            deadline,
         ))
     }
 
@@ -769,16 +890,30 @@ impl Transfer {
     }
 }
 
-/// A client for `url` with the credential `zb auth login` saved for it.
-pub fn saved_client(url: HttpUrl) -> Res<HttpClient> {
+fn token_for_key(credentials: &Value, key: &str) -> Option<String> {
+    credentials
+        .get("servers")
+        .and_then(|s| s.get(key))
+        .and_then(|e| e.get("token"))
+        .and_then(|t| t.as_str())
+        .map(|t| t.to_string())
+}
+
+fn saved_client_with(url: HttpUrl, credentials: &Value) -> Res<HttpClient> {
     let key = url.key();
-    let token = crate::auth::saved_token(&key)?.ok_or_else(|| {
+    let token = token_for_key(credentials, &key).ok_or_else(|| {
         format!(
             "no saved credential for {}; run: zb auth login --url {}",
             key, key
         )
     })?;
     Ok(HttpClient::new(url, token))
+}
+
+/// A client for `url` with the credential `zb auth login` saved for it.
+pub fn saved_client(url: HttpUrl) -> Res<HttpClient> {
+    let credentials = crate::auth::load_credentials()?;
+    saved_client_with(url, &credentials)
 }
 
 fn valid_event_id(id: &str) -> Option<&str> {
@@ -973,7 +1108,7 @@ fn proxy_error_line(request: &str, message: &str) -> Option<String> {
 }
 
 pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
-    let url_text = url.ok_or("mcp proxy requires --url <http://host:port>")?;
+    let url_text = url.ok_or("mcp proxy requires --url <http://host:port or https://host:port>")?;
     let client = saved_client(parse_url(url_text)?)?;
     let stop = Arc::new(AtomicBool::new(false));
     let out = Arc::new(Mutex::new(std::io::stdout()));
@@ -1096,6 +1231,18 @@ pub fn cmd_mcp_proxy(url: Option<&str>) -> Res<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::server::ServerConnection;
+    use rustls::ServerConfig;
+    use std::ffi::OsString;
+    use std::net::{TcpListener, TcpStream};
+    use std::path::Path;
+    use std::sync::MutexGuard;
+    use std::thread::JoinHandle;
 
     #[test]
     fn proxy_line_injects_own_zb_api_into_initialize() {
@@ -1177,6 +1324,64 @@ mod tests {
     }
 
     #[test]
+    fn parse_url_accepts_https_and_binds_the_key_to_the_scheme() {
+        let url = parse_url("HTTPS://Example.COM").unwrap();
+        assert_eq!(url.scheme, "https");
+        assert_eq!(url.host, "example.com");
+        assert_eq!(url.port, 443);
+        assert_eq!(url.path, "/mcp");
+        assert_eq!(url.authority(), "example.com:443");
+        assert_eq!(url.key(), "https://example.com:443");
+        assert_ne!(
+            parse_url("https://example.com:8765").unwrap().key(),
+            parse_url("http://example.com:8765").unwrap().key()
+        );
+        assert_eq!(
+            parse_url("https://example.com:8443/custom").unwrap().port,
+            8443
+        );
+        assert_eq!(
+            parse_url("https://example.com:8443/custom").unwrap().path,
+            "/custom"
+        );
+        let six = parse_url("https://[::1]:9443").unwrap();
+        assert_eq!(six.host, "::1");
+        assert_eq!(six.authority(), "[::1]:9443");
+        assert_eq!(six.key(), "https://[::1]:9443");
+    }
+
+    #[test]
+    fn saved_client_uses_only_the_login_for_the_same_scheme_origin() {
+        let http_only = json!({"version": 1, "servers": {
+            "http://127.0.0.1:8765": {"token": "http-secret-token"}
+        }});
+        let https_url = parse_url("https://127.0.0.1:8765").unwrap();
+        let err = saved_client_with(https_url, &http_only)
+            .err()
+            .expect("an http login must not be used for https");
+        assert!(
+            err.contains("no saved credential for https://127.0.0.1:8765"),
+            "{err}"
+        );
+        assert!(!err.contains("http-secret-token"), "{err}");
+
+        let https_only = json!({"version": 1, "servers": {
+            "https://127.0.0.1:8765": {"token": "https-secret-token"}
+        }});
+        let client =
+            saved_client_with(parse_url("https://127.0.0.1:8765").unwrap(), &https_only).unwrap();
+        assert_eq!(client.token, "https-secret-token");
+        assert_eq!(client.url.key(), "https://127.0.0.1:8765");
+        let err = saved_client_with(parse_url("http://127.0.0.1:8765").unwrap(), &https_only)
+            .err()
+            .expect("an https login must not be used for http");
+        assert!(
+            err.contains("no saved credential for http://127.0.0.1:8765"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn parse_origin_normalizes_http_and_https_with_optional_prefix() {
         let plain = parse_origin("HTTPS://ZB.Example.com/prefix/").unwrap();
         assert_eq!(plain.scheme, "https");
@@ -1233,7 +1438,6 @@ mod tests {
     fn parse_url_rejects_unsafe_forms() {
         for bad in [
             "",
-            "https://127.0.0.1:8765",
             "ftp://127.0.0.1",
             "http://",
             "http://user:pass@127.0.0.1:8765",
@@ -1242,6 +1446,12 @@ mod tests {
             "http://127.0.0.1:70000",
             "http://::1:8765",
             "http://host:80/a b",
+            "https://user:pass@127.0.0.1:8765",
+            "https://127.0.0.1:0",
+            "https://127.0.0.1:notaport",
+            "https://127.0.0.1:70000",
+            "https://::1:8765",
+            "https://host:443/a b",
         ] {
             assert!(parse_url(bad).is_err(), "{:?} must be rejected", bad);
         }
@@ -1283,8 +1493,13 @@ mod tests {
 
     #[test]
     fn parse_url_never_keeps_credentials() {
-        let err = parse_url("http://secret-token@127.0.0.1:8765").unwrap_err();
-        assert!(!err.contains("secret-token"), "{}", err);
+        for bad in [
+            "http://secret-token@127.0.0.1:8765",
+            "https://secret-token@127.0.0.1:8765",
+        ] {
+            let err = parse_url(bad).unwrap_err();
+            assert!(!err.contains("secret-token"), "{}", err);
+        }
     }
 
     #[test]
@@ -1382,5 +1597,461 @@ mod tests {
         assert!(err.contains("timed out"), "{}", err);
         assert!(elapsed < Duration::from_millis(800), "took {:?}", elapsed);
         handle.join().unwrap();
+    }
+
+    type TlsServerStream = StreamOwned<ServerConnection, TcpStream>;
+
+    struct TestTls {
+        ca_pem: String,
+        issuer: Issuer<'static, KeyPair>,
+    }
+
+    impl TestTls {
+        fn new() -> Self {
+            let mut params = CertificateParams::new(Vec::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.key_usages.push(KeyUsagePurpose::KeyCertSign);
+            params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+            let key = KeyPair::generate().unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let ca_pem = cert.pem();
+            TestTls {
+                ca_pem,
+                issuer: Issuer::new(params, key),
+            }
+        }
+
+        fn server_config(&self, names: &[&str]) -> Arc<ServerConfig> {
+            let mut params = CertificateParams::new(
+                names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            params
+                .extended_key_usages
+                .push(ExtendedKeyUsagePurpose::ServerAuth);
+            params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+            params.use_authority_key_identifier_extension = true;
+            let key = KeyPair::generate().unwrap();
+            let cert = params.signed_by(&key, &self.issuer).unwrap();
+            let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+            let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.der().clone()], key_der)
+                .unwrap();
+            Arc::new(config)
+        }
+    }
+
+    static SSL_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct SslCertGuard {
+        _lock: MutexGuard<'static, ()>,
+        old_file: Option<OsString>,
+        old_dir: Option<OsString>,
+    }
+
+    impl SslCertGuard {
+        fn with_ca(pem: &str, label: &str) -> Self {
+            let lock = SSL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/zb-tests/mcp-https")
+                .join(format!("{}-{}", label, std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("ca.pem");
+            std::fs::write(&path, pem).unwrap();
+            let old_file = std::env::var_os("SSL_CERT_FILE");
+            let old_dir = std::env::var_os("SSL_CERT_DIR");
+            std::env::set_var("SSL_CERT_FILE", &path);
+            std::env::remove_var("SSL_CERT_DIR");
+            SslCertGuard {
+                _lock: lock,
+                old_file,
+                old_dir,
+            }
+        }
+    }
+
+    impl Drop for SslCertGuard {
+        fn drop(&mut self) {
+            match &self.old_file {
+                Some(value) => std::env::set_var("SSL_CERT_FILE", value),
+                None => std::env::remove_var("SSL_CERT_FILE"),
+            }
+            match &self.old_dir {
+                Some(value) => std::env::set_var("SSL_CERT_DIR", value),
+                None => std::env::remove_var("SSL_CERT_DIR"),
+            }
+        }
+    }
+
+    fn accept_tls(
+        config: &Arc<ServerConfig>,
+        listener: &TcpListener,
+    ) -> Option<(TlsServerStream, Option<String>)> {
+        let (tcp, _) = listener.accept().ok()?;
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        tcp.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+        let connection = ServerConnection::new(config.clone()).ok()?;
+        let mut stream = StreamOwned::new(connection, tcp);
+        while stream.conn.is_handshaking() {
+            if stream.conn.complete_io(&mut stream.sock).is_err() {
+                return None;
+            }
+        }
+        let sni = stream.conn.server_name().map(|name| name.to_string());
+        Some((stream, sni))
+    }
+
+    fn read_http_request(stream: &mut impl Read) -> String {
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            let read = reader.read_line(&mut line).unwrap();
+            if read == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader.read_exact(&mut body).unwrap();
+        }
+        format!("{head}\r\n{}", String::from_utf8_lossy(&body))
+    }
+
+    fn write_tls_response(stream: &mut TlsServerStream, response: &str) {
+        stream.write_all(response.as_bytes()).unwrap();
+        stream.conn.send_close_notify();
+        stream.flush().unwrap();
+    }
+
+    struct SeenRequest {
+        request: String,
+        sni: Option<String>,
+    }
+
+    fn spawn_tls_server<F>(
+        config: Arc<ServerConfig>,
+        connections: usize,
+        mut handler: F,
+    ) -> (u16, Arc<Mutex<Vec<SeenRequest>>>, JoinHandle<()>)
+    where
+        F: FnMut(usize, &mut TlsServerStream) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
+        let handle = std::thread::spawn(move || {
+            for index in 0..connections {
+                let Some((mut stream, sni)) = accept_tls(&config, &listener) else {
+                    continue;
+                };
+                let request = read_http_request(&mut stream);
+                seen_thread
+                    .lock()
+                    .unwrap()
+                    .push(SeenRequest { request, sni });
+                handler(index, &mut stream);
+            }
+        });
+        (port, seen, handle)
+    }
+
+    fn json_ok(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    #[test]
+    fn https_sends_host_and_bearer_and_reuses_the_session() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let (port, seen, handle) = spawn_tls_server(config, 2, move |index, stream| {
+            let body = if index == 0 {
+                format!(
+                    "HTTP/1.1 200 OK\r\nMcp-Session-Id: sid-123\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    reply.len(),
+                    reply
+                )
+            } else {
+                json_ok(reply)
+            };
+            write_tls_response(stream, &body);
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-basic");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let first = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap()
+            .expect("json body");
+        assert!(String::from_utf8_lossy(&first).contains("\"ok\":true"));
+        let second = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+            .unwrap()
+            .expect("json body");
+        assert!(String::from_utf8_lossy(&second).contains("\"ok\":true"));
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].request.contains(&format!("Host: 127.0.0.1:{port}")));
+        assert!(seen[0].request.contains("Authorization: Bearer test-token"));
+        assert!(!seen[0].request.contains("Mcp-Session-Id"));
+        assert!(seen[1].request.contains("Mcp-Session-Id: sid-123"));
+        assert_eq!(seen[0].sni, None, "IP addresses do not send SNI");
+        drop(guard);
+    }
+
+    #[test]
+    fn https_dns_name_sends_sni_and_host() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["localhost"]);
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let (port, seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+            write_tls_response(stream, &json_ok(reply));
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-dns");
+        let client = HttpClient::new(
+            parse_url(&format!("https://localhost:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let reply = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap()
+            .expect("json body");
+        assert!(String::from_utf8_lossy(&reply).contains("\"ok\":true"));
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].sni.as_deref(), Some("localhost"));
+        assert!(seen[0].request.contains(&format!("Host: localhost:{port}")));
+        drop(guard);
+    }
+
+    #[test]
+    fn https_transfer_and_event_stream_keep_streaming_behaviour() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let (port, _seen, handle) = spawn_tls_server(config, 2, |index, stream| {
+            if index == 0 {
+                write_tls_response(stream, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+            } else {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"x\":1}\n\n",
+                    )
+                    .unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            }
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-streaming");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let mut transfer = client.start_transfer("GET", "/files/test", &[]).unwrap();
+        let (status, headers) = transfer.head(Duration::from_secs(5)).unwrap();
+        assert_eq!(status, 200);
+        assert!(headers
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("content-length") && value == "5"));
+        let mut body = String::new();
+        transfer.body().read_to_string(&mut body).unwrap();
+        assert_eq!(body, "hello");
+
+        let mut reader = client.open_event_stream(None).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "data: {\"x\":1}\n");
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "\n");
+        let started = Instant::now();
+        let mut next = String::new();
+        let err = reader.read_line(&mut next).unwrap_err();
+        assert!(
+            err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::TimedOut,
+            "{:?}",
+            err
+        );
+        assert!(started.elapsed() >= Duration::from_millis(700));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_refuses_an_untrusted_certificate() {
+        let server_pki = TestTls::new();
+        let other_pki = TestTls::new();
+        let config = server_pki.server_config(&["127.0.0.1"]);
+        let (port, _seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+            write_tls_response(stream, &json_ok("{}"));
+        });
+        let guard = SslCertGuard::with_ca(&other_pki.ca_pem, "https-untrusted");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let err = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap_err();
+        let lower = err.to_ascii_lowercase();
+        assert!(lower.contains("tls handshake"), "{err}");
+        assert!(lower.contains("certificate"), "{err}");
+        assert!(!err.contains("test-token"), "{err}");
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_refuses_wrong_host_names_and_ip_addresses() {
+        let pki = TestTls::new();
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-wrong-host");
+
+        let dns_config = pki.server_config(&["other.example.test"]);
+        let (dns_port, _seen, dns_handle) = spawn_tls_server(dns_config, 1, move |_, stream| {
+            write_tls_response(stream, &json_ok("{}"));
+        });
+        let client = HttpClient::new(
+            parse_url(&format!("https://localhost:{dns_port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let err = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap_err();
+        assert!(err.to_ascii_lowercase().contains("tls handshake"), "{err}");
+        assert!(err.to_ascii_lowercase().contains("certificate"), "{err}");
+        assert!(!err.contains("test-token"), "{err}");
+        dns_handle.join().unwrap();
+
+        let ip_config = pki.server_config(&["127.0.0.2"]);
+        let (ip_port, _seen, ip_handle) = spawn_tls_server(ip_config, 1, move |_, stream| {
+            write_tls_response(stream, &json_ok("{}"));
+        });
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{ip_port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let err = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap_err();
+        assert!(err.to_ascii_lowercase().contains("tls handshake"), "{err}");
+        assert!(err.to_ascii_lowercase().contains("certificate"), "{err}");
+        assert!(!err.contains("test-token"), "{err}");
+        ip_handle.join().unwrap();
+        drop(guard);
+    }
+
+    #[test]
+    fn https_request_times_out_when_server_stalls() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let (port, _seen, handle) = spawn_tls_server(config, 1, |_, _stream| {
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-timeout");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let deadline = Deadline::new(Duration::from_millis(200));
+        let started = Instant::now();
+        let err = client
+            .post_jsonrpc_with_deadline(
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                deadline,
+            )
+            .expect_err("stalled TLS server must time out");
+        let elapsed = started.elapsed();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(elapsed < Duration::from_millis(1000), "took {:?}", elapsed);
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn https_does_not_follow_redirects_or_leak_the_token() {
+        let pki = TestTls::new();
+        let config = pki.server_config(&["127.0.0.1"]);
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        other.set_nonblocking(true).unwrap();
+        let (port, seen, handle) = spawn_tls_server(config, 1, move |_, stream| {
+            write_tls_response(
+                stream,
+                &format!(
+                    "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:{other_port}/mcp\r\nContent-Length: 0\r\n\r\n"
+                ),
+            );
+        });
+        let guard = SslCertGuard::with_ca(&pki.ca_pem, "https-redirect");
+        let client = HttpClient::new(
+            parse_url(&format!("https://127.0.0.1:{port}")).unwrap(),
+            "test-token".to_string(),
+        );
+        let err = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap_err();
+        assert!(err.contains("returned HTTP 302"), "{err}");
+        assert!(!err.contains("test-token"), "{err}");
+        handle.join().unwrap();
+        assert!(seen.lock().unwrap()[0]
+            .request
+            .contains("Authorization: Bearer test-token"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(other.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+            "a redirect target must never be contacted"
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn plain_http_post_still_works() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let request = read_http_request(&mut stream);
+            seen_thread.lock().unwrap().push(request);
+            stream.write_all(json_ok(reply).as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+        let client = local_client(port);
+        let body = client
+            .post_jsonrpc(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)
+            .unwrap()
+            .expect("json body");
+        assert!(String::from_utf8_lossy(&body).contains("\"ok\":true"));
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].contains("Authorization: Bearer test-token"));
     }
 }
