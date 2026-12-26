@@ -2887,9 +2887,14 @@ impl zb_mcp::ToolExecutor for CurrentExeExecutor {
         if let Some(bytes) = input {
             use std::io::Write;
             if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(bytes)
-                    .map_err(|e| format!("zb mcp: failed to send stdin to zb {}: {}", tool_name, e))?;
+                if let Err(e) = stdin.write_all(bytes) {
+                    if e.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(format!(
+                            "zb mcp: failed to send stdin to zb {}: {}",
+                            tool_name, e
+                        ));
+                    }
+                }
             }
         }
         let output = child

@@ -317,7 +317,9 @@ fn curl_get_once(
         .arg("--max-filesize")
         .arg(max_bytes.to_string())
         .arg("-A")
-        .arg(USER_AGENT);
+        .arg(USER_AGENT)
+        .arg("--noproxy")
+        .arg("*");
     if let Some(pin) = pin {
         cmd.arg("--resolve").arg(pin.resolve_arg());
     }
@@ -1955,6 +1957,7 @@ mod tests {
             "{}",
             calls[0]
         );
+        assert!(calls[0].contains("--noproxy\n*\n"), "{}", calls[0]);
         assert!(calls[0].contains("--max-filesize\n1048576\n"), "{}", calls[0]);
         assert!(calls[0].ends_with("https://first.test/start\n"), "{}", calls[0]);
         assert!(
@@ -1962,6 +1965,7 @@ mod tests {
             "{}",
             calls[1]
         );
+        assert!(calls[1].contains("--noproxy\n*\n"), "{}", calls[1]);
         assert!(calls[1].ends_with("https://second.test/land\n"), "{}", calls[1]);
     }
 

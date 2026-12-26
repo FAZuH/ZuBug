@@ -1314,6 +1314,76 @@ fn serve_accepts_snapshot_payload_over_one_mebibyte() {
 }
 
 #[test]
+fn mcp_stdio_reports_child_validation_error_for_large_stdin_payload() {
+    let t = T::new();
+    t.init();
+    let work = t.home.join(".cache/zubug/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let capture = work.join("big.json");
+    std::fs::write(
+        &capture,
+        json!({"text": "a".repeat(70_000), "html": "<p>big</p>"}).to_string(),
+    )
+    .unwrap();
+    let mut cmd = Command::new(zb_bin());
+    cmd.args([
+        "--root",
+        t.root.to_str().unwrap(),
+        "mcp",
+        "--toolsets=default,programs",
+    ]);
+    isolate_zb_env(&mut cmd, &t.home);
+    let mut child = cmd
+        .current_dir(&t.tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zb mcp");
+    {
+        let stdin = child.stdin.as_mut().expect("mcp stdin");
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "snapshot-test", "version": "0"}}})
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "save_snapshot", "arguments": {
+                "program": "hackerone/missing",
+                "kind": "scope",
+                "name": "big",
+                "source": "https://hackerone.test/big",
+                "file": capture.to_str().unwrap(),
+            }}})
+        )
+        .unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().expect("zb mcp output");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    let reply = replies
+        .iter()
+        .find(|v| v["id"] == json!(2))
+        .expect("save reply");
+    let message = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("program not found: hackerone/missing"),
+        "{}",
+        reply
+    );
+    assert!(!message.contains("failed to send stdin"), "{}", reply);
+}
+
+#[test]
 fn mcp_proxy_reads_the_capture_file_on_the_client_machine() {
     let t = T::new();
     open_program(&t);
