@@ -470,8 +470,9 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (632 entries, 13 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (664 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
+// permission edit, after review.
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
 * | * | ask
@@ -511,6 +512,8 @@ zboard_tasks | * | allow
 zboard_post | * | allow
 zboard_read | * | allow
 zboard_inbox | * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 # critic.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -559,6 +562,8 @@ zb*_score_cvss | * | allow
 zb*_run_gate | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 # drafter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -611,6 +616,8 @@ zb*_package_evidence | * | allow
 zb*_attach_file | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -676,6 +683,8 @@ zboard_inbox | * | allow
 zb*_register_gc | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # foreman.md
 * | * | allow
 zb*_add_program | * | deny
@@ -791,6 +800,17 @@ zb*_add_wiki_note | * | allow
 zb*_plan_gc | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
+# memory.md
+* | * | deny
+zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
+zmemory_due | * | allow
+zmemory_summary | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -865,6 +885,8 @@ zb*_set_video | * | allow
 zb*_attach_file | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # poc.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -937,6 +959,8 @@ zb*_set_poc | * | allow
 zb*_render_stages | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # research-synthesis.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -983,6 +1007,8 @@ shell | zb import * | deny
 shell | zb file push * | deny
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # review-assistant.md
 * | * | deny
 zb*_add_program | * | deny
@@ -996,6 +1022,8 @@ zboard_tasks | * | allow
 zboard_task | * | allow
 zboard_read | * | allow
 zboard_post | * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 # review-desk.md
 zboard_task | * | deny
 zboard_tasks | * | deny
@@ -1007,6 +1035,8 @@ zb*_update_program | * | deny
 zb*_save_snapshot | * | deny
 zb*_fetch_snapshot | * | deny
 shell | zb file * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 # scout.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -1067,6 +1097,8 @@ shell | zb import * | deny
 shell | zb file push * | deny
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | allow
+zmemory_recall | * | allow
 # video-review.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -1118,6 +1150,8 @@ zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
 question | * | allow
 zubug_needs_you | * | allow
+zmemory_note | * | deny
+zmemory_recall | * | deny
 "##;
 
 struct FixtureDir {
@@ -1221,6 +1255,75 @@ fn agent_permission_front_matter_matches_embedded_snapshot() {
         "agent permission front matter drifted from embedded snapshot in crates/cli/tests/hygiene.rs; update the snapshot only with a reviewed permission change. First difference: {}",
         first_difference(EXPECTED_PERMISSION_SNAPSHOT, &actual)
     );
+}
+
+#[test]
+fn memory_tools_are_allowed_for_working_agents_and_denied_for_reviewing_agents() {
+    let agents_dir = configs_root().join("agents");
+    let profile = |name: &str| -> Vec<(String, String, String)> {
+        let content = fs::read_to_string(agents_dir.join(format!("{name}.md"))).unwrap();
+        permission_entries(&content).unwrap()
+    };
+    let working = [
+        "hunter",
+        "environment",
+        "scout",
+        "poc",
+        "poc-video",
+        "drafter",
+        "research-synthesis",
+    ];
+    let reviewing = ["critic", "video-review", "review-desk", "review-assistant"];
+    for name in working {
+        let entries = profile(name);
+        for tool in ["zmemory_note", "zmemory_recall"] {
+            assert!(
+                entries.iter().any(|(a, r, e)| a == tool && r == "*" && e == "allow"),
+                "{name} must allow {tool}"
+            );
+        }
+    }
+    for name in reviewing {
+        let entries = profile(name);
+        for tool in ["zmemory_note", "zmemory_recall"] {
+            assert!(
+                entries.iter().any(|(a, r, e)| a == tool && r == "*" && e == "deny"),
+                "{name} must deny {tool}"
+            );
+        }
+    }
+    let coordinator = profile("coordinator");
+    for tool in ["zmemory_note", "zmemory_recall"] {
+        assert!(
+            coordinator.iter().any(|(a, r, e)| a == tool && r == "*" && e == "deny"),
+            "coordinator must deny {tool}"
+        );
+    }
+    let memory = profile("memory");
+    assert!(memory.iter().any(|(a, _, e)| a == "zmemory_due" && e == "allow"));
+    assert!(memory.iter().any(|(a, _, e)| a == "zmemory_summary" && e == "allow"));
+    assert!(!memory
+        .iter()
+        .any(|(a, _, e)| (a == "zmemory_note" || a == "zmemory_recall") && e == "allow"));
+    for tool in [
+        "zb*_add_program",
+        "zb*_update_program",
+        "zb*_save_snapshot",
+        "zb*_fetch_snapshot",
+    ] {
+        assert!(
+            memory
+                .iter()
+                .any(|(a, r, e)| a == tool && r == "*" && e == "deny"),
+            "memory must deny {tool}"
+        );
+    }
+    let allowed: Vec<&str> = memory
+        .iter()
+        .filter(|(_, _, e)| e == "allow")
+        .map(|(a, _, _)| a.as_str())
+        .collect();
+    assert_eq!(allowed, ["zmemory_due", "zmemory_summary"]);
 }
 
 #[test]

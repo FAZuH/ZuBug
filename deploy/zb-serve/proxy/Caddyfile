@@ -51,6 +51,13 @@
 			}
 		}
 
+		# Optional per-program agent memory (#382). It checks its own bearer
+		# tokens; the running optmem service needs this public Host in its
+		# --allowed-host list. Without optmem running this path answers 502.
+		handle_path /memory/* {
+			reverse_proxy {$ZB_OPTMEM_UPSTREAM}
+		}
+
 		handle {
 			reverse_proxy {$ZB_UPSTREAM}
 		}

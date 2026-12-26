@@ -194,6 +194,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 You prepare the field, not the hunt. The hunter never talks to you; the

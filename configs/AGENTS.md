@@ -130,6 +130,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | drafter | Builds the local packet; never opens the platform. | submit-report, hackerone-report-format, zubug-data, zubug-scope |
 | critic | Adversarial review before the user decision. | zubug-hunting, submit-report, zubug-data, zubug-scope, hackerone-report-format (HackerOne only) |
 | research-synthesis | Read-only research per axis to try to invalidate a finding; returns verdict, evidence and confidence. | zubug-data, zubug-scope |
+| memory | Writes the pending summaries for one program's shared agent memory, started by the ZuBug plugin; never hunts or edits notes. | — |
 
 ## Skill map
 
