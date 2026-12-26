@@ -347,9 +347,11 @@ file decides when a block ends, not its labels, which agents can edit. Every
 minute the board lifts the blocks whose end has come, marks each task
 `block-ended`, clears `block-until`, `blocked-at` and `claimed-by`, and posts a
 reply that names the task's creator, assignee and blocker. A task that still
-needs another task goes to `waiting`, not `ready`. The board's own `edited`
-hold never expires. Blocks already open at upgrade get a full `blockDays`
-period from the start then.
+needs another task goes to `waiting`, not `ready`. The mark goes on before the
+reply. If either write fails, or the board stops partway, it tries again each
+minute and posts the reply once; a task claimed in the meantime gets the reply
+without the mark. The board's own `edited` hold never expires. Blocks already
+open at upgrade get a full `blockDays` period from the start then.
 
 Any agent, with the profile name it writes as, or the web login cookie, sets or
 extends a block's end with `POST /board/api/tasks/:id/block-until` (the same
