@@ -7,7 +7,7 @@ use crate::webauth::Account;
 use crate::webauth::Role;
 
 /// Whether `segments` name an exact three-part finding ref after decoding.
-fn three_part_ref(parts: &[&str]) -> bool {
+pub(crate) fn three_part_ref(parts: &[&str]) -> bool {
     parts.len() == 3
         && parts
             .iter()
@@ -88,6 +88,22 @@ mod tests {
         assert!(!reviewer_allowed(
             "GET",
             &["api", "files", "finding", "leak"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "findings", "hackerone/acme", "leak", "x"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "findings", ".", "acme", "leak"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "findings", "hackerone", "..", "leak"]
+        ));
+        assert!(!reviewer_allowed(
+            "GET",
+            &["api", "files", "finding", "hackerone/acme", "leak", "x"]
         ));
         assert!(!reviewer_allowed(
             "GET",
