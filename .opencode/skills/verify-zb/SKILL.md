@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, or verifying the budgets, campaigns, machines and plugin HTTP routes. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, or verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -9,8 +9,8 @@ description: "Verify zb, the bug-bounty data store, through its real CLI and MCP
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
 whose task tools run CLI leaves (19 in the `default` toolset, more behind
 `--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
-`zb serve`, the HTTP MCP and web server that `serve-probe` and
-`campaigns-probe` start and stop inside a run. Separately, `board-probe`
+`zb serve`, the HTTP MCP and web server that `serve-probe`,
+`campaigns-probe` and `campaign-requests-probe` start and stop inside a run. Separately, `board-probe`
 starts the repo-local Agent Board server
 (`deploy/zb-serve/board/server.mjs`, Node 22) on a run-local Unix socket.
 Otherwise verification means building the real binary once and
@@ -97,8 +97,8 @@ overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
 `DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
 `ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
-does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `campaigns-probe`, `gc-probe`,
-`board-probe`), so parallel
+does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `campaigns-probe`,
+`campaign-requests-probe`, `gc-probe`, `board-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
 `cleanup` does for a run; the run model above is unchanged.
@@ -222,6 +222,13 @@ Everything the helper drives lands in `<run>/evidence/`:
   and `campaigns-probe.log` (skip/binary/python errors) from
   `campaigns-probe`. Its token, auth-header and cookie jars live under
   `instance/` (0600, removed with `cleanup`).
+- `campaign-requests-assertions.txt`, `campaign-requests-detail.log`,
+  `campaign-requests-seed.log`, `campaign-requests-doctor.json`/`.err`,
+  `campaign-requests-serve.log`/`.out`, the
+  `campaign-requests-http-*.json` responses, `campaign-requests-discord.json`/
+  `.log` and `campaign-requests-probe.log` (skip/binary/python errors) from
+  `campaign-requests-probe`. Its token, auth-header, cookie and fake-webhook
+  files live under `instance/` (0600, removed with `cleanup`).
 - `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
@@ -246,7 +253,8 @@ since an installed release under it is read-only) and keeps
 `<run>/evidence/` untouched; it refuses a run dir outside
 `target/verify-runs/` or a direct child of
 `target/verify-ws/`. There is no process to kill: `zb serve` is
-stopped by `serve-probe` and `campaigns-probe` (SIGTERM, exit 0), `zb mcp proxy` exits on stdin
+stopped by `serve-probe`, `campaigns-probe` and `campaign-requests-probe`
+(SIGTERM, exit 0; the last also stops its local fake Discord webhook), `zb mcp proxy` exits on stdin
 EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
 name. After cleanup, confirm `evidence/` still
 exists; a cleanup that eats the proof fails the run.
@@ -284,6 +292,17 @@ throughout). `--help` prints the same list.
   higher runs them (404 fails), and an unreadable schema version fails;
   evidence lands in `<run>/evidence/campaigns-*` (including
   `campaigns-doctor.json`); exit nonzero on any failed assertion.
+- `scripts/control-zb campaign-requests-probe <run>`: start `zb serve` on
+  loopback with a run-local 0600 token and a local fake Discord webhook, and
+  cover `/api/requests?status=pending`, `POST /api/requests/{id}/decision`,
+  `POST /api/campaigns/{id}/grants/{grant}/revoke`, `GET`/`POST
+  /api/machines/{name}` `excluded`, `PUT`/`DELETE /plugin/requests/{id}`,
+  check-in `open_requests`/`decisions`/`applied` and slot reason `excluded`.
+  On a build whose `zb doctor --json` reports a store schema version below 6
+  it prints `SKIP campaign-requests`, exits 0, starts no server and writes no
+  route assertions; schema 6 or higher runs them (404 fails), and an
+  unreadable schema version fails; evidence lands in
+  `<run>/evidence/campaign-requests-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -315,18 +334,21 @@ throughout). `--help` prints the same list.
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
 Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
-transcript, board JSON responses and the campaigns probe (the probes fail
+transcript, board JSON responses, the campaigns and campaign-requests
+probes and the campaign-requests SQLite expiry fixture (the probes fail
 loudly if `python3` is missing rather than guessing at the JSON), `curl`
-for `serve-probe`, `board-probe` and `campaigns-probe`, and Node 22 with
-`npm` for `board-probe` (`BOARD_NODE` names the binary; otherwise `node`
-on `PATH` or a `mise`-installed `22.x`).
+for `serve-probe`, `board-probe`, `campaigns-probe` and
+`campaign-requests-probe`, and Node 22 with `npm` for `board-probe`
+(`BOARD_NODE` names the binary; otherwise `node` on `PATH` or a
+`mise`-installed `22.x`).
 
 ## Gotchas
 
 - No TUI and no daemon. `zb mcp` speaks one compact JSON-RPC message per
   line on stdio and exits 0 on EOF; `zb serve` is the one long-lived
-  process, and only `serve-probe` and `campaigns-probe` start it (loopback,
-  ephemeral port, run-local token) and stop it with SIGTERM.
+  process, and only `serve-probe`, `campaigns-probe` and
+  `campaign-requests-probe` start it (loopback, ephemeral port, run-local
+  token) and stop it with SIGTERM.
 - `--root` pins the store only. Without also scrubbing inherited
   `XDG_*`/`ZUBUG_*` overrides, pinning `HOME` and emptying
   `ZUBUG_DATA`/`ZUBUG_CACHE`, resolution can pick a host XDG or ZUBUG path

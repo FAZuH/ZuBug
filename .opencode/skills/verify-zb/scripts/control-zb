@@ -37,6 +37,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 19 tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 19 tools, path, one SSE event), SIGTERM exit 0
   campaigns-probe <run>  start zb serve on loopback, cover budgets, campaigns, machines, plugin check-in/slots and /api/auth/check admin/reviewer/bearer gates
+  campaign-requests-probe <run>  cover requests, decisions, grants, excluded machines and Discord on a schema 6 build
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   board-probe <run>      npm ci and node --test the board server on Node 22, then start it on a run-local socket and check health/settings/task
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
@@ -798,9 +799,8 @@ except Exception:
 PY
 }
 
-campaigns_stop_server() {
-  local p="${CAMPAIGNS_SERVER_PID:-}" rc=0
-  CAMPAIGNS_SERVER_PID=""
+probe_stop_pid() { # <pid>
+  local p=$1 rc=0
   if [ -n "$p" ]; then
     if kill -0 "$p" 2>/dev/null; then
       kill -TERM "$p" 2>/dev/null || true
@@ -808,6 +808,25 @@ campaigns_stop_server() {
     wait "$p" 2>/dev/null
     rc=$?
   fi
+  return "$rc"
+}
+
+campaigns_stop_server() {
+  local p="${CAMPAIGNS_SERVER_PID:-}"
+  CAMPAIGNS_SERVER_PID=""
+  probe_stop_pid "$p"
+}
+
+campaigns_stop_extra() {
+  local p="${CAMPAIGNS_EXTRA_PID:-}"
+  CAMPAIGNS_EXTRA_PID=""
+  probe_stop_pid "$p"
+}
+
+campaigns_cleanup_all() {
+  local rc=0
+  campaigns_stop_server || rc=$?
+  campaigns_stop_extra || rc=$?
   return "$rc"
 }
 
@@ -863,31 +882,25 @@ campaigns_http() { # <method> <path> <out> <cookie|-> <auth-header-file|-> <body
   curl "${args[@]}" "$@" "$base$path" || true
 }
 
-cmd_campaigns_probe() {
-  local run store home token auth_header base port pid rc api_version
-  local out assertions detail admin_cookie reviewer_cookie status role
-  local seed serve_log serve_out doctor_json doctor_err doctor_rc schema_version
-  if [ $# -ne 1 ]; then
-    usage >&2
-    return 2
-  fi
-  run=$(require_run "$1") || return 1
+
+campaigns_probe_precheck() { # <run> <label>
+  local run=$1 label=$2
   if ! command -v python3 >/dev/null 2>&1; then
     {
-      printf 'campaigns-probe: run=%s\n' "$run"
-      printf 'python3_missing: python3 is required for campaigns-probe assertion checks\n'
+      printf '%s-probe: run=%s\n' "$label" "$run"
+      printf 'python3_missing: python3 is required for %s-probe assertion checks\n' "$label"
       printf 'exit_code=1\n'
-    } >>"$run/evidence/campaigns-probe.log"
-    printf 'FAIL campaigns: python3 is required (see evidence/campaigns-probe.log)\n' >&2
+    } >>"$run/evidence/$label-probe.log"
+    printf 'FAIL %s: python3 is required (see evidence/%s-probe.log)\n' "$label" "$label" >&2
     return 1
   fi
   if ! command -v curl >/dev/null 2>&1; then
     {
-      printf 'campaigns-probe: run=%s\n' "$run"
-      printf 'curl_missing: curl is required for campaigns-probe HTTP requests\n'
+      printf '%s-probe: run=%s\n' "$label" "$run"
+      printf 'curl_missing: curl is required for %s-probe HTTP requests\n' "$label"
       printf 'exit_code=1\n'
-    } >>"$run/evidence/campaigns-probe.log"
-    printf 'FAIL campaigns: curl is required (see evidence/campaigns-probe.log)\n' >&2
+    } >>"$run/evidence/$label-probe.log"
+    printf 'FAIL %s: curl is required (see evidence/%s-probe.log)\n' "$label" "$label" >&2
     return 1
   fi
   BIN=$(resolve_binary || true)
@@ -895,30 +908,26 @@ cmd_campaigns_probe() {
     local reason
     reason=$(binary_missing_reason)
     {
-      printf 'campaigns-probe: run=%s\n' "$run"
+      printf '%s-probe: run=%s\n' "$label" "$run"
       printf 'binary_missing: %s\n' "$reason"
       printf 'exit_code=1\n'
-    } >>"$run/evidence/campaigns-probe.log"
-    printf 'FAIL campaigns: %s (see evidence/campaigns-probe.log)\n' "$reason" >&2
+    } >>"$run/evidence/$label-probe.log"
+    printf 'FAIL %s: %s (see evidence/%s-probe.log)\n' "$label" "$reason" "$label" >&2
     return 1
   fi
-  store="$run/instance/store"
-  home="$run/instance/home"
-  assertions="$run/evidence/campaigns-assertions.txt"
-  detail="$run/evidence/campaigns-detail.log"
-  CAMPAIGNS_DETAIL="$detail"
-  : >"$assertions"
-  : >"$detail"
-  seed="$run/evidence/campaigns-seed.log"
-  : >"$seed"
-  doctor_json="$run/evidence/campaigns-doctor.json"
-  doctor_err="$run/evidence/campaigns-doctor.err"
+  return 0
+}
+
+campaigns_schema_gate() { # <run> <store> <assertions> <detail> <seed> <doctor-json> <doctor-err> <min-schema> <label> <probe-log> <reason> <log-stem>
+  local run=$1 store=$2 assertions=$3 detail=$4 seed=$5 doctor_json=$6 doctor_err=$7
+  local min_schema=$8 label=$9 probe_log=${10} reason=${11} stem=${12}
+  local doctor_rc schema_version
   if [ ! -f "$store/.zubug" ]; then
     if ! run_pinned "$run" init >>"$seed" 2>&1; then
       campaigns_assert "$assertions" schema_read fail
-      printf 'campaigns-probe: store init failed before schema version check\n' >>"$detail"
+      printf '%s-probe: store init failed before schema version check\n' "$label" >>"$detail"
       cat "$assertions"
-      printf 'FAIL campaigns: store init failed before schema version check (see evidence/campaigns-seed.log)\n' >&2
+      printf 'FAIL %s: store init failed before schema version check (see evidence/%s-seed.log)\n' "$label" "$stem" >&2
       return 1
     fi
   fi
@@ -933,18 +942,126 @@ cmd_campaigns_probe() {
   esac
   if [ "$doctor_rc" -ne 0 ] || [ -z "$schema_version" ]; then
     campaigns_assert "$assertions" schema_read fail
-    printf 'campaigns-probe: cannot read store schema version from doctor --json (exit=%s)\n' "$doctor_rc" >>"$detail"
+    printf '%s-probe: cannot read store schema version from doctor --json (exit=%s)\n' "$label" "$doctor_rc" >>"$detail"
     cat "$assertions"
-    printf 'FAIL campaigns: cannot read store schema version from doctor --json (see evidence/campaigns-doctor.json)\n' >&2
+    printf 'FAIL %s: cannot read store schema version from doctor --json (see evidence/%s-doctor.json)\n' "$label" "$stem" >&2
     return 1
   fi
-  if [ "$schema_version" -lt 5 ]; then
+  if [ "$schema_version" -lt "$min_schema" ]; then
     {
-      printf 'campaigns-probe: run=%s\n' "$run"
-      printf 'skip: store schema version %s is below 5; campaigns routes require schema 5\n' "$schema_version"
-    } >"$run/evidence/campaigns-probe.log"
-    printf 'SKIP campaigns: store schema version %s is below 5 (campaigns routes require schema 5); no route assertions run\n' "$schema_version"
+      printf '%s-probe: run=%s\n' "$label" "$run"
+      printf 'skip: store schema version %s is below %s; %s\n' "$schema_version" "$min_schema" "$reason"
+    } >"$probe_log"
+    printf 'SKIP %s: store schema version %s is below %s (%s); no route assertions run\n' "$label" "$schema_version" "$min_schema" "$reason"
+    return 2
+  fi
+  return 0
+}
+
+
+campaigns_start_serve() { # <run> <store> <home> <token> <serve-log> <serve-out>
+  local run=$1 store=$2 home=$3 token=$4 serve_log=$5 serve_out=$6 pid port
+  : >"$serve_log"
+  (
+    CDPATH= cd -- "$run" || exit 127
+    exec env "${ENV_SCRUB_ARGS[@]}" \
+      HOME="$home" \
+      XDG_CONFIG_HOME="$home/.config" \
+      OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+      ZUBUG_DATA= \
+      ZUBUG_CACHE= \
+      USER=tester \
+      GIT_CONFIG_GLOBAL=/dev/null \
+      GIT_CONFIG_SYSTEM=/dev/null \
+      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
+  ) >"$serve_out" 2>"$serve_log" &
+  pid=$!
+  CAMPAIGNS_SERVER_PID=$pid
+  trap 'campaigns_cleanup_all' EXIT
+  trap 'campaigns_cleanup_all; exit 130' INT
+  trap 'campaigns_cleanup_all; exit 143' TERM
+  port=""
+  for _ in $(seq 1 100); do
+    port=$(sed -n 's/.*http:\/\/127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' "$serve_log" | head -1)
+    [ -n "$port" ] && break
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  if [ -z "$port" ]; then
+    campaigns_cleanup_all
+    return 1
+  fi
+  CAMPAIGNS_PORT=$port
+  return 0
+}
+
+
+campaigns_check_version() { # <assertions> <out-version.json>
+  local assertions=$1 file=$2 status
+  status=$(campaigns_http GET /api/version "$file" - - -)
+  campaigns_expect "$assertions" web_version 200 "$status" "$file" \
+    'isinstance(d.get("api_version"), str) and len(d.get("api_version")) > 0 and d.get("store_path") is None'
+  CAMPAIGNS_API_VERSION=$(python3 - "$file" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("api_version", ""))
+except Exception:
+    print("")
+PY
+)
+}
+
+
+campaigns_setup_auth() { # <assertions> <admin-cookie> <reviewer-cookie> <out-prefix>
+  local assertions=$1 admin_cookie=$2 reviewer_cookie=$3 out=$4 status
+  status=$(campaigns_http POST /api/auth/setup "$out-setup.json" "$admin_cookie" - '{"password":"verify-admin-pass-123"}')
+  if [ "$status" = 200 ] && grep -q 'zb_session' "$admin_cookie"; then
+    campaigns_assert "$assertions" admin_setup ok
+  else
+    campaigns_assert "$assertions" admin_setup fail
+    printf 'admin_setup: status=%s cookie_file=%s\n' "$status" "$admin_cookie" >>"$CAMPAIGNS_DETAIL"
+  fi
+  status=$(campaigns_http POST /api/accounts "$out-account.json" "$admin_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
+  campaigns_expect "$assertions" reviewer_account 201 "$status" "$out-account.json" \
+    'd.get("account", {}).get("name") == "rev1" and d.get("account", {}).get("role") == "reviewer"'
+  status=$(campaigns_http POST /api/auth/login "$out-rev-login.json" "$reviewer_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
+  if [ "$status" = 200 ] && grep -q 'zb_session' "$reviewer_cookie"; then
+    campaigns_assert "$assertions" reviewer_login ok
+  else
+    campaigns_assert "$assertions" reviewer_login fail
+  fi
+}
+
+cmd_campaigns_probe() {
+  local run store home token auth_header base port pid rc api_version
+  local out assertions detail admin_cookie reviewer_cookie status role
+  local seed serve_log serve_out doctor_json doctor_err doctor_rc schema_version gate_rc
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  campaigns_probe_precheck "$run" campaigns || return 1
+  store="$run/instance/store"
+  home="$run/instance/home"
+  assertions="$run/evidence/campaigns-assertions.txt"
+  detail="$run/evidence/campaigns-detail.log"
+  CAMPAIGNS_DETAIL="$detail"
+  : >"$assertions"
+  : >"$detail"
+  seed="$run/evidence/campaigns-seed.log"
+  : >"$seed"
+  doctor_json="$run/evidence/campaigns-doctor.json"
+  doctor_err="$run/evidence/campaigns-doctor.err"
+  campaigns_schema_gate "$run" "$store" "$assertions" "$detail" "$seed" "$doctor_json" "$doctor_err" 5 campaigns "$run/evidence/campaigns-probe.log" "campaigns routes require schema 5" campaigns
+  gate_rc=$?
+  if [ "$gate_rc" -eq 2 ]; then
     return 0
+  fi
+  if [ "$gate_rc" -ne 0 ]; then
+    return 1
   fi
   token="$run/instance/server-token"
   auth_header="$run/instance/auth-header"
@@ -969,36 +1086,7 @@ cmd_campaigns_probe() {
 
   serve_log="$run/evidence/campaigns-serve.log"
   serve_out="$run/evidence/campaigns-serve.out"
-  : >"$serve_log"
-  (
-    CDPATH= cd -- "$run" || exit 127
-    exec env "${ENV_SCRUB_ARGS[@]}" \
-      HOME="$home" \
-      XDG_CONFIG_HOME="$home/.config" \
-      OPENCODE_CONFIG_DIR="$home/.config/opencode" \
-      ZUBUG_DATA= \
-      ZUBUG_CACHE= \
-      USER=tester \
-      GIT_CONFIG_GLOBAL=/dev/null \
-      GIT_CONFIG_SYSTEM=/dev/null \
-      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
-  ) >"$serve_out" 2>"$serve_log" &
-  pid=$!
-  CAMPAIGNS_SERVER_PID=$pid
-  trap 'campaigns_stop_server' EXIT
-  trap 'campaigns_stop_server; exit 130' INT
-  trap 'campaigns_stop_server; exit 143' TERM
-  port=""
-  for _ in $(seq 1 100); do
-    port=$(sed -n 's/.*http:\/\/127\.0\.0\.1:\([0-9][0-9]*\).*/\1/p' "$serve_log" | head -1)
-    [ -n "$port" ] && break
-    if ! kill -0 "$pid" 2>/dev/null; then
-      break
-    fi
-    sleep 0.1
-  done
-  if [ -z "$port" ]; then
-    campaigns_stop_server
+  if ! campaigns_start_serve "$run" "$store" "$home" "$token" "$serve_log" "$serve_out"; then
     campaigns_assert "$assertions" server_start fail
     printf 'server_start: no listening address in %s\n' "$serve_log" >>"$detail"
     cat "$assertions"
@@ -1006,37 +1094,14 @@ cmd_campaigns_probe() {
     return 1
   fi
   campaigns_assert "$assertions" server_start ok
+  port="$CAMPAIGNS_PORT"
   base="http://127.0.0.1:$port"
   out="$run/evidence/campaigns-http"
 
   # Public version and auth setup. Both cookie jars stay under instance/, never evidence.
-  status=$(campaigns_http GET /api/version "$out-version.json" - - -)
-  campaigns_expect "$assertions" web_version 200 "$status" "$out-version.json" \
-    'isinstance(d.get("api_version"), str) and len(d.get("api_version")) > 0 and d.get("store_path") is None'
-  api_version=$(python3 - "$out-version.json" <<'PY'
-import json, sys
-try:
-    print(json.load(open(sys.argv[1])).get("api_version", ""))
-except Exception:
-    print("")
-PY
-)
-  status=$(campaigns_http POST /api/auth/setup "$out-setup.json" "$admin_cookie" - '{"password":"verify-admin-pass-123"}')
-  if [ "$status" = 200 ] && grep -q 'zb_session' "$admin_cookie"; then
-    campaigns_assert "$assertions" admin_setup ok
-  else
-    campaigns_assert "$assertions" admin_setup fail
-    printf 'admin_setup: status=%s cookie_file=%s\n' "$status" "$admin_cookie" >>"$detail"
-  fi
-  status=$(campaigns_http POST /api/accounts "$out-account.json" "$admin_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
-  campaigns_expect "$assertions" reviewer_account 201 "$status" "$out-account.json" \
-    'd.get("account", {}).get("name") == "rev1" and d.get("account", {}).get("role") == "reviewer"'
-  status=$(campaigns_http POST /api/auth/login "$out-rev-login.json" "$reviewer_cookie" - '{"name":"rev1","password":"verify-reviewer-pass-123"}')
-  if [ "$status" = 200 ] && grep -q 'zb_session' "$reviewer_cookie"; then
-    campaigns_assert "$assertions" reviewer_login ok
-  else
-    campaigns_assert "$assertions" reviewer_login fail
-  fi
+  campaigns_check_version "$assertions" "$out-version.json"
+  api_version="$CAMPAIGNS_API_VERSION"
+  campaigns_setup_auth "$assertions" "$admin_cookie" "$reviewer_cookie" "$out"
 
   # The proxy's forward-auth contract for /board/*.
   status=$(campaigns_http GET /api/auth/check "$out-auth-none.json" - - -)
@@ -1406,6 +1471,726 @@ PY
     return 0
   fi
   printf 'FAIL campaigns: probe assertions failed (see evidence/campaigns-assertions.txt and campaigns-detail.log)\n' >&2
+  return 1
+}
+
+cmd_campaign_requests_probe() {
+  local run store home token auth_header base port rc api_version
+  local out assertions detail admin_cookie reviewer_cookie status gate_rc
+  local seed serve_log serve_out doctor_json doctor_err
+  local discord_script discord_port_file discord_port discord_received discord_log discord_pid
+  local webhook_file expected_path webhook_url
+  local idle_hb1 idle_hb2 assigned_hb1 assigned_hb2 auth_perm_body
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  campaigns_probe_precheck "$run" campaign-requests || return 1
+  store="$run/instance/store"
+  home="$run/instance/home"
+  assertions="$run/evidence/campaign-requests-assertions.txt"
+  detail="$run/evidence/campaign-requests-detail.log"
+  CAMPAIGNS_DETAIL="$detail"
+  : >"$assertions"
+  : >"$detail"
+  seed="$run/evidence/campaign-requests-seed.log"
+  : >"$seed"
+  doctor_json="$run/evidence/campaign-requests-doctor.json"
+  doctor_err="$run/evidence/campaign-requests-doctor.err"
+  campaigns_schema_gate "$run" "$store" "$assertions" "$detail" "$seed" "$doctor_json" "$doctor_err" 6 campaign-requests "$run/evidence/campaign-requests-probe.log" "campaign requests routes require schema 6" campaign-requests
+  gate_rc=$?
+  if [ "$gate_rc" -eq 2 ]; then
+    return 0
+  fi
+  if [ "$gate_rc" -ne 0 ]; then
+    return 1
+  fi
+  token="$run/instance/server-token"
+  auth_header="$run/instance/auth-header"
+  admin_cookie="$run/instance/admin-cookie"
+  reviewer_cookie="$run/instance/reviewer-cookie"
+  printf 'verify-serve-token-%s\n' "$$" >"$token"
+  chmod 600 "$token" || return 1
+  printf 'Authorization: Bearer %s\n' "$(cat "$token")" >"$auth_header"
+  chmod 600 "$auth_header" || return 1
+  : >"$admin_cookie"
+  chmod 600 "$admin_cookie" || return 1
+  : >"$reviewer_cookie"
+  chmod 600 "$reviewer_cookie" || return 1
+  trap 'campaigns_cleanup_all' EXIT
+  trap 'campaigns_cleanup_all; exit 130' INT
+  trap 'campaigns_cleanup_all; exit 143' TERM
+
+  # Local fake Discord webhook server; the real URL never appears in evidence.
+  discord_script="$run/instance/fake-discord.py"
+  discord_port_file="$run/instance/discord-port"
+  discord_received="$run/evidence/campaign-requests-discord.json"
+  discord_log="$run/evidence/campaign-requests-discord.log"
+  expected_path="/api/webhooks/1/verify-discord-webhook-secret-marker"
+  cat >"$discord_script" <<'PYDISCORD'
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+port_file, received_file, expected_path = sys.argv[1:4]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = None
+        record = {"method": "POST", "path_ok": self.path == expected_path, "body": body}
+        with open(received_file, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        payload = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 0), Handler)
+part = port_file + ".part"
+with open(part, "w", encoding="utf-8") as handle:
+    handle.write(str(server.server_address[1]))
+os.replace(part, port_file)
+server.serve_forever()
+PYDISCORD
+  env "${ENV_SCRUB_ARGS[@]}" HOME="$home" python3 -u "$discord_script" \
+    "$discord_port_file" "$discord_received" "$expected_path" >"$discord_log" 2>&1 &
+  discord_pid=$!
+  CAMPAIGNS_EXTRA_PID=$discord_pid
+  discord_port=""
+  for _ in $(seq 1 100); do
+    if [ -f "$discord_port_file" ]; then
+      discord_port=$(cat "$discord_port_file")
+      break
+    fi
+    if ! kill -0 "$discord_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.05
+  done
+  if [ -z "$discord_port" ]; then
+    campaigns_assert "$assertions" discord_fake fail
+    printf 'discord_fake: local fake webhook server did not start\n' >>"$detail"
+    campaigns_cleanup_all
+    cat "$assertions"
+    printf 'FAIL campaign-requests: Discord fake server did not start\n' >&2
+    return 1
+  fi
+  campaigns_assert "$assertions" discord_fake ok
+  webhook_file="$run/instance/discord-webhook"
+  webhook_url="http://127.0.0.1:$discord_port$expected_path"
+  printf '%s\n' "$webhook_url" >"$webhook_file"
+  chmod 600 "$webhook_file" || return 1
+  if run_pinned "$run" config set server.origin=http://public.example/zb "server.webhook_file=$webhook_file" >>"$seed" 2>&1; then
+    campaigns_assert "$assertions" discord_config ok
+  else
+    campaigns_assert "$assertions" discord_config fail
+  fi
+
+  serve_log="$run/evidence/campaign-requests-serve.log"
+  serve_out="$run/evidence/campaign-requests-serve.out"
+  if ! campaigns_start_serve "$run" "$store" "$home" "$token" "$serve_log" "$serve_out"; then
+    campaigns_assert "$assertions" server_start fail
+    printf 'server_start: no listening address in %s\n' "$serve_log" >>"$detail"
+    campaigns_cleanup_all
+    cat "$assertions"
+    printf 'FAIL campaign-requests: server did not start (see evidence/campaign-requests-serve.log)\n' >&2
+    return 1
+  fi
+  campaigns_assert "$assertions" server_start ok
+  port="$CAMPAIGNS_PORT"
+  base="http://127.0.0.1:$port"
+  out="$run/evidence/campaign-requests-http"
+  campaigns_check_version "$assertions" "$out-version.json"
+  api_version="$CAMPAIGNS_API_VERSION"
+  campaigns_setup_auth "$assertions" "$admin_cookie" "$reviewer_cookie" "$out"
+
+  # Bearer-only and admin-only gates on the new routes.
+  status=$(campaigns_http GET "/api/requests?status=pending" "$out-gate-requests-unauth.json" - - -)
+  campaigns_expect "$assertions" gate_requests_unauth 401 "$status" "$out-gate-requests-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http GET "/api/requests?status=pending" "$out-gate-requests-rev.json" "$reviewer_cookie" - -)
+  campaigns_expect "$assertions" gate_requests_reviewer 403 "$status" "$out-gate-requests-rev.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-gate-decision-unauth.json" - - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" gate_decision_unauth 401 "$status" "$out-gate-decision-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-gate-decision-rev.json" "$reviewer_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" gate_decision_reviewer 403 "$status" "$out-gate-decision-rev.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-gate-decision-origin.json" "$admin_cookie" - '{"decision":"approve_once"}' -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" gate_decision_origin 403 "$status" "$out-gate-decision-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/campaigns/c-1/grants/g-1/revoke "$out-gate-revoke-unauth.json" - - -)
+  campaigns_expect "$assertions" gate_revoke_unauth 401 "$status" "$out-gate-revoke-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http POST /api/campaigns/c-1/grants/g-1/revoke "$out-gate-revoke-rev.json" "$reviewer_cookie" - -)
+  campaigns_expect "$assertions" gate_revoke_reviewer 403 "$status" "$out-gate-revoke-rev.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/campaigns/c-1/grants/g-1/revoke "$out-gate-revoke-origin.json" "$admin_cookie" - - -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" gate_revoke_origin 403 "$status" "$out-gate-revoke-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-gate-machine-unauth.json" - - '{"excluded":true}')
+  campaigns_expect "$assertions" gate_machine_unauth 401 "$status" "$out-gate-machine-unauth.json" \
+    'd.get("error") == "unauthorized"'
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-gate-machine-rev.json" "$reviewer_cookie" - '{"excluded":true}')
+  campaigns_expect "$assertions" gate_machine_reviewer 403 "$status" "$out-gate-machine-rev.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-gate-machine-origin.json" "$admin_cookie" - '{"excluded":true}' -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" gate_machine_origin 403 "$status" "$out-gate-machine-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  auth_perm_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_b2","kind":"permission","tool":"shell","target":"echo auth","detail":""}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-unauth.json" - - "$auth_perm_body")
+  campaigns_expect "$assertions" plugin_request_put_no_token 401 "$status" "$out-plugin-req-unauth.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-cookie.json" "$admin_cookie" - "$auth_perm_body")
+  campaigns_expect "$assertions" plugin_request_put_cookie 401 "$status" "$out-plugin-req-cookie.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-wrong.json" - - "$auth_perm_body" -H 'Authorization: Bearer wrong-token')
+  campaigns_expect "$assertions" plugin_request_put_wrong_token 401 "$status" "$out-plugin-req-wrong.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-origin.json" - "$auth_header" "$auth_perm_body" -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" plugin_request_put_origin 403 "$status" "$out-plugin-req-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-del-unauth.json" - - -)
+  campaigns_expect "$assertions" plugin_request_delete_no_token 401 "$status" "$out-plugin-req-del-unauth.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-del-cookie.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" plugin_request_delete_cookie 401 "$status" "$out-plugin-req-del-cookie.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_discord "$out-plugin-req-del-origin.json" - "$auth_header" - -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" plugin_request_delete_origin 403 "$status" "$out-plugin-req-del-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Two healthy machines, then a running campaign; machine 1 holds the coordinator.
+  idle_hb1='{"api":1,"machine":"hunt-box-1","boot_id":"b-1","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  idle_hb2='{"api":1,"machine":"hunt-box-2","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":null,"sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-hb1.json" - "$auth_header" "$idle_hb1")
+  campaigns_expect "$assertions" checkin_hb1 200 "$status" "$out-checkin-hb1.json" \
+    'd.get("campaign") is None and d.get("open_requests") == [] and d.get("decisions") == []'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-hb2.json" - "$auth_header" "$idle_hb2")
+  campaigns_expect "$assertions" checkin_hb2 200 "$status" "$out-checkin-hb2.json" \
+    'd.get("campaign") is None and d.get("open_requests") == [] and d.get("decisions") == []'
+  status=$(campaigns_http GET /api/machines "$out-machines-default.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_default_excluded 200 "$status" "$out-machines-default.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("excluded") is False for m in d["machines"])'
+
+  c_body='{"programs":["hackerone/acme"],"instruction":"Requests and grants.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-create.json" "$admin_cookie" - "$c_body")
+  campaigns_expect "$assertions" campaign_create 201 "$status" "$out-campaign-create.json" \
+    'd.get("id") == "c-1" and d.get("status") == "prepared"'
+  status=$(campaigns_http POST /api/campaigns/c-1/start "$out-campaign-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaign_start 200 "$status" "$out-campaign-start.json" \
+    'd.get("id") == "c-1" and d.get("status") == "running" and d.get("coordinator_machine") == "hunt-box-1"'
+  assigned_hb1='{"api":1,"machine":"hunt-box-1","boot_id":"b-1","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-1","sessions":[{"session":"ses_b2","parent":null,"role":"hunter","state":"running","counts":true,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  assigned_hb2='{"api":1,"machine":"hunt-box-2","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-1","sessions":[{"session":"ses_b2","parent":null,"role":"hunter","state":"running","counts":true,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-assigned-hb1.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_hb1_assigned 200 "$status" "$out-checkin-assigned-hb1.json" \
+    'd.get("campaign", {}).get("id") == "c-1" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("assignment") == {"coordinator": True, "orchestrator": True} and d.get("open_requests") == [] and d.get("decisions") == []'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-assigned-hb2.json" - "$auth_header" "$assigned_hb2")
+  campaigns_expect "$assertions" checkin_hb2_joined 200 "$status" "$out-checkin-assigned-hb2.json" \
+    'd.get("campaign", {}).get("id") == "c-1" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("assignment") == {"coordinator": False, "orchestrator": True}'
+
+  # The first new pending request notifies the local fake Discord webhook, once, without details.
+  discord_req_body=$(python3 - "$api_version" <<'PY'
+import json, sys
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_b2",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "curl https://app.example.com/export-discord-target-marker",
+    "detail": "discord-request-detail-marker",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-request-discord.json" - "$auth_header" "$discord_req_body")
+  campaigns_expect "$assertions" request_put_permission 200 "$status" "$out-request-discord.json" \
+    'd.get("id") == "r-hunt-box-1-per_discord" and d.get("status") == "pending" and d.get("role") == "hunter" and d.get("kind") == "permission" and d.get("tool") == "shell" and d.get("target") == "curl https://app.example.com/export-discord-target-marker" and d.get("target_truncated") is False and d.get("target_redacted") is False and d.get("detail") == "discord-request-detail-marker" and d.get("detail_truncated") is False and d.get("detail_redacted") is False and d.get("questions") == [] and d.get("task") is None and isinstance(d.get("deadline"), str) and isinstance(d.get("created_at"), str) and d.get("outcome") is None'
+  for _ in $(seq 1 100); do
+    [ -f "$discord_received" ] && break
+    sleep 0.05
+  done
+  discord_ok=fail
+  if [ -f "$discord_received" ]; then
+    discord_ok=$(campaigns_json "$discord_received" \
+      'd.get("method") == "POST" and d.get("path_ok") is True and isinstance(d.get("body"), dict) and set(d["body"].keys()) == {"content"} and "A request is waiting" in d["body"]["content"] and "http://public.example/zb/permissions" in d["body"]["content"] and "export-discord-target-marker" not in d["body"]["content"] and "discord-request-detail-marker" not in d["body"]["content"]')
+  fi
+  if [ "$discord_ok" != ok ]; then
+    printf 'discord_notified: fake webhook record missing or wrong (%s)\n' "$discord_ok" >>"$detail"
+  fi
+  campaigns_assert "$assertions" discord_notified "$discord_ok"
+
+  repeat_status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_discord "$out-request-repeat.json" - "$auth_header" "$discord_req_body")
+  repeat_created=$(campaigns_field "$out-request-discord.json" created_at)
+  repeat_again=$(campaigns_field "$out-request-repeat.json" created_at)
+  if [ "$repeat_status" = 200 ] && [ "$(campaigns_json "$out-request-repeat.json" 'd.get("status") == "pending" and d.get("id") == "r-hunt-box-1-per_discord"')" = ok ] && [ -n "$repeat_created" ] && [ "$repeat_created" = "$repeat_again" ]; then
+    campaigns_assert "$assertions" request_put_idempotent ok
+  else
+    campaigns_assert "$assertions" request_put_idempotent fail
+    printf 'request_put_idempotent: status=%s created=%s/%s\n' "$repeat_status" "$repeat_created" "$repeat_again" >>"$detail"
+  fi
+
+  neu_one='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_b2","kind":"needs_you","detail":"Needs a second account to continue.","task":"41"}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-neu_1 "$out-request-neu1.json" - "$auth_header" "$neu_one")
+  campaigns_expect "$assertions" request_put_needs_you 200 "$status" "$out-request-neu1.json" \
+    'd.get("id") == "r-hunt-box-1-neu_1" and d.get("kind") == "needs_you" and d.get("status") == "pending" and d.get("deadline") is None and d.get("task") == "41" and d.get("detail") == "Needs a second account to continue."'
+  status=$(campaigns_http GET "/api/requests?status=pending" "$out-requests-pending.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_list_pending 200 "$status" "$out-requests-pending.json" \
+    'd.get("count") == 2 and d.get("total") == 2 and len(d.get("requests", [])) == 2 and d["requests"][0].get("id") == "r-hunt-box-1-per_discord" and isinstance(d["requests"][0].get("deadline"), str) and d["requests"][0].get("role") == "hunter" and d["requests"][0].get("campaign") == "c-1" and d["requests"][0].get("machine") == "hunt-box-1" and d["requests"][0].get("status") == "pending" and d["requests"][0].get("outcome") is None and d["requests"][-1].get("id") == "r-hunt-box-1-neu_1" and d["requests"][-1].get("deadline") is None'
+  status=$(campaigns_http GET "/api/requests?status=pending&limit=1&offset=0" "$out-requests-page.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_list_page 200 "$status" "$out-requests-page.json" \
+    'd.get("count") == 1 and d.get("total") == 2 and d["requests"][0].get("id") == "r-hunt-box-1-per_discord"'
+  status=$(campaigns_http GET "/api/requests?status=nope" "$out-requests-bad-status.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_bad_status 400 "$status" "$out-requests-bad-status.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http GET "/api/requests?status=pending&limit=nope" "$out-requests-bad-limit.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_bad_limit 400 "$status" "$out-requests-bad-limit.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Permission approve_once with a matching Origin, dedup 200 and different decision 409.
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-decision-once.json" "$admin_cookie" - '{"decision":"approve_once"}' -H "Origin: $base")
+  campaigns_expect "$assertions" decision_approve_once 200 "$status" "$out-decision-once.json" \
+    'd.get("id") == "r-hunt-box-1-per_discord" and d.get("status") == "decided" and d.get("outcome") == "approved_once"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-decision-once-dup.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_dedup 200 "$status" "$out-decision-once-dup.json" \
+    'd.get("deduplicated") is True and d.get("outcome") == "approved_once"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_discord/decision "$out-decision-once-diff.json" "$admin_cookie" - '{"decision":"refuse"}')
+  campaigns_expect "$assertions" decision_different_409 409 "$status" "$out-decision-once-diff.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-decision.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_decisions_open_requests 200 "$status" "$out-checkin-decision.json" \
+    'any(x.get("id") == "r-hunt-box-1-per_discord" and x.get("outcome") == "approved_once" for x in d.get("decisions", [])) and any(x.get("id") == "r-hunt-box-1-neu_1" and x.get("kind") == "needs_you" and x.get("task") == "41" for x in d.get("open_requests", []))'
+
+  # Redaction and truncation flags, raw-hash grant matching, revoke.
+  redact_body=$(python3 - <<'PY'
+import json
+secret = "sk-abcdefghijklmnop"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "curl https://app.example.com/a?token=" + secret,
+    "detail": "Authorization: Bearer " + secret + "\n" + "x" * 5000,
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_redact "$out-request-redact.json" - "$auth_header" "$redact_body")
+  campaigns_expect "$assertions" request_redaction_truncation 200 "$status" "$out-request-redact.json" \
+    'd.get("status") == "pending" and d.get("target_redacted") is True and d.get("detail_redacted") is True and d.get("detail_truncated") is True and d.get("target_truncated") is False and "sk-abcdefghijklmnop" not in d.get("target", "") and "sk-abcdefghijklmnop" not in d.get("detail", "") and len(d.get("detail", "")) <= 4096 and len(d.get("target", "")) > 0'
+  redacted_target=$(campaigns_field "$out-request-redact.json" target)
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_redact/decision "$out-decision-grant.json" "$admin_cookie" - '{"decision":"approve_campaign"}')
+  campaigns_expect "$assertions" decision_approve_campaign 200 "$status" "$out-decision-grant.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "approved_campaign"'
+  status=$(campaigns_http GET /api/campaigns/c-1 "$out-campaign-grants.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" grants_listed 200 "$status" "$out-campaign-grants.json" \
+    'len(d.get("grants", [])) == 1 and d["grants"][0].get("id") == "g-1" and d["grants"][0].get("tool") == "shell" and isinstance(d["grants"][0].get("created_at"), str) and d["grants"][0].get("target") == "'"$redacted_target"'" and "sk-abcdefghijklmnop" not in d["grants"][0].get("target", "")'
+  auto_body=$(python3 - <<'PY'
+import json
+secret = "sk-abcdefghijklmnop"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "curl https://app.example.com/a?token=" + secret,
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_auto "$out-request-auto.json" - "$auth_header" "$auto_body")
+  campaigns_expect "$assertions" request_grant_match_auto 200 "$status" "$out-request-auto.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "approved_campaign" and d.get("target_redacted") is True'
+  other_body=$(python3 - <<'PY'
+import json
+secret = "sk-abcdefghijklmnop"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "curl https://app.example.com/a?token=" + secret + "-other",
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_other "$out-request-other.json" - "$auth_header" "$other_body")
+  campaigns_expect "$assertions" request_grant_different_target 200 "$status" "$out-request-other.json" \
+    'd.get("status") == "pending" and d.get("outcome") is None'
+  status=$(campaigns_http POST /api/campaigns/c-1/grants/g-1/revoke "$out-revoke-origin.json" "$admin_cookie" - - -H 'Origin: http://elsewhere.example')
+  campaigns_expect "$assertions" revoke_grant_origin 403 "$status" "$out-revoke-origin.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http POST /api/campaigns/c-1/grants/g-1/revoke "$out-revoke.json" "$admin_cookie" - - -H "Origin: $base")
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" revoke_grant ok
+  else
+    campaigns_assert "$assertions" revoke_grant fail
+    printf 'revoke_grant: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http GET /api/campaigns/c-1 "$out-campaign-grants-revoked.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" grants_revoked 200 "$status" "$out-campaign-grants-revoked.json" \
+    'd.get("grants") == []'
+  after_body=$(python3 - <<'PY'
+import json
+secret = "sk-abcdefghijklmnop"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "curl https://app.example.com/a?token=" + secret,
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_after "$out-request-after-revoke.json" - "$auth_header" "$after_body")
+  campaigns_expect "$assertions" request_after_revoke_pending 200 "$status" "$out-request-after-revoke.json" \
+    'd.get("status") == "pending" and d.get("outcome") is None and d.get("target_redacted") is True'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_other "$out-request-withdraw.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" request_withdraw ok
+  else
+    campaigns_assert "$assertions" request_withdraw fail
+    printf 'request_withdraw: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_other "$out-request-withdraw2.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" request_withdraw_idempotent ok
+  else
+    campaigns_assert "$assertions" request_withdraw_idempotent fail
+    printf 'request_withdraw_idempotent: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http GET "/api/requests?status=withdrawn" "$out-requests-withdrawn.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_list_withdrawn 200 "$status" "$out-requests-withdrawn.json" \
+    'd.get("total") == 1 and d["requests"][0].get("id") == "r-hunt-box-1-per_other" and d["requests"][0].get("status") == "withdrawn" and d["requests"][0].get("outcome") is None'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_other/decision "$out-decision-withdrawn.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_withdrawn_409 409 "$status" "$out-decision-withdrawn.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  trunc_body=$(python3 - <<'PY'
+import json
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "echo " + "y" * (16 * 1024 + 10),
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc.json" - "$auth_header" "$trunc_body")
+  campaigns_expect "$assertions" request_target_truncated 200 "$status" "$out-request-trunc.json" \
+    'd.get("status") == "pending" and d.get("target_truncated") is True and d.get("target_redacted") is False and len(d.get("target", "")) <= 16384 and d.get("target", "").startswith("echo ")'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc-withdraw.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" request_trunc_withdraw ok
+  else
+    campaigns_assert "$assertions" request_trunc_withdraw fail
+    printf 'request_trunc_withdraw: status=%s\n' "$status" >>"$detail"
+  fi
+
+  # Questions: shape, invalid answers, answer and refuse decisions.
+  que_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_refuse","kind":"question","questions":[{"header":"Test account","question":"Which test account?","options":[{"label":"account A","description":"Owns the export."}],"multiple":false,"custom":true},{"header":"Scope","question":"Which pages?","options":[{"label":"exports","description":""},{"label":"uploads","description":""}],"multiple":true,"custom":false}]}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-que_1 "$out-request-que1.json" - "$auth_header" "$que_body")
+  campaigns_expect "$assertions" request_put_question 200 "$status" "$out-request-que1.json" \
+    'd.get("kind") == "question" and d.get("status") == "pending" and isinstance(d.get("deadline"), str) and len(d.get("questions", [])) == 2 and d["questions"][0].get("multiple") is False and d["questions"][1].get("multiple") is True and d.get("target") == "" and d.get("tool") == ""'
+  for bad_answers in \
+    '{"decision":"answer","answers":[]}' \
+    '{"decision":"answer","answers":[["account A","other"],["exports"]]}' \
+    '{"decision":"answer","answers":[["account A"]]}'; do
+    status=$(campaigns_http POST /api/requests/r-hunt-box-1-que_1/decision "$out-decision-que-bad.json" "$admin_cookie" - "$bad_answers")
+    campaigns_expect "$assertions" decision_bad_answer 400 "$status" "$out-decision-que-bad.json" \
+      'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  done
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-que_1/decision "$out-decision-answer.json" "$admin_cookie" - '{"decision":"answer","answers":[["account A"],["exports","uploads"]]}')
+  campaigns_expect "$assertions" decision_answer 200 "$status" "$out-decision-answer.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "answered" and d.get("answers") == [["account A"], ["exports", "uploads"]]'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-que_1/decision "$out-decision-answer-dup.json" "$admin_cookie" - '{"decision":"answer","answers":[["account A"],["exports","uploads"]]}')
+  campaigns_expect "$assertions" question_dedup 200 "$status" "$out-decision-answer-dup.json" \
+    'd.get("deduplicated") is True and d.get("outcome") == "answered"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-que_1/decision "$out-decision-answer-diff.json" "$admin_cookie" - '{"decision":"answer","answers":[["account A"],["uploads"]]}')
+  campaigns_expect "$assertions" question_different_409 409 "$status" "$out-decision-answer-diff.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  que_refuse_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_question","kind":"question","questions":[{"header":"Account","question":"Which?","options":[],"multiple":false,"custom":true}]}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-que_refuse "$out-request-que-refuse.json" - "$auth_header" "$que_refuse_body")
+  campaigns_expect "$assertions" request_put_question_refuse 200 "$status" "$out-request-que-refuse.json" \
+    'd.get("status") == "pending" and d.get("kind") == "question"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-que_refuse/decision "$out-decision-que-refuse.json" "$admin_cookie" - '{"decision":"refuse","message":"Skip it."}')
+  campaigns_expect "$assertions" decision_question_refuse 200 "$status" "$out-decision-que-refuse.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "refused" and d.get("message") == "Skip it."'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-question.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_question_decision 200 "$status" "$out-checkin-question.json" \
+    'any(x.get("id") == "r-hunt-box-1-que_1" and x.get("outcome") == "answered" and x.get("answers") == [["account A"], ["exports", "uploads"]] for x in d.get("decisions", []))'
+
+  # Refusal cascade: same campaign, machine and session permissions only; a question stays.
+  que_cascade_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_refuse","kind":"question","questions":[{"header":"Account","question":"Still pending?","options":[],"multiple":false,"custom":true}]}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-que_cascade "$out-request-que-cascade.json" - "$auth_header" "$que_cascade_body")
+  campaigns_expect "$assertions" request_put_question_for_cascade 200 "$status" "$out-request-que-cascade.json" \
+    'd.get("status") == "pending" and d.get("kind") == "question"'
+  ref_common='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","kind":"permission","tool":"shell","detail":""'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_refuse "$out-request-refuse.json" - "$auth_header" "$ref_common"',"session":"ses_refuse","target":"echo refuse"}')
+  campaigns_expect "$assertions" request_put_refuse 200 "$status" "$out-request-refuse.json" \
+    'd.get("status") == "pending" and d.get("kind") == "permission"'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_cascade_same "$out-request-cascade-same.json" - "$auth_header" "$ref_common"',"session":"ses_refuse","target":"echo cascade same"}')
+  campaigns_expect "$assertions" request_put_cascade_same 200 "$status" "$out-request-cascade-same.json" \
+    'd.get("status") == "pending"'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_cascade_other_session "$out-request-cascade-other-session.json" - "$auth_header" "$ref_common"',"session":"ses_other","target":"echo other session"}')
+  campaigns_expect "$assertions" request_put_cascade_other_session 200 "$status" "$out-request-cascade-other-session.json" \
+    'd.get("status") == "pending"'
+  other_machine_req='{"campaign":"c-1","machine":"hunt-box-2","boot_id":"b-2","session":"ses_refuse","kind":"permission","tool":"shell","target":"echo other machine","detail":""}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-2-per_cascade_other_machine "$out-request-cascade-other-machine.json" - "$auth_header" "$other_machine_req")
+  campaigns_expect "$assertions" request_put_cascade_other_machine 200 "$status" "$out-request-cascade-other-machine.json" \
+    'd.get("status") == "pending"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_refuse/decision "$out-decision-refuse.json" "$admin_cookie" - '{"decision":"refuse","message":"Use the test account."}')
+  campaigns_expect "$assertions" decision_refuse 200 "$status" "$out-decision-refuse.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "refused" and d.get("message") == "Use the test account."'
+  status=$(campaigns_http GET "/api/requests?status=decided" "$out-requests-decided.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" refusal_cascade_scope 200 "$status" "$out-requests-decided.json" \
+    'any(x.get("id") == "r-hunt-box-1-per_cascade_same" and x.get("outcome") == "refused_with_other" for x in d.get("requests", [])) and not any(x.get("id") in ["r-hunt-box-1-per_cascade_other_session", "r-hunt-box-2-per_cascade_other_machine"] for x in d.get("requests", []))'
+  status=$(campaigns_http GET "/api/requests?status=pending" "$out-requests-pending-cascade.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" refusal_cascade_pending 200 "$status" "$out-requests-pending-cascade.json" \
+    'any(x.get("id") == "r-hunt-box-1-per_cascade_other_session" for x in d.get("requests", [])) and any(x.get("id") == "r-hunt-box-2-per_cascade_other_machine" for x in d.get("requests", [])) and any(x.get("id") == "r-hunt-box-1-que_cascade" for x in d.get("requests", [])) and not any(x.get("id") == "r-hunt-box-1-per_cascade_same" for x in d.get("requests", []))'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-refusal.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_refusal_decisions 200 "$status" "$out-checkin-refusal.json" \
+    'any(x.get("id") == "r-hunt-box-1-per_refuse" and x.get("outcome") == "refused" and x.get("message") == "Use the test account." for x in d.get("decisions", [])) and any(x.get("id") == "r-hunt-box-1-per_cascade_same" and x.get("outcome") == "refused_with_other" for x in d.get("decisions", []))'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-machine2.json" - "$auth_header" "$assigned_hb2")
+  campaigns_expect "$assertions" checkin_other_machine_open 200 "$status" "$out-checkin-machine2.json" \
+    'any(x.get("id") == "r-hunt-box-2-per_cascade_other_machine" and x.get("kind") == "permission" for x in d.get("open_requests", []))'
+
+  # needs_you: done with a deadbolt reference unchanged, and a dismiss refusal.
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-neu_1/decision "$out-decision-done.json" "$admin_cookie" - '{"decision":"done","message":"Account created: deadbolt://example-vault/example-item/password"}')
+  campaigns_expect "$assertions" decision_done 200 "$status" "$out-decision-done.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "done" and d.get("message") == "Account created: deadbolt://example-vault/example-item/password" and d.get("task") == "41"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-neu_1/decision "$out-decision-done-dup.json" "$admin_cookie" - '{"decision":"done","message":"Account created: deadbolt://example-vault/example-item/password"}')
+  campaigns_expect "$assertions" done_dedup 200 "$status" "$out-decision-done-dup.json" \
+    'd.get("deduplicated") is True and d.get("outcome") == "done"'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-done.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_done_decision 200 "$status" "$out-checkin-done.json" \
+    'any(x.get("id") == "r-hunt-box-1-neu_1" and x.get("outcome") == "done" and x.get("task") == "41" and x.get("message") == "Account created: deadbolt://example-vault/example-item/password" for x in d.get("decisions", []))'
+  neu_refuse='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_needs","kind":"needs_you","detail":"Dismiss me","task":"42"}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-neu_refuse "$out-request-neu-refuse.json" - "$auth_header" "$neu_refuse")
+  campaigns_expect "$assertions" request_put_needs_you_refuse 200 "$status" "$out-request-neu-refuse.json" \
+    'd.get("status") == "pending" and d.get("kind") == "needs_you" and d.get("task") == "42"'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-neu_refuse/decision "$out-decision-neu-refuse.json" "$admin_cookie" - '{"decision":"refuse","message":"Not needed now."}')
+  campaigns_expect "$assertions" decision_needs_you_refuse 200 "$status" "$out-decision-neu-refuse.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "refused" and d.get("message") == "Not needed now." and d.get("task") == "42"'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-neu-refuse.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_needs_you_refuse 200 "$status" "$out-checkin-neu-refuse.json" \
+    'any(x.get("id") == "r-hunt-box-1-neu_refuse" and x.get("outcome") == "refused" and x.get("task") == "42" and x.get("message") == "Not needed now." for x in d.get("decisions", []))'
+
+  # Expiry: backdate deadlines in the run store, let check-in expire and cascade.
+  expire_common='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_expire","kind":"permission","tool":"shell","detail":""'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_expire "$out-request-expire.json" - "$auth_header" "$expire_common"',"target":"echo expire one"}')
+  campaigns_expect "$assertions" request_put_expire 200 "$status" "$out-request-expire.json" \
+    'd.get("status") == "pending" and isinstance(d.get("deadline"), str)'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_expire_other "$out-request-expire-other.json" - "$auth_header" "$expire_common"',"target":"echo expire two"}')
+  campaigns_expect "$assertions" request_put_expire_other 200 "$status" "$out-request-expire-other.json" \
+    'd.get("status") == "pending"'
+  expire_question='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_expire","kind":"question","questions":[{"header":"Account","question":"Which?","options":[],"multiple":false,"custom":true}]}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-que_expire "$out-request-que-expire.json" - "$auth_header" "$expire_question")
+  campaigns_expect "$assertions" request_put_que_expire 200 "$status" "$out-request-que-expire.json" \
+    'd.get("status") == "pending" and isinstance(d.get("deadline"), str)'
+  expire_needs='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_expire","kind":"needs_you","detail":"Never expires.","task":"43"}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-neu_expire "$out-request-neu-expire.json" - "$auth_header" "$expire_needs")
+  campaigns_expect "$assertions" request_put_neu_expire 200 "$status" "$out-request-neu-expire.json" \
+    'd.get("status") == "pending" and d.get("deadline") is None and d.get("task") == "43"'
+  if python3 - "$store/store.db" r-hunt-box-1-per_expire r-hunt-box-1-que_expire <<'PY'
+import sqlite3, sys
+db, *ids = sys.argv[1:]
+conn = sqlite3.connect(db, timeout=10)
+conn.execute("PRAGMA busy_timeout=10000")
+conn.executemany(
+    "UPDATE campaign_requests SET deadline = '2000-01-01T00:00:00Z' WHERE id = ?",
+    [(request_id,) for request_id in ids],
+)
+conn.commit()
+conn.close()
+PY
+  then
+    campaigns_assert "$assertions" expiry_seed ok
+  else
+    campaigns_assert "$assertions" expiry_seed fail
+  fi
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-expiry.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_expiry 200 "$status" "$out-checkin-expiry.json" \
+    'any(x.get("id") == "r-hunt-box-1-per_expire" and x.get("outcome") == "expired" for x in d.get("decisions", [])) and any(x.get("id") == "r-hunt-box-1-per_expire_other" and x.get("outcome") == "refused_with_other" for x in d.get("decisions", [])) and any(x.get("id") == "r-hunt-box-1-que_expire" and x.get("outcome") == "expired" for x in d.get("decisions", [])) and not any(x.get("id") == "r-hunt-box-1-neu_expire" for x in d.get("decisions", [])) and any(x.get("id") == "r-hunt-box-1-neu_expire" and x.get("kind") == "needs_you" and x.get("task") == "43" for x in d.get("open_requests", []))'
+  status=$(campaigns_http GET "/api/requests?status=expired" "$out-requests-expired.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_list_expired 200 "$status" "$out-requests-expired.json" \
+    'd.get("total") == 2 and any(x.get("id") == "r-hunt-box-1-per_expire" and x.get("status") == "expired" and x.get("outcome") == "expired" for x in d.get("requests", [])) and any(x.get("id") == "r-hunt-box-1-que_expire" and x.get("status") == "expired" and x.get("outcome") == "expired" for x in d.get("requests", []))'
+  status=$(campaigns_http GET "/api/requests?status=pending" "$out-requests-pending-expired.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" requests_expired_not_pending 200 "$status" "$out-requests-pending-expired.json" \
+    'any(x.get("id") == "r-hunt-box-1-neu_expire" for x in d.get("requests", [])) and not any(x.get("id") in ["r-hunt-box-1-per_expire", "r-hunt-box-1-per_expire_other", "r-hunt-box-1-que_expire"] for x in d.get("requests", []))'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_expire/decision "$out-decision-expired.json" "$admin_cookie" - '{"decision":"refuse"}')
+  campaigns_expect "$assertions" decision_expired_409 409 "$status" "$out-decision-expired.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
+  # Decisions repeat until applied, then stay gone.
+  applied_body=$(python3 - "$api_version" <<'PY'
+import json, sys
+applied = [
+    "r-hunt-box-1-per_discord",
+    "r-hunt-box-1-per_redact",
+    "r-hunt-box-1-per_auto",
+    "r-hunt-box-1-que_1",
+    "r-hunt-box-1-que_refuse",
+    "r-hunt-box-1-neu_1",
+    "r-hunt-box-1-neu_refuse",
+    "r-hunt-box-1-per_refuse",
+    "r-hunt-box-1-per_cascade_same",
+    "r-hunt-box-1-per_expire",
+    "r-hunt-box-1-per_expire_other",
+    "r-hunt-box-1-que_expire",
+]
+print(json.dumps({
+    "api": 1,
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "zb_version": sys.argv[1],
+    "ready": {"workspace": True, "model": True, "context_watch": True},
+    "campaign": "c-1",
+    "sessions": [],
+    "slots": [],
+    "findings": [],
+    "quota_wait_until": None,
+    "warnings": [],
+    "applied": applied,
+}))
+PY
+)
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-applied.json" - "$auth_header" "$applied_body")
+  campaigns_expect "$assertions" checkin_applied 200 "$status" "$out-checkin-applied.json" \
+    'd.get("decisions") == [] and any(x.get("id") == "r-hunt-box-1-per_after" for x in d.get("open_requests", [])) and any(x.get("id") == "r-hunt-box-1-neu_expire" for x in d.get("open_requests", []))'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-applied-persists.json" - "$auth_header" "$assigned_hb1")
+  campaigns_expect "$assertions" checkin_applied_persists 200 "$status" "$out-checkin-applied-persists.json" \
+    'd.get("decisions") == []'
+
+  # Excluded machine: standing setting, keeps held slots, refuses new slots, coordinator rules.
+  slot_excluded_body='{"campaign":"c-1","machine":"hunt-box-1","session":"ses_b2"}'
+  status=$(campaigns_http PUT /plugin/slots/s-excluded-keep "$out-slot-excluded-keep.json" - "$auth_header" "$slot_excluded_body")
+  campaigns_expect "$assertions" slot_kept_before_exclude 200 "$status" "$out-slot-excluded-keep.json" \
+    'd.get("granted") is True and isinstance(d.get("expires_at"), str)'
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-machine-exclude.json" "$admin_cookie" - '{"excluded":true}' -H "Origin: $base")
+  campaigns_expect "$assertions" machine_exclude 200 "$status" "$out-machine-exclude.json" \
+    'd.get("name") == "hunt-box-1" and d.get("excluded") is True and d.get("auto_accept") is False'
+  status=$(campaigns_http GET /api/machines "$out-machines-excluded.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_excluded_list 200 "$status" "$out-machines-excluded.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("excluded") is True for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("excluded") is False for m in d["machines"])'
+  excluded_join='{"api":1,"machine":"hunt-box-1","boot_id":"b-1","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-1","sessions":[],"slots":["s-excluded-keep"],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-excluded-joined.json" - "$auth_header" "$excluded_join")
+  campaigns_expect "$assertions" checkin_excluded_joined 200 "$status" "$out-checkin-excluded-joined.json" \
+    'd.get("campaign", {}).get("id") == "c-1" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("assignment") is None and d.get("gone_slots") == [] and isinstance(d.get("limits"), list)'
+  status=$(campaigns_http PUT /plugin/slots/s-excluded-keep "$out-slot-excluded-keep-again.json" - "$auth_header" "$slot_excluded_body")
+  campaigns_expect "$assertions" slot_held_after_exclude 200 "$status" "$out-slot-excluded-keep-again.json" \
+    'd.get("granted") is True'
+  status=$(campaigns_http PUT /plugin/slots/s-excluded-new "$out-slot-excluded-new.json" - "$auth_header" "$slot_excluded_body")
+  campaigns_expect "$assertions" slot_excluded_reason 200 "$status" "$out-slot-excluded-new.json" \
+    'd.get("granted") is False and d.get("reason") == "excluded"'
+  status=$(campaigns_http POST /api/campaigns/c-1/stop "$out-campaign-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaign_stop 200 "$status" "$out-campaign-stop.json" \
+    'd.get("id") == "c-1" and d.get("status") == "stopped"'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-excluded-stopped.json" - "$auth_header" "$excluded_join")
+  campaigns_expect "$assertions" checkin_excluded_stopped 200 "$status" "$out-checkin-excluded-stopped.json" \
+    'd.get("campaign", {}).get("status") == "stopped" and d["campaign"].get("assignment") is None and d.get("stop", {}).get("cause") == "admin" and d.get("stop", {}).get("mode") == "force" and d.get("stop", {}).get("interrupt") is True and d.get("gone_slots") == []'
+  status=$(campaigns_http PUT /plugin/slots/s-excluded-stopped "$out-slot-excluded-stopped.json" - "$auth_header" "$slot_excluded_body")
+  campaigns_expect "$assertions" slot_stopped_wins_excluded 200 "$status" "$out-slot-excluded-stopped.json" \
+    'd.get("granted") is False and d.get("reason") == "stopped"'
+  c2_body='{"programs":["hackerone/acme"],"instruction":"Next campaign.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c2.json" "$admin_cookie" - "$c2_body")
+  campaigns_expect "$assertions" campaign_create_c2 201 "$status" "$out-campaign-c2.json" \
+    'd.get("id") == "c-2" and d.get("status") == "prepared"'
+  status=$(campaigns_http POST /api/campaigns/c-2/start "$out-campaign-c2-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" excluded_not_picked_coordinator 200 "$status" "$out-campaign-c2-start.json" \
+    'd.get("id") == "c-2" and d.get("status") == "running" and d.get("coordinator_machine") == "hunt-box-2"'
+  excluded_c2='{"api":1,"machine":"hunt-box-1","boot_id":"b-1","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-2","sessions":[],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-excluded-c2.json" - "$auth_header" "$excluded_c2")
+  campaigns_expect "$assertions" checkin_excluded_c2_null 200 "$status" "$out-checkin-excluded-c2.json" \
+    'd.get("campaign") is None'
+  status=$(campaigns_http GET /api/machines "$out-machines-excluded-survive.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" excluded_setting_survives 200 "$status" "$out-machines-excluded-survive.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("excluded") is True and m.get("assignment") == {"coordinator": False, "orchestrator": False} for m in d["machines"])'
+  slot_c2_body='{"campaign":"c-2","machine":"hunt-box-1","session":"ses_b2"}'
+  status=$(campaigns_http PUT /plugin/slots/s-excluded-c2 "$out-slot-excluded-c2.json" - "$auth_header" "$slot_c2_body")
+  campaigns_expect "$assertions" slot_excluded_c2 200 "$status" "$out-slot-excluded-c2.json" \
+    'd.get("granted") is False and d.get("reason") == "excluded"'
+  status=$(campaigns_http POST /api/campaigns/c-2/stop "$out-campaign-c2-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaign_c2_stop 200 "$status" "$out-campaign-c2-stop.json" \
+    'd.get("id") == "c-2" and d.get("status") == "stopped"'
+  c3_body='{"programs":["hackerone/acme"],"instruction":"Named excluded coordinator.","targets":["app.example.com"],"coordinator_machine":"hunt-box-1","permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c3.json" "$admin_cookie" - "$c3_body")
+  campaigns_expect "$assertions" campaign_create_c3 201 "$status" "$out-campaign-c3.json" \
+    'd.get("id") == "c-3" and d.get("status") == "prepared"'
+  status=$(campaigns_http POST /api/campaigns/c-3/start "$out-campaign-c3-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" excluded_named_coordinator_409 409 "$status" "$out-campaign-c3-start.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /api/campaigns/c-3 "$out-campaign-c3-delete.json" "$admin_cookie" - -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" excluded_c3_delete ok
+  else
+    campaigns_assert "$assertions" excluded_c3_delete fail
+    printf 'excluded_c3_delete: status=%s\n' "$status" >>"$detail"
+  fi
+  status=$(campaigns_http POST /api/machines/hunt-box-1 "$out-machine-exclude-clear.json" "$admin_cookie" - '{"excluded":false}')
+  campaigns_expect "$assertions" machine_exclude_clear 200 "$status" "$out-machine-exclude-clear.json" \
+    'd.get("name") == "hunt-box-1" and d.get("excluded") is False and d.get("auto_accept") is False'
+  status=$(campaigns_http POST /api/machines/hunt-box-2 "$out-machine-both.json" "$admin_cookie" - '{"auto_accept":true,"excluded":false}' -H "Origin: $base")
+  campaigns_expect "$assertions" machine_both_fields 200 "$status" "$out-machine-both.json" \
+    'd.get("name") == "hunt-box-2" and d.get("auto_accept") is True and d.get("excluded") is False'
+  status=$(campaigns_http GET /api/machines "$out-machines-excluded-clear.json" "$admin_cookie" - -)
+  campaigns_expect "$assertions" machines_excluded_clear 200 "$status" "$out-machines-excluded-clear.json" \
+    'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("auto_accept") is True and m.get("excluded") is False for m in d["machines"])'
+
+  # The webhook URL never appears in any evidence or server log.
+  if grep -R -F -q -- "$expected_path" "$run/evidence" || grep -R -F -q -- "http://127.0.0.1:$discord_port" "$run/evidence"; then
+    campaigns_assert "$assertions" discord_no_leak fail
+    printf 'discord_no_leak: webhook URL or secret path found under evidence\n' >>"$detail"
+  else
+    campaigns_assert "$assertions" discord_no_leak ok
+  fi
+
+  campaigns_stop_extra
+  campaigns_stop_server
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    campaigns_assert "$assertions" shutdown ok
+  else
+    campaigns_assert "$assertions" shutdown fail
+    printf 'shutdown: exit=%s\n' "$rc" >>"$detail"
+  fi
+  cat "$assertions"
+  if campaigns_assertions_ok "$assertions"; then
+    printf 'PASS campaign-requests: requests, decisions, grants, excluded machines and Discord\n'
+    printf 'evidence: %s\n' "$assertions"
+    return 0
+  fi
+  printf 'FAIL campaign-requests: probe assertions failed (see evidence/campaign-requests-assertions.txt and campaign-requests-detail.log)\n' >&2
   return 1
 }
 
@@ -2011,6 +2796,7 @@ main() {
     mcp-probe) shift; cmd_mcp_probe "$@" ;;
     serve-probe) shift; cmd_serve_probe "$@" ;;
     campaigns-probe) shift; cmd_campaigns_probe "$@" ;;
+    campaign-requests-probe) shift; cmd_campaign_requests_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
     board-probe) shift; cmd_board_probe "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
