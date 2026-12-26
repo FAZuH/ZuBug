@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { drafts } from "@/lib/drafts";
 import { blocksApply, isDirty, openSession, rebase, sessionRaw, withServerText, type Session } from "@/lib/edit-session";
 import type { FindingRef } from "@/lib/review";
-import { getDocument, saveFile } from "@/lib/review-api";
+import { describeFileFailure, getDocument, saveFile } from "@/lib/review-api";
 import { setLeaveGuard } from "@/lib/router";
 import { applySuggestedEdits, type SuggestedEdit } from "@/lib/suggest";
 
@@ -20,6 +20,8 @@ export interface Editing {
   saving: boolean;
   /** Why the last save did not happen. */
   problem: string;
+  /** True: the reviewer no longer has this finding, not that the file was deleted. */
+  findingUnassigned: boolean;
   /** False: no copy of the text outlives this page. */
   kept: boolean;
 }
@@ -27,11 +29,12 @@ export interface Editing {
 export interface Notice {
   text: string;
   tone: "good" | "bad";
+  findingUnassigned?: boolean;
 }
 
 const DRAFT_DELAY_MS = 300;
 
-export function useEditor(finding: FindingRef, onSaved: () => void) {
+export function useEditor(finding: FindingRef, onSaved: () => void, reviewer = false) {
   const [editing, setState] = useState<Editing | null>(null);
   const [opening, setOpening] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -66,17 +69,25 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     setOpening(path);
     setNotice(null);
     const epoch = drafts.epoch();
+    const openFailure = async (fallback: string) => {
+      const described = await describeFileFailure(finding, fallback, reviewer);
+      if (mine !== request.current) return;
+      setNotice({ tone: "bad", text: described.message, findingUnassigned: described.findingUnassigned });
+    };
     try {
       const doc = await getDocument(finding, path);
       if (mine !== request.current) return;
-      if (!doc) return setNotice({ tone: "bad", text: `${path} is not on the server any more.` });
+      if (!doc) {
+        await openFailure(`${path} is not on the server any more.`);
+        return;
+      }
       // What was typed into the open file while this one was loading.
       persist();
       const session = openSession(doc, drafts.get(finding, path));
-      set({ path, id: mine, epoch, session, revision: mine, saving: false, problem: "", kept: true });
+      set({ path, id: mine, epoch, session, revision: mine, saving: false, problem: "", findingUnassigned: false, kept: true });
       persist();
     } catch {
-      if (mine === request.current) setNotice({ tone: "bad", text: `Couldn't open ${path} for editing.` });
+      await openFailure(`Couldn't open ${path} for editing.`);
     } finally {
       if (mine === request.current) setOpening("");
     }
@@ -139,6 +150,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
         revision,
         saving: same ? open.saving : false,
         problem: "",
+        findingUnassigned: false,
         kept: true,
       });
       persist();
@@ -195,9 +207,13 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     // Another file may be opening, or open, by the time the server answers.
     const stillHere = () => current.current?.id === e.id;
     const update = (part: Partial<Editing>) => stillHere() && set({ ...current.current!, ...part });
-    update({ saving: true, problem: "" });
+    update({ saving: true, problem: "", findingUnassigned: false });
     const result = await saveFile(finding, e.path, sessionRaw(e.session), e.session.server.sha);
-    if (result.kind === "failed") return void update({ saving: false, problem: result.message });
+    if (result.kind === "failed") {
+      const described = await describeFileFailure(finding, result.message, reviewer);
+      update({ saving: false, problem: described.message, findingUnassigned: described.findingUnassigned });
+      return;
+    }
     if (result.kind === "saved") {
       drafts.remove(finding, e.path);
       if (stillHere()) shut();
@@ -212,14 +228,15 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     // undefined: could not be loaded. null: the file is gone.
     const doc = await getDocument(finding, e.path).catch(() => undefined);
     if (!stillHere()) return;
-    if (!doc)
-      return void update({
-        saving: false,
-        problem:
-          doc === null
-            ? "The file is not on the server any more."
-            : "The file changed on the server, and its new version could not be loaded. Save again to retry.",
-      });
+    if (!doc) {
+      const fallback =
+        doc === null
+          ? "The file is not on the server any more."
+          : "The file changed on the server, and its new version could not be loaded. Save again to retry.";
+      const described = await describeFileFailure(finding, fallback, reviewer);
+      update({ saving: false, problem: described.message, findingUnassigned: described.findingUnassigned });
+      return;
+    }
     const session = rebase(current.current!.session, doc);
     if (!isDirty(session)) {
       drafts.remove(finding, e.path);
@@ -227,7 +244,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
       setNotice({ tone: "good", text: `The server already has this text in ${e.path}.` });
       return onSaved();
     }
-    update({ session, saving: false, revision: current.current!.revision + 1 });
+    update({ session, saving: false, revision: current.current!.revision + 1, findingUnassigned: false });
   };
 
   const takeServer = () => {
@@ -236,7 +253,7 @@ export function useEditor(finding: FindingRef, onSaved: () => void) {
     clearTimeout(timer.current);
     timer.current = undefined;
     drafts.remove(finding, e.path);
-    set({ ...e, session: withServerText(e.session), revision: e.revision + 1, problem: "", kept: true });
+    set({ ...e, session: withServerText(e.session), revision: e.revision + 1, problem: "", findingUnassigned: false, kept: true });
   };
 
   const discardDraft = (path: string) => {

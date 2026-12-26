@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/icons";
 import { ErrorAlert, Eyebrow, LoadingRows, PAGE_TITLE_CLASS, SeverityBadge, findingStateClass } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { enc, getJSON, s, type AnyObj } from "@/lib/api";
@@ -31,7 +31,16 @@ import {
 } from "@/lib/review";
 import { drafts } from "@/lib/drafts";
 import { isDirty } from "@/lib/edit-session";
-import { getFiles, getQueue, getReview, recordUrl, type Check, type Review } from "@/lib/review-api";
+import {
+  FINDING_UNASSIGNED_MESSAGE,
+  getFiles,
+  getQueue,
+  getReview,
+  isFindingUnavailableError,
+  recordUrl,
+  type Check,
+  type Review,
+} from "@/lib/review-api";
 import { Link } from "@/lib/router";
 import { useMedia } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
@@ -434,11 +443,19 @@ function EditNotices({ editor, finding, files, copy }: { editor: Editor; finding
         <div
           role={notice.tone === "bad" ? "alert" : "status"}
           className={cn(
-            "flex items-center gap-3 rounded-md border px-3 py-1 text-sm",
+            "flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-1 text-sm",
             notice.tone === "good" ? "border-emerald-500/40 bg-emerald-500/10" : "border-amber-500/40 bg-amber-500/10",
           )}
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{notice.text}</span>
+          {notice.findingUnassigned && (
+            <Link
+              to="/findings"
+              className="shrink-0 text-primary underline-offset-2 hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+            >
+              My findings
+            </Link>
+          )}
           <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={editor.dismissNotice}>
             Dismiss
           </Button>
@@ -563,13 +580,17 @@ export function ReviewView({ platform, handle, slug, role }: FindingRef & { role
 
   // A save can change what the checks say: load the file, the fields and the checks again.
   const [version, setVersion] = useState(0);
-  const editor = useEditor(finding, () => {
-    setVersion((v) => v + 1);
-    retryFiles();
-    retryForm();
-    retryNotes();
-    retryReview();
-  });
+  const editor = useEditor(
+    finding,
+    () => {
+      setVersion((v) => v + 1);
+      retryFiles();
+      retryForm();
+      retryNotes();
+      retryReview();
+    },
+    role === "reviewer",
+  );
   const { editing } = editor;
   const scrolled = useRef(0);
   useEffect(() => {
@@ -631,15 +652,28 @@ export function ReviewView({ platform, handle, slug, role }: FindingRef & { role
     </header>
   );
 
-  if (record.status === "error")
+  if (record.status === "error") {
+    const unassigned = role === "reviewer" && isFindingUnavailableError(record.error);
     return (
       <div className="flex flex-col gap-4">
         {header}
-        <ErrorAlert title="Couldn't load this finding." onRetry={retryRecord}>
-          <p>It may not exist under that address.</p>
-        </ErrorAlert>
+        {unassigned ? (
+          <div className="flex flex-col items-start gap-3">
+            <p role="alert" className="text-sm text-muted-foreground">
+              {FINDING_UNASSIGNED_MESSAGE}
+            </p>
+            <Link to="/findings" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "pointer-coarse:min-h-11")}>
+              My findings
+            </Link>
+          </div>
+        ) : (
+          <ErrorAlert title="Couldn't load this finding." onRetry={retryRecord}>
+            <p>It may not exist under that address.</p>
+          </ErrorAlert>
+        )}
       </div>
     );
+  }
 
   return (
     <>

@@ -1,5 +1,20 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { fileUrl, getDocument, getFiles, getQueue, getReview, probeFile, saveBrief, saveFile } from "./review-api";
+import { reviewerMayRequest } from "./access";
+import {
+  FINDING_UNASSIGNED_MESSAGE,
+  checkFindingAccess,
+  describeFileFailure,
+  fileUrl,
+  getDocument,
+  getFiles,
+  getQueue,
+  getReview,
+  isFindingUnavailableError,
+  probeFile,
+  recordUrl,
+  saveBrief,
+  saveFile,
+} from "./review-api";
 
 const finding = { platform: "demo", handle: "example", slug: "a b" };
 const realFetch = globalThis.fetch;
@@ -289,4 +304,65 @@ test("a brief save that cannot reach the server is a failure", async () => {
   }) as unknown as typeof fetch;
   const result = await saveBrief(finding, [{ at: 5, text: "zoom in" }]);
   expect([result.kind, result.kind === "failed" && result.message]).toEqual(["failed", "Couldn't reach the server."]);
+});
+
+const recordCall = (status: number) => {
+  const calls: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    calls.push(url);
+    return new Response("{}", { status, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  return calls;
+};
+
+test("a reviewer's missing finding is reported as unassigned, not a deleted file", async () => {
+  const calls = recordCall(404);
+  const result = await describeFileFailure(finding, "FORM.md is not on the server any more.", true);
+  expect(result).toEqual({ message: FINDING_UNASSIGNED_MESSAGE, findingUnassigned: true });
+  expect(result.message).not.toContain("on the server");
+  expect(calls).toEqual([recordUrl(finding)]);
+  expect(reviewerMayRequest("GET", calls[0])).toBe(true);
+});
+
+test.each([403, 404])("a reviewer finding answered %d is unassigned", async (status) => {
+  recordCall(status);
+  expect(await checkFindingAccess(finding)).toBe("unassigned");
+  expect(await describeFileFailure(finding, "The file was not found on the server.", true)).toEqual({
+    message: FINDING_UNASSIGNED_MESSAGE,
+    findingUnassigned: true,
+  });
+});
+
+test("a deleted file on a finding the reviewer still has keeps its file message", async () => {
+  recordCall(200);
+  expect(await describeFileFailure(finding, "FORM.md is not on the server any more.", true)).toEqual({
+    message: "FORM.md is not on the server any more.",
+    findingUnassigned: false,
+  });
+});
+
+test("an admin failure and an unknown server answer do not probe or claim the finding is unassigned", async () => {
+  const calls = recordCall(404);
+  expect(await describeFileFailure(finding, "The file was not found on the server.", false)).toEqual({
+    message: "The file was not found on the server.",
+    findingUnassigned: false,
+  });
+  expect(calls).toEqual([]);
+
+  recordCall(500);
+  expect(await checkFindingAccess(finding)).toBe("unknown");
+  expect(await describeFileFailure(finding, "The file was not found on the server.", true)).toEqual({
+    message: "The file was not found on the server.",
+    findingUnassigned: false,
+  });
+});
+
+test("a finding record load error is unassigned only for 403/404", () => {
+  expect(isFindingUnavailableError("404 /api/findings/demo/example/x: not found")).toBe(true);
+  expect(isFindingUnavailableError("403 /api/findings/demo/example/x: forbidden")).toBe(true);
+  expect(isFindingUnavailableError("Error: 404 /api/findings/demo/example/x: not found")).toBe(true);
+  expect(isFindingUnavailableError("Error: 403 /api/findings/demo/example/x: forbidden")).toBe(true);
+  expect(isFindingUnavailableError("Error: 500 /api/findings/demo/example/x: failed")).toBe(false);
+  expect(isFindingUnavailableError("500 /api/findings/demo/example/x: failed")).toBe(false);
+  expect(isFindingUnavailableError("TypeError: network down")).toBe(false);
 });

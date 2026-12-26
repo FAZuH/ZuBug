@@ -103,6 +103,7 @@ import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
 import { QUEUE_STATE, reviewPath } from "@/lib/review";
+import { FINDING_UNASSIGNED_MESSAGE, isFindingUnavailableError } from "@/lib/review-api";
 import { BoardTimesSection } from "@/views/settings/board-times";
 import { AccountsSection } from "@/views/settings/accounts-section";
 import { YourPasswordSection } from "@/views/settings/your-password";
@@ -948,6 +949,16 @@ function FindingDetailView({
   const retry = () => setReloadTick((t) => t + 1);
 
   if (err) {
+    if (role === "reviewer" && isFindingUnavailableError(err)) {
+      return (
+        <div className="flex flex-col gap-4">
+          <BackLink to="/findings">My findings</BackLink>
+          <p role="alert" className="text-sm text-muted-foreground">
+            {FINDING_UNASSIGNED_MESSAGE}
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col gap-4">
         <BackLink to="/findings">Findings</BackLink>

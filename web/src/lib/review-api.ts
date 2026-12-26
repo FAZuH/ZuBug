@@ -32,6 +32,41 @@ export const recordUrl = (f: FindingRef) => "/api/findings/" + findingPart(f);
 export const filesUrl = (f: FindingRef) => "/api/files/finding/" + findingPart(f);
 export const fileUrl = (f: FindingRef, path: string) => filesUrl(f) + "?path=" + enc(path);
 
+export const FINDING_UNASSIGNED_MESSAGE = "This finding is no longer assigned to you.";
+
+export type FindingAccess = "present" | "unassigned" | "unknown";
+
+/** Ask the finding route a reviewer may call; 403/404 means the finding is no longer theirs. */
+export async function checkFindingAccess(f: FindingRef, signal?: AbortSignal): Promise<FindingAccess> {
+  try {
+    const r = await fetch(recordUrl(f), { signal, credentials: "same-origin" });
+    if (r.status === 401) notifyUnauthenticated();
+    if (r.status === 403 || r.status === 404) return "unassigned";
+    if (r.ok) return "present";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** The reason an edit or save failed: a reviewer's lost finding is not a deleted file. */
+export async function describeFileFailure(
+  f: FindingRef,
+  fallback: string,
+  reviewer: boolean,
+  signal?: AbortSignal,
+): Promise<{ message: string; findingUnassigned: boolean }> {
+  if (reviewer && (await checkFindingAccess(f, signal)) === "unassigned") {
+    return { message: FINDING_UNASSIGNED_MESSAGE, findingUnassigned: true };
+  }
+  return { message: fallback, findingUnassigned: false };
+}
+
+/** A record load error carrying 403/404 means a reviewer may no longer open the finding. */
+export function isFindingUnavailableError(error: string): boolean {
+  return /^(?:Error:\s*)?(?:403|404)\b/.test(error.trim());
+}
+
 async function get(url: string, signal?: AbortSignal): Promise<Maybe<Response>> {
   const r = await fetch(url, { signal, credentials: "same-origin" });
   if (r.status === 401) notifyUnauthenticated();
