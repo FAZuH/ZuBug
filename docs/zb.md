@@ -20,7 +20,7 @@ separate.
 ```text
 <store>/                          resolved store root (see Runtime directories)
 ├── .zubug                        {"version": 1, "role": "store"}
-├── config.json                   {workspace, payout_gate, installed, releases}
+├── config.json                   {workspace, payout_gate, installed, releases, snapshots}
 ├── store.db                      SQLite (WAL): the record store
 │   ├── schema_version            one row: the schema version
 │   ├── platforms / vendors      id, data (JSON)
@@ -29,6 +29,7 @@ separate.
 │   ├── findings                 platform, handle, slug, data
 │   ├── events                   seq, program, data (one row per event)
 │   ├── ledger                   seq, data (one row per ledger entry)
+│   ├── snapshots                subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, sizes
 │   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
 │   ├── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
 │   └── campaign_requests / campaign_grants
@@ -284,6 +285,15 @@ zb policy show example                     # policy.md path, metadata and policy
 zb policy fetch example                    # platform route when no --url (see Policy fetch)
 zb policy fetch example --url https://example.com/policy
 
+zb snapshot save example --kind scope --name scope --source https://example.com/scope --text "visible text" --html "<p>visible text</p>"
+zb snapshot save example --kind scope --name scope --source https://example.com/scope --payload-stdin   # {text, html} JSON on stdin
+zb snapshot fetch example --kind scope --name scope --url https://example.com/scope
+zb snapshot fetch example --platform hackerone --kind disclosure --name disclosure --url https://example.com/disclosure
+zb snapshot list example [--json]          # latest version, kept versions and sizes per kind and name
+zb snapshot show example --kind scope --name scope [--version N] [--form text|html]
+#   ^ snapshot subject is --program REF or --platform ID; save/fetch/list/show map to the
+#   ^ MCP tools save_snapshot/fetch_snapshot (programs toolset) and list_snapshots/read_snapshot (default)
+
 zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
 zb gate check example --asset-from hunt <ref> --json --max-age-days 7
 zb gate check example --asset-from finding <slug> --live   # submission day: also the live scope; 2 also means BY_HAND
@@ -379,6 +389,12 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
 3. The generic text fetch (`--url` or `policy_url`), unchanged. `--url` always
    uses the generic route.
 
+Every route also saves the fetched policy as the program snapshot
+`kind=rules, name=policy` (text plus raw HTML; the HackerOne and Bugcrowd API
+routes store empty HTML). Saving that snapshot moves the program onto the
+strict snapshot gate below; a fresh store can still use the old policy-only
+check until the first snapshot exists.
+
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
 — minimum or maximum — means `true`; a fetched brief with all reward ranges
@@ -386,6 +402,52 @@ null means `false`), and
 take the policy text from the brief instead of the engagement-page shell.
 Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
+
+### Snapshots (program and platform pages)
+
+Full page snapshots are stored in the `snapshots` table (schema v7) for a
+program (`subject` is `platform/handle`) or a platform (`subject` is the
+platform id). Each row keeps `kind`, `name`, `version`, `source`, `fetched_at`,
+`sha256`, `text`, `html`, `text_bytes` and `html_bytes`; the subject must
+exist.
+
+- Program kinds: `scope`, `program`, `rules`, `rewards`, `excluded`,
+  `safe_harbor`, `testing`, `announcements`, `attachments`, `security`.
+  Platform kinds: `code_of_conduct`, `disclosure`, `severity`, `excluded`.
+- `text` is the visible page text and `html` is the page HTML; `save_snapshot`
+  carries both, with at most 1 MiB per field and at least one non-empty. A
+  logged-in page that a server fetch cannot reach is rendered by the client's
+  browser and saved through `save_snapshot`; credentials stay outside the
+  snapshot. `fetch_snapshot` (and `zb snapshot fetch`) fetches a public page
+  over HTTP on the server, saves its text and raw HTML, and never logs in.
+- Content is normalized before hashing (a leading UTF-8 BOM is stripped;
+  CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
+  one NUL byte, then normalized `html`. Identical content refreshes the
+  `source` and `fetched_at` of the latest version without adding one; changed
+  content adds the next version and prunes older versions beyond
+  `snapshots.versions` in `config.json` (default 5, at least 1;
+  `zb config set snapshots.versions=N`).
+- `zb snapshot save|fetch|list|show` are the CLI leaves behind `save_snapshot`
+  and `fetch_snapshot` (`programs` toolset) and `list_snapshots` and
+  `read_snapshot` (`default` toolset). `save` takes `--program REF` or
+  `--platform ID`, `--kind`, `--name`, `--source`, and either `--text`/`--html`
+  or `--payload-stdin` with `{text, html}` JSON (`save_snapshot` reads bodies
+  from stdin, so a page is not limited by one argv argument). `show` takes
+  optional `--version N` and `--form text|html` (default `text`). The tools
+  return a list as `{total, items, next_offset}` pages and a long `read_snapshot`
+  body in character windows continued from `offset`.
+
+`zb gate check` requires the program snapshot kinds `scope`, `program`,
+`rules`, `rewards`, `excluded`, `safe_harbor`, `testing` and the platform
+snapshot kinds `code_of_conduct`, `disclosure`, `severity`, `excluded` as soon
+as any snapshot row exists for the program. Missing kinds BLOCK with
+`missing program snapshots: ...` and `missing platform rules for <platform>:
+...` (or `platform rules missing for <platform>: platform record not found`).
+A legacy program with no snapshot rows and a recorded `policy.fetched_at` keeps
+the old policy-only check so existing hunts do not break; `zb doctor` warns
+`legacy policy snapshot only; save page snapshots`. Any snapshot, including
+the `rules/policy` snapshot that `zb policy fetch` now saves, moves the program
+to the strict check.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
@@ -1008,7 +1070,7 @@ zb refuses the same way when it cannot tell which store is meant: the store's
 
 | Still runs | Refused |
 |---|---|
-| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `gate` |
+| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `snapshot`, `gate` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
 | `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent` |
 | `wiki` except notes | `status`, `doctor`, `path` |
@@ -1582,7 +1644,7 @@ Limits:
 
 #### Campaigns, budgets, machines and plugin routes
 
-Campaigns, budgets and machine state are durable in `store.db` (schema v6).
+Campaigns, budgets and machine state are durable in `store.db` (schema v7).
 The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
 `401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
@@ -2050,12 +2112,12 @@ matching `zb` leaves. `tools/list` carries every schema.
 
 | Toolset | Tools |
 |---|---|
-| `default` | read: `get_record`, `list_records`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding` |
+| `default` | read: `get_record`, `list_records`, `list_snapshots`, `read_snapshot`, `list_findings`, `search_records`, `read_artifact`, `check_finding`, `get_path`, `get_status`, `score_cvss`, `check_repo`; write: `add_ledger_entry`, `run_gate`, `fetch_policy`, `add_hunt`, `update_hunt`, `create_finding`, `update_finding`, `attach_file`, `commit_finding` |
 | `stages` | `set_report`, `set_compliance`, `set_poc`, `set_receipt`, `set_video`, `render_stages`, `package_evidence` |
 | `wiki` | `read_wiki`, `add_wiki_note` |
 | `ops` | `review_findings`, `get_finding_stats`, `record_notify`, `plan_gc`, `register_gc` |
 | `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
-| `programs` | `add_program`, `update_program` (the program record writes; also in `admin`) |
+| `programs` | `add_program`, `update_program` (also in `admin`) plus `save_snapshot`, `fetch_snapshot` (program page snapshots) |
 | `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
 
 A connection gets `default` unless it names others: `--toolsets LIST` or
@@ -2070,11 +2132,11 @@ only listed tools. `check_finding` offers `check: "video"` only where
 Record references are `ref` and free text is `query`. List and search results
 are `{total, items, next_offset}` pages that take `limit` (lists 50, search
 20) and `offset`. `get_record`, `get_status`, `read_artifact`, `read_wiki`,
-`plan_gc` and `run_doctor` return long results in windows of about 40,000
-bytes, continued from a character `offset`. JSON results drop nulls and
-internal keys. `search_records` with the default `scope: "prior"` merges the
-ledger, every finding metadata field and hunt summaries, with the three kinds
-taking turns.
+`read_snapshot`, `plan_gc` and `run_doctor` return long results in windows of
+about 40,000 bytes, continued from a character `offset`. JSON results drop
+nulls and internal keys. `search_records` with the default `scope: "prior"`
+merges the ledger, every finding metadata field and hunt summaries, with the
+three kinds taking turns.
 
 These have no MCP tool: `file pull|push|status`, `gc dedup`, `gc sweep`, `finding migrate`,
 `finding remote`, `finding sync-setup`, `init`, `import policies`,
@@ -2085,8 +2147,8 @@ long-running processes and host-bound video work.
 
 `readOnlyHint` marks reads. `destructiveHint: true` only for `fetch_policy`
 and `delete_wiki_note`, which overwrite or delete.
-`openWorldHint: true` only for `check_repo`, `fetch_policy` and `pull_wiki`,
-which reach the network. `idempotentHint: true` for `render_stages`,
+`openWorldHint: true` only for `check_repo`, `fetch_policy`, `fetch_snapshot`,
+`pull_wiki`, which reach the network. `idempotentHint: true` for `render_stages`,
 `register_gc`, `update_vendor`, `set_config` and `report_presence`. There is
 no server-side permission check beyond the connection's scope; see
 Permissions below.
@@ -2653,12 +2715,17 @@ refuses it.
   "installed": {"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."},
   "releases": [{"release": "...", "commit": "...", "dirty": false, "at": "...", "workspace": "..."}],
   "gc": {"retention_days": 14, "sweep_categories": []},
-  "history": {"track": "finding"}
+  "history": {"track": "finding"},
+  "snapshots": {"versions": 5}
 }
 ```
 
 `history.track` is `finding` (the default) or `documents`, see History of the
 documents.
+
+`snapshots.versions` (default 5, at least 1) is how many changed versions of
+each snapshot kind and name are kept; `zb config set snapshots.versions=5`
+edits it.
 
 The optional `server` block holds `zb serve` settings (`bind`, `port`,
 `token_file`) and `origin`: the public http or https origin (optional path
@@ -2678,7 +2745,10 @@ the payout gate, and a count of ineligible programs (never each one).
 staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` (or
 `BY_HAND`, live mode) and 3 on
 `RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
-reason without checking policy.
+reason without checking policy. Once any snapshot row exists for the program,
+the check also requires the required program and platform snapshot kinds (see
+Snapshots); a legacy policy-only program with no snapshot rows keeps the old
+check until its first snapshot.
 
 Bound mode: `--asset-from finding|hunt <ref>` (also accepted as one token,
 `--asset-from finding:<ref>`) resolves the tested asset in code from the
@@ -3447,7 +3517,9 @@ does not match its body is an error (stale hash; refresh with
 `zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
 
 Warnings: no workspace configured, policy snapshot older than 30 days, program
-without `policy.md` (ineligible programs are exempt), an open bounty program with no payout band recorded
+without `policy.md` (ineligible programs are exempt), legacy program with a
+policy snapshot but no page snapshots (`legacy policy snapshot only; save page
+snapshots`), an open bounty program with no payout band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
 `payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.

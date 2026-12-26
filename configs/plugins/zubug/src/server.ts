@@ -222,6 +222,8 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "l
 // The tools the ZuBug server marks readOnlyHint in tools/list.
 export const ZB_READ_TOOLS: ReadonlySet<string> = new Set([
   "get_record",
+  "list_snapshots",
+  "read_snapshot",
   "list_records",
   "list_findings",
   "search_records",

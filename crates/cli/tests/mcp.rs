@@ -136,7 +136,7 @@ fn mcp_transcript_initialize_list_ping_and_read_call() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 19, "default tool set");
+    assert_eq!(tools.len(), 21, "default tool set");
     let instructions = init["instructions"].as_str().expect("instructions");
     assert!(instructions.contains("search_records"), "{}", instructions);
     assert_eq!(responses[2]["result"], json!({}), "ping result");
@@ -192,7 +192,7 @@ fn mcp_stdio_serves_a_generic_client_after_its_discover_probe() {
     );
     assert_eq!(
         responses[2]["result"]["tools"].as_array().map(Vec::len),
-        Some(19),
+        Some(21),
         "{}",
         responses[2]
     );
@@ -945,7 +945,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 47);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 51);
     writeln!(
         stdin,
         "{}",

@@ -1,11 +1,11 @@
 # MCP parity
 
-An MCP client (agent or editor) drives the same store without a shell: it starts `zb --root <run>/instance/store mcp` (with `<run>` the `new-run` directory), negotiates the protocol, lists the tools, pings, and calls `get_path`. The contract: tools are organised by task and each runs real CLI leaves as child processes, so behavior cannot drift. A bare connection lists the 19 tools of the `default` toolset; `--toolsets LIST` names exactly the sets to expose (`stages`, `wiki`, `ops`, `admin`, `presence`, or `all`), and naming any set drops `default` (for example `--toolsets stages` lists the 7 stages tools, never 19 plus 7) (`docs/zb.md`, Tools).
+An MCP client (agent or editor) drives the same store without a shell: it starts `zb --root <run>/instance/store mcp` (with `<run>` the `new-run` directory), negotiates the protocol, lists the tools, pings, and calls `get_path`. The contract: tools are organised by task and each runs real CLI leaves as child processes, so behavior cannot drift. A bare connection lists the 21 tools of the `default` toolset; `--toolsets LIST` names exactly the sets to expose (`stages`, `wiki`, `ops`, `admin`, `programs`, `presence`, or `all`), and naming any set drops `default` (for example `--toolsets stages` lists the 7 stages tools, never 21 plus 7) (`docs/zb.md`, Tools).
 
 ## Sub-features
 
 - `mcp-initialize` answers protocol `2025-11-25` with server name `zb`.
-- `mcp-tools-list` lists exactly 19 tools, each named verb_noun (e.g. `get_record`).
+- `mcp-tools-list` lists exactly 21 tools, each named verb_noun (e.g. `get_record`).
 - `mcp-ping` returns an empty result.
 - `mcp-call-path` runs `get_path` and returns the pinned store path as text.
 - `mcp-notify` sends `notifications/initialized`, which correctly gets no response.
@@ -23,7 +23,7 @@ Preconditions:
 - `RUN` (the `<run>` directory below) comes from `RUN=$(scripts/control-zb new-run)`.
 - `scripts/control-zb doctor "$RUN"` passes, so the run store is initialised and the binary resolves.
 
-- **Probe.** Run `scripts/control-zb mcp-probe "$RUN"`. Exit code `0`; `mcp-assertions.txt` prints `server_exit=0`, `protocol=2025-11-25`, `tools=19`, `tools_names=ok`, `ping=ok`, `path=ok` and `responses=4`.
+- **Probe.** Run `scripts/control-zb mcp-probe "$RUN"`. Exit code `0`; `mcp-assertions.txt` prints `server_exit=0`, `protocol=2025-11-25`, `tools=21`, `tools_names=ok`, `ping=ok`, `path=ok` and `responses=4`.
 - **Transcript shape.** Read `<run>/evidence/mcp-transcript.jsonl`. It holds exactly 4 response lines for the 5 request lines (the initialized notification is silent by design), with ids `1`, `"list-2"`, `3`, `4` in order. The `tools/list` response contains 19 tool objects; no name starts with `zb_` (the client adds the server name).
 - **Call result.** In response id `4`, `result.isError` is `false` and `result.content[0].text` contains `<run>/instance/store`, the same path `zb path` prints in feature 01. That is the parity proof between the MCP and CLI entry points.
 - **Doctor reuse.** `scripts/control-zb doctor "$RUN"` runs the same probe as its `mcp` check and rewrites these evidence files; a `doctor` PASS therefore also covers this feature's initialize/list surface.
@@ -32,7 +32,7 @@ Preconditions:
 ## Gotchas
 
 - 4 responses to 5 requests is correct, not a dropped message: notifications never respond. A probe that waits for a fifth response hangs or fails spuriously.
-- The tool count is asserted exactly: 19 is the `default` toolset of the `TOOLS` table in `crates/mcp/src/tools.rs`. The Rust test `operations_and_cli_only_leaves_cover_the_cli_exactly` pins the operations behind the tools plus the CLI-only list to `CLI_LEAVES`. When the default set changes, update this pin, the harness assertion (`tools=19`), both workflow probes and the tear model together.
+- The tool count is asserted exactly: 21 is the `default` toolset of the `TOOLS` table in `crates/mcp/src/tools.rs`. The Rust test `operations_and_cli_only_leaves_cover_the_cli_exactly` pins the operations behind the tools plus the CLI-only list to `CLI_LEAVES`. When the default set changes, update this pin, the harness assertion (`tools=21`), both workflow probes and the tear model together.
 - `run_gate` writes despite reading like a check: it records the verdict and appends a `gate_check` event like the CLI `gate check`. Its `PASS`/`BLOCKED`/`RULED_OUT` verdicts are successful tool results, not tool errors. Never treat it as a read-only probe.
 - `check_repo`, `fetch_policy` and `pull_wiki` are the only tools with `openWorldHint: true` (they reach the network). Offline verification never calls them; calling them here would fail for network reasons unrelated to parity.
 - Unknown tools and malformed `tools/call` params are JSON-RPC errors (`-32602`), unknown methods `-32601`; ordinary CLI failures (exit 1 or 2) come back as tool results with `isError: true` and the CLI's stderr as text. Do not assert JSON-RPC errors for a blocked gate.

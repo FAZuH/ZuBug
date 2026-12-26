@@ -34,8 +34,8 @@ Repo-local control surface for verifying zb (see SKILL.md).
   new-run                create target/verify-runs/<id>/{instance/{store,home},evidence}; print run dir
   doctor <run>           PASS/FAIL checks: binary, --help, init, doctor, MCP probe; nonzero exit on any FAIL
   zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
-  mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 19 tools
-  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 19 tools, path, one SSE event), SIGTERM exit 0
+  mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and 21 tools
+  serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, 21 tools, path, one SSE event), SIGTERM exit 0
   campaigns-probe <run>  start zb serve on loopback, cover budgets, campaigns, machines, plugin check-in/slots and /api/auth/check admin/reviewer/bearer gates
   campaign-requests-probe <run>  cover requests, decisions, grants, excluded machines and Discord on a schema 6 build
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
@@ -343,7 +343,7 @@ assertions_ok() {
   local file=$1
   [ "$PROBE_SERVER_RC" -eq 0 ] &&
     grep -qx 'protocol=2025-11-25' "$file" &&
-    grep -qx 'tools=19' "$file" &&
+    grep -qx 'tools=21' "$file" &&
     grep -qx 'tools_names=ok' "$file" &&
     grep -qx 'ping=ok' "$file" &&
     grep -qx 'path=ok' "$file"
@@ -477,7 +477,7 @@ cmd_doctor() {
     cat "$run/evidence/mcp-assertions.txt"
   } >>"$DOCTOR_LOG"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    dpass "mcp: protocolVersion 2025-11-25, 19 tools, ping ok, path ok"
+    dpass "mcp: protocolVersion 2025-11-25, 21 tools, ping ok, path ok"
   else
     dfail "mcp: probe assertions failed (see evidence/mcp-assertions.txt)"
     fails=$((fails + 1))
@@ -560,7 +560,7 @@ cmd_mcp_probe() {
   probe_run "$run"
   cat "$run/evidence/mcp-assertions.txt"
   if assertions_ok "$run/evidence/mcp-assertions.txt"; then
-    printf 'PASS mcp: protocolVersion 2025-11-25, 19 tools, ping ok, path ok\n'
+    printf 'PASS mcp: protocolVersion 2025-11-25, 21 tools, ping ok, path ok\n'
     printf 'evidence: %s/evidence/mcp-transcript.jsonl\n' "$run"
     return 0
   fi
@@ -730,7 +730,7 @@ PYEOF
   cat "$assertions"
   if [ "$noauth" = ok ] && [ "$badtoken" = ok ] && [ "$init" = ok ] && [ "$list" = ok ] \
     && [ "$call" = ok ] && [ "$sse" = ok ] && [ "$shutdown" = ok ]; then
-    printf 'PASS serve: 401 without/bad token, initialize, 19 tools, path call, one SSE program event, SIGTERM exit 0\n'
+    printf 'PASS serve: 401 without/bad token, initialize, 21 tools, path call, one SSE program event, SIGTERM exit 0\n'
     printf 'evidence: %s/evidence/serve-assertions.txt\n' "$run"
     return 0
   fi

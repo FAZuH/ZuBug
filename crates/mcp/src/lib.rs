@@ -54,6 +54,10 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["ledger", "search"],
     &["policy", "show"],
     &["policy", "fetch"],
+    &["snapshot", "save"],
+    &["snapshot", "fetch"],
+    &["snapshot", "list"],
+    &["snapshot", "show"],
     &["gate", "check"],
     &["evidence", "package"],
     &["evidence", "check"],
@@ -189,6 +193,17 @@ pub struct ToolOutcome {
 /// exit mapping (0/2/3) around it.
 pub trait ToolExecutor: Send + Sync {
     fn run(&self, tool_name: &str, argv: &[String]) -> Result<ToolOutcome, String>;
+
+    /// Run with a stdin payload. Executors that cannot pass stdin run without.
+    fn run_with_input(
+        &self,
+        tool_name: &str,
+        argv: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<ToolOutcome, String> {
+        let _ = input;
+        self.run(tool_name, argv)
+    }
 }
 
 fn resources_list_result(scope: &Scope) -> Value {

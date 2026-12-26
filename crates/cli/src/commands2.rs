@@ -3191,10 +3191,13 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let mut team: Option<Value> = None;
         let mut bugcrowd: Option<BugcrowdFetch> = None;
         let mut password_field = false;
+        let mut raw_html: Option<String> = None;
         let mut fetch_page = |source: &str| -> Res<String> {
             let html = http_get(source)?;
             password_field = has_password_field(&html);
-            Ok(html_to_text(&html))
+            let text = html_to_text(&html);
+            raw_html = Some(html);
+            Ok(text)
         };
         let policy_text: String;
         if platform == "hackerone" && url.is_none() {
@@ -3235,6 +3238,19 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let fetched_at = utc_now();
         let previous = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
         let changed = previous.get("sha256").and_then(|v| v.as_str()) != Some(sha.as_str());
+        crate::snapshots::save_snapshot(
+            store,
+            &crate::snapshots::SnapshotSave {
+                subject_kind: crate::snapshots::SubjectKind::Program,
+                subject: &reference,
+                kind: "rules",
+                name: "policy",
+                source: &source,
+                text: &policy_text,
+                html: raw_html.as_deref().unwrap_or(""),
+                keep_versions: crate::misc::snapshot_versions(store)?,
+            },
+        )?;
         let front_matter = format!(
             "---\nsource: {}\nfetched_at: {}\nsha256: {}\n---\n\n{}\n",
             source, fetched_at, sha, policy_text
@@ -3684,6 +3700,54 @@ pub fn cmd_gate(
             }
         }
     }
+    // Old stores have a policy.md snapshot only. They stay huntable until the
+    // program gets its first full snapshot (or a policy refresh saves one).
+    let legacy_only = !crate::snapshots::has_any_snapshot(
+        store,
+        crate::snapshots::SubjectKind::Program,
+        &reference,
+    )? && has_fetched;
+    if !legacy_only {
+        let missing = crate::snapshots::missing_required_snapshots(
+            store,
+            crate::snapshots::SubjectKind::Program,
+            &reference,
+        )?;
+        if !missing.is_empty() {
+            reasons.push(format!(
+                "missing program snapshots: {}",
+                missing.join(", ")
+            ));
+        }
+        let platform_id = get_str_or_empty(&record, "platform");
+        if platform_id.trim().is_empty() {
+            reasons.push("platform rules missing: program has no platform".to_string());
+        } else {
+            let platform_exists = store
+                .platform_file(&platform_id)
+                .map(|path| store.record_exists(&path))
+                .unwrap_or(false);
+            if !platform_exists {
+                reasons.push(format!(
+                    "platform rules missing for {}: platform record not found",
+                    name_text_str(&platform_id)
+                ));
+            } else {
+                let missing_platform = crate::snapshots::missing_required_snapshots(
+                    store,
+                    crate::snapshots::SubjectKind::Platform,
+                    &platform_id,
+                )?;
+                if !missing_platform.is_empty() {
+                    reasons.push(format!(
+                        "missing platform rules for {}: {}",
+                        name_text_str(&platform_id),
+                        missing_platform.join(", ")
+                    ));
+                }
+            }
+        }
+    }
     let unverified = live_check.as_ref().and_then(|c| c.unverified.as_ref());
     let result = if !reasons.is_empty() {
         "BLOCKED"
@@ -3759,6 +3823,192 @@ pub fn cmd_gate(
         }
     }
     Ok(if result == "PASS" { 0 } else { 2 })
+}
+
+fn snapshot_subject(
+    store: &Store,
+    program: Option<&str>,
+    platform: Option<&str>,
+) -> Res<(crate::snapshots::SubjectKind, String)> {
+    match (program, platform) {
+        (Some(reference), None) => {
+            let (_, record) = store.load_program(reference)?;
+            Ok((
+                crate::snapshots::SubjectKind::Program,
+                format!(
+                    "{}/{}",
+                    get_str_or_empty(&record, "platform"),
+                    get_str_or_empty(&record, "handle")
+                ),
+            ))
+        }
+        (None, Some(id)) => {
+            let path = store.platform_file(id)?;
+            if !store.record_exists(&path) {
+                return zb_err(format!("platform not found: {}", name_text_str(id)));
+            }
+            Ok((crate::snapshots::SubjectKind::Platform, id.to_string()))
+        }
+        (Some(_), Some(_)) => zb_err("pass either --program or --platform, not both"),
+        (None, None) => zb_err("pass --program REF or --platform ID"),
+    }
+}
+
+fn snapshot_outcome_json(
+    subject_kind: crate::snapshots::SubjectKind,
+    subject: &str,
+    kind: &str,
+    name: &str,
+    outcome: &crate::snapshots::SnapshotOutcome,
+) -> Value {
+    make_obj(vec![
+        ("subject_kind", Value::String(subject_kind.name().to_string())),
+        ("subject", Value::String(subject.to_string())),
+        ("kind", Value::String(kind.to_string())),
+        ("name", Value::String(name.to_string())),
+        ("version", Value::from(outcome.version)),
+        ("changed", Value::Bool(outcome.changed)),
+        ("sha256", Value::String(outcome.sha256.clone())),
+        ("kept_versions", Value::from(outcome.kept_versions)),
+    ])
+}
+
+fn snapshot_body(text: Option<String>, html: Option<String>, payload_stdin: bool) -> Res<(String, String)> {
+    if payload_stdin {
+        if text.is_some() || html.is_some() {
+            return zb_err("snapshot save takes --payload-stdin or --text/--html, not both");
+        }
+        let mut raw = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)
+            .map_err(|e| format!("snapshot stdin: {}", e))?;
+        let payload: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("snapshot stdin payload is not JSON: {}", e))?;
+        let text = payload
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "snapshot stdin payload needs a text string".to_string())?;
+        let html = payload
+            .get("html")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "snapshot stdin payload needs an html string".to_string())?;
+        return Ok((text.to_string(), html.to_string()));
+    }
+    let text = text.ok_or_else(|| "snapshot save needs --text or --payload-stdin".to_string())?;
+    let html = html.ok_or_else(|| "snapshot save needs --html or --payload-stdin".to_string())?;
+    Ok((text, html))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_snapshot_save(
+    store: &Store,
+    program: Option<String>,
+    platform: Option<String>,
+    kind: String,
+    name: String,
+    source: String,
+    text: Option<String>,
+    html: Option<String>,
+    payload_stdin: bool,
+) -> Res<i32> {
+    let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
+    let (text, html) = snapshot_body(text, html, payload_stdin)?;
+    let outcome = crate::snapshots::save_snapshot(
+        store,
+        &crate::snapshots::SnapshotSave {
+            subject_kind,
+            subject: &subject,
+            kind: &kind,
+            name: &name,
+            source: &source,
+            text: &text,
+            html: &html,
+            keep_versions: crate::misc::snapshot_versions(store)?,
+        },
+    )?;
+    print_json(&snapshot_outcome_json(
+        subject_kind, &subject, &kind, &name, &outcome,
+    ));
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_snapshot_fetch(
+    store: &Store,
+    program: Option<String>,
+    platform: Option<String>,
+    kind: String,
+    name: String,
+    url: String,
+) -> Res<i32> {
+    let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
+    let html = http_get(&url)?;
+    let text = html_to_text(&html);
+    let outcome = crate::snapshots::save_snapshot(
+        store,
+        &crate::snapshots::SnapshotSave {
+            subject_kind,
+            subject: &subject,
+            kind: &kind,
+            name: &name,
+            source: &url,
+            text: &text,
+            html: &html,
+            keep_versions: crate::misc::snapshot_versions(store)?,
+        },
+    )?;
+    print_json(&snapshot_outcome_json(
+        subject_kind, &subject, &kind, &name, &outcome,
+    ));
+    Ok(0)
+}
+
+pub fn cmd_snapshot_list(
+    store: &Store,
+    program: Option<String>,
+    platform: Option<String>,
+    as_json: bool,
+) -> Res<i32> {
+    let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
+    let entries = crate::snapshots::list_snapshots(store, subject_kind, &subject)?;
+    if as_json {
+        print_json(&Value::Array(entries));
+    } else {
+        for entry in &entries {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                get_str_or_empty(entry, "kind"),
+                get_str_or_empty(entry, "name"),
+                entry.get("version").map(python_str).unwrap_or_default(),
+                get_str_or_empty(entry, "fetched_at"),
+                get_str_or_empty(entry, "source")
+            );
+        }
+    }
+    Ok(0)
+}
+
+pub fn cmd_snapshot_show(
+    store: &Store,
+    program: Option<String>,
+    platform: Option<String>,
+    kind: String,
+    name: String,
+    version: Option<i64>,
+    form: Option<String>,
+) -> Res<i32> {
+    let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
+    let form = crate::snapshots::SnapshotForm::parse(form.as_deref().unwrap_or("text"))?;
+    let body = crate::snapshots::read_snapshot(
+        store,
+        subject_kind,
+        &subject,
+        &kind,
+        &name,
+        version,
+        form,
+    )?;
+    print!("{}", body);
+    Ok(0)
 }
 
 #[allow(dead_code)]

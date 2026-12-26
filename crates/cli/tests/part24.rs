@@ -317,7 +317,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 19, "default tool set over HTTP");
+    assert_eq!(tools.len(), 21, "default tool set over HTTP");
     assert!(!tools
         .iter()
         .any(|tool| tool["name"] == json!("get_auth_status")));
@@ -330,7 +330,7 @@ fn serve_http_mcp_initialize_list_and_call() {
             .unwrap_or_else(|| panic!("tools for {}", query))
             .clone()
     };
-    assert_eq!(listing("toolsets=all").len(), 47);
+    assert_eq!(listing("toolsets=all").len(), 51);
     let read_only = listing("toolsets=all&read_only=true");
     assert!(!read_only.is_empty());
     assert!(read_only
@@ -890,7 +890,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        19
+        21
     );
     assert_eq!(server.shutdown(), 0);
 }

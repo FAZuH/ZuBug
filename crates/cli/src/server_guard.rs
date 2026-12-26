@@ -27,6 +27,7 @@ pub(crate) enum Verb {
     Stages,
     Ledger,
     Policy,
+    Snapshot,
     Gate,
     Evidence,
     Check,
@@ -59,7 +60,7 @@ enum Access {
 }
 
 impl Verb {
-    const ALL: [Verb; 33] = [
+    const ALL: [Verb; 34] = [
         Verb::Init,
         Verb::Path,
         Verb::Platform,
@@ -75,6 +76,7 @@ impl Verb {
         Verb::Stages,
         Verb::Ledger,
         Verb::Policy,
+        Verb::Snapshot,
         Verb::Gate,
         Verb::Evidence,
         Verb::Check,
@@ -112,6 +114,7 @@ impl Verb {
             Verb::Stages => "stages",
             Verb::Ledger => "ledger",
             Verb::Policy => "policy",
+            Verb::Snapshot => "snapshot",
             Verb::Gate => "gate",
             Verb::Evidence => "evidence",
             Verb::Check => "check",
@@ -220,6 +223,13 @@ impl Verb {
             Verb::Policy => Records(match sub {
                 "show" => Some("get_record"),
                 "fetch" => Some("fetch_policy"),
+                _ => None,
+            }),
+            Verb::Snapshot => Records(match sub {
+                "save" => Some("save_snapshot"),
+                "fetch" => Some("fetch_snapshot"),
+                "list" => Some("list_snapshots"),
+                "show" => Some("read_snapshot"),
                 _ => None,
             }),
             Verb::Evidence => Records(match sub {

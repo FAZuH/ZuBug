@@ -254,6 +254,8 @@ struct Call {
     op: &'static str,
     args: Args,
     quiet: bool,
+    /// Sent to the child's stdin; JSON or text depending on the leaf.
+    input: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +336,16 @@ fn call(op: &'static str, args: Args) -> Call {
         op,
         args,
         quiet: false,
+        input: None,
+    }
+}
+
+fn call_with_input(op: &'static str, args: Args, input: Vec<u8>) -> Call {
+    Call {
+        op,
+        args,
+        quiet: false,
+        input: Some(input),
     }
 }
 
@@ -399,6 +411,69 @@ const fn tool(
 const RECORD_KINDS: &[&str] = &[
     "program", "policy", "hunt", "finding", "price", "vendor", "platform", "schema",
 ];
+
+const SNAPSHOT_KINDS: &[&str] = &[
+    "scope",
+    "program",
+    "rules",
+    "rewards",
+    "excluded",
+    "safe_harbor",
+    "testing",
+    "announcements",
+    "attachments",
+    "security",
+    "code_of_conduct",
+    "disclosure",
+    "severity",
+];
+const SNAPSHOT_KINDS_ABOUT: &str = "program: scope, program, rules, rewards, excluded, safe_harbor, testing, announcements, attachments, security; platform: code_of_conduct, disclosure, severity, excluded";
+
+fn snapshot_subject(a: &Args) -> Result<&'static str, String> {
+    match (a.contains_key("program"), a.contains_key("platform")) {
+        (true, false) => Ok("program"),
+        (false, true) => Ok("platform"),
+        (true, true) => Err("pass either `program` or `platform`, not both".to_string()),
+        (false, false) => Err("pass either `program` or `platform`".to_string()),
+    }
+}
+
+fn save_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    let payload = json!({"text": text(a, "text"), "html": text(a, "html")}).to_string();
+    let mut args = take(a, &["program", "platform", "kind", "name", "source"]);
+    args.insert("payloadStdin".to_string(), json!(true));
+    Ok(Plan::new(
+        vec![call_with_input("snapshot_save", args, payload.into_bytes())],
+        Out::Auto,
+    ))
+}
+
+fn fetch_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    Ok(run(
+        "snapshot_fetch",
+        take(a, &["program", "platform", "kind", "name", "url"]),
+    ))
+}
+
+fn list_snapshots(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    Plan::new(
+        vec![call("snapshot_list", take(a, &["program", "platform"]))],
+        Out::List,
+    )
+    .paged(a, LIST_LIMIT)
+}
+
+fn read_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    let args = take(
+        a,
+        &["program", "platform", "kind", "name", "version", "form"],
+    );
+    Ok(Plan::new(vec![call("snapshot_show", args)], Out::Window))
+}
 
 fn get_record(a: &Args) -> Result<Plan, String> {
     let kind = text(a, "kind");
@@ -710,6 +785,7 @@ const STAGES: &[Toolset] = &[Toolset::Stages];
 const WIKI: &[Toolset] = &[Toolset::Wiki];
 const OPS: &[Toolset] = &[Toolset::Ops];
 const ADMIN: &[Toolset] = &[Toolset::Admin];
+const PROGRAMS: &[Toolset] = &[Toolset::Programs];
 const PRESENCE: &[Toolset] = &[Toolset::Presence];
 const ADMIN_PROGRAMS: &[Toolset] = &[Toolset::Admin, Toolset::Programs];
 
@@ -718,6 +794,10 @@ static TOOLS: &[Tool] = &[
     // Default: reads.
     tool("get_record", CORE, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
         &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
+    tool("list_snapshots", CORE, READ, "List a program's or platform's saved snapshots: kind, name, source, fetched_at, hash, sizes and kept versions. Returns one page.",
+        &[s("program"), s("platform"), LIMIT, OFFSET], list_snapshots),
+    tool("read_snapshot", CORE, READ, "Read a saved snapshot's text or HTML by kind and name, optionally one older version. Long bodies continue from offset, in characters.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), e("form", &["text", "html"]).or(Dflt::S("text")), i("version"), OFFSET], read_snapshot),
     tool("list_records", CORE, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
         &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
     tool("list_findings", CORE, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
@@ -801,6 +881,12 @@ static TOOLS: &[Tool] = &[
     tool("register_gc", OPS, WRITE_SAME, "Register or update a cache clone so cleanup knows its owner and can keep it (pin).",
         &[s("path").req(), s("kind").req(), s("remote").req(), s("head"), s("ownerHunt"), s("ownerProgram"), b("pin"), b("unpin"), s("pinReason")],
         |a| Ok(run("gc_register", a.clone()))),
+
+    // Program snapshots (scout-only writes).
+    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot (text and HTML) for a program or platform, including a page rendered in a logged-in browser. Keeps changed versions.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("text").req().about("page text, at most 1 MiB"), s("html").req().about("page HTML, at most 1 MiB")], save_snapshot),
+    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. Logged-in pages use save_snapshot.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
 
     // Operator administration.
     tool("add_platform", ADMIN, WRITE, "Create a platform record.",
@@ -1026,8 +1112,12 @@ fn validate(tool: &Tool, args: &Args, scope: &Scope) -> Result<Args, String> {
 }
 
 /// The first value too long to reach the command, and what to do instead.
-fn too_long(args: &Args) -> Option<String> {
+fn too_long(tool: &Tool, args: &Args) -> Option<String> {
     args.iter().find_map(|(name, value)| {
+        // Snapshot bodies travel on stdin, not argv.
+        if tool.name == "save_snapshot" && (name == "text" || name == "html") {
+            return None;
+        }
         let longest = match value {
             Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::len).max(),
             other => other.as_str().map(str::len),
@@ -1073,8 +1163,9 @@ fn run_argv(
     args: &Args,
     root: Option<&str>,
     executor: &dyn ToolExecutor,
+    input: Option<&[u8]>,
 ) -> Result<ToolOutcome, String> {
-    executor.run(op.name, &ops::build_argv(op, args, root))
+    executor.run_with_input(op.name, &ops::build_argv(op, args, root), input)
 }
 
 /// Some commands report a verdict through their exit code and print it.
@@ -1264,7 +1355,7 @@ pub(crate) fn handle_call(
             missing.join(", ")
         )));
     }
-    if let Some(message) = too_long(&args) {
+    if let Some(message) = too_long(tool, &args) {
         return Ok(error_result(message));
     }
     let mut plan = (tool.route)(&args).map_err(invalid)?;
@@ -1296,12 +1387,13 @@ pub(crate) fn handle_call(
     let mut outcomes: Vec<(bool, ToolOutcome)> = vec![];
     for call in &plan.calls {
         let op = find_op(call.op);
-        let outcome = run_argv(op, &call.args, root, executor).map_err(|message| {
-            if !message.is_empty() {
-                eprintln!("{}", message);
-            }
-            (-32603_i64, "Internal error".to_string())
-        })?;
+        let outcome =
+            run_argv(op, &call.args, root, executor, call.input.as_deref()).map_err(|message| {
+                if !message.is_empty() {
+                    eprintln!("{}", message);
+                }
+                (-32603_i64, "Internal error".to_string())
+            })?;
         if !succeeded(op, &outcome) {
             let mut text = failure_text(&outcome);
             if outcomes.iter().any(|(quiet, _)| !quiet) {

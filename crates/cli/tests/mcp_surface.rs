@@ -21,7 +21,9 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const SETS: [&str; 7] = ["default", "stages", "wiki", "ops", "admin", "programs", "presence"];
+const SETS: [&str; 7] = [
+    "default", "stages", "wiki", "ops", "admin", "programs", "presence",
+];
 /// What `zb mcp connect` registers, so what an agent can be allowed to call.
 const REGISTERED: &str = "default,stages,wiki,ops,programs";
 
@@ -332,6 +334,56 @@ fn every_tool_and_mode_works_end_to_end() {
     );
     s.ok("update_program", json!({"ref": "hackerone/acme", "set": ["offers_bounties=true", "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true,\"max_severity\":\"critical\"}]"]}));
     s.ok("set_config", json!({"set": ["server.port=8765"]}));
+    // Every program and platform page kind, saved and fetched, then read back
+    // in both forms.
+    for kind in zb_core::snapshots::PROGRAM_SNAPSHOT_KINDS {
+        s.ok(
+            "save_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "source": "https://hackerone.test/acme", "text": format!("Acme {} page text", kind), "html": format!("<p>Acme {} page text</p>", kind)}),
+        );
+        s.ok(
+            "fetch_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "fetched", "url": policy_url}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "form": "text"}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "form": "html"}),
+        );
+    }
+    for kind in zb_core::snapshots::PLATFORM_SNAPSHOT_KINDS {
+        s.ok(
+            "save_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "source": "https://testplat.test/rules", "text": format!("Test Platform {} text", kind), "html": format!("<p>Test Platform {} text</p>", kind)}),
+        );
+        s.ok(
+            "fetch_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "fetched", "url": policy_url}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "form": "text"}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "form": "html"}),
+        );
+    }
+    let program_pages = s.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
+    assert!(
+        program_pages["total"].as_u64() >= Some(10),
+        "{}",
+        program_pages
+    );
+    let platform_pages = s.ok_json("list_snapshots", json!({"platform": "testplat"}));
+    assert!(
+        platform_pages["total"].as_u64() >= Some(4),
+        "{}",
+        platform_pages
+    );
     s.ok(
         "fetch_policy",
         json!({"program": "hackerone/acme", "url": policy_url}),

@@ -15,7 +15,7 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const URL: &str = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops";
+const URL: &str = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs";
 
 fn proxy_command(url: &str) -> Value {
     json!(["/opt/zb/bin/zb", "mcp", "proxy", "--url", url])
@@ -797,6 +797,10 @@ const REFUSED: &[&str] = &[
     "program show",
     "receipt set",
     "report set",
+    "snapshot fetch",
+    "snapshot list",
+    "snapshot save",
+    "snapshot show",
     "stages generate",
     "status",
     "vendor add",

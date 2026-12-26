@@ -861,6 +861,29 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
         {
             warnings.push(format!("{}: no policy.md", rel(&root, &directory)));
         }
+        let legacy = !get_str(&record, "platform")
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                crate::snapshots::has_any_snapshot(
+                    store,
+                    crate::snapshots::SubjectKind::Program,
+                    &format!("{}/{}", p, get_str_or_empty(&record, "handle")),
+                )
+                .unwrap_or(true)
+            })
+            .unwrap_or(true);
+        if legacy
+            && get_str(&record, "state").as_deref() != Some("ineligible")
+            && obj_get(&record, "policy")
+                .and_then(|v| v.get("fetched_at"))
+                .map(|v| value_is_truthy(Some(v)))
+                .unwrap_or(false)
+        {
+            warnings.push(format!(
+                "{}: legacy policy snapshot only; save page snapshots",
+                rel(&root, &directory)
+            ));
+        }
         let meta = obj_get(&record, "policy").cloned().unwrap_or(Value::Null);
         if let Some(fetched) = meta.get("fetched_at") {
             if value_is_truthy(Some(fetched)) {

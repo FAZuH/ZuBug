@@ -49,6 +49,7 @@ pub use zb_core::scope;
 pub use zb_core::secrets;
 use zb_core::secrets::redact;
 pub use zb_core::severity;
+pub use zb_core::snapshots;
 pub use zb_core::stages;
 use zb_core::stages::*;
 pub use zb_core::store;
@@ -347,7 +348,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,account,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,snapshot,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,account,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -1696,6 +1697,114 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("url"),
             ))
         }
+        ("snapshot", "save") => {
+            let spec = Spec {
+                values: &[
+                    "program", "platform", "kind", "name", "source", "text", "html",
+                ],
+                bools: &["payload-stdin"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin]",
+                    "saves one version of a page snapshot; --payload-stdin reads {text, html} JSON from stdin\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let kind = req_opt(&parsed, "kind")?;
+            let name = req_opt(&parsed, "name")?;
+            let source = req_opt(&parsed, "source")?;
+            zb(cmd_snapshot_save(
+                store,
+                parsed.get("program"),
+                parsed.get("platform"),
+                kind,
+                name,
+                source,
+                parsed.get("text"),
+                parsed.get("html"),
+                parsed.flag("payload-stdin"),
+            ))
+        }
+        ("snapshot", "fetch") => {
+            let spec = Spec {
+                values: &["program", "platform", "kind", "name", "url"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--program REF | --platform ID] --kind KIND --name NAME --url URL",
+                    "fetches a public page over HTTP and saves its text and HTML snapshot\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let kind = req_opt(&parsed, "kind")?;
+            let name = req_opt(&parsed, "name")?;
+            let url = req_opt(&parsed, "url")?;
+            zb(cmd_snapshot_fetch(
+                store,
+                parsed.get("program"),
+                parsed.get("platform"),
+                kind,
+                name,
+                url,
+            ))
+        }
+        ("snapshot", "list") => {
+            let spec = Spec {
+                values: &["program", "platform"],
+                bools: &["json"],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--program REF | --platform ID] [--json]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(cmd_snapshot_list(
+                store,
+                parsed.get("program"),
+                parsed.get("platform"),
+                parsed.flag("json"),
+            ))
+        }
+        ("snapshot", "show") => {
+            let spec = Spec {
+                values: &["program", "platform", "kind", "name", "version", "form"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--program REF | --platform ID] --kind KIND --name NAME [--version N] [--form text|html]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            let kind = req_opt(&parsed, "kind")?;
+            let name = req_opt(&parsed, "name")?;
+            zb(cmd_snapshot_show(
+                store,
+                parsed.get("program"),
+                parsed.get("platform"),
+                kind,
+                name,
+                parse_i64_opt(&parsed, "version")?,
+                parsed.get("form"),
+            ))
+        }
         ("gate", "check") => {
             let (rest, asset_from) = extract_asset_from(&sub_rest)?;
             let spec = Spec {
@@ -2733,14 +2842,39 @@ struct CurrentExeExecutor;
 
 impl zb_mcp::ToolExecutor for CurrentExeExecutor {
     fn run(&self, tool_name: &str, argv: &[String]) -> Result<zb_mcp::ToolOutcome, String> {
+        self.run_with_input(tool_name, argv, None)
+    }
+
+    fn run_with_input(
+        &self,
+        tool_name: &str,
+        argv: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<zb_mcp::ToolOutcome, String> {
         let exe = std::env::current_exe()
             .map_err(|e| format!("zb mcp: cannot locate current executable: {}", e))?;
-        let output = std::process::Command::new(exe)
-            .args(argv)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(argv)
+            .stdin(if input.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output()
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("zb mcp: failed to run zb {}: {}", tool_name, e))?;
+        if let Some(bytes) = input {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(bytes)
+                    .map_err(|e| format!("zb mcp: failed to send stdin to zb {}: {}", tool_name, e))?;
+            }
+        }
+        let output = child
+            .wait_with_output()
             .map_err(|e| format!("zb mcp: failed to run zb {}: {}", tool_name, e))?;
         Ok(zb_mcp::ToolOutcome {
             code: output.status.code().unwrap_or(-1),

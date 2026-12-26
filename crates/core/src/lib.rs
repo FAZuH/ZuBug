@@ -13,6 +13,7 @@ pub mod review;
 pub mod scope;
 pub mod secrets;
 pub mod severity;
+pub mod snapshots;
 pub mod stages;
 pub mod store;
 pub mod util;

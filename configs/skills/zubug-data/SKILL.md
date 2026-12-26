@@ -27,9 +27,10 @@ An agent reaches zb through its MCP tools, not the shell. Each tool does one
 task, and `tools/list` carries every schema. `zb mcp connect` registers the
 `default`, `stages`, `wiki`, `ops` and `programs` toolsets under a server named
 `zb-<id>`: in Code Mode call `tools["zb-<id>"].<tool>`. The `programs` toolset
-holds only `add_program` and `update_program` (also in `admin`), and only scout
-may call them; every other shipped agent denies them. A permission rule's
-action is `zb-<id>_<tool>`, so rules are written `zb*_<tool>`.
+holds `add_program` and `update_program` (also in `admin`) plus `save_snapshot`
+and `fetch_snapshot`; only scout may call the program record writes, and every
+other shipped agent denies them. A permission rule's action is
+`zb-<id>_<tool>`, so rules are written `zb*_<tool>`.
 
 Keep the CLI only for:
 
