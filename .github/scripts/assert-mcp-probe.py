@@ -12,6 +12,8 @@ import sys
 REQUIRED_TOOLS = (
     "get_record",
     "list_records",
+    "list_snapshots",
+    "read_snapshot",
     "list_findings",
     "search_records",
     "read_artifact",
