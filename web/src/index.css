@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "../node_modules/highlight.js/styles/github-dark-dimmed.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -402,6 +403,77 @@
     background: none;
     padding: 0;
   }
+  .review-markdown pre code.hljs {
+    background: transparent;
+    padding: 0;
+    overflow-x: visible;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+  .review-markdown .markdown-diagram {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    background: #0c0c0e;
+    border: 1px solid #27272a;
+    border-radius: 6px;
+    padding: 0.5rem;
+    box-sizing: border-box;
+  }
+  .review-markdown .markdown-alert {
+    border-left: 2px solid var(--border);
+    border-radius: 0 4px 4px 0;
+    background: #101013;
+    padding: 0.5rem 0.75rem;
+  }
+  .review-markdown .markdown-alert > * + * {
+    margin-top: 0.5rem;
+  }
+  .review-markdown .markdown-alert .markdown-alert-title {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--muted-foreground);
+  }
+  .review-markdown .markdown-alert .markdown-alert-title svg.octicon {
+    fill: currentColor;
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .review-markdown .markdown-alert-note {
+    border-left-color: var(--state-working);
+  }
+  .review-markdown .markdown-alert-note .markdown-alert-title {
+    color: var(--state-working);
+  }
+  .review-markdown .markdown-alert-tip {
+    border-left-color: var(--primary);
+  }
+  .review-markdown .markdown-alert-tip .markdown-alert-title {
+    color: var(--primary);
+  }
+  .review-markdown .markdown-alert-important {
+    border-left-color: var(--state-holding);
+  }
+  .review-markdown .markdown-alert-important .markdown-alert-title {
+    color: var(--state-holding);
+  }
+  .review-markdown .markdown-alert-warning {
+    border-left-color: var(--state-paused);
+  }
+  .review-markdown .markdown-alert-warning .markdown-alert-title {
+    color: var(--state-paused);
+  }
+  .review-markdown .markdown-alert-caution {
+    border-left-color: var(--destructive);
+  }
+  .review-markdown .markdown-alert-caution .markdown-alert-title {
+    color: var(--destructive);
+  }
   .review-markdown th,
   .review-markdown td {
     border: 1px solid var(--border);
@@ -412,6 +484,10 @@
   .review-markdown input[type="checkbox"] {
     min-height: 0;
     margin-right: 0.4rem;
+  }
+  .review-markdown sup button {
+    line-height: 1.5;
+    font-size: 0.75rem;
   }
 }
 
