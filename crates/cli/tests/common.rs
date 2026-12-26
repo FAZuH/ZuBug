@@ -61,15 +61,26 @@ pub fn install_executable(src: &Path, dst: &Path) {
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Keep git from detaching `git maintenance run --auto`, which creates and
+/// removes `objects/maintenance.lock` in the background while a test snapshots
+/// the repository.
+pub fn quiet_git(cmd: &mut Command) {
+    cmd.env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_CONFIG_KEY_1", "gc.auto")
+        .env("GIT_CONFIG_VALUE_1", "0");
+}
+
 pub fn run_git(repo: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(repo)
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .expect("run git");
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    quiet_git(&mut cmd);
+    let out = cmd.output().expect("run git");
     assert!(
         out.status.success(),
         "git {:?} failed: {}",
@@ -181,6 +192,7 @@ pub fn scrub_path_env(cmd: &mut Command) {
 
 pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
     scrub_path_env(cmd);
+    quiet_git(cmd);
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("OPENCODE_CONFIG_DIR", home.join(".config/opencode"))
