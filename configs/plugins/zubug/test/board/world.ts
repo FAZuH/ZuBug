@@ -89,12 +89,16 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
     /** Answer 404 for the ZuBug routes a server before step 5 did not have. */
     old: false,
     blockCalls: [] as Array<{ id: string; body: Record<string, unknown> }>,
+    /** Answers /plugin/*, as a `zb serve` with campaigns does. */
+    campaigns: undefined as ((request: globalThis.Request) => Promise<Response>) | undefined,
   }
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
       const url = new URL(request.url)
+      if (url.pathname.startsWith("/plugin/"))
+        return mode.campaigns ? mode.campaigns(request) : Response.json({ error: "not found" }, { status: 404 })
       if (url.pathname === "/mcp") {
         const headers = Object.fromEntries(request.headers)
         return zb.fetch(request.url, { method: "POST", headers, body: await request.text() }) as Promise<Response>
@@ -179,6 +183,8 @@ export interface AgentOptions {
   project?: string
   failingTransform?: number
   sessionGetFails?: boolean
+  /** The machine takes campaign work; these are the plugin's `_campaign` seams. */
+  campaign?: Record<string, unknown>
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -187,8 +193,13 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
   mkdirSync(join(project, ".opencode/zubug"), { recursive: true })
   writeFileSync(
     join(project, ".opencode/zubug/plugin.json"),
-    JSON.stringify({ url: `${proxy.origin}/mcp`, token: options.token ?? TOKEN }),
+    JSON.stringify({
+      url: `${proxy.origin}/mcp`,
+      token: options.token ?? TOKEN,
+      ...(options.campaign ? { campaigns: true } : {}),
+    }),
   )
+  if (options.campaign) writeFileSync(join(project, ".zubug"), JSON.stringify({ role: "workspace" }))
   const sessions = options.sessions ?? new Map<string, { agent?: string; parentID?: string }>()
   const errors: string[] = []
   const plugin = await setupPlugin({
@@ -199,7 +210,9 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
     env: { HOSTNAME: "box-a", ...options.env },
+    ...(options.campaign ? { locationDirectory: project } : {}),
     options: {
+      ...(options.campaign ? { _campaign: options.campaign } : {}),
       _board: { pollMs: 20, retryMs: 0, now: () => Date.now() + (options.skew?.ms ?? 0) },
       _log: (error: unknown) => errors.push(String(error)),
     },

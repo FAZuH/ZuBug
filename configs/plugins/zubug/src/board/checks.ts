@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto"
 import { errorMessage, nameOf, type Message } from "../../lib/board.js"
 import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
+import type { CampaignLabel } from "./board.js"
 import type { Programs } from "./program.js"
 import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
 import {
@@ -30,6 +31,8 @@ export interface CheckContext {
   deliver: (sessionID: string, held: FrontSession["held"][number]) => Promise<void>
   log: (error: unknown) => void
   programs: Programs
+  /** Set on a machine that takes campaign work. */
+  campaignLabel?: CampaignLabel
   /** Saves which agent the session is. */
   identify: (sessionID: string, session: FrontSession) => Promise<void>
 }
@@ -206,6 +209,13 @@ async function leaveIfIdle(context: CheckContext, sessionID: string, entry: Sess
   return true
 }
 
+/** A campaign session hears of its campaign's tasks only. */
+async function claimableBy(context: CheckContext, sessionID: string, tasks: Message[]): Promise<Message[]> {
+  const wanted = await context.campaignLabel?.(sessionID)
+  if (!wanted) return tasks
+  return wanted.key === "" ? [] : tasks.filter((task) => label(task, wanted.key) === wanted.value)
+}
+
 export async function moreNotices(context: CheckContext, sessionID: string, entry: SessionState): Promise<MoreNotice[]> {
   const { front, save, watcher, log } = context
   const session = front.sessions[sessionID]
@@ -224,7 +234,7 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
       ...warnings,
       ...blockWarnings(context, session, taken.tasks, times),
       ...leftTasks(context, session, taken.tasks),
-      ...(await kindNotices(context, session, taken.tasks)),
+      ...(await kindNotices(context, session, await claimableBy(context, sessionID, taken.tasks))),
     ]
     // A failure here must not drop the others: `announced` already names them.
     try {

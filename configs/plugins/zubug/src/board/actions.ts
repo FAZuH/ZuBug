@@ -78,8 +78,11 @@ export async function claim(
   session: FrontSession,
   entry: SessionState,
   input: Input,
+  /** A campaign session takes only tasks carrying this label. */
+  only?: { key: string; value: string },
 ): Promise<{ id: string; content: string }> {
   const { watcher, machine } = context
+  const wantedLabel = (task: Message): boolean => !only || (only.key !== "" && label(task, only.key) === only.value)
   const me = entry.name
   const tasks = watcher.tasks(entry)
   const lease = leaseOf(input, await context.times())
@@ -92,6 +95,7 @@ export async function claim(
     const id = messageID(wanted)
     const task = await readTask(watcher.client, me, id)
     checkMachine(context, task)
+    if (!wantedLabel(task)) throw new Error(`#${id} is not a task of your campaign, so it cannot be claimed here.`)
     if (assistant && !isOperatorAsk(task)) throw new Error(`The review assistant can claim only review-ask tasks made by the operator, not #${id}.`)
     started = context.now()
     got = await tasks.claim(id, { channel: entry.channel, lease })
@@ -101,7 +105,7 @@ export async function claim(
     if (assistant && kind !== REVIEW_ASK) throw new Error("The review assistant can claim only review-ask tasks made by the operator.")
     const hunt = optional(input.hunt) ? (await context.lookup(optional(input.hunt)!)).id : undefined
     const ready = await listTasks(watcher.client, me, "ready", { kind, hunt })
-    const candidates = assistant ? ready.filter(isOperatorAsk) : ready
+    const candidates = (assistant ? ready.filter(isOperatorAsk) : ready).filter(wantedLabel)
     for (const task of candidates.filter((task) => takeable(task, me, machine)).sort(byUrgency)) {
       try {
         started = context.now()
@@ -115,7 +119,7 @@ export async function claim(
     if (!got) {
       const left = candidates.filter(ranOut)
       const names = left.map((task) => `#${task.id} (${claimedBy(task)})`).join(", ")
-      const ended = ready.filter(blockEnded)
+      const ended = ready.filter(blockEnded).filter(wantedLabel)
       const endedNames = ended.map((task) => `#${task.id}`).join(", ")
       return {
         id: "",

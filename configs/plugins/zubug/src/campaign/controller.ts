@@ -1,0 +1,491 @@
+// The check-in loop of one machine, and what it enforces on campaign sessions:
+// subagent slots, stops, and the refusals that go with them.
+import { asRecord } from "../json.js"
+import type { CampaignClient } from "./client.js"
+import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
+import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
+import { countsAsChild, type Registry } from "./registry.js"
+import { hasShells, killShells, type CampaignRuntime, type Run } from "./runtime.js"
+import type { CampaignSession, CampaignState } from "./state.js"
+
+const WARN_REPEAT_MS = 60_000
+/** A slot of a session that sits idle with nothing running is freed after this. */
+const IDLE_SLOT_MS = 60_000
+
+/** Tools other than `subagent` that start work in another session, where no budget applies. */
+const SESSION_TOOLS = new Set([
+  "opencode_session_create",
+  "opencode_session_prompt",
+  "automation_create",
+  "automation_update",
+  "automation_resume",
+])
+
+export interface SessionActions {
+  interrupt?(input: { sessionID: string }): Promise<unknown>
+  synthetic(input: {
+    sessionID: string
+    text: string
+    description?: string
+    metadata?: Record<string, unknown>
+    resume?: boolean
+  }): Promise<unknown>
+}
+
+export interface ControllerDeps {
+  state: CampaignState
+  runtime: CampaignRuntime
+  registry: Registry
+  client: CampaignClient
+  session: SessionActions
+  machine: string
+  now: () => number
+  persist: () => Promise<void>
+  ready: () => Promise<Ready>
+  zbVersion: () => Promise<string>
+  releaseClaims: (sessionID: string, note: string) => Promise<void>
+  log: (error: unknown) => void
+}
+
+export interface ToolCall {
+  sessionID: string
+  tool: string
+  id?: string
+  input?: unknown
+}
+
+const describe = (stop: Stop): string =>
+  `${stop.cause === "budget" ? `the ${stop.budget ?? "campaign"} budget is reached` : "the operator stopped the campaign"} (${stop.scope === "machine" ? "this machine" : "the whole fleet"})`
+
+const words = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** A finding ref as the server counts it: `platform/handle/slug`. */
+const THREE_PARTS = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/
+function findingRef(given: string, result: unknown): string {
+  if (THREE_PARTS.test(given)) return given
+  // `zb finding new` answers with the finding's directory under `findings/`.
+  const text = typeof result === "string" ? result : JSON.stringify(result ?? "")
+  const found = /findings\/([^/\s"'\\]+)\/([^/\s"'\\]+)\/([^/\s"'\\]+)/.exec(text)
+  return found ? `${found[1]}/${found[2]}/${found[3]}` : given
+}
+
+export function createController(deps: ControllerDeps) {
+  const { state, runtime, registry, client, session, now, persist } = deps
+  const loadedAt = now()
+  let online = true
+  /** Whether the last failure was already logged. */
+  let failing = false
+  let delay = 0
+  /** Campaign ids whose descendants were listed since their sessions had to stop. */
+  const discovered = new Set<string>()
+  /** Slot deletions still on their way. */
+  const deleting = new Set<Promise<void>>()
+
+  const stop = (): Stop | null => effectiveStop(state, online, now())
+
+  const current = (entry: CampaignSession): boolean => entry.campaign === state.campaign?.id
+
+  /** No model turn: the session is counted and its hunting has to stop. */
+  const latched = (entry: CampaignSession): boolean =>
+    entry.counts && (entry.latched === true || entry.over === true || (current(entry) && stop()?.interrupt === true))
+
+  /** Why this campaign session may start no subagent and claim nothing, if it may not. */
+  const refusal = (entry: CampaignSession): string | undefined => {
+    const campaign = state.campaign
+    if (entry.over || !campaign || !current(entry)) return `campaign ${entry.campaign} is over.`
+    const active = stop()
+    if (active) return `a stop applies: ${describe(active)}. Finish or hand off what you have; do not retry.`
+    if (campaign.status !== "running") return `campaign ${campaign.id} is not running.`
+    if (!online) return "the ZuBug server is unreachable, so nothing new starts. Try again later."
+    return undefined
+  }
+
+  const run = (sessionID: string): Run => {
+    let found = runtime.runs.get(sessionID)
+    if (!found) runtime.runs.set(sessionID, (found = { running: false, ends: 0, at: loadedAt }))
+    return found
+  }
+
+  /** Work of its own that will wake the session again: a background shell or a subagent holding a slot. */
+  const outstanding = (sessionID: string): boolean =>
+    hasShells(runtime, sessionID) || Object.values(state.slots).some((slot) => slot.session === sessionID)
+
+  const release = (id: string): void => {
+    delete state.slots[id]
+    // A failed delete is no matter: a slot nobody renews expires.
+    const gone = client.deleteSlot(id).catch(() => undefined)
+    deleting.add(gone)
+    void gone.then(() => deleting.delete(gone))
+  }
+
+  const releaseSlots = (match: (slot: CampaignState["slots"][string]) => boolean): void => {
+    for (const [id, slot] of Object.entries(state.slots)) if (match(slot)) release(id)
+  }
+
+  const markRunning = (sessionID: string): void => {
+    Object.assign(run(sessionID), { running: true, at: now() })
+    const entry = state.sessions[sessionID]
+    if (entry) Object.assign(entry, { ended: false, reported: false })
+  }
+
+  /** After a run: a subagent with nothing left to wake it has ended. */
+  const settle = (sessionID: string): void => {
+    if (run(sessionID).running || outstanding(sessionID)) return
+    releaseSlots((slot) => slot.child === sessionID)
+    const entry = state.sessions[sessionID]
+    if (entry?.role === "member" && !entry.ended) Object.assign(entry, { ended: true, reported: false })
+  }
+
+  const takeSlot = async (sessionID: string, entry: CampaignSession, input: unknown, callID: string): Promise<void> => {
+    const args = asRecord(input)
+    const target = typeof args?.sessionID === "string" && args.sessionID ? args.sessionID : undefined
+    const agent = typeof args?.agent === "string" ? args.agent : undefined
+    const resumed = target ? await registry.resolve(target) : undefined
+    if (resumed && latched(resumed)) throw new Error(`ZuBug campaign: ${target} is stopped and cannot be resumed.`)
+    if (!(resumed ? resumed.counts : countsAsChild(entry, agent))) return
+    // A follow-up to a subagent that still runs joins its run.
+    if (target && Object.values(state.slots).some((slot) => slot.child === target)) return
+    const id = `s-${sessionID}-${callID}`
+    const ends = target ? run(target).ends : 0
+    let answer
+    try {
+      answer = await client.putSlot(id, { campaign: entry.campaign, machine: deps.machine, session: sessionID })
+    } catch (error) {
+      throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
+    }
+    if (!answer.granted)
+      throw new Error(
+        `ZuBug campaign: no subagent slot (${answer.reason}). Nothing new starts until the server grants one.`,
+      )
+    state.slots[id] = { session: sessionID, ...(target ? { child: target } : {}), campaign: entry.campaign, at: now(), ends }
+    await persist()
+  }
+
+  const beforeTool = async (call: ToolCall): Promise<void> => {
+    const subagent = call.tool === "subagent"
+    const claim = call.tool === "zboard_task" && asRecord(call.input)?.action === "claim"
+    const elsewhere = SESSION_TOOLS.has(call.tool)
+    if (!subagent && !claim && !elsewhere) return
+    const entry = await registry.resolve(call.sessionID)
+    if (!entry) return
+    if (elsewhere)
+      throw new Error(
+        `ZuBug campaign: ${call.tool} did not run. A campaign session starts work in other sessions only with the subagent tool, where the budgets apply.`,
+      )
+    const why = refusal(entry)
+    if (why) throw new Error(`ZuBug campaign: ${subagent ? "no new subagent" : "no new task claim"}, ${why}`)
+    if (subagent) await takeSlot(call.sessionID, entry, call.input, call.id ?? "")
+  }
+
+  const afterTool = async (call: ToolCall & { status: string; result?: unknown; zbTool?: string }): Promise<void> => {
+    const args = asRecord(call.input)
+    if (call.tool === "subagent") {
+      const id = `s-${call.sessionID}-${call.id ?? ""}`
+      const slot = state.slots[id]
+      const child = asRecord(asRecord(call.result)?.output)?.sessionID
+      if (call.status !== "completed" || typeof child !== "string") {
+        if (slot) release(id)
+        return persist()
+      }
+      if (!(await registry.resolve(call.sessionID))) return
+      registry.child(child, call.sessionID, typeof args?.agent === "string" ? args.agent : undefined)
+      if (slot) {
+        slot.child = child
+        // It may have run and ended before the call returned.
+        if (run(child).ends > slot.ends) settle(child)
+      }
+      return persist()
+    }
+    if (call.status !== "completed") return
+    // A created finding, or one whose state changed.
+    const moved = Array.isArray(args?.set) && args.set.some((one) => typeof one === "string" && one.startsWith("state="))
+    const given =
+      call.zbTool === "create_finding" ? args?.path : call.zbTool === "update_finding" && moved ? args?.ref : undefined
+    if (typeof given !== "string" || !given || !(await registry.resolve(call.sessionID))) return
+    const ref = findingRef(given, call.result)
+    if (!state.findings.includes(ref)) state.findings.push(ref)
+    await persist()
+  }
+
+  const beforeTurn = async (sessionID: string): Promise<void> => {
+    const entry = await registry.resolve(sessionID)
+    if (!entry) return
+    if (latched(entry))
+      throw new Error(
+        `ZuBug campaign: this session is stopped (${entry.over ? `campaign ${entry.campaign} is over` : "a stop applies"}). No further model turns.`,
+      )
+    markRunning(sessionID)
+  }
+
+  const onEvent = async (type: string, data: Record<string, unknown>): Promise<void> => {
+    if (type === "shell.created") {
+      const info = asRecord(data.info)
+      const owner = asRecord(info?.metadata)?.sessionID
+      if (typeof info?.id !== "string" || typeof info.pid !== "number" || info.pid <= 1 || typeof owner !== "string") return
+      runtime.shells.set(info.id, { session: owner, pid: info.pid })
+      const entry = await registry.resolve(owner)
+      if (entry && latched(entry)) killShells(runtime, owner)
+      return
+    }
+    if (type === "shell.exited" || type === "shell.deleted") {
+      const id = data.id ?? asRecord(data.info)?.id
+      if (typeof id === "string") runtime.shells.delete(id)
+      return
+    }
+    const sessionID = data.sessionID
+    if (typeof sessionID !== "string") return
+    if (type === "session.created") {
+      if (typeof data.parentID === "string")
+        registry.child(sessionID, data.parentID, typeof data.agent === "string" ? data.agent : undefined)
+      return
+    }
+    if (type === "session.deleted") {
+      releaseSlots((slot) => slot.child === sessionID)
+      delete state.sessions[sessionID]
+      runtime.runs.delete(sessionID)
+      return persist()
+    }
+    if (type === "session.usage.updated") {
+      const entry = state.sessions[sessionID]
+      if (entry) entry.tokens = raiseTokens(entry.tokens, data.tokens)
+      return
+    }
+    if (type === "session.execution.started") return markRunning(sessionID)
+    if (type.startsWith("session.execution.")) {
+      const found = run(sessionID)
+      Object.assign(found, { running: false, ends: found.ends + 1, at: now() })
+      // Cut off by a shutdown: it goes on after the restart.
+      if (data.reason === "shutdown") return
+      settle(sessionID)
+      return persist()
+    }
+  }
+
+  const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
+    try {
+      await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
+      return true
+    } catch (error) {
+      deps.log(new Error(`campaign notice failed: ${words(error)}`))
+      return false
+    }
+  }
+
+  const lift = async (): Promise<void> => {
+    discovered.clear()
+    const roots: string[] = []
+    for (const [sessionID, entry] of Object.entries(state.sessions)) {
+      if (!current(entry) || entry.over) continue
+      entry.latched = false
+      delete entry.warnedAt
+      if (entry.role === "orchestrator") roots.push(sessionID)
+    }
+    await persist()
+    for (const sessionID of roots)
+      await tell(
+        sessionID,
+        "ZuBug campaign: the stop is lifted",
+        "ZuBug campaign: the stop is lifted. Continue the campaign: check your tasks, claim work and start subagents again. Stopped subagents can be resumed.",
+        true,
+      )
+  }
+
+  const halt = async (): Promise<void> => {
+    const active = stop()
+    const entries = Object.entries(state.sessions)
+    for (const [sessionID, entry] of entries) {
+      if (entry.role !== "orchestrator" || !(entry.over || active?.interrupt) || discovered.has(entry.campaign)) continue
+      discovered.add(entry.campaign)
+      await registry.discover([sessionID])
+    }
+    const halted = Object.entries(state.sessions).filter(([, entry]) => latched(entry))
+    const fresh = new Set(halted.filter(([, entry]) => !entry.latched).map(([sessionID]) => sessionID))
+    // All latched before the first interrupt: stopping one session wakes another.
+    for (const [, entry] of halted) entry.latched = true
+    if (fresh.size > 0) await persist()
+    for (const [sessionID, entry] of halted) {
+      if (fresh.has(sessionID) || run(sessionID).running) {
+        try {
+          await session.interrupt?.({ sessionID })
+        } catch (error) {
+          deps.log(new Error(`campaign interrupt failed: ${words(error)}`))
+        }
+      }
+      killShells(runtime, sessionID)
+      const why = entry.over || !active ? `campaign ${entry.campaign} is over` : describe(active)
+      await deps
+        .releaseClaims(sessionID, `Stopped by the campaign: ${why}. The work is not finished.`)
+        .catch((error: unknown) => deps.log(new Error(`campaign release failed: ${words(error)}`)))
+      releaseSlots((slot) => slot.child === sessionID || slot.session === sessionID)
+    }
+  }
+
+  const warn = async (): Promise<void> => {
+    const active = stop()
+    if (!active || active.interrupt || active.mode !== "warn") return
+    const { percent, seconds } = state.warnGrace
+    const minutes = Math.ceil(seconds / 60)
+    const deadline =
+      active.cause === "budget"
+        ? `at ${percent}% of the budget or ${minutes} minutes after the first warning`
+        : `about ${minutes} minutes after the first warning`
+    for (const [sessionID, entry] of Object.entries(state.sessions)) {
+      if (!entry.counts || !current(entry) || !run(sessionID).running) continue
+      if (entry.warnedAt !== undefined && now() - entry.warnedAt < WARN_REPEAT_MS) continue
+      const sent = await tell(
+        sessionID,
+        "ZuBug campaign: wrap up",
+        `ZuBug campaign: ${describe(active)}. Wrap up now: save your notes, release any task you hold with zboard_task (action release, saying where you stopped), then end your turn. New subagents and task claims are refused. This session is interrupted ${deadline}.`,
+        // Never starts a turn; a running one gets it after its current step.
+        false,
+      )
+      if (sent) entry.warnedAt = now()
+    }
+  }
+
+  const enforce = async (): Promise<void> => {
+    const campaign = state.campaign
+    const active = stop()
+    if (state.stoppedFor !== undefined && state.stoppedFor !== campaign?.id) delete state.stoppedFor
+    if (state.stoppedFor !== undefined && !active && campaign?.status === "running") {
+      delete state.stoppedFor
+      await lift()
+    }
+    if (active && campaign) state.stoppedFor = campaign.id
+    await halt()
+    await warn()
+  }
+
+  /** Slots the server dropped, taken again for subagents that still run. */
+  const retake = async (gone: string[]): Promise<void> => {
+    for (const id of gone) {
+      const slot = state.slots[id]
+      if (!slot) continue
+      delete state.slots[id]
+      const child = slot.child
+      if (!child || slot.campaign !== state.campaign?.id) continue
+      if (run(child).ends > slot.ends && !run(child).running && !outstanding(child)) continue
+      try {
+        const body = { campaign: slot.campaign, machine: deps.machine, session: slot.session }
+        if ((await client.putSlot(id, body)).granted) state.slots[id] = slot
+      } catch (error) {
+        deps.log(new Error(`campaign slot: ${words(error)}`))
+      }
+    }
+  }
+
+  /** Slots nothing would free otherwise. */
+  const sweep = (): void => {
+    const idle = (sessionID: string, since: number) => !run(sessionID).running && now() - since > IDLE_SLOT_MS
+    releaseSlots((slot) => {
+      if (slot.campaign !== state.campaign?.id) return true
+      if (!slot.child) return idle(slot.session, slot.at)
+      return !outstanding(slot.child) && idle(slot.child, Math.max(run(slot.child).at, slot.at))
+    })
+  }
+
+  const build = async (): Promise<CheckIn> => {
+    const listed = Object.entries(state.sessions).filter(
+      ([, entry]) => current(entry) && !(entry.ended && entry.reported),
+    )
+    await Promise.all(listed.map(([sessionID]) => registry.refresh(sessionID)))
+    const sessions: SessionReport[] = listed.map(([sessionID, entry]) => ({
+      session: sessionID,
+      parent: entry.parent ?? null,
+      role: entry.role === "member" ? (entry.agent ?? "subagent") : entry.role,
+      state: entry.ended ? "ended" : run(sessionID).running ? "running" : "idle",
+      counts: entry.counts,
+      tokens: entry.tokens,
+    }))
+    const [ready, zbVersion] = await Promise.all([deps.ready(), deps.zbVersion()])
+    return {
+      api: 1,
+      machine: deps.machine,
+      boot_id: runtime.bootID,
+      zb_version: zbVersion,
+      ready,
+      campaign: state.campaign?.id ?? null,
+      sessions,
+      slots: Object.keys(state.slots),
+      findings: [...state.findings],
+      quota_wait_until: null,
+      warnings: [],
+      applied: [...state.applied],
+    }
+  }
+
+  const accept = (answer: Answer, sent: CheckIn): void => {
+    online = true
+    failing = false
+    state.campaign = answer.campaign
+    for (const entry of Object.values(state.sessions))
+      if (!current(entry) || answer.campaign?.status === "ended") entry.over = true
+    if (!answer.stop) delete state.stopSeenAt
+    else if (state.stopSeenAt === undefined || state.stop?.mode !== answer.stop.mode) state.stopSeenAt = now()
+    state.stop = answer.stop
+    state.limits = answer.limits
+    state.warnGrace = answer.warnGrace
+    state.syncedAt = now()
+    state.syncedTokens = countedTokens(state)
+    delete state.localSince
+    for (const report of sent.sessions) {
+      const entry = state.sessions[report.session]
+      // Not one that ran again, or used more, while this was on its way.
+      if (report.state === "ended" && entry?.ended && budgetTokens(entry.tokens) === budgetTokens(report.tokens))
+        entry.reported = true
+    }
+    state.findings = state.findings.filter((ref) => !sent.findings.includes(ref))
+  }
+
+  const fail = (error?: unknown): void => {
+    online = false
+    // A server without campaigns is no fault.
+    if (error !== undefined && !failing) {
+      failing = true
+      deps.log(new Error(`campaign check-in failed: ${words(error)}`))
+    }
+  }
+
+  /** One round. Answers how long to wait for the next one. */
+  const tick = async (baseMs?: number): Promise<number> => {
+    const sent = await build()
+    let gone: string[] = []
+    let ok = false
+    try {
+      const result = await client.checkIn(sent)
+      if (result.supported) {
+        accept(result.answer, sent)
+        gone = result.answer.goneSlots
+        ok = true
+      } else fail()
+    } catch (error) {
+      fail(error)
+    }
+    await enforce()
+    await retake(gone)
+    sweep()
+    await persist()
+    delay = nextDelay(delay || (baseMs ?? 5_000), ok, Object.keys(state.slots).length > 0, baseMs)
+    return delay
+  }
+
+  return {
+    beforeTool,
+    afterTool,
+    beforeTurn,
+    onEvent,
+    tick,
+    /** Resolves when the slot deletions on their way are done. */
+    settled: async (): Promise<void> => void (await Promise.all(deleting)),
+    /** For the board: `undefined` for a session outside any campaign. */
+    async taskLabel(sessionID: string): Promise<{ key: string; value: string } | undefined> {
+      const entry = await registry.resolve(sessionID)
+      if (!entry) return undefined
+      const [, key, value] = (current(entry) && /^([^=]+)=(.+)$/.exec(state.campaign?.task_label ?? "")) || []
+      // Without a label no task matches.
+      return { key: key ?? "", value: value ?? "" }
+    },
+  }
+}
+
+export type Controller = ReturnType<typeof createController>
