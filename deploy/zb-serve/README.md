@@ -43,12 +43,16 @@ drive the container listener. The image sets `HOME=/data`, so relocating
 `ZUBUG_DATA` alone does not move config/cache; set
 `ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and `ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or
 use the Compose variables below). Empty values fall back to the next source.
-In the Rust resolver a whitespace-only value also counts as unset, while a
-non-empty value is kept untrimmed (no surrounding-whitespace trim); the
-TypeScript plugin helpers trim values before testing. The shell entrypoint and
-healthcheck check only for zero-length values. `ZUBUG_DATA` should be an
-absolute path (the entrypoint passes it to the resolver, which resolves
-relative values against the working directory `/data`).
+In the Rust resolver a whitespace-only value also counts as unset. For the
+`zb_core::dirs` roots above and the serve token file, a non-empty value is kept
+untrimmed (no surrounding-whitespace trim); the TypeScript plugin helpers trim
+values before testing. The server Discord webhook sources are trimmed before
+use: `server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` expand a leading `~`,
+while `DISCORD_NOTIFY_SECRETS_FILE` does not (matching the `discord-notify`
+plugin). The shell entrypoint and healthcheck check only for zero-length
+values. `ZUBUG_DATA` should be an absolute path (the entrypoint passes it to
+the resolver, which resolves relative values against the working directory
+`/data`).
 
 `compose.yaml` reads only compose-scoped `ZB_SERVE_*` host variables (from the
 shell or `.env`) and writes the resolved runtime variables into the container.
