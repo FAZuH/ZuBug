@@ -24,7 +24,7 @@
 Preconditions:
 
 - `RUN=$(scripts/control-zb new-run)`; use a fresh run. The probe seeds `hackerone/acme` and `hackerone/acme/cache-poison` itself and expects the run's campaign ids to start at `c-1` and stored budgets to be empty.
-- This feature requires PR #436's campaign routes and schema v5 on the binary, so #438 merges after #436. Build main after #436 lands (`scripts/control-zb build`), or set `ZB_BINARY_PATH` to a build of that head; a main binary without #436 has schema v4 and answers `404` on every new route, failing the probe at `/api/budgets` (not at setup). `doctor` is not required by this probe, though the baseline `doctor` may be run first.
+- The binary under test must be a build that includes the campaigns routes and schema v5 (this change ships them together): run `scripts/control-zb build`, or set `ZB_BINARY_PATH` to such a build. A binary without them has schema v4 and answers `404` on every campaign route, failing the probe at `/api/budgets` (not at setup). `doctor` is not required by this probe, though the baseline `doctor` may be run first.
 - The probe starts its own `zb serve` on an ephemeral loopback port with a run-local `0600` token file; token, curl header file and cookie jars live under `<run>/instance/`, never in evidence.
 - `python3` and `curl` are available (the skill's dependencies); the probe prechecks `python3` and treats any non-`ok` assertion line as a failure. It does not start Docker, Compose, Caddy, the board server or any deployed lab instance.
 
