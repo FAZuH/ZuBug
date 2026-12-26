@@ -44,6 +44,21 @@ const posts = async (board: Awaited<ReturnType<typeof startBoard>>) =>
 const followed = async (board: Awaited<ReturnType<typeof startBoard>>, name: string) =>
   ((await onBoard(board, "/me/inbox/follows?limit=100", name)).follows as Array<{ channel?: string }>).flatMap((one) => one.channel ?? [])
 
+/** Holds the next read of an inbox and counts reads, to post while one is in flight. */
+function holdRead(proxy: Proxy, profile: string) {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  proxy.mode.before = (method, path, one) =>
+    one === profile && method === "POST" && path === "/me/inbox/read" ? gate : Promise.resolve()
+  const count = () =>
+    proxy.requests.filter((one) => one.profile === profile && one.method === "POST" && one.path === "/me/inbox/read").length
+  return {
+    release,
+    wait: (before: number) => until("a read of the inbox", () => count() > before),
+    count,
+  }
+}
+
 describe("program channel", () => {
   test("a post reaches another holder without waking it, and nobody else", async () => {
     const { proxy, plugin } = await world()
@@ -88,20 +103,97 @@ describe("program channel", () => {
     plugin.emit("session.execution.started", "ses_b")
     const b = await plugin.nameOf("ses_b")
     await rounds(plugin, proxy, "ses_b")
+    const read = holdRead(proxy, b)
 
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => (release = resolve))
-    proxy.mode.before = (method, path, profile) =>
-      profile === b && method === "POST" && path === "/me/inbox/read" ? gate : Promise.resolve()
-    const reads = () =>
-      proxy.requests.filter((one) => one.profile === b && one.method === "POST" && one.path === "/me/inbox/read").length
-    const before = reads()
+    const before = read.count()
     const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
-    await until("ses_b marking the new thread read", () => reads() > before)
+    await read.wait(before)
     await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "did your surface return 429s?" })
-    release()
+    read.release()
 
     expect((await got(plugin, "ses_b", /return 429s/)).resume).toBe(false)
+  }, 10_000)
+
+  test("a mention posted while a new thread's arrival is handled still wakes", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    const b = await plugin.nameOf("ses_b")
+    await rounds(plugin, proxy, "ses_b")
+    const read = holdRead(proxy, b)
+
+    const before = read.count()
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await read.wait(before)
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "did you see 429s?", to: [b] })
+    read.release()
+
+    const wake = await until("a waking mention", () =>
+      plugin.told("ses_b").find((one) => one.resume && /did you see 429s\?/.test(`${one.description}\n${one.text}`)),
+    )
+    expect(wake.resume).toBe(true)
+    expect(news(plugin, "ses_b").filter((one) => /did you see 429s\?/.test(one.text))).toEqual([])
+  }, 10_000)
+
+  test("two replies posted while a new thread's arrival is handled arrive with their count", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    const b = await plugin.nameOf("ses_b")
+    await rounds(plugin, proxy, "ses_b")
+    const read = holdRead(proxy, b)
+
+    const before = read.count()
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await read.wait(before)
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "FIRST_REPLY" })
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "SECOND_REPLY" })
+    read.release()
+
+    const notice = await got(plugin, "ses_b", /SECOND_REPLY/)
+    expect(notice.text).toContain("SECOND_REPLY (2 unread in this thread)")
+    expect(notice.text).not.toContain("FIRST_REPLY")
+  }, 10_000)
+
+  test("a reply is told even when its thread cannot be read back", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    const b = await plugin.nameOf("ses_b")
+    await rounds(plugin, proxy, "ses_b")
+    const read = holdRead(proxy, b)
+
+    const before = read.count()
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await read.wait(before)
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "missed the read? 429s" })
+    proxy.mode.failing = /GET .*\/messages\/\d+$/
+    read.release()
+
+    expect((await got(plugin, "ses_b", /missed the read/)).resume).toBe(false)
+  }, 10_000)
+
+  test("a recovered reply wakes nobody without a claim and is told once", async () => {
+    const { proxy, plugin } = await world()
+    await holder(plugin, "ses_a", "a")
+    await holder(plugin, "ses_b", "b")
+    await plugin.nameOf("ses_main")
+    const b = await plugin.nameOf("ses_b")
+    await rounds(plugin, proxy, "ses_b")
+    const read = holdRead(proxy, b)
+
+    const before = read.count()
+    const thread = /#(\d+)/.exec(await say(plugin, "ses_a", "start"))![1]!
+    await read.wait(before)
+    await plugin.call("ses_a", "zboard_post", { reply_to: thread, text: "once only 429s" })
+    read.release()
+
+    await got(plugin, "ses_b", /once only/)
+    await rounds(plugin, proxy, "ses_b", 4)
+    await rounds(plugin, proxy, "ses_main", 4)
+
+    expect(news(plugin, "ses_b").filter((one) => /once only/.test(one.text))).toHaveLength(1)
+    expect(plugin.told("ses_main")).toEqual([])
   }, 10_000)
 
   test("reaches a holder on another machine", async () => {
