@@ -3232,13 +3232,27 @@ by default; pass `--no-boot-service` to skip it. Without systemd (or without
 `opencode` on PATH) it prints a warning and the rest of the install still
 succeeds. It turns `experimental.location_idle_timeout` off in
 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
-missing; it refuses when a sibling `opencode.jsonc` exists), writes the user
-unit `${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and
-runs `systemctl --user daemon-reload` and `systemctl --user enable --now
-zubug-campaign.service`. Re-running the install leaves an already running
-unit alone (it does not start a second service); if another OpenCode service
-is already running, it warns and leaves that service untouched instead of
-enabling a conflicting unit.
+missing), writes the user unit
+`${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and runs
+`systemctl --user daemon-reload` and `systemctl --user enable --now
+zubug-campaign.service`. A boot-service config problem (a sibling
+`opencode.jsonc`, unreadable or invalid `opencode.json`, or an unwritable
+path) prints a warning and skips the boot-service step; it never fails or
+rolls back the install. Re-running the install leaves an already running unit
+alone (it does not start a second service), except that `--campaigns` on an
+already running unit restarts `zubug-campaign.service` so the new enrolment
+is loaded; if the restart fails it warns with the exact command. If another
+OpenCode service is already running, it warns and leaves that service
+untouched instead of enabling a conflicting unit.
+
+The unit is a systemd user unit, so for it to start at boot with nobody logged
+in, the user must have lingering enabled. `install.sh` runs `loginctl
+enable-linger "$USER"` best-effort (never with sudo); when that fails it
+warns with the exact command. Run it yourself if it failed:
+
+```bash
+loginctl enable-linger "$USER"
+```
 
 Campaigns stay off until the machine is enrolled: pass `--campaigns` to write
 `campaigns: true` into the plugin project config
