@@ -24,7 +24,7 @@ Preconditions:
 - `scripts/control-zb doctor "$RUN"` passes, so the run store is initialised and the binary resolves.
 
 - **Probe.** Run `scripts/control-zb mcp-probe "$RUN"`. Exit code `0`; `mcp-assertions.txt` prints `server_exit=0`, `protocol=2025-11-25`, `tools=21`, `tools_names=ok`, `ping=ok`, `path=ok` and `responses=4`.
-- **Transcript shape.** Read `<run>/evidence/mcp-transcript.jsonl`. It holds exactly 4 response lines for the 5 request lines (the initialized notification is silent by design), with ids `1`, `"list-2"`, `3`, `4` in order. The `tools/list` response contains 19 tool objects; no name starts with `zb_` (the client adds the server name).
+- **Transcript shape.** Read `<run>/evidence/mcp-transcript.jsonl`. It holds exactly 4 response lines for the 5 request lines (the initialized notification is silent by design), with ids `1`, `"list-2"`, `3`, `4` in order. The `tools/list` response contains 21 tool objects; no name starts with `zb_` (the client adds the server name).
 - **Call result.** In response id `4`, `result.isError` is `false` and `result.content[0].text` contains `<run>/instance/store`, the same path `zb path` prints in feature 01. That is the parity proof between the MCP and CLI entry points.
 - **Doctor reuse.** `scripts/control-zb doctor "$RUN"` runs the same probe as its `mcp` check and rewrites these evidence files; a `doctor` PASS therefore also covers this feature's initialize/list surface.
 - **Proof.** Keep `mcp-transcript.jsonl`, `mcp-stderr.log` (expected empty; stdout must stay protocol-only) and `mcp-assertions.txt` from the probe run.

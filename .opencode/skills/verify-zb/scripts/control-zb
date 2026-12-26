@@ -679,7 +679,7 @@ import sys
 
 tools = json.load(open(sys.argv[1]))["result"]["tools"]
 names = [tool.get("name", "") for tool in tools]
-ok = len(tools) == 19 and all(not name.startswith("zb_") for name in names) and len(set(names)) == len(names)
+ok = len(tools) == 21 and all(not name.startswith("zb_") for name in names) and len(set(names)) == len(names)
 print("ok" if ok else "fail")
 PYEOF
 )
