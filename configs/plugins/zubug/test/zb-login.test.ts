@@ -13,6 +13,7 @@ afterEach(async () => {
 })
 
 const ORIGIN = "http://zb.example.test:18780"
+const HTTPS_ORIGIN = "https://zb.example.test:18780"
 const SAVED = { [ORIGIN]: "saved-token" }
 
 function proxyEntry(url: string, more: Record<string, unknown> = {}) {
@@ -98,8 +99,41 @@ test("an origin is normalised as zb does it", () => {
   })
 })
 
+test("an https proxy entry and its saved https login configure the plugin", () => {
+  const { file, find } = machine({
+    entries: { "zb-0123abcd": proxyEntry(`${HTTPS_ORIGIN}/mcp?toolsets=default`) },
+    saved: { [HTTPS_ORIGIN]: "https-token", [ORIGIN]: "http-token" },
+  })
+  expect(find()).toEqual({
+    url: `${HTTPS_ORIGIN}/mcp`,
+    urlSource: "zb proxy entry",
+    token: "https-token",
+    tokenSource: "zb login",
+    tokenFile: file,
+  })
+})
+
+test("an https proxy entry does not use the http login for the same host and port", () => {
+  const { find } = machine({
+    entries: { "zb-0123abcd": proxyEntry(`${HTTPS_ORIGIN}/mcp`) },
+    saved: { [ORIGIN]: "http-token" },
+  })
+  expect(find()).toEqual({})
+})
+
+test("an https origin is normalised as zb does it", () => {
+  const entries = { zb: proxyEntry("HTTPS://ZB.Example.Test/mcp") }
+  const config = machine({
+    entries,
+    saved: { "https://zb.example.test:443": "https-default" },
+  }).find()
+  expect(config).toMatchObject({
+    url: "https://zb.example.test/mcp",
+    token: "https-default",
+  })
+})
+
 test.each([
-  "https://zb.example.test:18780/mcp",
   "http://user@zb.example.test:18780/mcp",
   "http://zb.example.test:18780\\@evil.example.test/mcp",
   "http://zb.example.test\\evil:18780/mcp",

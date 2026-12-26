@@ -269,7 +269,12 @@ pub fn connect_target_for(
         let parsed = crate::client::parse_url(http)?;
         return Ok(ConnectTarget::Http {
             exe: exe.to_string(),
-            url: with_toolsets(format!("http://{}{}", parsed.authority(), parsed.path))?,
+            url: with_toolsets(format!(
+                "{}://{}{}",
+                parsed.scheme,
+                parsed.authority(),
+                parsed.path
+            ))?,
         });
     }
     match (remote, remote_store) {
@@ -1576,7 +1581,28 @@ mod tests {
             None,
             Some("https://127.0.0.1:8765"),
         )
-        .is_err());
+        .is_ok());
+        let https = connect_target_for(
+            "/opt/zb/bin/zb",
+            Path::new("/data"),
+            None,
+            None,
+            Some("https://127.0.0.1:8765"),
+        )
+        .unwrap();
+        assert_eq!(
+            https.command_argv(),
+            vec![
+                "/opt/zb/bin/zb",
+                "mcp",
+                "proxy",
+                "--url",
+                "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+            ]
+        );
+        let entry = expected_entry_for(&https);
+        assert!(entry_shape_ok_for(&entry, &https));
+        assert!(entry.to_string().find("token").is_none());
     }
 
     #[test]
@@ -1588,6 +1614,10 @@ mod tests {
         assert_eq!(
             url("http://127.0.0.1:8765/mcp?toolsets=all").unwrap(),
             "http://127.0.0.1:8765/mcp?toolsets=all"
+        );
+        assert_eq!(
+            url("https://127.0.0.1:8765/mcp?toolsets=all").unwrap(),
+            "https://127.0.0.1:8765/mcp?toolsets=all"
         );
         assert_eq!(
             url("http://127.0.0.1:8765/mcp?read_only=true").unwrap(),

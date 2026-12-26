@@ -44,7 +44,7 @@ fn remote_for(store: &Store) -> Res<Remote> {
     match crate::server_guard::server_of(store)? {
         Some(WorkspaceServer::Url(url)) => Remote::new(&url),
         Some(WorkspaceServer::Other(name)) => zb_err(format!(
-            "this workspace reaches its server ({name}) without an HTTP URL, so zb file cannot move files; run: zb mcp connect --http http://HOST:PORT/mcp"
+            "this workspace reaches its server ({name}) without an HTTP URL, so zb file cannot move files; run: zb mcp connect --http http://HOST:PORT/mcp (or https://HOST/mcp)"
         )),
         None => zb_err(
             "this workspace uses a local store: edit its folders directly; zb file only moves files to and from a server",

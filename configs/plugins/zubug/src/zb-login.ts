@@ -64,8 +64,7 @@ export function proxyServer(projectDir: string): { url: string; origin: string }
     const address = ZB_KEY.test(name) ? proxyAddress(entry) : undefined
     if (address === undefined) continue
     const origin = originOf(address)
-    // `zb mcp proxy` speaks plain http only.
-    if (origin?.scheme !== "http") continue
+    if (origin === undefined) continue
     const url = new URL(address.trim())
     url.search = ""
     url.hash = ""

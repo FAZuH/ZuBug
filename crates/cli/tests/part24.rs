@@ -896,7 +896,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
 }
 
 #[test]
-fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
+fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
     let t = T::new();
     t.init();
     let config_dir = t.tmp.join("opencode-config");
@@ -961,12 +961,49 @@ fn mcp_connect_http_registers_a_secret_free_proxy_entry() {
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
 
-    let (code, _out, err) = t.run_env(
-        &["mcp", "connect", "--http", "https://127.0.0.1:8765"],
-        &[("OPENCODE_CONFIG_DIR", &config_dir.display().to_string())],
+    let (code, out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--http",
+            "https://127.0.0.1:8765",
+            "--json",
+        ],
+        &[
+            ("PATH", &empty_path.display().to_string()),
+            ("OPENCODE_CONFIG_DIR", &config_dir.display().to_string()),
+        ],
     );
-    assert_eq!(code, 1);
-    assert!(err.contains("http"), "{}", err);
+    assert_eq!(code, 0, "{} {}", out, err);
+    let config = t.read_json(&project);
+    let servers = config["mcp"]["servers"]
+        .as_object()
+        .expect("servers object");
+    assert_eq!(servers.len(), 1, "exactly one zb entry: {}", config);
+    let (name, entry) = servers.iter().next().unwrap();
+    assert!(name.starts_with("zb-"), "suffixed server name: {}", name);
+    assert_eq!(
+        entry["command"],
+        json!([
+            zb_bin(),
+            "mcp",
+            "proxy",
+            "--url",
+            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+        ])
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["url"],
+        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+    );
+    assert_eq!(report["registration"], json!("direct-merge"));
+    assert_eq!(report["server"].as_str(), Some(name.as_str()));
+    assert!(report["url"].as_str().unwrap().starts_with("https://"));
+    let text = fs::read_to_string(&project).unwrap();
+    assert!(!text.contains("token"), "{}", text);
 }
 
 #[test]

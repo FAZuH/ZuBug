@@ -557,7 +557,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 return Err(ParseErr::Help(help_text(
                     "mcp [-h] [--root PATH] [--toolsets LIST] [--read-only] [connect] [proxy]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP endpoint using the saved client credential.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP or HTTPS endpoint using the saved client credential.\n",
                 )));
             }
             if rest.first().map(|s| s == "proxy").unwrap_or(false) {
@@ -572,7 +572,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     leaf_help(
                         "mcp proxy",
                         "--url URL",
-                        "  Bridge stdio MCP to a remote zb serve endpoint: reads the credential saved by zb auth login for the URL origin and forwards each JSON-RPC message over HTTP, streaming server notifications back to stdout.\n",
+                        "  Bridge stdio MCP to a remote zb serve endpoint (http:// or https://): reads the credential saved by zb auth login for the URL's scheme, host and port and forwards each JSON-RPC message over HTTP or verified HTTPS, streaming server notifications back. An https URL verifies the certificate and host name against the system trust store; there is no skip-verify option and no fallback to http.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -590,7 +590,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     leaf_help(
                         "mcp connect",
                         "[--json] [--workspace PATH] [--http URL] [--remote DEST --remote-store PATH]",
-                        "  Register this zb binary as a suffixed zb-<hash> local MCP server in the workspace project OpenCode config (<workspace>/.opencode/opencode.json; --workspace defaults to the current directory; locked merge, idempotent, stale zb entries pruned, global config never written), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL, register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
+                        "  Register this zb binary as a suffixed zb-<hash> local MCP server in the workspace project OpenCode config (<workspace>/.opencode/opencode.json; --workspace defaults to the current directory; locked merge, idempotent, stale zb entries pruned, global config never written), pinning ZUBUG_DATA to the resolved store, then verify with opencode mcp list when opencode is on PATH. With --http URL (http:// or https://), register the stdio proxy for a zb serve endpoint instead: the entry runs zb mcp proxy --url URL/mcp, so the token stays in the credential store and never in the config; https verifies the certificate and host name against the system trust store. With --remote DEST --remote-store PATH, register an ssh-wrapped command (ssh DEST \"ZUBUG_DATA=PATH zb mcp\") against the store on the remote host instead.\n",
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
