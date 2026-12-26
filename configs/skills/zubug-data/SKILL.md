@@ -217,7 +217,7 @@ Creating:
 - Give a task a `focus` slug (`idor`, `poc-video`) unlike that of any task on
   that program that has not ended (ready, waiting, claimed, blocked); nothing
   warns about a duplicate.
-- The orchestrator creates the task (hunt, kind, focus, text), names its number
+- The foreman creates the task (hunt, kind, focus, text), names its number
   in the brief, and does not claim it.
 - Work that needs files on one machine: set `machine`. Work for one agent: set
   `for`.

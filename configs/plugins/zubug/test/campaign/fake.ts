@@ -212,8 +212,8 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     })
     await run(child)
   }
-  /** The orchestrator the plugin would create, known to the server's campaign. */
-  const orchestrator = async (sessionID = "ses_orc"): Promise<string> => {
+  /** The foreman the plugin would create, known to the server's campaign. */
+  const foreman = async (sessionID = "ses_orc"): Promise<string> => {
     await tick()
     api!.register(sessionID, "orchestrator")
     return sessionID
@@ -237,7 +237,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     end,
     before,
     spawn,
-    orchestrator,
+    foreman,
     told,
   }
 }

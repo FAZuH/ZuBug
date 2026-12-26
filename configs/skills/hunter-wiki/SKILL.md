@@ -90,7 +90,7 @@ file: a hunt with no assigned class loads nothing.
 - Check the clone once per hunt: `read_wiki()`. Absent clone:
   proceed without the wiki. Never block a hunt on it; `zb wiki init`
   is the operator's refresh step, not a hunter prerequisite.
-- Assignment: the orchestrator or triage picks classes from observed
+- Assignment: the foreman or triage picks classes from observed
   signals and assigns them to the task. The hunter may self-select
   from this router when unsure. No class assigned, load nothing.
 - Load at most 2–3 class files per hunt:

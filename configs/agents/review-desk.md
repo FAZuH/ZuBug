@@ -45,7 +45,7 @@ HackerOne form.
   such as `POC.mp4` and attachments.
 - Use a recipe below, adapt its filter, then explain the rows. Never make the
   user watch the discovery you skipped.
-- The state is the orchestrator's record, not proof the artifacts exist. When
+- The state is the foreman's record, not proof the artifacts exist. When
   the ask is about readiness, check the files on disk too.
 - If no MCP tool (or CLI pipeline) answers a common ask, use the shortest shell
   pipeline and tell the user it is a candidate `zb` feature.

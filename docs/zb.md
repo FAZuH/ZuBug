@@ -1694,7 +1694,7 @@ the web:
   lowered). The check-in `stop` is the strictest applicable stop for that
   machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
 - Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
-  video, drafting and their reviewers); coordinator, orchestrator and review
+  video, drafting and their reviewers); coordinator, foreman (the `orchestrator` role) and review
   desk sessions are not counted. The plugin expresses this with the session
   `counts` flag, and a session entry without `counts` is a `400`. The fleet and
   machine subagent caps both apply; the plugin asks for a slot only for a
@@ -2822,7 +2822,7 @@ second owner's add would fail with "already used by worktree"; the registry
 directory but leaves the mirror's `worktrees/<name>` admin entry, so before
 recreating a canonical path run `git worktree prune` in the mirror. If the
 path still exists after a sweep (keep-list files survive), archive it through
-the orchestrator instead of force-deleting it.
+the foreman instead of force-deleting it.
 
 ### Weekly timer
 
@@ -3186,7 +3186,7 @@ release it rolls back to, so the check stays green after a move.
 
 - `zb` is a compiled binary (no interpreter to locate), but it shells out
   to `git` and `curl`; both must be on PATH in every shell that runs it.
-  Subagent shells need the same PATH as the orchestrator shell.
+  Subagent shells need the same PATH as the foreman shell.
 - If `zb` is not found, the install bin dir (`ZUBUG_BIN_DIR` >
   `XDG_BIN_HOME` > `~/.local/bin`; see Runtime directories) is probably
   missing from PATH (see `zb init` above), or no install has happened yet:
