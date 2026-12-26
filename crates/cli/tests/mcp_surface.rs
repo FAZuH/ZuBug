@@ -1003,7 +1003,10 @@ fn only_scout_may_allow_program_writes() {
     let programs = Mcp::start(&t, &["--toolsets", "programs"], &[]).tools();
     let mut names: Vec<&String> = programs.keys().collect();
     names.sort();
-    assert_eq!(names, ["add_program", "update_program"]);
+    assert_eq!(
+        names,
+        ["add_program", "fetch_snapshot", "save_snapshot", "update_program"]
+    );
 
     let mut files = vec![];
     markdown_files(&repo_root().join("configs/agents"), &mut files);

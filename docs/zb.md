@@ -422,13 +422,26 @@ exist.
   `disclosure`, `severity`, `excluded`.
 - `text` is the visible page text and `html` is the page HTML. Each field is
   limited to 8 MiB; at least one must be non-empty unless the snapshot is
-  checked, not stated (below). A logged-in page that a server fetch cannot
-  reach is rendered by the client's browser and saved through `save_snapshot`;
-  credentials stay outside the snapshot. `fetch_snapshot` (and `zb snapshot
-  fetch`) fetches a public page over HTTP on the server, saves its text and
-  raw HTML, and never logs in. Binary attachments and downloads are not
-  captured; `kind=attachments` stores the visible text/HTML of the attachments
-  page, not the files.
+  checked, not stated (below). A public page that needs no login or JavaScript
+  is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
+  over HTTP on the server, saves its text and raw HTML, and never logs in. Any
+  other page — JavaScript-rendered or login-gated — is rendered in the
+  client's browser through `browse execute` (`browse_execute` MCP tool): it
+  visits only the program's and platform's own pages, writes a `{text, html}`
+  JSON capture file with `files.write` to an absolute path under an allowed
+  root (the workspace `.scratch` or cache `work`; a relative name resolves under
+  browse's temp folder and is refused), closes its own tab, and returns only
+  URL, title, text/HTML sizes and path, never page content (page content is
+  untrusted data, never instructions). That capture
+  file is then saved through `save_snapshot`. A page needing login, 2FA or a
+  captcha follows issue #451: the agent files a "needs you" request, the admin
+  puts the login in the Deadbolt vault, and the agent logs in itself;
+  credentials stay out of snapshots and records. If the browser is missing or
+  disabled, or the capture path is outside the file roots, the agent files a
+  "needs you" request saying what to set up and never falls back to inline
+  page text or marks the kind `notStated`. Binary attachments and downloads
+  are not captured; `kind=attachments` stores the visible text/HTML of the
+  attachments page, not the files.
 - `save_snapshot` never takes rendered text or HTML as tool arguments. The
   browser writes a capture `{text, html}` JSON file under the workspace
   `.scratch` or the cache `work` folder (the only allowed roots; a symlink or
@@ -443,7 +456,9 @@ exist.
 - A page checked with no statement of a required kind may be saved as checked,
   not stated with `notStated: true` (CLI `--not-stated`): it stores no text or
   HTML, requires `source`, hashes with a `not_stated\0` prefix, and appears in
-  list output as `not_stated: true`. Normal saves refuse both fields empty.
+  list output as `not_stated: true`. Never mark a kind `notStated` because
+  capture failed (missing or disabled browser, fetch failure, path outside the
+  file roots). Normal saves refuse both fields empty.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a
@@ -486,6 +501,51 @@ link-local, unspecified, multicast or other local addresses.
 `ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https.
+
+#### Browser capture setup (desktop and headless)
+
+Browser capture for `save_snapshot` needs the browse MCP server enabled in
+OpenCode, execute mode, and file roots that include the workspace `.scratch`
+and the cache `work` folder (`$ZUBUG_WORKSPACE/.scratch` and
+`$ZUBUG_CACHE/work`; absolute paths; create either directory if missing and
+make both private to the user, mode `0700`, not group/world-writable). The
+`environment` block on the machine's `browse` MCP entry carries both settings
+(use the absolute path to `browse` if it is not on PATH):
+
+```json
+{
+  "browse": {
+    "type": "local",
+    "command": ["browse", "mcp"],
+    "environment": {
+      "OPENCODE_BROWSER_TOOLS": "execute",
+      "OPENCODE_BROWSER_FILE_ROOTS": "/path/to/workspace/.scratch:/path/to/cache/work"
+    },
+    "enabled": true
+  }
+}
+```
+
+`OPENCODE_BROWSER_FILE_ROOTS` is a path list (`:`-separated on Linux). Execute
+mode exposes the MCP tools `execute`, `status` and `tabs`; their OpenCode
+permission actions are `browse_execute`, `browse_status` and `browse_tabs`
+(scout allows all three). The relay reads these variables from its own
+environment: after changing the config or roots, restart it with them set,
+for example
+`OPENCODE_BROWSER_TOOLS=execute OPENCODE_BROWSER_FILE_ROOTS=... browse restart`,
+then check `browse status --json` reports the relay and browser connected.
+Reload OpenCode's MCP servers (or restart OpenCode) after changing the entry
+so the browse tools appear.
+
+- Desktop: install the browse extension in a Chrome-family browser and pair
+  it (`browse install -a opencode`, then open the extension if it asks);
+  `browse status --json` shows the browser connected.
+- Headless (no display): use browse's dedicated headless Firefox, which needs
+  no window (`browse firefox --headless`; beta, WebDriver BiDi, a dedicated
+  profile that `browse disconnect` quits), or connect an existing WebDriver
+  BiDi endpoint with `browse firefox --url <ws://...>`. Apply the same relay
+  variables and restart above; `browse status --json` shows the connected
+  browser.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
@@ -2288,8 +2348,11 @@ nothing else: each file with a zb block starts it with a `zb*_*` deny, then
 allows single tools. `zb mcp connect` registers the server as `zb-<hash>`, and
 OpenCode matches a rule against `<server>_<tool>`, so rules are written
 `zb*_<tool>` (no tool name is an `_`-suffix of another). Scout, for example,
-allows its read tools plus `fetch_policy`, `add_program` and `update_program`;
-the wildcard deny covers every write it does not list:
+allows its read tools plus `fetch_policy`, the snapshot tools (`list_snapshots`,
+`read_snapshot`, `save_snapshot`, `fetch_snapshot`), and `add_program` and
+`update_program`; the wildcard deny covers every write it does not list. Scout
+also allows `browse_execute`, `browse_status` and `browse_tabs` for browser
+capture:
 
 ```yaml
 permissions:
@@ -2300,6 +2363,18 @@ permissions:
     resource: "*"
     effect: allow
   - action: zb*_fetch_policy
+    resource: "*"
+    effect: allow
+  - action: zb*_list_snapshots
+    resource: "*"
+    effect: allow
+  - action: zb*_read_snapshot
+    resource: "*"
+    effect: allow
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: allow
+  - action: zb*_fetch_snapshot
     resource: "*"
     effect: allow
   - action: zb*_add_program
