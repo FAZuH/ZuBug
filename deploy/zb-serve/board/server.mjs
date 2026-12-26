@@ -22,7 +22,8 @@ const API = "/board/api"
 // The board times. The person saves them; agents only read them.
 const TIMES_FILE = join(DATA, "zubug-settings.json")
 const TIMES_PATH = `${API}/zubug/settings`
-// The end of each open block, in the server's own file: agents can edit labels, not this file.
+// The end of each open block, in the server's own file: agents can edit labels, not this file. A due
+// end stays in it until the task is marked and the reply posted.
 const BLOCKS_FILE = join(DATA, "zubug-blocks.json")
 const BLOCKS_PATH = new RegExp(`^${API}/tasks/(\\d+)/block-until/?$`)
 const BLOCK_ACTION = new RegExp(`^${API}/tasks/(\\d+)/(block|unblock|reopen)/?$`)
@@ -155,6 +156,10 @@ async function readBlocks() {
         blockedAt: Number.isFinite(started) ? isoAt(started) : until,
         blockedBy: typeof entry.blockedBy === "string" ? entry.blockedBy : "",
       }
+      // A due end under way: its reply's post ID, the task's count of claims, and whether it is lifted.
+      if (typeof entry.ending === "string") {
+        Object.assign(blocks[id], { ending: entry.ending, epoch: entry.epoch, lifted: entry.lifted === true })
+      }
     }
     return blocks
   } catch (error) {
@@ -204,7 +209,7 @@ async function updateLabels(id, change) {
   const body = {}
   if (change.set && Object.keys(change.set).length) body.set = change.set
   if (change.unset?.length) body.unset = change.unset
-  if (!body.set && !body.unset) return
+  if (!body.set && !body.unset) return true
   const response = await call(`/messages/${id}/labels`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -213,6 +218,7 @@ async function updateLabels(id, change) {
   })
   if (!response.ok) console.error("board: labels not updated:", response.status)
   await response.text().catch(() => {})
+  return response.ok
 }
 
 // These run inside withBlocks, so a block request's own update cannot cross a check reading the file.
@@ -221,7 +227,8 @@ async function putBlockNow(id, { untilMs, blockedAtMs, blockedBy }) {
   const entry = {
     until: isoAt(untilMs),
     blockedAt: isoAt(blockedAtMs),
-    blockedBy: blocks[id]?.blockedBy || blockedBy || PRINCIPAL.handle,
+    // A new block over an end still under way has its own blocker.
+    blockedBy: (!blocks[id]?.ending && blocks[id]?.blockedBy) || blockedBy || PRINCIPAL.handle,
   }
   blocks[id] = entry
   await saveBlocks(blocks)
@@ -244,9 +251,6 @@ async function setBlockEndNow(id, hours, blockedBy) {
   })
   return entry
 }
-
-const setBlockEnd = (id, hours, blockedBy) => withBlocks(() => setBlockEndNow(id, hours, blockedBy))
-const dropBlock = (id) => withBlocks(() => dropBlockNow(id))
 
 const clearBlockLabels = (id) => updateLabels(id, { unset: ["block-until", "blocked-at"] })
 
@@ -273,47 +277,77 @@ async function listBlocked() {
   return messages
 }
 
-async function postReply(id, text) {
+// A post with an ID already used answers with that post, so a retry adds no second reply.
+async function postReply(id, text, key) {
   const posted = await call("/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ re: id, text }),
+    body: JSON.stringify({ re: id, text, id: key }),
     internal: true,
   })
   if (!posted.ok) console.error("board: block end reply failed:", posted.status)
   await posted.text().catch(() => {})
+  return posted.ok
 }
 
-// Lifts the hold and marks the task, without the reply: the file drops the end before the reply
-// can wake anyone, and the reply goes only after that is saved.
-async function endBlock(id, message, entry) {
+// Lifts the hold of a block whose time has come. The file says the end has begun before the unblock,
+// so a crash or a failed write after it still ends in the mark and the reply.
+async function endBlock(blocks, id, message) {
+  const entry = blocks[id]
+  entry.ending ??= `zubug-block-ended:${randomUUID()}`
+  entry.epoch = message.task.epoch
+  await saveBlocks(blocks)
   const unblocked = await call(`/tasks/${id}/unblock`, { method: "POST", internal: true })
+  await unblocked.text().catch(() => {})
   if (!unblocked.ok) {
     console.error("board: block end unblock failed:", unblocked.status)
-    await unblocked.text().catch(() => {})
     await clearBlockLabels(id)
-    return { done: unblocked.status === 409, reply: null }
+    if (unblocked.status === 409) delete blocks[id]
+    else {
+      delete entry.ending
+      delete entry.epoch
+    }
+    await saveBlocks(blocks)
+    return
   }
-  const body = await unblocked.json().catch(() => null)
-  const state = body?.task?.task?.state
-  await updateLabels(id, {
-    set: { [BLOCK_ENDED]: "1" },
-    unset: ["block-until", "blocked-at", "claimed-by"],
-  })
-  const task = message.task ?? {}
-  const creator = message.author?.name ?? message.author?.handle ?? shortActor(task.by) ?? "unknown"
-  const assignee = (await actorName(task.for)) ?? "nobody"
-  const blocker =
-    entry.blockedBy || (typeof message.labels?.["blocked-by"] === "string" ? message.labels["blocked-by"] : "") || PRINCIPAL.handle
-  const reply = `Block ended. Created by ${creator}, assigned to ${assignee}, blocked by ${blocker}. ${
-    state === "waiting" ? "It is waiting for the tasks it needs." : "It is ready again."
-  }`
-  return { done: true, reply }
+  entry.lifted = true
+  await saveBlocks(blocks)
+  await finishEnd(blocks, id)
+}
+
+// Marks a task whose hold was lifted, then posts the reply. The entry stays until both are in place,
+// so each check tries again.
+async function finishEnd(blocks, id) {
+  const entry = blocks[id]
+  const message = await taskMessage(id)
+  if (!message) return
+  entry.lifted = true
+  const { task } = message
+  if (task.state !== "canceled") {
+    // A claim since the unblock takes the mark off, and claimed-by is then the new holder's.
+    const marked = await updateLabels(
+      id,
+      task.epoch === entry.epoch
+        ? { set: { [BLOCK_ENDED]: "1" }, unset: ["block-until", "blocked-at", "claimed-by"] }
+        : { unset: ["block-until", "blocked-at"] },
+    )
+    if (!marked) return saveBlocks(blocks)
+    const creator = message.author?.name ?? message.author?.handle ?? shortActor(task.by) ?? "unknown"
+    const assignee = (await actorName(task.for)) ?? "nobody"
+    const blocker =
+      entry.blockedBy || (typeof message.labels?.["blocked-by"] === "string" ? message.labels["blocked-by"] : "") || PRINCIPAL.handle
+    const reply = `Block ended. Created by ${creator}, assigned to ${assignee}, blocked by ${blocker}. ${
+      task.state === "waiting" ? "It is waiting for the tasks it needs." : "It is ready again."
+    }`
+    if (!(await postReply(id, reply, entry.ending))) return saveBlocks(blocks)
+  }
+  delete blocks[id]
+  await saveBlocks(blocks)
 }
 
 // Every look at the blocked tasks: adopts a block whose end is unknown (one that was there at
 // upgrade, or a lost file) for a full period, drops entries of tasks that are no longer blocked,
-// and ends the blocks whose time has come.
+// ends the blocks whose time has come and finishes the ends still under way.
 async function checkBlocks() {
   await withBlocks(async () => {
     const times = await readTimes()
@@ -326,6 +360,11 @@ async function checkBlocks() {
       const id = message.id
       const labels = message.labels ?? {}
       seen.add(id)
+      // Held again after its end lifted it: what was left of that end no longer applies.
+      if (blocks[id]?.lifted) {
+        delete blocks[id]
+        changed = true
+      }
       if (message.task.blocked?.kind === "edited") {
         if (blocks[id] !== undefined) {
           delete blocks[id]
@@ -348,17 +387,16 @@ async function checkBlocks() {
         })
       }
       if (Date.parse(entry.until) <= at) {
-        const ended = await endBlock(id, message, entry)
-        if (ended.done) {
-          delete blocks[id]
-          await saveBlocks(blocks)
-          changed = false
-          if (ended.reply) await postReply(id, ended.reply)
-        }
+        await endBlock(blocks, id, message)
+        changed = false
       }
     }
     for (const id of Object.keys(blocks)) {
       if (seen.has(id)) continue
+      if (blocks[id].ending) {
+        await finishEnd(blocks, id)
+        continue
+      }
       delete blocks[id]
       changed = true
       await clearBlockLabels(id)
@@ -406,6 +444,8 @@ async function capped(request) {
 // labels at once. The check every minute catches anything this missed.
 async function afterBlockAction(request, id, action, response) {
   if (action === "unblock" || action === "reopen") {
+    // With an end under way the hold is lifted already: this changed nothing, and the end is still owed.
+    if ((await readBlocks())[id]?.ending) return
     await dropBlockNow(id)
     await clearBlockLabels(id)
     return
@@ -462,8 +502,9 @@ const withHeaders = (response, set) => {
 }
 
 // An agent may set a block's end where it may change the task: its own, or with manage in the
-// channel. A reopen of the blocked task changes nothing and is checked by the board itself.
-async function mayActOnTask(request, id) {
+// channel. The board itself checks that, on a request that changes nothing in this state: a reopen
+// writes only to a failed task, and an unblock only to a blocked one.
+async function mayActOnTask(request, id, state) {
   if (request.headers.get("x-zubug-role") !== "agent") return null
   const headers = new Headers()
   headers.set("x-zubug-role", "agent")
@@ -472,7 +513,11 @@ async function mayActOnTask(request, id) {
     if (value) headers.set(name, value)
   }
   const response = await serve(
-    new Request(`${OWN}${API}/tasks/${id}/reopen`, { method: "POST", headers, signal: request.signal }),
+    new Request(`${OWN}${API}/tasks/${id}/${state === "failed" ? "unblock" : "reopen"}`, {
+      method: "POST",
+      headers,
+      signal: request.signal,
+    }),
     { internal: true },
   )
   const body = await response.json().catch(() => null)
@@ -493,28 +538,29 @@ async function blockUntil(request, id) {
   if (sent.hours !== undefined && !(Number.isInteger(sent.hours) && sent.hours >= 1 && sent.hours <= 720)) {
     return fail(400, "invalid_request", "hours: a whole number from 1 to 720")
   }
-  const message = await taskMessage(id)
-  if (!message) return fail(404, "task_not_found", `#${id} isn't a task`)
-  if (message.task.state !== "blocked") return fail(409, "task_not_blocked", `#${id} is ${message.task.state}, not blocked`)
-  if (message.task.blocked?.kind === "edited") {
-    await dropBlock(id)
-    await clearBlockLabels(id)
-    return fail(409, "task_edited", `#${id} is held by the board because its text was edited`)
-  }
-  const denied = await mayActOnTask(request, id)
-  if (denied) return denied
-  const hours = sent.hours ?? (await readTimes()).blockDays * 24
-  const labels = message.labels ?? {}
-  const blockedBy =
-    typeof labels["blocked-by"] === "string" && labels["blocked-by"] ? labels["blocked-by"] : requesterOf(request)
-  let entry
-  try {
-    entry = await setBlockEnd(id, hours, blockedBy)
-  } catch (error) {
-    console.error("board: block end not saved:", describe(error))
-    return fail(500, "internal")
-  }
-  return Response.json({ until: entry.until })
+  // One turn with the checks: the task read here is still so when its end is written.
+  return withBlocks(async () => {
+    const message = await taskMessage(id)
+    if (!message) return fail(404, "task_not_found", `#${id} isn't a task`)
+    const denied = await mayActOnTask(request, id, message.task.state)
+    if (denied) return denied
+    if (message.task.state !== "blocked") return fail(409, "task_not_blocked", `#${id} is ${message.task.state}, not blocked`)
+    if (message.task.blocked?.kind === "edited") {
+      await dropBlockNow(id)
+      await clearBlockLabels(id)
+      return fail(409, "task_edited", `#${id} is held by the board because its text was edited`)
+    }
+    const hours = sent.hours ?? (await readTimes()).blockDays * 24
+    const labels = message.labels ?? {}
+    const blockedBy =
+      typeof labels["blocked-by"] === "string" && labels["blocked-by"] ? labels["blocked-by"] : requesterOf(request)
+    try {
+      return Response.json({ until: (await setBlockEndNow(id, hours, blockedBy)).until })
+    } catch (error) {
+      console.error("board: block end not saved:", describe(error))
+      return fail(500, "internal")
+    }
+  })
 }
 
 async function settings(request, role) {

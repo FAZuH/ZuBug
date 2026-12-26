@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -29,7 +30,7 @@ async function until(what, check, ms = 15000) {
   }
 }
 
-async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, settings, blocks } = {}) {
+async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, settings, blocks, every = "0.05" } = {}) {
   if (settings !== undefined) writeFileSync(join(dir, SETTINGS), JSON.stringify(settings))
   if (blocks !== undefined) writeFileSync(join(dir, BLOCKS), blocks)
   const clockFile = join(dir, "clock")
@@ -41,7 +42,7 @@ async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, 
       BOARD_DATA: dir,
       BOARD_SOCKET: "b.sock",
       BOARD_CLOCK_FILE: clockFile,
-      BOARD_BLOCK_CHECK_SECONDS: "0.05",
+      BOARD_BLOCK_CHECK_SECONDS: every,
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -276,7 +277,7 @@ test("a block dies on time and not before, and posts one reply naming the three 
   assert.equal(labels["blocked-at"], undefined)
   assert.equal(labels["claimed-by"], undefined)
   assert.ok(labels["block-ended"])
-  assert.equal(blocksFileExists(board) && readBlocks(board)[id], undefined)
+  await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
 
   await sleep(300)
   assert.equal((await endedReplies(board, id)).length, 1)
@@ -296,10 +297,9 @@ test("after it ends, a task that still needs another goes to waiting", async (t)
   assert.equal((await block(board, id)).status, 200)
   assert.equal((await blockUntil(board, id, { hours: 1 })).status, 200)
   board.setClock(T0 + HOUR)
-  await until("the task is waiting again", async () => (await stateOf(board, id)) === "waiting")
-  const labels = await labelsOf(board, id)
-  assert.equal(labels["block-until"], undefined)
-  assert.ok(labels["block-ended"])
+  await until("the block is marked ended", async () => (await labelsOf(board, id))["block-ended"])
+  assert.equal(await stateOf(board, id), "waiting")
+  assert.equal((await labelsOf(board, id))["block-until"], undefined)
 })
 
 test("a restart keeps the ends already saved", async (t) => {
@@ -433,4 +433,170 @@ test("an unblock by hand clears the end and labels and does not mark the block e
   assert.equal(labels["block-ended"], undefined)
   assert.equal(readBlocks(board)[id], undefined)
   assert.equal((await repliesOf(board, id)).length, 0)
+})
+
+// Makes the board's own store refuse one kind of write until the returned function is called.
+const failWrites = (board, name, payload) => {
+  const run = (sql) => {
+    const db = new DatabaseSync(join(board.dir, "local.db"))
+    try {
+      db.exec(`pragma busy_timeout = 5000; ${sql}`)
+    } finally {
+      db.close()
+    }
+  }
+  run(`create trigger ${name} before insert on a2_events when new.payload like '%${payload}%' begin select raise(abort, 'test'); end`)
+  return () => run(`drop trigger ${name}`)
+}
+const failMark = (board) => failWrites(board, "fail_mark", '"block-ended":"1"')
+const failReply = (board) => failWrites(board, "fail_reply", '"text":"Block ended.')
+
+async function blockedForAnHour(t, options) {
+  const board = await start(t, options)
+  const id = await newTask(board)
+  await block(board, id)
+  assert.equal((await blockUntil(board, id, { hours: 1 })).status, 200)
+  return { board, id }
+}
+
+const lifted = (board, id) => until("the hold is lifted", async () => (await stateOf(board, id)) === "ready")
+const endIsComplete = async (board, id) => {
+  await until("the mark and the reply", async () => (await labelsOf(board, id))["block-ended"] && (await endedReplies(board, id)).length === 1)
+  await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
+}
+
+test("a crash right after the unblock still ends in the mark and one reply", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mendMark = failMark(board)
+  const mendReply = failReply(board)
+  board.setClock(T0 + HOUR)
+  await lifted(board, id)
+  await board.stop()
+  mendMark()
+  mendReply()
+  const again = await start(t, { dir: board.dir, clock: T0 + HOUR })
+  await endIsComplete(again, id)
+  assert.equal(await stateOf(again, id), "ready")
+})
+
+test("a failed mark write is retried, and the reply waits for the mark", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failMark(board)
+  board.setClock(T0 + HOUR)
+  await lifted(board, id)
+  await sleep(250)
+  assert.equal((await labelsOf(board, id))["block-ended"], undefined)
+  assert.equal((await endedReplies(board, id)).length, 0)
+  mend()
+  await endIsComplete(board, id)
+})
+
+test("a failed reply write is retried until the reply is posted once", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failReply(board)
+  board.setClock(T0 + HOUR)
+  await until("the mark", async () => (await labelsOf(board, id))["block-ended"])
+  await sleep(250)
+  assert.equal((await endedReplies(board, id)).length, 0)
+  mend()
+  await endIsComplete(board, id)
+  await sleep(250)
+  assert.equal((await endedReplies(board, id)).length, 1)
+})
+
+// The end is done, but the board is killed before the file learns of it.
+async function endedButNotSaved(t, meanwhile = async () => {}) {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failReply(board)
+  board.setClock(T0 + HOUR)
+  await until("the mark", async () => (await labelsOf(board, id))["block-ended"])
+  const owed = readFileSync(join(board.dir, BLOCKS), "utf8")
+  mend()
+  await endIsComplete(board, id)
+  await meanwhile(board, id)
+  await board.stop()
+  const again = await start(t, { dir: board.dir, clock: T0 + HOUR, blocks: owed })
+  return { board: again, id }
+}
+
+test("a repeated end never posts the reply twice", async (t) => {
+  const { board, id } = await endedButNotSaved(t)
+  await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
+  assert.equal((await endedReplies(board, id)).length, 1)
+})
+
+test("a repeated end leaves a task claimed since then to its holder", async (t) => {
+  const { board, id } = await endedButNotSaved(t, async (first, taken) => {
+    assert.equal((await agent(first, "agent-b", "POST", `/board/api/tasks/${taken}/claim`, { lease: 600 })).status, 200)
+    await setLabels(first, taken, { set: { "claimed-by": "agent-b" }, unset: ["block-ended"] })
+  })
+  await until("the entry is dropped", () => readBlocks(board)[id] === undefined)
+  const labels = await labelsOf(board, id)
+  assert.equal(labels["claimed-by"], "agent-b")
+  assert.equal(labels["block-ended"], undefined)
+})
+
+test("a task blocked again while its file still says ending is not unblocked", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failReply(board)
+  board.setClock(T0 + HOUR)
+  await until("the mark", async () => (await labelsOf(board, id))["block-ended"])
+  const owed = readFileSync(join(board.dir, BLOCKS), "utf8")
+  mend()
+  await endIsComplete(board, id)
+  assert.equal((await block(board, id)).status, 200)
+  await board.stop()
+  const again = await start(t, { dir: board.dir, clock: T0 + HOUR, blocks: owed })
+  await sleep(250)
+  assert.equal(await stateOf(again, id), "blocked")
+  assert.equal(readBlocks(again)[id].until, iso(T0 + HOUR + 3 * DAY))
+})
+
+test("an unblock that changes nothing does not drop an end still owed", async (t) => {
+  const { board, id } = await blockedForAnHour(t)
+  const mend = failMark(board)
+  board.setClock(T0 + HOUR)
+  await lifted(board, id)
+  assert.equal((await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/unblock`)).status, 200)
+  mend()
+  await endIsComplete(board, id)
+})
+
+async function strangerCase(t, prepare) {
+  // No minute check after the start, so only the request under test can write.
+  const board = await start(t, { every: "3600" })
+  const root = await agent(board, "agent-b", "POST", "/board/api/messages", { channel: "general", text: "a plain root" })
+  const id = root.body.message.id
+  assert.equal((await agent(board, "agent-a", "POST", "/board/api/tasks", { re: id })).status, 201)
+  await prepare(board, id)
+  return { board, id }
+}
+
+test("block-until on a task that is not blocked refuses a stranger as not theirs", async (t) => {
+  const { board, id } = await strangerCase(t, async () => {})
+  const refused = await blockUntil(board, id, { hours: 1 }, "agent-c")
+  assert.equal(refused.status, 403, refused.raw)
+  assert.equal(refused.body.error.code, "task_not_owned")
+  assert.equal(await stateOf(board, id), "ready")
+})
+
+test("block-until on an edited hold refuses a stranger and writes nothing", async (t) => {
+  const { board, id } = await strangerCase(t, async (made, task) => {
+    await setLabels(made, task, { set: { "block-until": iso(T0 + HOUR), "blocked-at": iso(T0) } })
+    assert.equal((await agent(made, "agent-b", "POST", `/board/api/messages/${task}/edit`, { text: "changed text" })).status, 200)
+  })
+  const refused = await blockUntil(board, id, { hours: 1 }, "agent-c")
+  assert.equal(refused.status, 403, refused.raw)
+  assert.equal(refused.body.error.code, "task_not_owned")
+  assert.equal((await labelsOf(board, id))["block-until"], iso(T0 + HOUR))
+})
+
+test("block-until on a failed task does not reopen it", async (t) => {
+  const board = await start(t)
+  const id = await newTask(board)
+  const { epoch, token } = (await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/claim`, { lease: 600 })).body.claim
+  await agent(board, "agent-a", "POST", `/board/api/tasks/${id}/fail`, { epoch, token, reason: "could not" })
+  const refused = await blockUntil(board, id, {}, "agent-a")
+  assert.equal(refused.status, 409, refused.raw)
+  assert.equal(await stateOf(board, id), "failed")
 })
