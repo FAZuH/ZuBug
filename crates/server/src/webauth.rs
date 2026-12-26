@@ -60,6 +60,15 @@ pub struct Account {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    pub name: String,
+    pub assigned_by: String,
+    pub assigned_at: i64,
+    pub removed_by: Option<String>,
+    pub removed_at: Option<i64>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthErr {
     AlreadyExists,
@@ -68,6 +77,7 @@ pub enum AuthErr {
     InvalidName,
     NotFound,
     NotAllowed,
+    Disabled,
     Internal(String),
 }
 
@@ -248,7 +258,7 @@ impl AuthDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS credential (                 id INTEGER PRIMARY KEY CHECK (id = 1),                  salt TEXT NOT NULL,                  password_hash TEXT NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS sessions (                 token_hash TEXT PRIMARY KEY,                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS token_resets (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS accounts (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  name TEXT NOT NULL UNIQUE,                  role TEXT NOT NULL CHECK (role IN ('admin', 'reviewer')),                  password_hash TEXT NOT NULL,                  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS account_sessions (                 token_hash TEXT PRIMARY KEY,                  account_id INTEGER NOT NULL REFERENCES accounts(id),                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS credential (                 id INTEGER PRIMARY KEY CHECK (id = 1),                  salt TEXT NOT NULL,                  password_hash TEXT NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS sessions (                 token_hash TEXT PRIMARY KEY,                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS token_resets (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS accounts (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  name TEXT NOT NULL UNIQUE,                  role TEXT NOT NULL CHECK (role IN ('admin', 'reviewer')),                  password_hash TEXT NOT NULL,                  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS account_sessions (                 token_hash TEXT PRIMARY KEY,                  account_id INTEGER NOT NULL REFERENCES accounts(id),                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS assignments (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  finding TEXT NOT NULL,                  account_id INTEGER NOT NULL REFERENCES accounts(id),                  assigned_by TEXT NOT NULL,                  assigned_at INTEGER NOT NULL,                  removed_by TEXT,                  removed_at INTEGER);             CREATE UNIQUE INDEX IF NOT EXISTS assignments_active ON assignments(finding, account_id) WHERE removed_at IS NULL;",
         )
         .map_err(|e| e.to_string())?;
         // Sessions minted before accounts existed are never valid now.
@@ -432,7 +442,7 @@ impl AuthDb {
     }
 
     /// Disable or re-enable an account. Disabling ends its sessions at once;
-    /// `admin` cannot be disabled.
+    /// `admin` is never changed here.
     pub fn set_disabled(&self, name: &str, disabled: bool) -> AuthResult<Account> {
         let mut conn = self.conn().map_err(internal)?;
         let tx = conn
@@ -449,7 +459,7 @@ impl AuthDb {
         let Some((id, role)) = row else {
             return Err(AuthErr::NotFound);
         };
-        if role == "admin" && disabled {
+        if role == "admin" {
             return Err(AuthErr::NotAllowed);
         }
         tx.execute(
@@ -469,6 +479,79 @@ impl AuthDb {
             .account_by_name(name)?
             .ok_or_else(|| internal("account disappeared"))?;
         Ok(account)
+    }
+
+    /// Every account, oldest first.
+    pub fn list_accounts(&self) -> AuthResult<Vec<Account>> {
+        let conn = self.conn().map_err(internal)?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, role, disabled, created_at FROM accounts ORDER BY id")
+            .map_err(|e| internal(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| internal(e.to_string()))?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            let (id, name, role, disabled, created_at) =
+                row.map_err(|e| internal(e.to_string()))?;
+            accounts.push(parse_account(id, name, role, disabled != 0, created_at)?);
+        }
+        Ok(accounts)
+    }
+
+    /// Replace the account password and the rollback copy for `admin`, and
+    /// end every session of the account except `keep_token_hash` when given.
+    fn apply_password(
+        tx: &Connection,
+        id: i64,
+        role: &str,
+        salt: &str,
+        hash: &str,
+        keep_token_hash: Option<&str>,
+    ) -> AuthResult<()> {
+        tx.execute(
+            "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
+            params![hash, id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        match keep_token_hash {
+            Some(keep) => tx
+                .execute(
+                    "DELETE FROM account_sessions WHERE account_id = ?1 AND token_hash <> ?2",
+                    params![id, keep],
+                )
+                .map_err(|e| internal(e.to_string()))?,
+            None => tx
+                .execute(
+                    "DELETE FROM account_sessions WHERE account_id = ?1",
+                    params![id],
+                )
+                .map_err(|e| internal(e.to_string()))?,
+        };
+        if role == "admin" {
+            let updated = tx
+                .execute(
+                    "UPDATE credential SET salt = ?1, password_hash = ?2 WHERE id = 1",
+                    params![salt, hash],
+                )
+                .map_err(|e| internal(e.to_string()))?;
+            if updated == 0 {
+                tx.execute(
+                    "INSERT INTO credential (id, salt, password_hash, created_at) VALUES (1, ?1, ?2, ?3)",
+                    params![salt, hash, now_secs()],
+                )
+                .map_err(|e| internal(e.to_string()))?;
+            }
+        }
+        Ok(())
     }
 
     /// Set a new password for an account and end all of its sessions. For
@@ -494,31 +577,48 @@ impl AuthDb {
         let Some((id, role)) = row else {
             return Err(AuthErr::NotFound);
         };
-        tx.execute(
-            "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
-            params![hash, id],
-        )
-        .map_err(|e| internal(e.to_string()))?;
-        tx.execute(
-            "DELETE FROM account_sessions WHERE account_id = ?1",
-            params![id],
-        )
-        .map_err(|e| internal(e.to_string()))?;
-        if role == "admin" {
-            let updated = tx
-                .execute(
-                    "UPDATE credential SET salt = ?1, password_hash = ?2 WHERE id = 1",
-                    params![salt, hash],
-                )
-                .map_err(|e| internal(e.to_string()))?;
-            if updated == 0 {
-                tx.execute(
-                    "INSERT INTO credential (id, salt, password_hash, created_at) VALUES (1, ?1, ?2, ?3)",
-                    params![salt, hash, now_secs()],
-                )
-                .map_err(|e| internal(e.to_string()))?;
-            }
+        Self::apply_password(&tx, id, &role, &salt, &hash, None)?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Change an account's own password after checking the current one. All
+    /// other sessions of the account end; the session named by `keep_token`
+    /// stays. For `admin` the credential rollback copy moves too.
+    pub fn change_own_password(
+        &self,
+        account: &Account,
+        keep_token: Option<&str>,
+        current_password: &str,
+        new_password: &str,
+    ) -> AuthResult<()> {
+        if account.disabled {
+            return Err(AuthErr::NotAllowed);
         }
+        let mut conn = self.conn().map_err(internal)?;
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT role, password_hash FROM accounts WHERE id = ?1",
+                params![account.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((role, password_hash)) = row else {
+            return Err(AuthErr::NotFound);
+        };
+        if !verify_hash(current_password, &password_hash) {
+            return Err(AuthErr::InvalidCredentials);
+        }
+        if new_password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(AuthErr::TooShort);
+        }
+        let (salt, hash) = make_hash(new_password)?;
+        let keep = keep_token.map(session_token_hash);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        Self::apply_password(&tx, account.id, &role, &salt, &hash, keep.as_deref())?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
         Ok(())
     }
@@ -563,21 +663,166 @@ impl AuthDb {
     }
 
     /// Whether this account may see this finding. Admins see every finding;
-    /// a reviewer needs the exact three-part `platform/handle/slug` reference
-    /// and an active assignment (assignments are filled in by the next step).
+    /// a reviewer needs an enabled account, the exact three-part
+    /// `platform/handle/slug` reference and an active assignment row.
     pub fn may_see(&self, account: &Account, reference: &str) -> bool {
+        if account.disabled {
+            return false;
+        }
         match account.role {
             Role::Admin => true,
             Role::Reviewer => {
                 let parts: Vec<&str> = reference.split('/').collect();
-                let exact_ref = parts.len() == 3 && parts.iter().all(|part| !part.is_empty());
+                let exact_ref = parts.len() == 3
+                    && parts
+                        .iter()
+                        .all(|part| !part.is_empty() && *part != "." && *part != "..");
                 if !exact_ref {
                     return false;
                 }
-                // #375 step 2: an active assignment row in auth.db.
-                false
+                let conn = match self.conn() {
+                    Ok(conn) => conn,
+                    Err(e) => {
+                        eprintln!("zb serve: assignments lookup: {e}");
+                        return false;
+                    }
+                };
+                let found: Result<i64, _> = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE finding = ?1 AND account_id = ?2 AND removed_at IS NULL)",
+                    params![reference, account.id],
+                    |r| r.get(0),
+                );
+                match found {
+                    Ok(found) => found != 0,
+                    Err(e) => {
+                        eprintln!("zb serve: assignments lookup: {e}");
+                        false
+                    }
+                }
             }
         }
+    }
+
+    fn assignments_on(&self, conn: &Connection, reference: &str) -> AuthResult<Vec<Assignment>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.name, s.assigned_by, s.assigned_at, s.removed_by, s.removed_at FROM assignments s JOIN accounts a ON a.id = s.account_id WHERE s.finding = ?1 ORDER BY s.id",
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![reference], |r| {
+                Ok(Assignment {
+                    name: r.get(0)?,
+                    assigned_by: r.get(1)?,
+                    assigned_at: r.get(2)?,
+                    removed_by: r.get(3)?,
+                    removed_at: r.get(4)?,
+                })
+            })
+            .map_err(|e| internal(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| internal(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// The assignment history of one finding, active rows and removed ones.
+    pub fn assignments(&self, reference: &str) -> AuthResult<Vec<Assignment>> {
+        let conn = self.conn().map_err(internal)?;
+        self.assignments_on(&conn, reference)
+    }
+
+    /// Assign a reviewer to a finding. Assigning the same active reviewer
+    /// again keeps the existing row. A disabled account or `admin` is refused.
+    pub fn assign(
+        &self,
+        reference: &str,
+        name: &str,
+        assigned_by: &str,
+    ) -> AuthResult<Vec<Assignment>> {
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let row: Option<(i64, String, i64)> = tx
+            .query_row(
+                "SELECT id, role, disabled FROM accounts WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((account_id, role, disabled)) = row else {
+            return Err(AuthErr::NotFound);
+        };
+        if role == "admin" {
+            return Err(AuthErr::NotAllowed);
+        }
+        if disabled != 0 {
+            return Err(AuthErr::Disabled);
+        }
+        let active: i64 = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM assignments WHERE finding = ?1 AND account_id = ?2 AND removed_at IS NULL)",
+                params![reference, account_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        if active == 0 {
+            tx.execute(
+                "INSERT INTO assignments (finding, account_id, assigned_by, assigned_at) VALUES (?1, ?2, ?3, ?4)",
+                params![reference, account_id, assigned_by, now_secs()],
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        }
+        let list = self.assignments_on(&tx, reference)?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        Ok(list)
+    }
+
+    /// Take an assignment back: mark the row, never delete it. Not assigned
+    /// (never assigned, already taken back, or unknown account) is NotFound.
+    pub fn remove_assignment(
+        &self,
+        reference: &str,
+        name: &str,
+        removed_by: &str,
+    ) -> AuthResult<Vec<Assignment>> {
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let account_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM accounts WHERE name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some(account_id) = account_id else {
+            return Err(AuthErr::NotFound);
+        };
+        let row_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM assignments WHERE finding = ?1 AND account_id = ?2 AND removed_at IS NULL",
+                params![reference, account_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some(row_id) = row_id else {
+            return Err(AuthErr::NotFound);
+        };
+        tx.execute(
+            "UPDATE assignments SET removed_by = ?1, removed_at = ?2 WHERE id = ?3 AND removed_at IS NULL",
+            params![removed_by, now_secs(), row_id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        let list = self.assignments_on(&tx, reference)?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        Ok(list)
     }
 
     /// The account of a live session, if the cookie token still names one.
@@ -1169,6 +1414,113 @@ mod tests {
         assert!(Argon2::default()
             .verify_password(b"new admin password", &parsed)
             .is_ok());
+    }
+
+    #[test]
+    fn assignments_control_may_see_until_taken_back_and_keep_history() {
+        let dir = TempDir::new("assignments");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        let dana = db.create_reviewer("dana", "reviewer password").unwrap();
+        let reference = "hackerone/acme/leak";
+        assert!(!db.may_see(&dana, reference));
+        assert_eq!(db.assignments(reference).unwrap(), vec![]);
+
+        let list = db.assign(reference, "dana", "admin").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "dana");
+        assert_eq!(list[0].assigned_by, "admin");
+        assert!(list[0].removed_by.is_none() && list[0].removed_at.is_none());
+        assert!(db.may_see(&dana, reference));
+        assert!(!db.may_see(&dana, "hackerone/acme/other"));
+
+        // Assigning again keeps the one active row.
+        assert_eq!(db.assign(reference, "dana", "admin").unwrap().len(), 1);
+
+        let removed = db.remove_assignment(reference, "dana", "admin").unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].removed_by.as_deref(), Some("admin"));
+        assert!(removed[0].removed_at.is_some());
+        assert!(!db.may_see(&dana, reference));
+        assert_eq!(
+            db.remove_assignment(reference, "dana", "admin"),
+            Err(AuthErr::NotFound)
+        );
+
+        // A later assignment adds a new active row, keeping the history.
+        let list = db.assign(reference, "dana", "admin").unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].removed_at.is_some());
+        assert!(list[1].removed_at.is_none());
+        assert!(db.may_see(&dana, reference));
+
+        // Disabled accounts lose the access even with an active row.
+        let disabled = db.set_disabled("dana", true).unwrap();
+        assert!(disabled.disabled);
+        assert!(!db.may_see(&disabled, reference));
+        assert_eq!(
+            db.assign(reference, "dana", "admin"),
+            Err(AuthErr::Disabled)
+        );
+        assert_eq!(
+            db.assign(reference, "admin", "admin"),
+            Err(AuthErr::NotAllowed)
+        );
+        assert_eq!(
+            db.assign(reference, "nobody", "admin"),
+            Err(AuthErr::NotFound)
+        );
+        assert_eq!(db.set_disabled("admin", false), Err(AuthErr::NotAllowed));
+    }
+
+    #[test]
+    fn own_password_change_keeps_one_session_and_moves_the_admin_copy() {
+        let dir = TempDir::new("own-password");
+        let db = AuthDb::open(&dir.path).unwrap();
+        let admin_session = db.setup_admin("correct horse battery").unwrap();
+        let (admin_other, admin) = db.login(None, "correct horse battery").unwrap();
+        assert_eq!(
+            db.change_own_password(
+                &admin,
+                Some(&admin_session),
+                "wrong password",
+                "new admin password"
+            ),
+            Err(AuthErr::InvalidCredentials)
+        );
+        assert_eq!(
+            db.change_own_password(
+                &admin,
+                Some(&admin_session),
+                "correct horse battery",
+                "short"
+            ),
+            Err(AuthErr::TooShort)
+        );
+        db.change_own_password(
+            &admin,
+            Some(&admin_session),
+            "correct horse battery",
+            "new admin password",
+        )
+        .unwrap();
+        assert!(db.validate_session(Some(&admin_session)).unwrap().is_some());
+        assert!(db.validate_session(Some(&admin_other)).unwrap().is_none());
+        assert_eq!(
+            db.login(None, "correct horse battery"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        let (_, relogin) = db.login(None, "new admin password").unwrap();
+        assert_eq!(relogin.name, "admin");
+        let conn = db.conn().unwrap();
+        let (account_hash, credential_hash): (String, String) = conn
+            .query_row(
+                "SELECT a.password_hash, c.password_hash FROM accounts a JOIN credential c ON c.id = 1 WHERE a.name = 'admin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(credential_hash, account_hash);
     }
 
     #[test]

@@ -2143,6 +2143,24 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
     v
 }
 
+/// Whether a finding row exists in the database the web app reads.
+pub(crate) fn finding_exists(
+    st: &WebState,
+    platform: &str,
+    handle: &str,
+    slug: &str,
+) -> ApiResult<bool> {
+    let conn = open_conn(st)?;
+    let found: i64 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3)",
+            params![platform, handle, slug],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(found != 0)
+}
+
 /// The stored record of one finding, from the database the web app reads.
 pub(crate) fn finding_data(
     st: &WebState,

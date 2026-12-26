@@ -7,7 +7,7 @@ use crate::webauth::Account;
 use crate::webauth::Role;
 
 /// Whether `segments` name an exact three-part finding ref after decoding.
-fn three_part_ref(parts: &[&str]) -> bool {
+pub(crate) fn three_part_ref(parts: &[&str]) -> bool {
     parts.len() == 3
         && parts
             .iter()

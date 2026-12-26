@@ -32,7 +32,7 @@ The image entrypoint is equivalent to:
 | Store root | `--root` > `ZUBUG_DATA` > marker > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `/data` (`--root "$ZUBUG_DATA"`) |
 | Config dir (credentials, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `/data/.config/zubug` (`HOME=/data`) |
 | Cache root | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `/data/.cache/zubug` (`HOME=/data`) |
-| Web auth database | `<web state dir>/auth.db`; web state dir is `ZUBUG_WEB_DATA_DIR` > store root | `/data/auth.db` |
+| Web auth database | `<web state dir>/auth.db` (accounts, sessions, assignments); web state dir is `ZUBUG_WEB_DATA_DIR` > store root | `/data/auth.db` |
 | Web snapshot fallback | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `/data/web-snapshot.db` |
 | MCP serve token file | `--token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `server.token_file` | `/data/serve-token` (entrypoint passes `--token-file`) |
 | Install bin dir (not used by this image) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | n/a |
@@ -221,13 +221,19 @@ a token file into the volume before first start:
    the `admin` password), and verify the MCP healthcheck turns healthy
    (`docker compose ps`). Later token rotation is done from the web
    Settings page; it rewrites the token file in place (`/data/serve-token`
-   by default, or `ZUBUG_SERVE_TOKEN_FILE`). A lost admin password is reset
+   by default, or `ZUBUG_SERVE_TOKEN_FILE`). In Settings -> Accounts the admin
+   creates reviewer accounts (name, first password), disables or re-enables
+   them, and sets a reviewer's new password, which signs that reviewer out at
+   once. Reviewers are assigned findings on the finding page; an unassigned
+   finding answers `404`, and a reviewer can save only `FORM.md` and `NOTES.md`
+   of an assigned finding. Anyone can change their own password in Settings.
+   A lost admin password is reset
    on the server with `zb account reset-password admin` (the new password is
    read from a prompt or stdin, never argv).
 
 The volume persists across container recreation: store.db, auth.db (accounts,
-password hashes and sessions, in `ZUBUG_WEB_DATA_DIR` or the store root), the
-web snapshot (if taken), and a rotated serve-token all survive.
+password hashes, sessions and assignments, in `ZUBUG_WEB_DATA_DIR` or the store
+root), the web snapshot (if taken), and a rotated serve-token all survive.
 
 ## Add a platform or program
 
@@ -398,7 +404,8 @@ relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/config/cache env). The
 previous binary reads the same store. The newer binary migrates `auth.db` to
 accounts: the old password moves to `admin`, old sessions are deleted, and the
 legacy `credential` row keeps a copy of the admin password, so the previous
-binary accepts the current admin password and has no reviewer sessions. It may
+binary accepts the current admin password and has no reviewer sessions. The
+`assignments` table stays in `auth.db` and is ignored by the old binary. It may
 also have created the web snapshot under the web state dir, which the old
 binary ignores.
 
@@ -408,8 +415,9 @@ binary ignores.
   (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/files/*`
   record files, `/git/*` git routes.
 - Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
-  `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; relocatable
-  via `ZUBUG_WEB_DATA_DIR` / `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
+  `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; accounts,
+  sessions and assignments, relocatable via `ZUBUG_WEB_DATA_DIR` /
+  `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
   relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
 - Named volume `board-data` mounted at `/data` in `board`.
 - Only `proxy` publishes a port. `board` has no network; `board` and `proxy`

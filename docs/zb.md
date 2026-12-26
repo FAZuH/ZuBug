@@ -121,7 +121,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 | Store root (`store.db`, records, release tree) | `--root` > `ZUBUG_DATA` > nearest `.zubug` marker (workspace marker `store`) > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `~/.local/share/zubug` |
 | Config dir (`credentials.json`, `bugcrowd-token`, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
 | Cache root (wiki clone, gc logs, temporary staging, `zb file` working copies in `work/`) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
-| Web state dir (`auth.db`: accounts, sessions, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
+| Web state dir (`auth.db`: accounts, sessions, assignments, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
@@ -1374,12 +1374,56 @@ method not in this table (`403`, so a new route is admin-only until listed):
 | `PUT` the same with `?path=` | assigned finding, `FORM.md` or `NOTES.md` only |
 
 A reviewer needs the exact three-part `platform/handle/slug` reference; a bare
-slug or `/api/findings/by-id/<id>` is refused. An unassigned or unknown finding
-answers `404`, like one that does not exist. A reviewer gets no hunts,
-programs, overview, stats, events, agents, filter values, ledger, token reset,
-evidence-zip rebuild, new video brief or Agent Board access. With no active
-assignment a reviewer sees no findings: the list is empty and finding routes
-answer `404` (assignments are added in a later step of #375).
+slug or `/api/findings/by-id/<id>` is refused. Only an active assignment of an
+enabled account counts. An unassigned, taken-back or unknown finding answers
+`404`, like one that does not exist; `GET /api/findings` is filtered before
+counting or paging. A reviewer save is limited to `FORM.md` and `NOTES.md` of
+an assigned finding and puts `by: <name>` in the commit. A reviewer gets no
+hunts, programs, overview, stats, events, agents, filter values, ledger, token
+reset, evidence-zip rebuild, new video brief or Agent Board access. Admin
+sessions see every finding and keep every admin route unchanged.
+
+**Own password.** `POST /api/auth/password` (any live account session) takes
+`{"current_password","new_password"}` and answers `200 {"ok":true}`. A wrong
+current password answers `403`, not `401`, so the page stays signed in; a new
+password under 8 characters answers `400`. It ends every other session of the
+account and keeps the current one. Changing `admin`'s own password also updates
+the legacy `credential` row, so a rollback still accepts the current password.
+
+**Accounts (admin only).** Reviewer accounts are managed in the web app; the
+account name is lower-case letters, digits, `_` and `-`, 1 to 32 characters,
+and `admin`, `operator` and `agent` are reserved. Only reviewer accounts can be
+created; `admin` cannot be disabled or reset through these routes.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `GET /api/accounts` | | `{"accounts":[{"name","role","disabled","created_at"}]}` |
+| `POST /api/accounts` | `{"name","password"}` | `201 {"account":{...}}`; bad name or short password `400`, taken name `409` |
+| `POST /api/accounts/<name>` | `{"disabled":true\|false}` | `200 {"account":{...}}`; `admin` `400`, unknown `404`; disabling ends that account's sessions |
+| `POST /api/accounts/<name>/password` | `{"password"}` | `200 {"ok":true}`; `admin` `400` (use own password), unknown `404`, short `400`; ends that reviewer's sessions |
+
+**Assignments (admin only).** Rows live in the `assignments` table of `auth.db`
+(`id`, `finding`, `account_id`, `assigned_by`, `assigned_at`, `removed_by`,
+`removed_at`). Taking an assignment back sets `removed_by` and `removed_at`;
+rows are never deleted, so the table is the history. Assignment takes effect
+on the next request and cannot recall what a reviewer already saw or
+downloaded. There is no CLI or MCP command for assigning: the admin does it on
+the finding's web page.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `GET /api/findings/<p>/<h>/<s>/assignments` | | `{"assignments":[{"name","assigned_by","assigned_at","removed_by","removed_at"}]}`; history included, `removed_*` null while active |
+| `POST /api/findings/<p>/<h>/<s>/assignments` | `{"name"}` | `200` same list; assigning an active reviewer again is fine; unknown account `404`, disabled `409`, `admin` `400`; the finding must exist or `404` |
+| `POST /api/findings/<p>/<h>/<s>/assignments/<name>/remove` | | `200` same list; not actively assigned `404` |
+
+The assignment key is the literal three-part `platform/handle/slug` reference,
+not a record id. If a finding's ref changes or the finding is removed, the old
+row no longer matches any finding, so it grants no access and the new ref
+starts with no assignments; the old rows stay in `auth.db` as history and can
+still be listed or taken back through their old ref, but assigning requires the
+finding to exist. Times in account and assignment answers are RFC3339 UTC;
+errors are `{"error":"message"}`. Every `POST` keeps the `Origin` rule: a
+present `Origin` must match `Host` (`403` otherwise).
 
 Five routes serve the review of one finding, all behind the web session:
 

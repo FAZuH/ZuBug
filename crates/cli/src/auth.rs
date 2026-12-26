@@ -224,7 +224,12 @@ pub fn cmd_account_reset_password(
         )),
         Err(AuthErr::NotFound) => zb_err(format!("account not found: {}", name_text_str(name))),
         Err(AuthErr::InvalidName) => zb_err("invalid account name"),
-        Err(AuthErr::InvalidCredentials | AuthErr::AlreadyExists | AuthErr::NotAllowed) => {
+        Err(
+            AuthErr::InvalidCredentials
+            | AuthErr::AlreadyExists
+            | AuthErr::NotAllowed
+            | AuthErr::Disabled,
+        ) => {
             zb_err("account cannot be reset")
         }
         Err(AuthErr::Internal(msg)) => zb_err(msg),
