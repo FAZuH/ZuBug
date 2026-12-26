@@ -28,10 +28,7 @@ use super::with_tx;
 use super::CampaignRow;
 use crate::store::split_finding_path;
 use crate::store::Store;
-
-#[cfg(test)]
-pub(super) static EVENT_ROWS_PARSED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+use crate::util::sha256_hex;
 
 pub(super) fn active_slot_count(
     conn: &Connection,
@@ -66,10 +63,10 @@ struct ReachEvent {
 fn load_reach_events(
     conn: &Connection,
     programs: &BTreeSet<String>,
-) -> CampaignResult<BTreeMap<String, Vec<ReachEvent>>> {
+) -> CampaignResult<(BTreeMap<String, Vec<ReachEvent>>, usize)> {
     let mut out: BTreeMap<String, Vec<ReachEvent>> = BTreeMap::new();
     if programs.is_empty() {
-        return Ok(out);
+        return Ok((out, 0));
     }
     let placeholders = vec!["?"; programs.len()].join(", ");
     let sql =
@@ -83,10 +80,10 @@ fn load_reach_events(
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .map_err(|e| db_err("finding events", e))?;
+    let mut parsed_rows = 0usize;
     for row in rows {
         let (program, text) = row.map_err(|e| db_err("finding events", e))?;
-        #[cfg(test)]
-        EVENT_ROWS_PARSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        parsed_rows += 1;
         let Ok(event) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
@@ -119,7 +116,7 @@ fn load_reach_events(
             ts,
         });
     }
-    Ok(out)
+    Ok((out, parsed_rows))
 }
 
 fn first_reach_after(
@@ -211,6 +208,9 @@ pub(super) struct BudgetSnapshot {
     pub settings: BudgetSettings,
     usage: BTreeMap<(StopScope, String), Usage>,
     pub fleet_findings: Vec<String>,
+    fingerprint: String,
+    #[cfg(test)]
+    pub event_rows_parsed: usize,
 }
 
 impl BudgetSnapshot {
@@ -411,7 +411,9 @@ pub(super) fn load_snapshot(
             );
         }
     }
-    let reach = load_reach_events(conn, &programs)?;
+    let (reach, parsed_rows) = load_reach_events(conn, &programs)?;
+    #[cfg(not(test))]
+    let _ = parsed_rows;
 
     let fleet_start = match campaign
         .data
@@ -477,11 +479,216 @@ pub(super) fn load_snapshot(
         );
     }
 
+    let fingerprint = budget_fingerprint(conn, &campaign.id)?;
     Ok(BudgetSnapshot {
         settings: settings.clone(),
         usage,
         fleet_findings,
+        fingerprint,
+        #[cfg(test)]
+        event_rows_parsed: parsed_rows,
     })
+}
+
+fn fingerprint_part(buf: &mut Vec<u8>, label: &str, value: &str) {
+    buf.extend_from_slice(label.as_bytes());
+    buf.push(b':');
+    buf.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    buf.extend_from_slice(value.as_bytes());
+}
+
+pub(super) fn budget_fingerprint(conn: &Connection, campaign_id: &str) -> CampaignResult<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT status, data FROM campaigns WHERE id = ?1",
+            params![campaign_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| db_err("fingerprint campaign", e))?;
+    match row {
+        Some((status, data)) => {
+            fingerprint_part(&mut buf, "campaign.status", &status);
+            fingerprint_part(&mut buf, "campaign.data", &data);
+        }
+        None => fingerprint_part(&mut buf, "campaign", "missing"),
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT machine, joined_at FROM campaign_machine_joins WHERE campaign = ?1 ORDER BY machine",
+        )
+        .map_err(|e| db_err("fingerprint joins", e))?;
+    let rows = stmt
+        .query_map(params![campaign_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| db_err("fingerprint joins", e))?;
+    for row in rows {
+        let (machine, joined_at) = row.map_err(|e| db_err("fingerprint joins", e))?;
+        fingerprint_part(&mut buf, "join.machine", &machine);
+        fingerprint_part(&mut buf, "join.at", &joined_at);
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT machine, session, data FROM campaign_sessions WHERE campaign = ?1 ORDER BY machine, session",
+        )
+        .map_err(|e| db_err("fingerprint sessions", e))?;
+    let rows = stmt
+        .query_map(params![campaign_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|e| db_err("fingerprint sessions", e))?;
+    for row in rows {
+        let (machine, session, data) = row.map_err(|e| db_err("fingerprint sessions", e))?;
+        fingerprint_part(&mut buf, "session.machine", &machine);
+        fingerprint_part(&mut buf, "session.name", &session);
+        fingerprint_part(&mut buf, "session.data", &data);
+    }
+
+    let mut reported_refs: BTreeSet<String> = BTreeSet::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT machine, ref FROM campaign_reported_findings WHERE campaign = ?1 ORDER BY ref, machine",
+        )
+        .map_err(|e| db_err("fingerprint reported findings", e))?;
+    let rows = stmt
+        .query_map(params![campaign_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| db_err("fingerprint reported findings", e))?;
+    for row in rows {
+        let (machine, reference) = row.map_err(|e| db_err("fingerprint reported findings", e))?;
+        fingerprint_part(&mut buf, "reported.machine", &machine);
+        fingerprint_part(&mut buf, "reported.ref", &reference);
+        reported_refs.insert(reference);
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT scope, machine, budget, cause, mode, since FROM campaign_stops WHERE campaign = ?1 ORDER BY scope, machine, budget, cause",
+        )
+        .map_err(|e| db_err("fingerprint stops", e))?;
+    let rows = stmt
+        .query_map(params![campaign_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(|e| db_err("fingerprint stops", e))?;
+    for row in rows {
+        let (scope, machine, budget, cause, mode, since) =
+            row.map_err(|e| db_err("fingerprint stops", e))?;
+        for (label, value) in [
+            ("stop.scope", scope),
+            ("stop.machine", machine),
+            ("stop.budget", budget),
+            ("stop.cause", cause),
+            ("stop.mode", mode),
+            ("stop.since", since),
+        ] {
+            fingerprint_part(&mut buf, label, &value);
+        }
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT slot, machine, session, expires_at FROM campaign_slots WHERE campaign = ?1 ORDER BY slot",
+        )
+        .map_err(|e| db_err("fingerprint slots", e))?;
+    let rows = stmt
+        .query_map(params![campaign_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| db_err("fingerprint slots", e))?;
+    for row in rows {
+        let (slot, machine, session, expires_at) =
+            row.map_err(|e| db_err("fingerprint slots", e))?;
+        for (label, value) in [
+            ("slot.id", slot),
+            ("slot.machine", machine),
+            ("slot.session", session),
+            ("slot.expires", expires_at),
+        ] {
+            fingerprint_part(&mut buf, label, &value);
+        }
+    }
+
+    let mut programs: BTreeSet<String> = BTreeSet::new();
+    for reference in &reported_refs {
+        fingerprint_part(&mut buf, "finding.ref", reference);
+        let Ok((platform, handle, slug)) = split_finding_path(reference) else {
+            fingerprint_part(&mut buf, "finding", "<invalid>");
+            continue;
+        };
+        programs.insert(format!("{platform}/{handle}"));
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT data FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+                params![platform, handle, slug],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("fingerprint finding", e))?;
+        fingerprint_part(
+            &mut buf,
+            "finding.data",
+            data.as_deref().unwrap_or("<missing>"),
+        );
+    }
+    for program in programs {
+        fingerprint_part(&mut buf, "program.ref", &program);
+        let Some((platform, handle)) = program.split_once('/') else {
+            continue;
+        };
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT data FROM programs WHERE platform = ?1 AND handle = ?2",
+                params![platform, handle],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("fingerprint program", e))?;
+        fingerprint_part(
+            &mut buf,
+            "program.data",
+            data.as_deref().unwrap_or("<missing>"),
+        );
+        let (count, max_seq): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM events WHERE program = ?1",
+                params![program],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| db_err("fingerprint events", e))?;
+        fingerprint_part(&mut buf, "events.count", &count.to_string());
+        fingerprint_part(&mut buf, "events.max_seq", &max_seq.to_string());
+    }
+    Ok(sha256_hex(&buf))
+}
+
+pub(super) fn snapshot_fingerprint_matches(
+    conn: &Connection,
+    campaign_id: &str,
+    snapshot: &BudgetSnapshot,
+) -> CampaignResult<bool> {
+    Ok(budget_fingerprint(conn, campaign_id)? == snapshot.fingerprint)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -635,13 +842,89 @@ pub(super) fn apply_budget_plan_tx(
     Ok(Some(row))
 }
 
-pub(super) fn apply_budget_plan(
+pub(super) struct BudgetReadState {
+    pub campaign: CampaignRow,
+    pub snapshot: BudgetSnapshot,
+    pub stops: Vec<CampaignStop>,
+    pub plan: BudgetPlan,
+}
+
+pub(super) fn read_budget_state_conn(
     store: &Store,
+    conn: &Connection,
+    id: &str,
+    settings: &BudgetSettings,
+    now: DateTime<Utc>,
+    changed: &BTreeSet<BudgetKey>,
+) -> CampaignResult<BudgetReadState> {
+    let campaign = load_campaign(conn, id)?.ok_or_else(|| not_found("campaign not found"))?;
+    let stops = load_stops(conn, &campaign.id)?;
+    let snapshot = load_snapshot(store, conn, &campaign, settings, now)?;
+    let plan = if campaign.status == "running" || campaign.status == "stopped" {
+        plan_budget_changes(&campaign, &snapshot, &stops, &now_text(now), changed)
+    } else {
+        BudgetPlan::default()
+    };
+    Ok(BudgetReadState {
+        campaign,
+        snapshot,
+        stops,
+        plan,
+    })
+}
+
+pub(super) fn read_budget_state_db(
+    store: &Store,
+    id: &str,
+    now: DateTime<Utc>,
+    changed: &BTreeSet<BudgetKey>,
+) -> CampaignResult<BudgetReadState> {
+    with_conn(store, |conn| {
+        let settings = load_settings(conn)?;
+        read_budget_state_conn(store, conn, id, &settings, now, changed)
+    })
+}
+
+pub(super) struct AppliedBudgetState {
+    pub campaign: CampaignRow,
+    pub stops: Vec<CampaignStop>,
+    pub fingerprint: String,
+}
+
+pub(super) fn validate_and_apply_plan_tx(
+    conn: &Connection,
     campaign_id: &str,
-    plan: &BudgetPlan,
-) -> CampaignResult<CampaignRow> {
-    let row = with_tx(store, |tx| apply_budget_plan_tx(tx, campaign_id, plan))?;
-    row.ok_or_else(|| not_found("campaign not found"))
+    snapshot: &BudgetSnapshot,
+    now: DateTime<Utc>,
+    changed: &BTreeSet<BudgetKey>,
+) -> CampaignResult<Option<AppliedBudgetState>> {
+    if load_settings(conn)? != snapshot.settings {
+        return Ok(None);
+    }
+    if !snapshot_fingerprint_matches(conn, campaign_id, snapshot)? {
+        return Ok(None);
+    }
+    let campaign =
+        load_campaign(conn, campaign_id)?.ok_or_else(|| not_found("campaign not found"))?;
+    let stops = load_stops(conn, campaign_id)?;
+    let plan = if campaign.status == "running" || campaign.status == "stopped" {
+        plan_budget_changes(&campaign, snapshot, &stops, &now_text(now), changed)
+    } else {
+        BudgetPlan::default()
+    };
+    let campaign = if plan.is_empty() {
+        campaign
+    } else {
+        apply_budget_plan_tx(conn, campaign_id, &plan)?
+            .ok_or_else(|| not_found("campaign not found"))?
+    };
+    let stops = load_stops(conn, campaign_id)?;
+    let fingerprint = budget_fingerprint(conn, campaign_id)?;
+    Ok(Some(AppliedBudgetState {
+        campaign,
+        stops,
+        fingerprint,
+    }))
 }
 
 pub(super) struct EvaluatedCampaign {
@@ -656,30 +939,28 @@ pub(super) fn evaluate_campaign(
     now: DateTime<Utc>,
     changed: &BTreeSet<BudgetKey>,
 ) -> CampaignResult<EvaluatedCampaign> {
-    let (row, snapshot, stops, plan) = with_conn(store, |conn| {
-        let row = load_campaign(conn, id)?.ok_or_else(|| not_found("campaign not found"))?;
-        let settings = load_settings(conn)?;
-        let stops = load_stops(conn, &row.id)?;
-        let snapshot = load_snapshot(store, conn, &row, &settings, now)?;
-        let plan = if row.status == "running" || row.status == "stopped" {
-            plan_budget_changes(&row, &snapshot, &stops, &now_text(now), changed)
-        } else {
-            BudgetPlan::default()
-        };
-        Ok((row, snapshot, stops, plan))
-    })?;
-    let (campaign, stops) = if plan.is_empty() {
-        (row, stops)
-    } else {
-        let campaign = apply_budget_plan(store, id, &plan)?;
-        let stops = with_conn(store, |conn| load_stops(conn, id))?;
-        (campaign, stops)
-    };
-    Ok(EvaluatedCampaign {
-        campaign,
-        snapshot,
-        stops,
-    })
+    loop {
+        let state = read_budget_state_db(store, id, now, changed)?;
+        if state.plan.is_empty() {
+            return Ok(EvaluatedCampaign {
+                campaign: state.campaign,
+                snapshot: state.snapshot,
+                stops: state.stops,
+            });
+        }
+        let applied = with_tx(store, |tx| {
+            validate_and_apply_plan_tx(tx, id, &state.snapshot, now, changed)
+        })?;
+        if let Some(applied) = applied {
+            let mut snapshot = state.snapshot;
+            snapshot.fingerprint = applied.fingerprint;
+            return Ok(EvaluatedCampaign {
+                campaign: applied.campaign,
+                snapshot,
+                stops: applied.stops,
+            });
+        }
+    }
 }
 
 pub(super) fn strictest_stop_for_machine(

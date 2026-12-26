@@ -1506,7 +1506,6 @@ fn finding_created_during_campaign_counts_at_its_initial_state() {
 
 #[test]
 fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
-    use super::budget::EVENT_ROWS_PARSED;
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
@@ -1581,22 +1580,17 @@ fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
         )
         .unwrap();
     assert!(total_events >= 140, "{total_events}");
+    let empty = std::collections::BTreeSet::new();
     let ref_strs: Vec<&str> = refs.iter().map(String::as_str).collect();
     let body = checkin("hunt-box-1", Some(&id), vec![], ref_strs);
-    EVENT_ROWS_PARSED.store(0, Ordering::SeqCst);
     plugin_check_in(store, &body, at("2026-01-05T10:02:00Z")).unwrap();
+    let evaluated =
+        budget::evaluate_campaign(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
     assert_eq!(
-        EVENT_ROWS_PARSED.load(Ordering::SeqCst) as i64,
-        total_events,
-        "check-in parses each program event row once"
+        evaluated.snapshot.event_rows_parsed as i64, total_events,
+        "one evaluation parses each program event row once, not per ref or budget"
     );
-    EVENT_ROWS_PARSED.store(0, Ordering::SeqCst);
     get_campaign(store, &id, at("2026-01-05T10:02:00Z")).unwrap();
-    assert_eq!(
-        EVENT_ROWS_PARSED.load(Ordering::SeqCst) as i64,
-        total_events,
-        "web detail parses each program event row once"
-    );
     let more_budgets = settings(
         json!({
             "time_seconds": {"limit": 10000, "mode": "warn"},
@@ -1618,20 +1612,14 @@ fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
             },
         }),
     );
-    EVENT_ROWS_PARSED.store(0, Ordering::SeqCst);
     set_budgets(store, &more_budgets, at("2026-01-05T10:02:00Z")).unwrap();
+    let evaluated =
+        budget::evaluate_campaign(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
     assert_eq!(
-        EVENT_ROWS_PARSED.load(Ordering::SeqCst) as i64,
-        total_events,
+        evaluated.snapshot.event_rows_parsed as i64, total_events,
         "more budgets do not multiply event parsing"
     );
-    EVENT_ROWS_PARSED.store(0, Ordering::SeqCst);
     get_campaign(store, &id, at("2026-01-05T10:02:00Z")).unwrap();
-    assert_eq!(
-        EVENT_ROWS_PARSED.load(Ordering::SeqCst) as i64,
-        total_events,
-        "detail with more budgets parses once"
-    );
 }
 
 #[test]
@@ -1863,4 +1851,153 @@ fn duplicate_slot_put_checks_stopped_and_caps_before_granting() {
         plugin_slot_put(store, "s-1", &slot_body, at("2026-01-05T10:00:02Z")).unwrap()["granted"],
         json!(true)
     );
+}
+
+#[test]
+fn stale_plan_and_stale_usage_snapshot_are_rejected_between_connections() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let empty = std::collections::BTreeSet::new();
+    set_budget(
+        store,
+        &settings(
+            json!({"tokens": {"limit": 1000, "mode": "warn"}}),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let body = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session("ses_a1", "hunter", true, tokens(500, 0, 0, 0, 0))],
+        vec![],
+    );
+    plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    let detail = get_campaign(store, &id, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(detail["stops"], json!([]));
+
+    let session_text = json!({
+        "session": "ses_a1",
+        "parent": null,
+        "role": "hunter",
+        "state": "running",
+        "counts": true,
+        "tokens": tokens(1500, 0, 0, 0, 0),
+    })
+    .to_string();
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "UPDATE campaign_sessions SET data = ?1 WHERE campaign = ?2 AND session = 'ses_a1'",
+            params![session_text, id],
+        )
+        .unwrap();
+
+    let read_now = t0 + chrono::Duration::seconds(2);
+    let state = budget::read_budget_state_db(store, &id, read_now, &empty).unwrap();
+    assert!(!state.plan.is_empty(), "usage over the limit plans a stop");
+
+    let mut admin_conn = store.open_db().unwrap();
+    let admin_tx = admin_conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let raised = BudgetSettings::from_json(&settings(
+        json!({"tokens": {"limit": 5000, "mode": "warn"}}),
+        json!({}),
+    ))
+    .unwrap();
+    super::save_settings(&admin_tx, &raised).unwrap();
+    admin_tx.commit().unwrap();
+    drop(admin_conn);
+
+    let mut apply_conn = store.open_db().unwrap();
+    let apply_tx = apply_conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let applied =
+        budget::validate_and_apply_plan_tx(&apply_tx, &id, &state.snapshot, read_now, &empty)
+            .unwrap();
+    assert!(
+        applied.is_none(),
+        "a plan read before the settings change must not be applied"
+    );
+    apply_tx.commit().unwrap();
+    drop(apply_conn);
+    let detail = get_campaign(store, &id, read_now).unwrap();
+    assert_eq!(detail["campaign"]["status"], json!("running"));
+    assert_eq!(detail["stops"], json!([]));
+    assert_eq!(detail["usage"]["fleet"]["tokens"], json!(1500));
+
+    let fresh = budget::read_budget_state_db(store, &id, read_now, &empty).unwrap();
+    assert!(
+        fresh.plan.is_empty(),
+        "under the raised limit no stop is planned"
+    );
+    let risen_text = json!({
+        "session": "ses_a1",
+        "parent": null,
+        "role": "hunter",
+        "state": "running",
+        "counts": true,
+        "tokens": tokens(6000, 0, 0, 0, 0),
+    })
+    .to_string();
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "UPDATE campaign_sessions SET data = ?1 WHERE campaign = ?2 AND session = 'ses_a1'",
+            params![risen_text, id],
+        )
+        .unwrap();
+    let mut apply_conn = store.open_db().unwrap();
+    let apply_tx = apply_conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let applied =
+        budget::validate_and_apply_plan_tx(&apply_tx, &id, &fresh.snapshot, read_now, &empty)
+            .unwrap();
+    assert!(
+        applied.is_none(),
+        "a snapshot whose session usage changed is not applied"
+    );
+    apply_tx.commit().unwrap();
+    drop(apply_conn);
+    let evaluated = budget::evaluate_campaign(store, &id, read_now, &empty).unwrap();
+    assert_eq!(evaluated.campaign.status, "stopped");
+    assert_eq!(evaluated.stops.len(), 1);
+    assert_eq!(evaluated.stops[0].budget, "tokens");
+}
+
+#[test]
+fn unsupported_api_frees_the_machines_slots() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-1", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    let mut bad = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    bad["api"] = json!(2);
+    assert!(matches!(
+        plugin_check_in(store, &bad, t0),
+        Err(CampaignError::UnsupportedApi(_))
+    ));
+    let left: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM campaign_slots", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }

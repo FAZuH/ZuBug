@@ -55,8 +55,14 @@ pub(super) fn with_conn<T>(
     store: &Store,
     f: impl FnOnce(&Connection) -> CampaignResult<T>,
 ) -> CampaignResult<T> {
-    let conn = open_conn(store)?;
-    f(&conn)
+    let mut conn = open_conn(store)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(|e| db_err("begin read transaction", e))?;
+    let value = f(&tx)?;
+    tx.commit()
+        .map_err(|e| db_err("commit read transaction", e))?;
+    Ok(value)
 }
 
 #[derive(Debug, Clone)]
@@ -508,27 +514,55 @@ pub fn get_budgets(store: &Store) -> CampaignResult<Value> {
 
 pub fn set_budgets(store: &Store, value: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
     let new_settings = BudgetSettings::from_json(value)?;
-    let plans = with_conn(store, |conn| {
-        let old = load_settings(conn)?;
-        let changed = changed_budget_keys(&old, &new_settings);
-        let mut plans = Vec::new();
-        for row in active_campaigns(conn)? {
-            let stops = load_stops(conn, &row.id)?;
-            let snapshot = budget::load_snapshot(store, conn, &row, &new_settings, now)?;
-            let plan =
-                budget::plan_budget_changes(&row, &snapshot, &stops, &now_text(now), &changed);
-            plans.push((row.id, plan));
+    loop {
+        let (old, changed, states) = with_conn(store, |conn| {
+            let old = load_settings(conn)?;
+            let changed = changed_budget_keys(&old, &new_settings);
+            let mut states = Vec::new();
+            for row in active_campaigns(conn)? {
+                let state = budget::read_budget_state_conn(
+                    store,
+                    conn,
+                    &row.id,
+                    &new_settings,
+                    now,
+                    &changed,
+                )?;
+                states.push((row.id, state.snapshot));
+            }
+            Ok((old, changed, states))
+        })?;
+        let applied = with_tx(store, |tx| {
+            if load_settings(tx)? != old {
+                return Ok(false);
+            }
+            let current_ids: Vec<String> = active_campaigns(tx)?
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+            let planned_ids: Vec<String> = states.iter().map(|(id, _)| id.clone()).collect();
+            if current_ids != planned_ids {
+                return Ok(false);
+            }
+            for (id, snapshot) in &states {
+                if !budget::snapshot_fingerprint_matches(tx, id, snapshot)? {
+                    return Ok(false);
+                }
+            }
+            save_settings(tx, &new_settings)?;
+            for (id, snapshot) in &states {
+                let row = load_campaign(tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
+                let stops = load_stops(tx, id)?;
+                let plan =
+                    budget::plan_budget_changes(&row, snapshot, &stops, &now_text(now), &changed);
+                budget::apply_budget_plan_tx(tx, id, &plan)?;
+            }
+            Ok(true)
+        })?;
+        if applied {
+            return Ok(new_settings.to_json());
         }
-        Ok(plans)
-    })?;
-    with_tx(store, |tx| {
-        save_settings(tx, &new_settings)?;
-        for (id, plan) in &plans {
-            budget::apply_budget_plan_tx(tx, id, plan)?;
-        }
-        Ok(())
-    })?;
-    Ok(new_settings.to_json())
+    }
 }
 
 pub fn create_campaign(store: &Store, body: &Value, now: DateTime<Utc>) -> CampaignResult<Value> {
@@ -812,54 +846,65 @@ pub fn stop_campaign(
 }
 
 pub fn resume_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
-    let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
-    if evaluated.campaign.status == "prepared" || evaluated.campaign.status == "ended" {
-        return Err(conflict("only a running or stopped campaign can resume"));
-    }
-    let settings = evaluated.snapshot.settings.clone();
-    let snapshot = &evaluated.snapshot;
-    let mut conn = open_conn(store)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| db_err("begin transaction", e))?;
-    tx.execute(
-        "DELETE FROM campaign_stops WHERE campaign = ?1 AND cause = 'admin'",
-        params![id],
-    )
-    .map_err(|e| db_err("resume admin stop", e))?;
-    for stop in load_stops(&tx, id)? {
-        if stop.cause != StopCause::Budget {
+    loop {
+        let evaluated = budget::evaluate_campaign(store, id, now, &BTreeSet::new())?;
+        if evaluated.campaign.status == "prepared" || evaluated.campaign.status == "ended" {
+            return Err(conflict("only a running or stopped campaign can resume"));
+        }
+        let settings = evaluated.snapshot.settings.clone();
+        let snapshot = evaluated.snapshot;
+        let mut conn = open_conn(store)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("begin transaction", e))?;
+        if load_settings(&tx)? != settings
+            || !budget::snapshot_fingerprint_matches(&tx, id, &snapshot)?
+        {
+            drop(tx);
             continue;
         }
-        let spec = settings.spec(stop.scope, &stop.machine, &stop.budget);
-        let remove = match spec {
-            None => true,
-            Some(spec) => snapshot.used_for_key(&stop.key()) < spec.limit,
-        };
-        if remove {
-            delete_stop(&tx, id, &stop.key(), StopCause::Budget)?;
+        let mut row = load_campaign(&tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
+        if row.status == "prepared" || row.status == "ended" {
+            return Err(conflict("only a running or stopped campaign can resume"));
         }
-    }
-    let mut row = load_campaign(&tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
-    let remaining_fleet: Vec<CampaignStop> = load_stops(&tx, id)?
-        .into_iter()
-        .filter(|stop| stop.scope == StopScope::Fleet)
-        .collect();
-    if let Some(stop) = remaining_fleet.first() {
-        if row.status != "stopped" {
-            set_campaign_status(&mut row, "stopped");
+        tx.execute(
+            "DELETE FROM campaign_stops WHERE campaign = ?1 AND cause = 'admin'",
+            params![id],
+        )
+        .map_err(|e| db_err("resume admin stop", e))?;
+        for stop in load_stops(&tx, id)? {
+            if stop.cause != StopCause::Budget {
+                continue;
+            }
+            let spec = settings.spec(stop.scope, &stop.machine, &stop.budget);
+            let remove = match spec {
+                None => true,
+                Some(spec) => snapshot.used_for_key(&stop.key()) < spec.limit,
+            };
+            if remove {
+                delete_stop(&tx, id, &stop.key(), StopCause::Budget)?;
+            }
+        }
+        let remaining_fleet: Vec<CampaignStop> = load_stops(&tx, id)?
+            .into_iter()
+            .filter(|stop| stop.scope == StopScope::Fleet)
+            .collect();
+        if let Some(stop) = remaining_fleet.first() {
+            if row.status != "stopped" {
+                set_campaign_status(&mut row, "stopped");
+                save_campaign(&tx, &row)?;
+            }
+            tx.commit().map_err(|e| db_err("commit resume", e))?;
+            return Err(conflict(format!("fleet {} budget reached", stop.budget)));
+        }
+        if row.status == "stopped" {
+            set_campaign_status(&mut row, "running");
             save_campaign(&tx, &row)?;
         }
+        let data = row.data.clone();
         tx.commit().map_err(|e| db_err("commit resume", e))?;
-        return Err(conflict(format!("fleet {} budget reached", stop.budget)));
+        return Ok(data);
     }
-    if row.status == "stopped" {
-        set_campaign_status(&mut row, "running");
-        save_campaign(&tx, &row)?;
-    }
-    let data = row.data.clone();
-    tx.commit().map_err(|e| db_err("commit resume", e))?;
-    Ok(data)
 }
 
 pub fn get_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {

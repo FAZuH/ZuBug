@@ -11,7 +11,6 @@ use super::active_campaign;
 use super::budget;
 use super::db_err;
 use super::ensure_join;
-use super::load_campaign;
 use super::load_join;
 use super::load_machine;
 use super::load_settings;
@@ -268,6 +267,11 @@ fn record_unsupported_api(
             map.entry("auto_accept".to_string())
                 .or_insert_with(|| json!(false));
         }
+        tx.execute(
+            "DELETE FROM campaign_slots WHERE machine = ?1",
+            params![machine],
+        )
+        .map_err(|e| db_err("free slots for unsupported api", e))?;
         save_machine(tx, machine, &data)?;
         Ok(())
     });
@@ -644,84 +648,99 @@ pub fn plugin_slot_put(
     let campaign_id = required_string(obj, "campaign")?;
     let machine = required_string(obj, "machine")?;
     let session = required_string(obj, "session")?;
-    budget::evaluate_campaign(store, &campaign_id, now, &std::collections::BTreeSet::new())?;
     let now_string = now_text(now);
-    with_tx(store, |tx| {
-        let campaign =
-            load_campaign(tx, &campaign_id)?.ok_or_else(|| not_found("campaign not found"))?;
-        if campaign.status != "running" {
-            return Ok(json!({"granted": false, "reason": "stopped"}));
-        }
-        if budget::has_applicable_stop(tx, &campaign.id, &machine)? {
-            return Ok(json!({"granted": false, "reason": "stopped"}));
-        }
-        let machine_data = load_machine(tx, &machine)?;
-        let healthy = machine_data
-            .as_ref()
-            .is_some_and(|data| machine_healthy(data, now));
-        if !healthy {
-            return Ok(json!({"granted": false, "reason": "unhealthy"}));
-        }
-        let settings = load_settings(tx)?;
-        tx.execute(
-            "DELETE FROM campaign_slots WHERE expires_at <= ?1",
-            params![now_string],
-        )
-        .map_err(|e| db_err("expire slots", e))?;
-        let existing: Option<(String, String, String, String)> = tx
-            .query_row(
-                "SELECT campaign, machine, session, expires_at FROM campaign_slots WHERE slot = ?1",
-                params![slot],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    let changed = std::collections::BTreeSet::new();
+    loop {
+        let state = budget::read_budget_state_db(store, &campaign_id, now, &changed)?;
+        let outcome = with_tx(store, |tx| {
+            let Some(applied) = budget::validate_and_apply_plan_tx(
+                tx,
+                &campaign_id,
+                &state.snapshot,
+                now,
+                &changed,
+            )?
+            else {
+                return Ok(None);
+            };
+            let campaign = applied.campaign;
+            if campaign.status != "running" {
+                return Ok(Some(json!({"granted": false, "reason": "stopped"})));
+            }
+            if budget::has_applicable_stop(tx, &campaign.id, &machine)? {
+                return Ok(Some(json!({"granted": false, "reason": "stopped"})));
+            }
+            let machine_data = load_machine(tx, &machine)?;
+            let healthy = machine_data
+                .as_ref()
+                .is_some_and(|data| machine_healthy(data, now));
+            if !healthy {
+                return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
+            }
+            let settings = &state.snapshot.settings;
+            tx.execute(
+                "DELETE FROM campaign_slots WHERE expires_at <= ?1",
+                params![now_string],
             )
-            .optional()
-            .map_err(|e| db_err("load slot", e))?;
-        let mut existing_grant: Option<String> = None;
-        if let Some((slot_campaign, slot_machine, slot_session, expires_at)) = existing {
-            if expires_at > now_string {
-                if slot_campaign == campaign_id
-                    && slot_machine == machine
-                    && slot_session == session
-                {
-                    existing_grant = Some(expires_at);
+            .map_err(|e| db_err("expire slots", e))?;
+            let existing: Option<(String, String, String, String)> = tx
+                .query_row(
+                    "SELECT campaign, machine, session, expires_at FROM campaign_slots WHERE slot = ?1",
+                    params![slot],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(|e| db_err("load slot", e))?;
+            let mut existing_grant: Option<String> = None;
+            if let Some((slot_campaign, slot_machine, slot_session, expires_at)) = existing {
+                if expires_at > now_string {
+                    if slot_campaign == campaign_id
+                        && slot_machine == machine
+                        && slot_session == session
+                    {
+                        existing_grant = Some(expires_at);
+                    } else {
+                        return Err(conflict("slot belongs to another session"));
+                    }
                 } else {
-                    return Err(conflict("slot belongs to another session"));
+                    tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
+                        .map_err(|e| db_err("expire slot", e))?;
                 }
-            } else {
-                tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
-                    .map_err(|e| db_err("expire slot", e))?;
             }
-        }
-        let own = if existing_grant.is_some() { 1 } else { 0 };
-        if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
-            let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)? - own;
-            if used >= spec.limit {
-                return Ok(json!({"granted": false, "reason": "fleet_cap"}));
+            let own = if existing_grant.is_some() { 1 } else { 0 };
+            if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
+                let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)? - own;
+                if used >= spec.limit {
+                    return Ok(Some(json!({"granted": false, "reason": "fleet_cap"})));
+                }
             }
-        }
-        if let Some(spec) = settings
-            .machines
-            .get(&machine)
-            .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
-        {
-            let used =
-                budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
-            if used >= spec.limit {
-                return Ok(json!({"granted": false, "reason": "machine_cap"}));
+            if let Some(spec) = settings
+                .machines
+                .get(&machine)
+                .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
+            {
+                let used =
+                    budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
+                if used >= spec.limit {
+                    return Ok(Some(json!({"granted": false, "reason": "machine_cap"})));
+                }
             }
+            if let Some(expires_at) = existing_grant {
+                return Ok(Some(json!({"granted": true, "expires_at": expires_at})));
+            }
+            let expires_at = now_text(now + Duration::seconds(SLOT_TTL_SECONDS));
+            tx.execute(
+                "INSERT INTO campaign_slots (slot, campaign, machine, session, granted_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![slot, campaign_id, machine, session, now_string, expires_at],
+            )
+            .map_err(|e| db_err("grant slot", e))?;
+            Ok(Some(json!({"granted": true, "expires_at": expires_at})))
+        })?;
+        if let Some(response) = outcome {
+            return Ok(response);
         }
-        if let Some(expires_at) = existing_grant {
-            return Ok(json!({"granted": true, "expires_at": expires_at}));
-        }
-        let expires_at = now_text(now + Duration::seconds(SLOT_TTL_SECONDS));
-        tx.execute(
-            "INSERT INTO campaign_slots (slot, campaign, machine, session, granted_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![slot, campaign_id, machine, session, now_string, expires_at],
-        )
-        .map_err(|e| db_err("grant slot", e))?;
-        Ok(json!({"granted": true, "expires_at": expires_at}))
-    })
+    }
 }
 
 pub fn plugin_slot_delete(store: &Store, slot: &str) -> CampaignResult<()> {
