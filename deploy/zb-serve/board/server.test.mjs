@@ -15,6 +15,54 @@ const FILE = "zubug-settings.json"
 const DEFAULTS = { claimMinutes: 60, claimWarnMinutes: 20, blockDays: 3, blockWarnHours: 24 }
 const SHORT = { ...DEFAULTS, claimMinutes: 10 }
 
+const stops = new WeakMap()
+const cleanups = new WeakMap()
+
+function stopChild(child) {
+  let stopped = stops.get(child)
+  if (!stopped) {
+    stopped = new Promise((resolve, reject) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve()
+      child.once("exit", resolve)
+      try {
+        child.kill("SIGKILL")
+      } catch (error) {
+        reject(error)
+      }
+    })
+    stops.set(child, stopped)
+  }
+  return stopped
+}
+
+function cleanupFor(t) {
+  let cleanup = cleanups.get(t)
+  if (!cleanup) {
+    cleanup = { children: new Set(), dirs: new Set() }
+    cleanups.set(t, cleanup)
+    t.after(async () => {
+      const errors = []
+      for (const child of cleanup.children) {
+        try {
+          await stopChild(child)
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      for (const dir of cleanup.dirs) {
+        try {
+          rmSync(dir, { recursive: true, force: true })
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length === 1) throw errors[0]
+      if (errors.length > 1) throw new AggregateError(errors, "board server cleanup failed")
+    })
+  }
+  return cleanup
+}
+
 async function start(t, { dir = mkdtempSync(join(tmpdir(), "bt-")), file } = {}) {
   if (file !== undefined) writeFileSync(join(dir, FILE), file)
   // The socket path is relative: a Unix socket path has about 100 characters.
@@ -23,22 +71,16 @@ async function start(t, { dir = mkdtempSync(join(tmpdir(), "bt-")), file } = {})
     env: { PATH: process.env.PATH, BOARD_DATA: dir, BOARD_SOCKET: "b.sock" },
     stdio: ["ignore", "pipe", "pipe"],
   })
+  const cleanup = cleanupFor(t)
+  cleanup.children.add(child)
+  cleanup.dirs.add(dir)
   const output = []
   child.stderr.on("data", (chunk) => output.push(String(chunk)))
   await new Promise((resolve, reject) => {
     child.stdout.on("data", (chunk) => String(chunk).includes("listening") && resolve())
     child.once("exit", () => reject(new Error(`the board did not start: ${output.join("")}`)))
   })
-  const stop = () =>
-    new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) return resolve()
-      child.once("exit", resolve)
-      child.kill("SIGKILL")
-    })
-  t.after(async () => {
-    await stop()
-    rmSync(dir, { recursive: true, force: true })
-  })
+  const stop = () => stopChild(child)
 
   const send = (role, method, path, body, headers = {}) =>
     new Promise((resolve, reject) => {
