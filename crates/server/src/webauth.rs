@@ -3,6 +3,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -17,6 +18,7 @@ use rusqlite::params;
 use rusqlite::Connection;
 use rusqlite::OpenFlags;
 use rusqlite::OptionalExtension;
+use rusqlite::TransactionBehavior;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -26,11 +28,46 @@ pub const SESSION_COOKIE: &str = "zb_session";
 pub const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
 pub const MIN_PASSWORD_LEN: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Admin,
+    Reviewer,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Reviewer => "reviewer",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Role> {
+        match value {
+            "admin" => Some(Role::Admin),
+            "reviewer" => Some(Role::Reviewer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub id: i64,
+    pub name: String,
+    pub role: Role,
+    pub disabled: bool,
+    pub created_at: i64,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthErr {
     AlreadyExists,
     TooShort,
     InvalidCredentials,
+    InvalidName,
+    NotFound,
+    NotAllowed,
     Internal(String),
 }
 
@@ -107,9 +144,88 @@ pub fn clear_cookie_header() -> String {
     )
 }
 
-/// The web login database: one argon2id credential plus hashed session
-/// tokens, in <web data dir>/auth.db (default <root>/auth.db), separate
-/// from the store database. Only the serve process opens it.
+/// Whether `name` is a valid reviewer account name: lower-case letters,
+/// digits, `_` and `-`, at most 32 characters, and not a reserved name.
+pub fn valid_account_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    if bytes.len() > 32 || !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    {
+        return false;
+    }
+    !matches!(name, "admin" | "operator" | "agent")
+}
+
+fn make_hash(password: &str) -> AuthResult<(String, String)> {
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| internal(e.to_string()))?;
+    Ok((salt.as_str().to_string(), hash.to_string()))
+}
+
+fn verify_hash(password: &str, stored: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// A valid hash verified for a name that does not exist, so an unknown name
+/// takes the same argon2 work as a wrong password.
+fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(b"zb-invalid-login-dummy-password", &salt)
+            .map(|hash| hash.to_string())
+            .unwrap_or_default()
+    })
+}
+
+fn insert_session(conn: &Connection, account_id: i64) -> AuthResult<String> {
+    let token = b64url_encode(&random_bytes(32).map_err(internal)?);
+    let now = now_secs();
+    conn.execute(
+        "INSERT INTO account_sessions (token_hash, account_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![session_token_hash(&token), account_id, now + SESSION_TTL_SECS, now],
+    )
+    .map_err(|e| internal(e.to_string()))?;
+    Ok(token)
+}
+
+fn parse_account(
+    id: i64,
+    name: String,
+    role: String,
+    disabled: bool,
+    created_at: i64,
+) -> AuthResult<Account> {
+    let role =
+        Role::parse(&role).ok_or_else(|| internal(format!("invalid account role: {role}")))?;
+    Ok(Account {
+        id,
+        name,
+        role,
+        disabled,
+        created_at,
+    })
+}
+
+/// The web login database: accounts, hashed session tokens and the legacy
+/// token-reset audit, in <web data dir>/auth.db (default <root>/auth.db),
+/// separate from the store database. Only the serve process and the local
+/// `zb account` command open it.
 #[derive(Clone, Debug)]
 pub struct AuthDb {
     path: PathBuf,
@@ -125,18 +241,59 @@ impl AuthDb {
     }
 
     fn init(&self) -> Result<(), String> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS credential (                 id INTEGER PRIMARY KEY CHECK (id = 1),                  salt TEXT NOT NULL,                  password_hash TEXT NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS sessions (                 token_hash TEXT PRIMARY KEY,                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS token_resets (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  created_at INTEGER NOT NULL);",
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS credential (                 id INTEGER PRIMARY KEY CHECK (id = 1),                  salt TEXT NOT NULL,                  password_hash TEXT NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS sessions (                 token_hash TEXT PRIMARY KEY,                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS token_resets (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS accounts (                 id INTEGER PRIMARY KEY AUTOINCREMENT,                  name TEXT NOT NULL UNIQUE,                  role TEXT NOT NULL CHECK (role IN ('admin', 'reviewer')),                  password_hash TEXT NOT NULL,                  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),                  created_at INTEGER NOT NULL);             CREATE TABLE IF NOT EXISTS account_sessions (                 token_hash TEXT PRIMARY KEY,                  account_id INTEGER NOT NULL REFERENCES accounts(id),                  expires_at INTEGER NOT NULL,                  created_at INTEGER NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
+        // Sessions minted before accounts existed are never valid now.
+        tx.execute("DELETE FROM sessions", [])
+            .map_err(|e| e.to_string())?;
+        let credential: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT salt, password_hash, created_at FROM credential WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let admin: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT password_hash, created_at FROM accounts WHERE name = 'admin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match (admin, credential) {
+            (None, Some((_, hash, created_at))) => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO accounts (name, role, password_hash, disabled, created_at) VALUES ('admin', 'admin', ?1, 0, ?2)",
+                    params![hash, created_at],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            (Some((hash, created_at)), None) => {
+                // Keep the rollback copy of the admin password.
+                tx.execute(
+                    "INSERT INTO credential (id, salt, password_hash, created_at) VALUES (1, '', ?1, ?2)",
+                    params![hash, created_at],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
     fn conn(&self) -> Result<Connection, String> {
-        // auth.db holds the password hash and session hashes: create/touch
+        // auth.db holds the password hashes and session hashes: create/touch
         // it 0600 (no world-readable window on recreate), enforce 0600 on
         // existing files, and surface any failure instead of ignoring it.
         std::fs::OpenOptions::new()
@@ -159,109 +316,325 @@ impl AuthDb {
 
     pub fn has_credential(&self) -> AuthResult<bool> {
         let conn = self.conn().map_err(internal)?;
-        let found: Option<i64> = conn
-            .query_row("SELECT id FROM credential WHERE id = 1", [], |r| r.get(0))
-            .optional()
-            .map_err(|e| internal(e.to_string()))?;
-        Ok(found.is_some())
-    }
-
-    /// First-run setup: store the credential and mint a session. Fails with
-    /// AlreadyExists once a credential is set (setup runs exactly once).
-    pub fn create_credential(&self, password: &str) -> AuthResult<String> {
-        if password.chars().count() < MIN_PASSWORD_LEN {
-            return Err(AuthErr::TooShort);
-        }
-        if self.has_credential()? {
-            return Err(AuthErr::AlreadyExists);
-        }
-        let salt = SaltString::generate(&mut OsRng);
-        let hash = Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map_err(|e| internal(e.to_string()))?;
-        let conn = self.conn().map_err(internal)?;
-        let inserted = conn
-            .execute(
-                "INSERT OR IGNORE INTO credential (id, salt, password_hash, created_at) VALUES (1, ?1, ?2, ?3)",
-                params![salt.as_str(), hash.to_string(), now_secs()],
-            )
-            .map_err(|e| internal(e.to_string()))?;
-        if inserted == 0 {
-            return Err(AuthErr::AlreadyExists);
-        }
-        drop(conn);
-        self.create_session()
-    }
-
-    pub fn verify_password(&self, password: &str) -> AuthResult<String> {
-        let conn = self.conn().map_err(internal)?;
-        let stored: Option<String> = conn
+        let found: i64 = conn
             .query_row(
-                "SELECT password_hash FROM credential WHERE id = 1",
+                "SELECT (SELECT EXISTS(SELECT 1 FROM accounts WHERE name = 'admin' AND role = 'admin')) OR (SELECT EXISTS(SELECT 1 FROM credential WHERE id = 1))",
                 [],
                 |r| r.get(0),
             )
-            .optional()
             .map_err(|e| internal(e.to_string()))?;
-        drop(conn);
-        let Some(stored) = stored else {
-            return Err(AuthErr::InvalidCredentials);
-        };
-        let parsed = PasswordHash::new(&stored).map_err(|_| AuthErr::InvalidCredentials)?;
-        Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .map_err(|_| AuthErr::InvalidCredentials)?;
-        self.create_session()
+        Ok(found != 0)
     }
 
-    pub fn create_session(&self) -> AuthResult<String> {
-        let token = b64url_encode(&random_bytes(32).map_err(internal)?);
+    /// First-run setup: create the `admin` account and its credential copy,
+    /// then mint an admin session. Fails with AlreadyExists once setup ran.
+    pub fn setup_admin(&self, password: &str) -> AuthResult<String> {
+        if password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(AuthErr::TooShort);
+        }
+        let (salt, hash) = make_hash(password)?;
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let exists: i64 = tx
+            .query_row(
+                "SELECT (SELECT EXISTS(SELECT 1 FROM accounts WHERE name = 'admin')) OR (SELECT EXISTS(SELECT 1 FROM credential WHERE id = 1))",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        if exists != 0 {
+            return Err(AuthErr::AlreadyExists);
+        }
         let now = now_secs();
-        let conn = self.conn().map_err(internal)?;
-        conn.execute(
-            "INSERT INTO sessions (token_hash, expires_at, created_at) VALUES (?1, ?2, ?3)",
-            params![session_token_hash(&token), now + SESSION_TTL_SECS, now],
+        tx.execute(
+            "INSERT INTO accounts (name, role, password_hash, disabled, created_at) VALUES ('admin', 'admin', ?1, 0, ?2)",
+            params![hash, now],
         )
         .map_err(|e| internal(e.to_string()))?;
+        let account_id = tx.last_insert_rowid();
+        // Rollback compatibility: an older server reads this row.
+        tx.execute(
+            "INSERT INTO credential (id, salt, password_hash, created_at) VALUES (1, ?1, ?2, ?3)",
+            params![salt, hash, now],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        let token = insert_session(&tx, account_id)?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
         Ok(token)
     }
 
-    /// Whether the presented cookie token names a live session. Expired
-    /// sessions are deleted as a side effect.
-    pub fn validate_session(&self, token: Option<&str>) -> AuthResult<bool> {
-        let Some(token) = token else {
-            return Ok(false);
-        };
-        if token.is_empty() {
-            return Ok(false);
-        }
-        let hash = session_token_hash(token);
+    pub fn account_by_name(&self, name: &str) -> AuthResult<Option<Account>> {
         let conn = self.conn().map_err(internal)?;
-        let expires: Option<i64> = conn
+        self.account_on(&conn, name)
+    }
+
+    fn account_on(&self, conn: &Connection, name: &str) -> AuthResult<Option<Account>> {
+        let row: Option<(i64, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT expires_at FROM sessions WHERE token_hash = ?1",
-                params![hash],
-                |r| r.get(0),
+                "SELECT id, name, role, disabled, created_at FROM accounts WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(|e| internal(e.to_string()))?;
-        let Some(expires) = expires else {
-            return Ok(false);
-        };
-        if expires <= now_secs() {
-            let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash]);
-            return Ok(false);
+        match row {
+            None => Ok(None),
+            Some((id, name, role, disabled, created_at)) => Ok(Some(parse_account(
+                id,
+                name,
+                role,
+                disabled != 0,
+                created_at,
+            )?)),
         }
-        Ok(true)
     }
 
+    /// Create a reviewer account with its first password.
+    pub fn create_reviewer(&self, name: &str, password: &str) -> AuthResult<Account> {
+        if !valid_account_name(name) {
+            return Err(AuthErr::InvalidName);
+        }
+        if password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(AuthErr::TooShort);
+        }
+        let (_, hash) = make_hash(password)?;
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let exists: i64 = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE name = ?1)",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        if exists != 0 {
+            return Err(AuthErr::AlreadyExists);
+        }
+        let now = now_secs();
+        tx.execute(
+            "INSERT INTO accounts (name, role, password_hash, disabled, created_at) VALUES (?1, 'reviewer', ?2, 0, ?3)",
+            params![name, hash, now],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        let id = tx.last_insert_rowid();
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        Ok(Account {
+            id,
+            name: name.to_string(),
+            role: Role::Reviewer,
+            disabled: false,
+            created_at: now,
+        })
+    }
+
+    /// Disable or re-enable an account. Disabling ends its sessions at once;
+    /// `admin` cannot be disabled.
+    pub fn set_disabled(&self, name: &str, disabled: bool) -> AuthResult<Account> {
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, role FROM accounts WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((id, role)) = row else {
+            return Err(AuthErr::NotFound);
+        };
+        if role == "admin" && disabled {
+            return Err(AuthErr::NotAllowed);
+        }
+        tx.execute(
+            "UPDATE accounts SET disabled = ?1 WHERE id = ?2",
+            params![if disabled { 1 } else { 0 }, id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        if disabled {
+            tx.execute(
+                "DELETE FROM account_sessions WHERE account_id = ?1",
+                params![id],
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        let account = self
+            .account_by_name(name)?
+            .ok_or_else(|| internal("account disappeared"))?;
+        Ok(account)
+    }
+
+    /// Set a new password for an account and end all of its sessions. For
+    /// `admin` the legacy credential row is updated to the same hash, so an
+    /// old server still accepts the current password after a rollback.
+    pub fn reset_password(&self, name: &str, password: &str) -> AuthResult<()> {
+        if password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(AuthErr::TooShort);
+        }
+        let (salt, hash) = make_hash(password)?;
+        let mut conn = self.conn().map_err(internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, role FROM accounts WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((id, role)) = row else {
+            return Err(AuthErr::NotFound);
+        };
+        tx.execute(
+            "UPDATE accounts SET password_hash = ?1 WHERE id = ?2",
+            params![hash, id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM account_sessions WHERE account_id = ?1",
+            params![id],
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        if role == "admin" {
+            let updated = tx
+                .execute(
+                    "UPDATE credential SET salt = ?1, password_hash = ?2 WHERE id = 1",
+                    params![salt, hash],
+                )
+                .map_err(|e| internal(e.to_string()))?;
+            if updated == 0 {
+                tx.execute(
+                    "INSERT INTO credential (id, salt, password_hash, created_at) VALUES (1, ?1, ?2, ?3)",
+                    params![salt, hash, now_secs()],
+                )
+                .map_err(|e| internal(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Log in with an optional name (no or empty name means `admin`). An
+    /// unknown name, a wrong password and a disabled account all give the
+    /// same InvalidCredentials after similar argon2 work.
+    pub fn login(&self, name: Option<&str>, password: &str) -> AuthResult<(String, Account)> {
+        let name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("admin");
+        let conn = self.conn().map_err(internal)?;
+        let row: Option<(i64, String, String, String, i64, i64)> = conn
+            .query_row(
+                "SELECT id, name, role, password_hash, disabled, created_at FROM accounts WHERE name = ?1",
+                params![name],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((id, name, role, password_hash, disabled, created_at)) = row else {
+            let _ = verify_hash(password, dummy_hash());
+            return Err(AuthErr::InvalidCredentials);
+        };
+        let verified = verify_hash(password, &password_hash);
+        if disabled != 0 || !verified {
+            return Err(AuthErr::InvalidCredentials);
+        }
+        let account = parse_account(id, name, role, false, created_at)?;
+        let token = insert_session(&conn, id)?;
+        Ok((token, account))
+    }
+
+    /// Whether this account may see this finding. Admins see every finding;
+    /// a reviewer needs the exact three-part `platform/handle/slug` reference
+    /// and an active assignment (assignments are filled in by the next step).
+    pub fn may_see(&self, account: &Account, reference: &str) -> bool {
+        match account.role {
+            Role::Admin => true,
+            Role::Reviewer => {
+                let parts: Vec<&str> = reference.split('/').collect();
+                let exact_ref = parts.len() == 3 && parts.iter().all(|part| !part.is_empty());
+                if !exact_ref {
+                    return false;
+                }
+                // #375 step 2: an active assignment row in auth.db.
+                false
+            }
+        }
+    }
+
+    /// The account of a live session, if the cookie token still names one.
+    /// Expired sessions and sessions of a disabled account are deleted.
+    pub fn validate_session(&self, token: Option<&str>) -> AuthResult<Option<Account>> {
+        let Some(token) = token else {
+            return Ok(None);
+        };
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let hash = session_token_hash(token);
+        let conn = self.conn().map_err(internal)?;
+        let row: Option<(i64, String, String, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT a.id, a.name, a.role, a.disabled, a.created_at, s.expires_at FROM account_sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ?1",
+                params![hash],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| internal(e.to_string()))?;
+        let Some((id, name, role, disabled, created_at, expires_at)) = row else {
+            return Ok(None);
+        };
+        if expires_at <= now_secs() || disabled != 0 {
+            let _ = conn.execute(
+                "DELETE FROM account_sessions WHERE token_hash = ?1",
+                params![hash],
+            );
+            return Ok(None);
+        }
+        Ok(Some(parse_account(
+            id,
+            name,
+            role,
+            disabled != 0,
+            created_at,
+        )?))
+    }
+
+    /// End one session (logout).
     pub fn delete_session(&self, token: Option<&str>) -> AuthResult<()> {
         let Some(token) = token.filter(|t| !t.is_empty()) else {
             return Ok(());
         };
         let conn = self.conn().map_err(internal)?;
         conn.execute(
-            "DELETE FROM sessions WHERE token_hash = ?1",
+            "DELETE FROM account_sessions WHERE token_hash = ?1",
             params![session_token_hash(token)],
         )
         .map_err(|e| internal(e.to_string()))?;
@@ -322,50 +695,52 @@ mod tests {
         let db = AuthDb::open(&dir.path).unwrap();
         assert!(!db.has_credential().unwrap());
         assert_eq!(
-            db.verify_password("correct horse battery"),
+            db.login(None, "correct horse battery"),
             Err(AuthErr::InvalidCredentials)
         );
 
-        assert_eq!(db.create_credential("short"), Err(AuthErr::TooShort));
+        assert_eq!(db.setup_admin("short"), Err(AuthErr::TooShort));
         assert!(!db.has_credential().unwrap());
 
-        let session = db.create_credential("correct horse battery").unwrap();
+        let session = db.setup_admin("correct horse battery").unwrap();
         assert!(db.has_credential().unwrap());
-        assert!(db.validate_session(Some(&session)).unwrap());
+        assert!(db.validate_session(Some(&session)).unwrap().is_some());
         assert_eq!(
-            db.create_credential("another password"),
+            db.setup_admin("another password"),
             Err(AuthErr::AlreadyExists)
         );
 
         assert_eq!(
-            db.verify_password("wrong password"),
+            db.login(None, "wrong password"),
             Err(AuthErr::InvalidCredentials)
         );
-        let session2 = db.verify_password("correct horse battery").unwrap();
-        assert!(db.validate_session(Some(&session2)).unwrap());
+        let (session2, admin) = db.login(None, "correct horse battery").unwrap();
+        assert_eq!(admin.name, "admin");
+        assert_eq!(admin.role, Role::Admin);
+        assert!(db.validate_session(Some(&session2)).unwrap().is_some());
 
         db.delete_session(Some(&session2)).unwrap();
-        assert!(!db.validate_session(Some(&session2)).unwrap());
-        assert!(!db.validate_session(None).unwrap());
-        assert!(!db.validate_session(Some("bogus")).unwrap());
+        assert!(!db.validate_session(Some(&session2)).unwrap().is_some());
+        assert!(!db.validate_session(None).unwrap().is_some());
+        assert!(!db.validate_session(Some("bogus")).unwrap().is_some());
     }
 
     #[test]
     fn expired_sessions_are_rejected_and_pruned() {
         let dir = TempDir::new("expiry");
         let db = AuthDb::open(&dir.path).unwrap();
-        let session = db.create_credential("correct horse battery").unwrap();
+        let session = db.setup_admin("correct horse battery").unwrap();
         let conn = db.conn().unwrap();
         conn.execute(
-            "UPDATE sessions SET expires_at = ?1",
+            "UPDATE account_sessions SET expires_at = ?1",
             params![now_secs() - 1],
         )
         .unwrap();
         drop(conn);
-        assert!(!db.validate_session(Some(&session)).unwrap());
+        assert!(!db.validate_session(Some(&session)).unwrap().is_some());
         let conn = db.conn().unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM account_sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0, "expired row pruned on validate");
     }
@@ -374,19 +749,31 @@ mod tests {
     fn stored_session_is_hashed_not_plaintext_and_file_is_private() {
         let dir = TempDir::new("hashing");
         let db = AuthDb::open(&dir.path).unwrap();
-        let session = db.create_credential("correct horse battery").unwrap();
+        let session = db.setup_admin("correct horse battery").unwrap();
         assert_eq!(session.len(), 43, "32 bytes base64url without padding");
         let conn = db.conn().unwrap();
         let stored: String = conn
-            .query_row("SELECT token_hash FROM sessions", [], |r| r.get(0))
+            .query_row("SELECT token_hash FROM account_sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, session_token_hash(&session));
         assert_ne!(stored, session);
         let phc: String = conn
-            .query_row("SELECT password_hash FROM credential", [], |r| r.get(0))
+            .query_row(
+                "SELECT password_hash FROM accounts WHERE name = 'admin'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(phc.starts_with("$argon2id$"), "{}", phc);
         assert!(!phc.contains("correct horse"));
+        let rollback: String = conn
+            .query_row(
+                "SELECT password_hash FROM credential WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rollback, phc, "credential keeps the admin password copy");
         drop(conn);
         let mode = std::fs::metadata(&db.path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -401,7 +788,7 @@ mod tests {
             let db = AuthDb::open(&dir.path).unwrap();
             if password.chars().count() < MIN_PASSWORD_LEN {
                 prop_assert_eq!(
-                    db.create_credential(&password),
+                    db.setup_admin(&password),
                     Err(AuthErr::TooShort),
                     "short-password-rejected"
                 );
@@ -411,13 +798,13 @@ mod tests {
                 );
                 return;
             }
-            let session = db.create_credential(&password).expect("setup succeeds");
+            let session = db.setup_admin(&password).expect("setup succeeds");
             prop_assert!(
-                db.validate_session(Some(&session)).unwrap(),
+                db.validate_session(Some(&session)).unwrap().is_some(),
                 "setup-session-validates"
             );
             prop_assert_eq!(
-                db.create_credential(&password),
+                db.setup_admin(&password),
                 Err(AuthErr::AlreadyExists),
                 "second-setup-rejected"
             );
@@ -426,20 +813,20 @@ mod tests {
             let repl = if last == 'x' { "y" } else { "x" };
             mutated.replace_range(mutated.len() - last.len_utf8().., repl);
             prop_assert_eq!(
-                db.verify_password(&mutated),
+                db.login(None, &mutated),
                 Err(AuthErr::InvalidCredentials),
                 "mutated-password-never-logs-in"
             );
-            let login_session = db
-                .verify_password(&password)
-                .expect("exact password logs in");
+            let (login_session, login_account) =
+                db.login(None, &password).expect("exact password logs in");
+            prop_assert_eq!(login_account.role, Role::Admin, "login-defaults-to-admin");
             prop_assert!(
-                db.validate_session(Some(&login_session)).unwrap(),
+                db.validate_session(Some(&login_session)).unwrap().is_some(),
                 "login-session-validates"
             );
             db.delete_session(Some(&login_session)).unwrap();
             prop_assert!(
-                !db.validate_session(Some(&login_session)).unwrap(),
+                !db.validate_session(Some(&login_session)).unwrap().is_some(),
                 "session-invalid-after-logout"
             );
         })
@@ -458,7 +845,6 @@ mod tests {
         .check();
     }
 
-
     #[tear_pbt::test]
     fn session_expiry_boundary_for_generated_offsets() {
         use tear_pbt::prelude::*;
@@ -469,17 +855,17 @@ mod tests {
                 let dir = TempDir::new("pbt-expiry");
                 let db = AuthDb::open(&dir.path).unwrap();
                 let session = db
-                    .create_credential("correct horse battery")
+                    .setup_admin("correct horse battery")
                     .expect("setup succeeds");
                 {
                     let conn = db.conn().unwrap();
                     conn.execute(
-                        "UPDATE sessions SET expires_at = ?1",
+                        "UPDATE account_sessions SET expires_at = ?1",
                         params![now_secs() + offset],
                     )
                     .unwrap();
                 }
-                let valid = db.validate_session(Some(&session)).unwrap();
+                let valid = db.validate_session(Some(&session)).unwrap().is_some();
                 if offset > 0 {
                     prop_assert!(valid, "session-valid-before-expiry");
                 } else {
@@ -525,7 +911,7 @@ mod tests {
             let chars = password.chars().count();
             if chars < MIN_PASSWORD_LEN {
                 prop_assert_eq!(
-                    db.create_credential(&password),
+                    db.setup_admin(&password),
                     Err(AuthErr::TooShort),
                     "password-under-8-chars-rejected"
                 );
@@ -535,16 +921,15 @@ mod tests {
                 );
                 return;
             }
-            let session = db.create_credential(&password).expect("setup succeeds");
+            let session = db.setup_admin(&password).expect("setup succeeds");
             prop_assert!(
-                db.validate_session(Some(&session)).unwrap(),
+                db.validate_session(Some(&session)).unwrap().is_some(),
                 "edge-password-session-validates"
             );
-            let login = db
-                .verify_password(&password)
-                .expect("exact password logs in");
+            let (login, login_account) = db.login(None, &password).expect("exact password logs in");
+            prop_assert_eq!(login_account.role, Role::Admin, "login-defaults-to-admin");
             prop_assert!(
-                db.validate_session(Some(&login)).unwrap(),
+                db.validate_session(Some(&login)).unwrap().is_some(),
                 "exact-password-roundtrips"
             );
             let mut mutated = password.clone();
@@ -552,12 +937,12 @@ mod tests {
             let repl = if last == 'x' { "y" } else { "x" };
             mutated.replace_range(mutated.len() - last.len_utf8().., repl);
             prop_assert_eq!(
-                db.verify_password(&mutated),
+                db.login(None, &mutated),
                 Err(AuthErr::InvalidCredentials),
                 "mutated-password-never-logs-in-any-charset"
             );
             prop_assert_eq!(
-                db.verify_password("x"),
+                db.login(None, "x"),
                 Err(AuthErr::InvalidCredentials),
                 "login-gate-is-equality-not-length"
             );
@@ -577,4 +962,246 @@ mod tests {
         .check();
     }
 
+    #[test]
+    fn old_password_and_old_sessions_move_to_the_admin_account() {
+        let dir = TempDir::new("migration");
+        let db = AuthDb::open(&dir.path).unwrap();
+        let old_session = db.setup_admin("correct horse battery").unwrap();
+        let stored_hash: String = {
+            let conn = db.conn().unwrap();
+            conn.query_row(
+                "SELECT password_hash FROM accounts WHERE name = 'admin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // Rewind auth.db to the pre-accounts schema's data: only the
+        // credential row and a legacy session.
+        {
+            let conn = db.conn().unwrap();
+            conn.execute("DELETE FROM account_sessions", []).unwrap();
+            conn.execute("DELETE FROM accounts", []).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (token_hash, expires_at, created_at) VALUES ('legacy', ?1, ?2)",
+                params![now_secs() + 3600, now_secs()],
+            )
+            .unwrap();
+        }
+        let db = AuthDb::open(&dir.path).unwrap();
+        assert!(db.has_credential().unwrap());
+        let conn = db.conn().unwrap();
+        let legacy_sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(legacy_sessions, 0, "old sessions are deleted");
+        let (hash, rollback): (String, String) = conn
+            .query_row(
+                "SELECT a.password_hash, c.password_hash FROM accounts a JOIN credential c ON c.id = 1 WHERE a.name = 'admin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        drop(conn);
+        assert_eq!(hash, stored_hash, "same hash moved, not rehashed");
+        assert_eq!(rollback, stored_hash, "credential keeps the admin copy");
+        assert!(!db.validate_session(Some(&old_session)).unwrap().is_some());
+        let (token, account) = db.login(None, "correct horse battery").unwrap();
+        assert_eq!(account.name, "admin");
+        assert_eq!(account.role, Role::Admin);
+        assert!(db.validate_session(Some(&token)).unwrap().is_some());
+    }
+
+    #[test]
+    fn migration_restores_a_missing_credential_copy() {
+        let dir = TempDir::new("credential-copy");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        {
+            let conn = db.conn().unwrap();
+            conn.execute("DELETE FROM credential", []).unwrap();
+        }
+        let db = AuthDb::open(&dir.path).unwrap();
+        let account_hash: String = {
+            let conn = db.conn().unwrap();
+            conn.query_row(
+                "SELECT password_hash FROM accounts WHERE name = 'admin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let conn = db.conn().unwrap();
+        let credential_hash: String = conn
+            .query_row(
+                "SELECT password_hash FROM credential WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(credential_hash, account_hash);
+    }
+
+    #[test]
+    fn concurrent_opens_migrate_once_and_never_look_unset_up() {
+        use std::sync::Arc;
+        let dir = TempDir::new("concurrent-open");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        {
+            let conn = db.conn().unwrap();
+            conn.execute("DELETE FROM account_sessions", []).unwrap();
+            conn.execute("DELETE FROM accounts", []).unwrap();
+        }
+        let root = Arc::new(dir.path.clone());
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let root = Arc::clone(&root);
+                std::thread::spawn(move || {
+                    let db = AuthDb::open(&root).unwrap();
+                    assert!(db.has_credential().unwrap());
+                    let (token, account) = db.login(None, "correct horse battery").unwrap();
+                    assert_eq!(account.name, "admin");
+                    assert!(db.validate_session(Some(&token)).unwrap().is_some());
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("open thread");
+        }
+        let conn = rusqlite::Connection::open(dir.path.join("auth.db")).unwrap();
+        let admins: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE name = 'admin' AND role = 'admin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let credentials: i64 = conn
+            .query_row("SELECT COUNT(*) FROM credential", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(admins, 1);
+        assert_eq!(credentials, 1);
+    }
+
+    #[test]
+    fn unknown_wrong_and_disabled_logins_are_the_same_refusal() {
+        let dir = TempDir::new("login-refusals");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        let dana = db.create_reviewer("dana", "reviewer password").unwrap();
+        assert_eq!(dana.role, Role::Reviewer);
+        assert_eq!(
+            db.login(Some("nobody"), "correct horse battery"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        assert_eq!(
+            db.login(Some("dana"), "wrong password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        assert_eq!(
+            db.login(None, "wrong password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        db.set_disabled("dana", true).unwrap();
+        assert_eq!(
+            db.login(Some("dana"), "reviewer password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+    }
+
+    #[test]
+    fn disabling_or_resetting_an_account_ends_its_sessions() {
+        let dir = TempDir::new("sessions-die");
+        let db = AuthDb::open(&dir.path).unwrap();
+        db.setup_admin("correct horse battery").unwrap();
+        db.create_reviewer("dana", "reviewer password").unwrap();
+        let (session, account) = db.login(Some("dana"), "reviewer password").unwrap();
+        assert!(db.validate_session(Some(&session)).unwrap().is_some());
+
+        db.set_disabled("dana", true).unwrap();
+        assert!(db.validate_session(Some(&session)).unwrap().is_none());
+        assert_eq!(
+            db.login(Some("dana"), "reviewer password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        db.set_disabled("dana", false).unwrap();
+        let (session2, _) = db.login(Some("dana"), "reviewer password").unwrap();
+        assert_eq!(account.role, Role::Reviewer);
+        assert!(db.validate_session(Some(&session2)).unwrap().is_some());
+
+        db.reset_password("dana", "new reviewer password").unwrap();
+        assert!(db.validate_session(Some(&session2)).unwrap().is_none());
+        assert_eq!(
+            db.login(Some("dana"), "reviewer password"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        let (session3, _) = db.login(Some("dana"), "new reviewer password").unwrap();
+        assert!(db.validate_session(Some(&session3)).unwrap().is_some());
+
+        let (admin_session, _) = db.login(None, "correct horse battery").unwrap();
+        db.reset_password("admin", "new admin password").unwrap();
+        assert!(db.validate_session(Some(&admin_session)).unwrap().is_none());
+        assert_eq!(
+            db.login(None, "correct horse battery"),
+            Err(AuthErr::InvalidCredentials)
+        );
+        let (admin_session2, admin) = db.login(None, "new admin password").unwrap();
+        assert_eq!(admin.role, Role::Admin);
+        assert!(db
+            .validate_session(Some(&admin_session2))
+            .unwrap()
+            .is_some());
+        let (account_hash, credential_hash): (String, String) = {
+            let conn = db.conn().unwrap();
+            conn.query_row(
+                "SELECT a.password_hash, c.password_hash FROM accounts a JOIN credential c ON c.id = 1 WHERE a.name = 'admin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            credential_hash, account_hash,
+            "admin reset updates rollback copy"
+        );
+        let parsed = PasswordHash::new(&credential_hash).unwrap();
+        assert!(Argon2::default()
+            .verify_password(b"new admin password", &parsed)
+            .is_ok());
+    }
+
+    #[test]
+    fn reviewer_accounts_validate_names_and_see_no_findings_yet() {
+        let dir = TempDir::new("reviewer-names");
+        let db = AuthDb::open(&dir.path).unwrap();
+        let (_, admin) = {
+            db.setup_admin("correct horse battery").unwrap();
+            db.login(None, "correct horse battery").unwrap()
+        };
+        for bad in [
+            "",
+            "Alice",
+            "admin",
+            "operator",
+            "agent",
+            "-a",
+            &"a".repeat(33),
+        ] {
+            assert_eq!(
+                db.create_reviewer(bad, "reviewer password"),
+                Err(AuthErr::InvalidName),
+                "name {bad:?}"
+            );
+        }
+        assert_eq!(db.create_reviewer("dana", "short"), Err(AuthErr::TooShort));
+        let dana = db.create_reviewer("dana", "reviewer password").unwrap();
+        assert_eq!(
+            db.create_reviewer("dana", "reviewer password"),
+            Err(AuthErr::AlreadyExists)
+        );
+        assert!(db.may_see(&admin, "hackerone/acme/leak"));
+        assert!(!db.may_see(&dana, "hackerone/acme/leak"));
+        assert!(!db.may_see(&dana, "leak"));
+    }
 }

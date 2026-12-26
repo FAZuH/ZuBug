@@ -121,7 +121,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 | Store root (`store.db`, records, release tree) | `--root` > `ZUBUG_DATA` > nearest `.zubug` marker (workspace marker `store`) > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `~/.local/share/zubug` |
 | Config dir (`credentials.json`, `bugcrowd-token`, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
 | Cache root (wiki clone, gc logs, temporary staging, `zb file` working copies in `work/`) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
-| Web state dir (`auth.db`) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
+| Web state dir (`auth.db`: accounts, sessions, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
@@ -321,6 +321,7 @@ zb auth login --url <origin> [--token-file PATH]          # save an http(s) orig
 zb auth status [--url <origin>] [--json]                  # which origins have a saved credential
 zb auth logout [--url <origin>]                           # remove one or all saved credentials
 zb auth git-credential                                    # internal git credential helper (get; store/erase no-op)
+zb account reset-password <name>                          # set a web account password (prompt/stdin, never argv), end its sessions; run on the server
 
 zb wiki status                             # clone present? path, commit, remote, dirty, file count (JSON)
 zb wiki init                               # clone the upstream wiki into the cache if absent (idempotent)
@@ -1001,7 +1002,7 @@ zb refuses the same way when it cannot tell which store is meant: the store's
 
 | Still runs | Refused |
 |---|---|
-| `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `gate` |
+| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `gate` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
 | `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent` |
 | `wiki` except notes | `status`, `doctor`, `path` |
@@ -1336,19 +1337,49 @@ skipping events, including when the rows it points at were already acked
 cursor or reading `latest_cursor`: the pruned range cannot be replayed. The
 SSE stream is not this channel: it is process-wide and unaddressed.
 
-Web login is single-operator, stored separately from the store in the web
-state dir (`ZUBUG_WEB_DATA_DIR`, default the store root) as `auth.db`: one
-argon2id credential (minimum password length 8,
-PHC-encoded) plus SHA-256-hashed session tokens. `GET /api/auth/me`
-reports `{authenticated, credential_exists, needs_setup}`;
-`POST /api/auth/setup` creates the credential exactly once (`409`
-thereafter) and sets the session cookie (`zb_session`, HttpOnly,
-SameSite=Lax, Path=/, 7 days); `POST /api/auth/login` verifies the
-password (generic `401` on failure); `POST /api/auth/logout` deletes the
-session server-side. Behind a TLS proxy, set `ZUBUG_WEB_SECURE_COOKIE=1` so
-the cookie also carries `Secure`; the server cannot see the TLS itself. Every
-page of the app is sent with `Content-Security-Policy: script-src 'self';
-frame-ancestors 'none'; object-src 'none'; base-uri 'none'`.
+Web login uses accounts stored separately from the store in the web state dir
+(`ZUBUG_WEB_DATA_DIR`, default the store root) as `auth.db`: accounts
+(`name`, `role` `admin` or `reviewer`, argon2id password hash, disabled flag,
+creation time) plus SHA-256-hashed session tokens. There is exactly one admin,
+`admin`; a reviewer is disabled rather than deleted and disabling ends its
+sessions at once. Minimum password length is 8. An existing single-credential
+`auth.db` moves its password hash to `admin` on open, deletes old sessions,
+and keeps the legacy `credential` row as a copy of the admin password so an
+older server still accepts it after a rollback.
+
+`GET /api/auth/me` reports `{authenticated, credential_exists, needs_setup}`,
+and when authenticated also `name` and `role`. `POST /api/auth/setup` creates
+`admin` exactly once (`409` thereafter) and sets the session cookie
+(`zb_session`, HttpOnly, SameSite=Lax, Path=/, 7 days). `POST /api/auth/login`
+takes `{"name"?, "password"}`; no or empty name means `admin`. An unknown
+name, a wrong password and a disabled account give the same generic `401`
+after similar argon2 work. `POST /api/auth/logout` deletes the session
+server-side. `zb account reset-password <name>` on the server reads the new
+password from a terminal prompt or stdin, never argv; it ends that account's
+sessions and, for `admin`, updates the legacy `credential` copy. Behind a TLS
+proxy, set `ZUBUG_WEB_SECURE_COOKIE=1` so the cookie also carries `Secure`; the
+server cannot see the TLS itself. Every page of the app is sent with
+`Content-Security-Policy: script-src 'self'; frame-ancestors 'none';
+object-src 'none'; base-uri 'none'`.
+
+After the session check, one gate refuses a reviewer every `/api` route and
+method not in this table (`403`, so a new route is admin-only until listed):
+
+| Route | Reviewer |
+| --- | --- |
+| `GET /api/auth/me`, `POST /api/auth/logout`, `POST /api/auth/password` | yes |
+| `GET /api/findings` | assigned findings only, filtered before counting and paging |
+| `GET /api/findings/<platform>/<handle>/<slug>` and `/review` | assigned finding only |
+| `GET /api/files/finding/<platform>/<handle>/<slug>` | assigned finding only |
+| `PUT` the same with `?path=` | assigned finding, `FORM.md` or `NOTES.md` only |
+
+A reviewer needs the exact three-part `platform/handle/slug` reference; a bare
+slug or `/api/findings/by-id/<id>` is refused. An unassigned or unknown finding
+answers `404`, like one that does not exist. A reviewer gets no hunts,
+programs, overview, stats, events, agents, filter values, ledger, token reset,
+evidence-zip rebuild, new video brief or Agent Board access. With no active
+assignment a reviewer sees no findings: the list is empty and finding routes
+answer `404` (assignments are added in a later step of #375).
 
 Five routes serve the review of one finding, all behind the web session:
 
@@ -1372,12 +1403,13 @@ is a link out of the store's record folders is `500` (see
   outside `attachments/`, everything in `attachments/` that is not a link, and
   a link to such a file. A finding without a folder lists nothing.
 - `kind` is `text` (UTF-8, no NUL, at most 1 MiB), `image`, `video` or `other`.
-- `write` marks what `PUT` can replace. A top-level text file other than a dot
-  file, a log, zip, checksum or generated view is marked whatever
-  `history.track` is, even when an `attachments/` link also names it. A text
-  file below the top level is marked only when a direct `attachments/` link
-  names it, no other link is on the way, `history.track=documents`, the finding
-  has its own `.git` directory and `.gitignore` leaves the file in. Logs, zips,
+- `write` marks what `PUT` can replace. For an admin: a top-level text file
+  other than a dot file, a log, zip, checksum or generated view is marked
+  whatever `history.track` is, even when an `attachments/` link also names it.
+  A text file below the top level is marked only when a direct `attachments/`
+  link names it, no other link is on the way, `history.track=documents`, the
+  finding has its own `.git` directory and `.gitignore` leaves the file in.
+  For a reviewer only `FORM.md` and `NOTES.md` are marked. Logs, zips,
   checksums, generated and legacy views, `.scratch/stages`, `.scratch/video/review`,
   `.scratch/critic`, `.scratch/video/feedback`, review verdicts, video briefs,
   links, dot names, build folders, nested repositories and files reached
@@ -1432,9 +1464,10 @@ A save:
   directly, with no other link on the way and inside the finding. If the target
   is untracked or changed since the last commit, the server first commits the
   original (`history: keep <path> before a web save`, body `kind: history`,
-  `files: <path>`, `via: web`). A failed keep answers `409` and writes nothing;
-  a repository that is busy or cannot be locked answers `503`. Then the saved
-  file is committed alone with `files: <path>` and `via: web`.
+  `finding: <ref>`, `by: <name>`, `files: <path>`, `via: web`). A failed keep
+  answers `409` and writes nothing; a repository that is busy or cannot be
+  locked answers `503`. Then the saved file is committed alone with
+  `files: <path>`, `by: <name>` and `via: web`.
 - With `If-None-Match: *` it creates one kind of file, a video brief:
   `.scratch/video/feedback/<NN>.md`, the user's comments on the video. `NN` is
   two digits, `01` to `99`. Any other path is `403`. A number that is taken is
@@ -1446,7 +1479,9 @@ A save:
   `412` means nothing was written; its `sha256` is the server's copy, or `null`
   when the file is gone. `503` means another writer holds the finding.
 - The saved file alone is committed to the finding's repository, with `via: web`
-  in the message; other changes stay as they are. `committed` is `false` with
+  and the saving account's name as `by: <name>` in the message; other changes
+  stay as they are. A reviewer may save only `FORM.md` or `NOTES.md` of an
+  assigned finding and cannot create a new brief (`403`). `committed` is `false` with
   `commit_error` when the file was saved but not committed, for example because
   the finding's `.gitignore` leaves it out (with the default `history.track`
   it lets in only `FORM.md` and `NOTES.md`) or a commit of the server held the
@@ -1458,8 +1493,8 @@ Rebuilding the evidence zip:
 - `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` builds
   `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from
   `.scratch/evidence/` as `zb evidence package` does, under the record lock.
-  It needs the session and an `Origin` header that matches `Host` (`401`, `403`
-  without it).
+  It needs an admin session and an `Origin` header that matches `Host` (`401`,
+  `403` without it); a reviewer session answers `403`.
 - It answers `200` with `{"path","size","sha256"}`; `404` when the finding
   folder or `.scratch/evidence/` is missing; `409` when a link leads the
   evidence folder out of the finding or when the zip or `.sha256` path is a
@@ -1484,7 +1519,8 @@ says whether the caller is let in, and as what. The first matching line decides:
 | an `Origin` header that is not the own host (`null` included) | `403` |
 | a valid bearer token | `200`, empty body, `X-ZuBug-Role: agent` |
 | a wrong bearer token, even with a valid cookie | `401` |
-| a valid `zb_session` cookie | `200`, empty body, `X-ZuBug-Role: operator` |
+| a valid admin `zb_session` cookie | `200`, empty body, `X-ZuBug-Role: operator` |
+| a valid reviewer `zb_session` cookie | `403` |
 | anything else | `401` |
 
 It needs no session to be called. It creates and extends no session and sets
@@ -1503,8 +1539,9 @@ keep the original `Host`.
 
 State-changing `/api/*` posts additionally require
 a present `Origin` header to match `Host` (`403` otherwise); no CORS
-headers are emitted. `POST /api/settings/mcp-token` (session required)
-generates a new MCP bearer token, writes it atomically to the configured
+headers are emitted. `POST /api/settings/mcp-token` (admin session required;
+a reviewer gets `403`) generates a new MCP bearer token, writes it atomically
+to the configured
 token file (mode `0600`), returns it once in JSON with
 `Cache-Control: no-store`, and swaps the in-memory token hash; the token
 value is never logged or stored in auth.db (only an audit timestamp is

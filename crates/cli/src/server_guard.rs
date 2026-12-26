@@ -41,6 +41,7 @@ pub(crate) enum Verb {
     Mcp,
     Serve,
     Auth,
+    Account,
     Agent,
     Gc,
     File,
@@ -58,7 +59,7 @@ enum Access {
 }
 
 impl Verb {
-    const ALL: [Verb; 32] = [
+    const ALL: [Verb; 33] = [
         Verb::Init,
         Verb::Path,
         Verb::Platform,
@@ -88,6 +89,7 @@ impl Verb {
         Verb::Mcp,
         Verb::Serve,
         Verb::Auth,
+        Verb::Account,
         Verb::Agent,
         Verb::Gc,
         Verb::File,
@@ -124,6 +126,7 @@ impl Verb {
             Verb::Mcp => "mcp",
             Verb::Serve => "serve",
             Verb::Auth => "auth",
+            Verb::Account => "account",
             Verb::Agent => "agent",
             Verb::Gc => "gc",
             Verb::File => "file",
@@ -147,6 +150,7 @@ impl Verb {
             | Verb::Mcp
             | Verb::Serve
             | Verb::Auth
+            | Verb::Account
             | Verb::Gc
             | Verb::Schema
             | Verb::Config

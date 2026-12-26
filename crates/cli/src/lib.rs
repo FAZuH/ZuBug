@@ -333,7 +333,7 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,account,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
 }
 
 fn group_help(group: &str) -> String {
@@ -2547,6 +2547,23 @@ error.
             let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "[--url URL]", ""))?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(crate::auth::cmd_logout(parsed.get("url").as_deref()))
+        }
+        ("account", "reset-password") => {
+            let parsed = parse_leaf(
+                &sub_rest,
+                EMPTY_SPEC,
+                leaf_help(
+                    &cmd_path,
+                    "<name>",
+                    "  Read the new password from the terminal prompt or stdin, never from argv; ends every session of that account. Run on the server. For admin it also updates the rollback credential copy.\n",
+                ),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["name"])?;
+            let name = parsed.pos[0].clone();
+            let password = zb(crate::auth::read_password_stdin())?;
+            zb(crate::auth::cmd_account_reset_password(
+                store, &name, &password,
+            ))
         }
         ("auth", "git-credential") => {
             let parsed = parse_leaf(
