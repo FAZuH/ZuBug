@@ -779,7 +779,7 @@ PYBOOT
               if systemctl --user restart zubug-campaign.service; then
                 printf 'campaigns: restarted zubug-campaign.service to load campaign enrolment\n'
               else
-                printf 'warning: campaigns enrolment changed; restart zubug-campaign.service yourself\n' >&2
+                printf 'warning: campaigns enrolment changed; restart the service yourself: systemctl --user restart zubug-campaign.service\n' >&2
               fi
             fi
           fi

@@ -60,6 +60,11 @@ fn fakes(t: &T, opencode: bool, uname: Option<&str>) -> Fakes {
         r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
 if [ "${FAKE_SYSTEMCTL_FAIL:-}" = "1" ]; then exit 1; fi
+if [ "${FAKE_SYSTEMCTL_RESTART_FAIL:-}" = "1" ]; then
+  case "$*" in
+    *restart*) exit 1 ;;
+  esac
+fi
 case "$*" in
   *is-active*)
     [ "${FAKE_SYSTEMCTL_ACTIVE:-}" = "1" ] && exit 0 || exit 3
@@ -322,6 +327,30 @@ fn campaigns_on_an_already_running_service_restart_it() {
     assert!(out.contains("restarted zubug-campaign.service"), "{out}");
     let plugin: Value = serde_json::from_str(&fs::read_to_string(workspace.join(".opencode/zubug/plugin.json")).unwrap()).unwrap();
     assert_eq!(plugin["campaigns"], json!(true));
+}
+
+#[test]
+fn campaigns_warn_with_the_restart_command_when_the_restart_fails() {
+    let mut t = T::new();
+    let repo = ready_repo(&t);
+    let workspace = t.tmp.join("ws");
+    let f = fakes(&t, true, None);
+    let path = path_for(&f);
+    let extra = envs(
+        &f,
+        &path,
+        &[("FAKE_SYSTEMCTL_ACTIVE", "1"), ("FAKE_SYSTEMCTL_RESTART_FAIL", "1")],
+    );
+    t.install_ok(&repo, &[workspace.to_str().unwrap()]);
+    run_git(&workspace, &["init", "-q"]);
+    std::thread::sleep(Duration::from_millis(1100));
+
+    let (code, _out, err) = t.install_sh_env(&repo, &[workspace.to_str().unwrap(), "--campaigns"], &extra);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("restart the service yourself: systemctl --user restart zubug-campaign.service"),
+        "{err}"
+    );
 }
 
 #[test]
