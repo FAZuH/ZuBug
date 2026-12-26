@@ -1,10 +1,15 @@
 // The board as it ships (deploy/zb-serve/board/server.mjs), behind a stand-in for
 // the proxy and `zb serve`: it checks the token, sends the role header, and
 // answers /mcp. Needs `npm ci` in deploy/zb-serve/board.
+import { setDefaultTimeout } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fakeMcp, registerCleanup, scratchDir, scratchRepo, setupPlugin, ToolError, type FakeMcp, type HarnessOptions } from "../harness.ts"
+
+// Each board case starts a real Node board (SQLite and snapshot) and polls it: a loaded
+// runner can stretch that past Bun's 5 s default for the whole case, not just one wait.
+setDefaultTimeout(20_000)
 
 export const TOKEN = "board-token-000111222"
 const SERVER = join(import.meta.dir, "../../../../../deploy/zb-serve/board/server.mjs")
@@ -26,7 +31,7 @@ export interface Times {
   blockWarnHours: number
 }
 
-export async function until<T>(what: string, check: () => T | Promise<T>, ms = 4000): Promise<NonNullable<T>> {
+export async function until<T>(what: string, check: () => T | Promise<T>, ms = 10_000): Promise<NonNullable<T>> {
   const end = performance.now() + ms
   for (;;) {
     const value = await check()
@@ -48,6 +53,7 @@ export async function startBoard() {
   child.stderr!.on("data", (chunk) => output.push(String(chunk)))
   await new Promise<void>((resolve, reject) => {
     child.stdout!.on("data", (chunk) => String(chunk).includes("listening") && resolve())
+    child.once("error", (error) => reject(new Error(`the board did not start: ${error.message}${output.join("")}`)))
     child.once("exit", () => reject(new Error(`the board did not start: ${output.join("")}`)))
   })
   registerCleanup(
