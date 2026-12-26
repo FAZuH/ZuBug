@@ -52,6 +52,7 @@ fn fakes(t: &T, opencode: bool, uname: Option<&str>) -> Fakes {
         &bin.join("systemctl"),
         r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
+if [ "${FAKE_SYSTEMCTL_FAIL:-}" = "1" ]; then exit 1; fi
 case "$*" in
   *is-active*)
     [ "${FAKE_SYSTEMCTL_ACTIVE:-}" = "1" ] && exit 0 || exit 3
@@ -221,6 +222,47 @@ fn a_foreign_running_systemd_opencode_unit_is_skipped() {
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("opencode.service") && err.contains("left untouched"), "{err}");
     assert!(!t.home.join(".config/systemd/user/zubug-campaign.service").exists());
+}
+
+#[test]
+fn no_boot_service_flag_skips_the_boot_service_and_leaves_campaigns_off() {
+    let mut t = T::new();
+    let repo = ready_repo(&t);
+    let workspace = t.tmp.join("ws");
+    let f = fakes(&t, true, None);
+    let path = path_for(&f);
+    let extra = envs(&f, &path, &[]);
+
+    let (code, _out, err) = t.install_sh_env(
+        &repo,
+        &[workspace.to_str().unwrap(), "--no-boot-service"],
+        &extra,
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!t.home.join(".config/systemd/user/zubug-campaign.service").exists());
+    assert!(!t.home.join(".config/opencode/opencode.json").exists());
+    assert!(!f.systemctl_log.exists());
+    assert!(!workspace.join(".opencode/zubug/plugin.json").exists());
+}
+
+#[test]
+fn systemd_that_fails_warns_and_the_install_still_succeeds() {
+    let mut t = T::new();
+    let repo = ready_repo(&t);
+    let workspace = t.tmp.join("ws");
+    let f = fakes(&t, true, None);
+    let path = path_for(&f);
+    let extra = envs(&f, &path, &[("FAKE_SYSTEMCTL_FAIL", "1")]);
+
+    let (code, out, err) = t.install_sh_env(&repo, &[workspace.to_str().unwrap()], &extra);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("daemon-reload failed"), "{err}");
+    assert!(
+        t.home.join(".config/systemd/user/zubug-campaign.service").exists(),
+        "the unit is still written for a later systemd"
+    );
+    assert!(out.contains("zubug-campaign.service"), "{out}");
+    assert!(!workspace.join(".opencode/zubug/plugin.json").exists());
 }
 
 #[test]

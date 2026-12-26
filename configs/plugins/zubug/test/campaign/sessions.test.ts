@@ -196,7 +196,7 @@ describe("the foreman agent", () => {
     expect(harness.server.last().ready.workspace).toBe(false)
   })
 
-  test("a hunting session found on another agent is switched back to foreman before its next turn", async () => {
+  test("a hunting session found on another agent is switched back before its next turn", async () => {
     const server = fakeCampaignServer()
     server.mode.campaign = ASSIGNED
     const harness = await startCampaign(server)
@@ -210,6 +210,50 @@ describe("the foreman agent", () => {
     expect(harness.sessions.get(foreman)?.agent).toBe("foreman")
   })
 
+  test("a user prompt switches the hunting session back before the turn starts", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    harness.sessions.set(foreman, { agent: "tester" })
+
+    await harness.prompt(foreman)
+
+    expect(harness.switchCalls).toEqual([{ sessionID: foreman, agent: "foreman" }])
+    expect(harness.sessions.get(foreman)?.agent).toBe("foreman")
+  })
+
+  test("a failed switch back refuses both a prompt and a context turn", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    harness.sessions.set(foreman, { agent: "tester" })
+    harness.failSwitchAgent(2)
+
+    await expect(harness.prompt(foreman)).rejects.toThrow("not foreman")
+    await expect(harness.context(foreman)).rejects.toThrow("not foreman")
+  })
+
+  test("a stop-lift notice switches the hunting session back before its synthetic message", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+    await harness.tick()
+    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
+    server.stop({ mode: "force", interrupt: true })
+    await harness.tick()
+    server.mode.stop = null
+    harness.sessions.set(foreman, { agent: "tester" })
+
+    await harness.tick()
+
+    expect(harness.switchCalls).toEqual([{ sessionID: foreman, agent: "foreman" }])
+    expect(harness.told(foreman)).toEqual([expect.objectContaining({ resume: true })])
+  })
+
   test("a session opened by the user is never switched", async () => {
     const server = fakeCampaignServer()
     server.mode.campaign = ASSIGNED
@@ -218,19 +262,8 @@ describe("the foreman agent", () => {
     harness.sessions.set("ses_user", { agent: "tester" })
 
     await harness.context("ses_user")
+    await harness.prompt("ses_user")
 
     expect(harness.switchCalls).toEqual([])
-  })
-
-  test("a failed switch back refuses the turn", async () => {
-    const server = fakeCampaignServer()
-    server.mode.campaign = ASSIGNED
-    const harness = await startCampaign(server)
-    await harness.tick()
-    const foreman = harness.createdSessions.find((one) => one.input.agent === "foreman")!.id
-    harness.sessions.set(foreman, { agent: "tester" })
-    harness.failSwitchAgent(1)
-
-    await expect(harness.context(foreman)).rejects.toThrow("not foreman")
   })
 })

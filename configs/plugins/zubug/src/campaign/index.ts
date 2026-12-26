@@ -131,6 +131,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
   const registrations: RegistrationLike[] = [
     await hook("execute.before", (event) => controller.beforeTool(event)),
     await hook("execute.after", (event) => controller.afterTool({ ...event, zbTool: zbToolName(event.tool) })),
+    await ctx.session.hook("prompt", (event) => controller.beforePrompt(event.sessionID)),
     await ctx.session.hook("context", (event) => controller.beforeTurn(event.sessionID)),
   ]
 

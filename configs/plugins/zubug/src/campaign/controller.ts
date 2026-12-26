@@ -243,6 +243,16 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
+  const ensureRootAgent = async (sessionID: string): Promise<void> => {
+    const entry = await registry.resolve(sessionID)
+    if (entry && huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
+  }
+
+  /** Before a user prompt is turned into a model request: the agent can still be switched. */
+  const beforePrompt = async (sessionID: string): Promise<void> => {
+    await ensureRootAgent(sessionID)
+  }
+
   const beforeTurn = async (sessionID: string): Promise<void> => {
     const entry = await registry.resolve(sessionID)
     if (!entry) return
@@ -301,6 +311,8 @@ export function createController(deps: ControllerDeps) {
 
   const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
     try {
+      // A synthetic message has no prompt hook: switch before asking for a turn.
+      await ensureRootAgent(sessionID)
       await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
       return true
     } catch (error) {
@@ -538,6 +550,7 @@ export function createController(deps: ControllerDeps) {
   return {
     beforeTool,
     afterTool,
+    beforePrompt,
     beforeTurn,
     onEvent,
     tick,
