@@ -114,9 +114,11 @@ expands `~`), and `ZB_BUGCROWD_API_TOKEN` is trimmed as well. A leading `~` or
 accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
 `ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
-override is trimmed by the `discord-notify` plugin helper and does not expand
-`~` there, while the Rust server webhook resolution trims it and expands `~`. Shell callers such as `install.sh` and the container entrypoint check
-only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
+override is trimmed and does not expand `~` in both the `discord-notify`
+plugin helper and the Rust server webhook resolution, while the server's
+`server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` values are trimmed and
+expand a leading `~`. Shell callers such as `install.sh` and the container
+entrypoint check only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
 the plugins mirror the same chains where they resolve paths in TypeScript.
 
 | Root | Resolution order (highest first) | Default |
@@ -1779,7 +1781,9 @@ absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
 `role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
 stored value after the first report; `tokens` stay at zero). `applied` lists
-decided or expired request ids the plugin has handled.
+decided or expired request ids the plugin has handled. `campaign` and each
+`slots`, `findings` and `applied` entry are capped at 1 KiB, and each of those
+lists at 4096 entries; over-limit input answers `400`.
 A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
@@ -1816,10 +1820,11 @@ optional board `task`. The server strips secrets using `secrets.rs` and redacts 
 `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
-`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists at
-64 questions, 256 options and 256 answers; over-limit input answers `400` and
-is not truncated (answers must match option labels). A `needs_you` request's
-`detail` must not be blank. A permission that
+`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
+(64 questions, 256 options and 256 answers); over-limit input answers `400`
+and is not truncated. Question answers are checked only for one list per
+question, non-empty strings, and exactly one for a single-select; option labels
+are not matched. A `needs_you` request's `detail` must not be blank. A permission that
 matches a campaign grant is answered `status: decided, outcome:
 approved_campaign` at once; otherwise it waits with a deadline (the campaign's
 permission timeout; a question has one too, `needs_you` has `deadline: null`).
@@ -1838,10 +1843,12 @@ requests become `stale`. Pending lists sort by deadline, requests without one
 last. Decisions reach the machine in `decisions` until it lists the id in
 `applied`; a `needs_you` decision carries its `task`.
 
-`zb serve` posts one background Discord message per new pending request when
+`zb serve` sends one background Discord message per new pending request when
 `server.origin` and a 0600 webhook file are set (`server.webhook_file`,
 `ZUBUG_SERVE_WEBHOOK_FILE`, `DISCORD_NOTIFY_SECRETS_FILE` or the default
-`<config dir>/secrets/discord/notify.key`). The message is only
+`<config dir>/secrets/discord/notify.key`). Delivery is best effort: at most
+four sends run at once, a send beyond that is dropped with a log line (never
+the webhook URL), and request handling never waits on it. The message is only
 `A request is waiting` plus `<server.origin>/permissions`; the webhook URL is
 never logged or returned. No outgoing request is made when either is unset.
 
