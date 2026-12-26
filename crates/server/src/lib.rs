@@ -1,5 +1,6 @@
 mod access;
 pub mod auth;
+pub mod campaigns;
 mod committer;
 mod files;
 pub mod httpd;

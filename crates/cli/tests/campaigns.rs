@@ -1,5 +1,23 @@
 mod common;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+
 use common::*;
+use serde_json::json;
+use serde_json::Value;
 
 const CAMPAIGN_TABLES: &[&str] = &[
     "campaign_budget_settings",
@@ -11,6 +29,293 @@ const CAMPAIGN_TABLES: &[&str] = &[
     "campaign_stops",
     "campaign_slots",
 ];
+const TOKEN: &str = "campaigns-test-token-0123456789";
+const PASSWORD: &str = "correct horse battery staple";
+const REVIEWER: &str = "dana";
+const REVIEWER_PASSWORD: &str = "reviewer password phrase";
+
+fn write_token(dir: &Path) -> PathBuf {
+    let path = dir.join("server-token");
+    std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+struct Serve {
+    child: Child,
+    port: u16,
+    #[allow(dead_code)]
+    log: Arc<Mutex<String>>,
+}
+
+impl Serve {
+    fn start(t: &T) -> Self {
+        let token = write_token(&t.tmp);
+        let mut cmd = Command::new(zb_bin());
+        cmd.args([
+            "--root",
+            &t.root.display().to_string(),
+            "serve",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--token-file",
+            &token.display().to_string(),
+        ]);
+        isolate_zb_env(&mut cmd, &t.home);
+        cmd.current_dir(&t.tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("spawn zb serve");
+        let stderr = child.stderr.take().expect("serve stderr");
+        let mut reader = BufReader::new(stderr);
+        let mut seen = String::new();
+        let mut port = None;
+        for _ in 0..20 {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            seen.push_str(&line);
+            if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                port = digits.parse::<u16>().ok();
+                if port.is_some() {
+                    break;
+                }
+            }
+        }
+        let port = port.unwrap_or_else(|| {
+            panic!(
+                "zb serve did not print a listening address; stderr so far: {}",
+                seen
+            )
+        });
+        let log = Arc::new(Mutex::new(seen));
+        let drain_log = log.clone();
+        std::thread::spawn(move || {
+            let mut rest = String::new();
+            let _ = reader.read_to_string(&mut rest);
+            drain_log.lock().unwrap().push_str(&rest);
+        });
+        Serve { child, port, log }
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if self.child.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("response is not JSON ({}): {:?}", e, self.text()))
+    }
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+    fn cookie(&self) -> String {
+        self.header("set-cookie")
+            .expect("set-cookie header")
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+}
+
+fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
+        method, path, port
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{}: {}\r\n", name, value));
+    }
+    if let Some(body) = body {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    if let Some(body) = body {
+        stream.write_all(body).unwrap();
+    }
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line: {:?}", status_line));
+    let mut headers_out = vec![];
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').expect("response header");
+        headers_out.push((name.trim().to_string(), value.trim().to_string()));
+    }
+    let length = headers_out
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value.parse::<usize>().unwrap())
+        .unwrap_or(0);
+    let mut out = vec![0u8; length];
+    reader.read_exact(&mut out).unwrap();
+    HttpResponse {
+        status,
+        headers: headers_out,
+        body: out,
+    }
+}
+
+struct Web {
+    serve: Serve,
+    admin: String,
+    reviewer: String,
+}
+
+impl Web {
+    fn start(t: &T) -> Web {
+        t.init();
+        let serve = Serve::start(t);
+        let port = serve.port;
+        let origin = format!("http://127.0.0.1:{port}");
+        let setup_body = json!({"password": PASSWORD}).to_string();
+        let setup = http_request(
+            port,
+            "POST",
+            "/api/auth/setup",
+            &[
+                ("Content-Type", "application/json"),
+                ("Origin", origin.as_str()),
+            ],
+            Some(setup_body.as_bytes()),
+        );
+        assert_eq!(setup.status, 200, "setup: {}", setup.text());
+        let admin = setup.cookie();
+        let account_body = json!({"name": REVIEWER, "password": REVIEWER_PASSWORD}).to_string();
+        let created = http_request(
+            port,
+            "POST",
+            "/api/accounts",
+            &[
+                ("Content-Type", "application/json"),
+                ("Origin", origin.as_str()),
+                ("Cookie", admin.as_str()),
+            ],
+            Some(account_body.as_bytes()),
+        );
+        assert_eq!(created.status, 201, "create reviewer: {}", created.text());
+        let login_body = json!({"name": REVIEWER, "password": REVIEWER_PASSWORD}).to_string();
+        let login = http_request(
+            port,
+            "POST",
+            "/api/auth/login",
+            &[
+                ("Content-Type", "application/json"),
+                ("Origin", origin.as_str()),
+            ],
+            Some(login_body.as_bytes()),
+        );
+        assert_eq!(login.status, 200, "reviewer login: {}", login.text());
+        let reviewer = login.cookie();
+        Web {
+            serve,
+            admin,
+            reviewer,
+        }
+    }
+
+    fn admin(&self, method: &str, path: &str, body: Option<&Value>) -> HttpResponse {
+        self.request(method, path, Some(&self.admin), body, &[])
+    }
+
+    fn reviewer(&self, method: &str, path: &str, body: Option<&Value>) -> HttpResponse {
+        self.request(method, path, Some(&self.reviewer), body, &[])
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: Option<&Value>,
+        extra: &[(&str, &str)],
+    ) -> HttpResponse {
+        let origin = format!("http://127.0.0.1:{}", self.serve.port);
+        let mut headers: Vec<(&str, &str)> = vec![];
+        if let Some(cookie) = cookie {
+            headers.push(("Cookie", cookie));
+        }
+        if method != "GET"
+            && !extra
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            headers.push(("Origin", &origin));
+        }
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json"));
+        }
+        headers.extend_from_slice(extra);
+        let text = body.map(Value::to_string);
+        http_request(
+            self.serve.port,
+            method,
+            path,
+            &headers,
+            text.as_deref().map(str::as_bytes),
+        )
+    }
+}
 
 #[test]
 fn init_migrates_a_v4_store_with_existing_data_to_the_campaign_schema() {
@@ -71,4 +376,227 @@ fn init_migrates_a_v4_store_with_existing_data_to_the_campaign_schema() {
         [],
     )
     .unwrap();
+}
+
+#[test]
+fn web_campaign_routes_follow_the_contract_and_are_admin_only() {
+    let t = T::new();
+    let web = Web::start(&t);
+
+    let budgets = web.admin("GET", "/api/budgets", None);
+    assert_eq!(budgets.status, 200, "{}", budgets.text());
+    assert_eq!(budgets.json()["warn_grace"]["percent"], json!(120));
+
+    let settings = json!({
+        "fleet": {
+            "tokens": {"limit": 5000000, "mode": "warn"},
+            "subagents": {"limit": 4}
+        },
+        "machines": {
+            "hunt-box-1": {"tokens": {"limit": 2000000, "mode": "warn"}}
+        },
+        "warn_grace": {"percent": 120, "seconds": 300}
+    });
+    let saved = web.admin("POST", "/api/budgets", Some(&settings));
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(saved.json(), settings);
+    let bad = web.admin(
+        "POST",
+        "/api/budgets",
+        Some(&json!({"fleet": {"tokens": {"limit": 1, "mode": "nope"}}})),
+    );
+    assert_eq!(bad.status, 400, "{}", bad.text());
+    let foreign_origin = web.request(
+        "POST",
+        "/api/budgets",
+        Some(&web.admin),
+        Some(&settings),
+        &[("Origin", "http://elsewhere.example")],
+    );
+    assert_eq!(foreign_origin.status, 403);
+
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Look at the export features.",
+            "targets": ["app.example.com"],
+            "coordinator_machine": "hunt-box-1",
+            "permission_timeout_minutes": 30
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let campaign = created.json();
+    assert_eq!(campaign["status"], json!("prepared"));
+    assert_eq!(campaign["id"], json!("c-1"));
+    assert_eq!(campaign["started_at"], Value::Null);
+    assert_eq!(campaign["ended_at"], Value::Null);
+    let id = campaign["id"].as_str().unwrap().to_string();
+
+    let duplicate = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Another"
+        })),
+    );
+    assert_eq!(duplicate.status, 409, "{}", duplicate.text());
+
+    let updated = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}"),
+        Some(&json!({
+            "instruction": "Updated instruction",
+            "targets": ["new.example.com"],
+            "permission_timeout_minutes": 20,
+            "programs": ["example-platform/other"],
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(updated.status, 200, "{}", updated.text());
+    assert_eq!(updated.json()["instruction"], json!("Updated instruction"));
+    assert_eq!(
+        updated.json()["programs"],
+        json!(["example-platform/other"])
+    );
+
+    let detail = web.admin("GET", &format!("/api/campaigns/{id}"), None);
+    assert_eq!(detail.status, 200, "{}", detail.text());
+    let detail = detail.json();
+    assert_eq!(detail["campaign"]["id"], json!(id));
+    assert_eq!(detail["usage"]["fleet"]["tokens"], json!(0));
+    assert_eq!(detail["stops"], json!([]));
+    assert_eq!(detail["waiting"], Value::Null);
+    assert_eq!(detail["findings"], json!([]));
+    assert_eq!(detail["grants"], json!([]));
+    assert_eq!(detail["limits"][0]["scope"], json!("fleet"));
+
+    let started = web.admin("POST", &format!("/api/campaigns/{id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+    assert_eq!(started.json()["status"], json!("running"));
+    assert!(started.json()["started_at"].is_string());
+
+    let second = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Next campaign",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(second.status, 201, "{}", second.text());
+    let second_id = second.json()["id"].as_str().unwrap().to_string();
+    let list = web.admin("GET", "/api/campaigns?limit=1&offset=0", None);
+    assert_eq!(list.status, 200, "{}", list.text());
+    let list = list.json();
+    assert_eq!(list["count"], json!(1));
+    assert_eq!(list["total"], json!(2));
+    assert_eq!(list["campaigns"][0]["id"], json!(second_id));
+
+    let conflicting_start = web.admin("POST", &format!("/api/campaigns/{second_id}/start"), None);
+    assert_eq!(
+        conflicting_start.status,
+        409,
+        "{}",
+        conflicting_start.text()
+    );
+
+    let stopped = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped.status, 200, "{}", stopped.text());
+    assert_eq!(stopped.json()["status"], json!("stopped"));
+    let detail = web
+        .admin("GET", &format!("/api/campaigns/{id}"), None)
+        .json();
+    let stop = &detail["stops"][0];
+    assert_eq!(stop["scope"], json!("fleet"));
+    assert_eq!(stop["cause"], json!("admin"));
+    assert_eq!(stop["mode"], json!("force"));
+    assert_eq!(stop["interrupt"], json!(true));
+    assert!(stop.get("budget").is_none());
+
+    let resumed = web.admin("POST", &format!("/api/campaigns/{id}/resume"), None);
+    assert_eq!(resumed.status, 200, "{}", resumed.text());
+    assert_eq!(resumed.json()["status"], json!("running"));
+    let detail = web
+        .admin("GET", &format!("/api/campaigns/{id}"), None)
+        .json();
+    assert_eq!(detail["stops"], json!([]));
+
+    let stopped_again = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/stop"),
+        Some(&json!({})),
+    );
+    assert_eq!(stopped_again.status, 200, "{}", stopped_again.text());
+    let ended = web.admin("POST", &format!("/api/campaigns/{second_id}/start"), None);
+    assert_eq!(ended.status, 200, "{}", ended.text());
+    let old = web
+        .admin("GET", &format!("/api/campaigns/{id}"), None)
+        .json();
+    assert_eq!(old["campaign"]["status"], json!("ended"));
+    assert!(old["campaign"]["ended_at"].is_string());
+
+    let discarded = web.admin("DELETE", &format!("/api/campaigns/{id}"), None);
+    assert_eq!(discarded.status, 409, "{}", discarded.text());
+
+    let machines = web.admin("GET", "/api/machines", None);
+    assert_eq!(machines.status, 200, "{}", machines.text());
+    assert_eq!(machines.json()["count"], json!(0));
+    let machine = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"auto_accept": true})),
+    );
+    assert_eq!(machine.status, 200, "{}", machine.text());
+    let machine = machine.json();
+    assert_eq!(machine["name"], json!("hunt-box-1"));
+    assert_eq!(machine["auto_accept"], json!(true));
+    assert_eq!(machine["healthy"], json!(false));
+    assert_eq!(machine["problems"], json!(["no_check_in"]));
+    let machines = web.admin("GET", "/api/machines", None).json();
+    assert_eq!(machines["total"], json!(1));
+    let bad_toggle = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"auto_accept": "yes"})),
+    );
+    assert_eq!(bad_toggle.status, 400);
+
+    // Every new web route is admin only: no session is 401, reviewer is 403.
+    let routes: Vec<(&str, String)> = vec![
+        ("GET", "/api/budgets".to_string()),
+        ("POST", "/api/budgets".to_string()),
+        ("GET", "/api/campaigns".to_string()),
+        ("POST", "/api/campaigns".to_string()),
+        ("GET", format!("/api/campaigns/{id}")),
+        ("POST", format!("/api/campaigns/{id}")),
+        ("DELETE", format!("/api/campaigns/{id}")),
+        ("POST", format!("/api/campaigns/{id}/start")),
+        ("POST", format!("/api/campaigns/{id}/stop")),
+        ("POST", format!("/api/campaigns/{id}/resume")),
+        ("GET", "/api/machines".to_string()),
+        ("POST", "/api/machines/hunt-box-1".to_string()),
+    ];
+    for (method, path) in &routes {
+        let unauth = web.request(method, path, None, None, &[]);
+        assert_eq!(unauth.status, 401, "{method} {path}: {}", unauth.text());
+        let denied = web.reviewer(method, path, None);
+        assert_eq!(denied.status, 403, "{method} {path}: {}", denied.text());
+    }
+
+    let wrong = web.request(
+        "GET",
+        "/api/campaigns",
+        None,
+        None,
+        &[("Authorization", "Bearer wrong-token")],
+    );
+    assert_eq!(wrong.status, 401);
 }
