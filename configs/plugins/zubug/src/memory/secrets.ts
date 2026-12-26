@@ -24,8 +24,8 @@ const HEADERS: RegExp[] = [
 const KEYWORD =
   "(?:password|passwd|pwd|passphrase|passcode|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|session[_-]?id|sessionid|auth[_-]?token|cookie|credential|creds?)"
 
-const ASSIGNED = new RegExp(`\\b${KEYWORD}\\s*(?:[:=]|->)\\s*["'\`]?(\\S+)`, "i")
-const PROSE = new RegExp(`\\b${KEYWORD}\\s+(?:is|was)\\s+["'\`]?(\\S+)`, "i")
+const ASSIGNED = new RegExp(`\\b${KEYWORD}\\s*(?:[:=]|->)\\s*["'\`]?(\\S+)`, "gi")
+const PROSE = new RegExp(`\\b${KEYWORD}\\s+(?:is|was)\\s+["'\`]?(\\S+)`, "gi")
 const OPAQUE = /(?:^|[^A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{32,})(?=$|[^A-Za-z0-9+/=_-])/g
 const LONG_TOKEN = /^[A-Za-z0-9+/=_-]{32,}$/
 const HEX = /^[0-9a-fA-F]{24,}$/
@@ -52,10 +52,12 @@ function secretValue(value: string): boolean {
 export function looksLikeCredential(text: string): boolean {
   if (PREFIXED.some((pattern) => pattern.test(text))) return true
   if (HEADERS.some((pattern) => pattern.test(text))) return true
-  const assigned = ASSIGNED.exec(text)
-  if (assigned && secretValue(assigned[1]!)) return true
-  const prose = PROSE.exec(text)
-  if (prose && secretValue(prose[1]!)) return true
+  for (const assigned of text.matchAll(ASSIGNED)) {
+    if (secretValue(assigned[1]!)) return true
+  }
+  for (const prose of text.matchAll(PROSE)) {
+    if (secretValue(prose[1]!)) return true
+  }
   for (const match of text.matchAll(OPAQUE)) {
     if (opaque(match[1]!)) return true
   }

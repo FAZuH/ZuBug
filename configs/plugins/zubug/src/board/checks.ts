@@ -43,6 +43,7 @@ function snapshot({ front, watcher, now }: CheckContext, sessionID: string, as: 
     front.served.clear()
     const at = now()
     front.snapshot = listTasks(watcher().client, as, undefined).then((tasks) => {
+      front.lastTasks = tasks
       // Only tasks still left stay suspects.
       const left = new Set(tasks.filter(ranOut).map(leftKey))
       for (const key of front.suspects) if (!left.has(key)) front.suspects.delete(key)

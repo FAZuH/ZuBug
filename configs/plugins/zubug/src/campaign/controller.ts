@@ -35,6 +35,13 @@ export interface SessionActions {
   }): Promise<unknown>
 }
 
+export interface ChildAdmission {
+  /** Ties the created child to the slot, so its end releases it. */
+  attach(child: string): Promise<void>
+  /** Releases the slot when the child could not be created or prompted. */
+  abandon(): Promise<void>
+}
+
 export interface ControllerDeps {
   state: CampaignState
   runtime: CampaignRuntime
@@ -195,6 +202,48 @@ export function createController(deps: ControllerDeps) {
         map.delete(key)
         if (map.size <= 1500) break
       }
+    }
+  }
+
+  const admitChild = async (
+    sessionID: string,
+    label: string,
+    options: { slot?: boolean } = {},
+  ): Promise<ChildAdmission | undefined> => {
+    const entry = await registry.resolve(sessionID)
+    if (!entry) return undefined
+    const why = refusal(entry)
+    if (why) throw new Error(`ZuBug campaign: no new subagent, ${why}`)
+    const counted = options.slot !== false && countsAsChild(entry, "memory")
+    if (!counted) return { attach: async () => {}, abandon: async () => {} }
+    const id = `s-${sessionID}-${label}`
+    const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
+    if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
+    let answer
+    try {
+      answer = await client.putSlot(id, { campaign: entry.campaign, machine: deps.machine, session: sessionID })
+    } catch (error) {
+      throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
+    }
+    if (!answer.granted)
+      throw new Error(
+        `ZuBug campaign: no subagent slot (${answer.reason}). Nothing new starts until the server grants one.`,
+      )
+    state.slots[id] = { session: sessionID, campaign: entry.campaign, at: now(), ends: 0 }
+    await persist()
+    return {
+      async attach(child: string): Promise<void> {
+        const slot = state.slots[id]
+        if (!slot) return
+        slot.child = child
+        if (run(child).ends > slot.ends) settle(child)
+        await persist()
+      },
+      async abandon(): Promise<void> {
+        if (!state.slots[id]) return
+        release(id)
+        await persist()
+      },
     }
   }
 
@@ -561,6 +610,7 @@ export function createController(deps: ControllerDeps) {
     beforeTool,
     afterTool,
     beforeTurn,
+    admitChild,
     onEvent,
     tick,
     /** Resolves when the slot and request operations on their way are done. */

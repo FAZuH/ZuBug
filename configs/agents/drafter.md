@@ -143,6 +143,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 You build the submission packet. You do not decide what the finding is.

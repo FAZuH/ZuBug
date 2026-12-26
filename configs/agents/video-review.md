@@ -140,6 +140,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You gate the video before the human sees it. You do not re-record, edit the

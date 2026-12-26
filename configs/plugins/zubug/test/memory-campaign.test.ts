@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../src/campaign/index.ts"
 import { cleanupAll, flush, registerCleanup } from "./harness.ts"
 import { setLabels, startBoard, startPlugin, startProxy, taskOf, until } from "./board/world.ts"
-import { fakeCampaignServer } from "./campaign/fake.ts"
+import { CAMPAIGN, fakeCampaignServer } from "./campaign/fake.ts"
 import { AGENT_TOKEN, SUMMARIZER_TOKEN, startFakeOptmem, type FakeOptmem } from "./memory/fake.ts"
 
 afterEach(cleanupAll)
@@ -200,6 +200,87 @@ describe("memory subagent in a campaign", () => {
       decision: "once",
     })
     expect(server.requestPuts.length).toBe(before)
+  })
+})
+
+describe("memory summary child campaign gating", () => {
+  const memoryChild = (plugin: Awaited<ReturnType<typeof world>>["plugin"]) =>
+    plugin.createdSessions.find((session) => session.agent === "memory")
+
+  test("a stopped campaign refuses the child until a later trigger", async () => {
+    const { server, plugin, tick, task } = await world()
+    await task("ses_hunter", PROGRAM, "login")
+    server.stop({ mode: "soft" })
+    await tick()
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
+    await until("the stopped refusal", () => plugin.errors.find((error) => /no new subagent.*stop applies/.test(error)))
+    expect(memoryChild(plugin)).toBeUndefined()
+    expect(server.slotPuts).toEqual([])
+
+    server.mode.stop = null
+    await tick()
+    await plugin.idle("ses_hunter")
+    const created = await until("a memory summary child after the stop lifts", () => memoryChild(plugin))
+    expect(created.parentID).toBe("ses_hunter")
+    const slot = server.slotPuts.at(-1)!
+    expect(slot.slot.startsWith("s-ses_hunter-memory-")).toBe(true)
+    expect(slot.body).toEqual({ campaign: "c-3", machine: "box-a", session: "ses_hunter" })
+    await tick()
+    expect(server.last().slots).toContain(slot.slot)
+  })
+
+  test("a slot refused at the cap waits for a later trigger", async () => {
+    const { server, plugin, tick, task } = await world()
+    await task("ses_hunter", PROGRAM, "login")
+    server.mode.slot = { granted: false, reason: "fleet_cap" }
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
+    await until("the cap refusal", () => plugin.errors.find((error) => /fleet_cap/.test(error)))
+    expect(memoryChild(plugin)).toBeUndefined()
+    expect(server.slotPuts).toHaveLength(1)
+
+    server.mode.slot = { granted: true }
+    await plugin.idle("ses_hunter")
+    await until("a memory summary child once a slot is granted", () => memoryChild(plugin))
+    expect(server.slotPuts).toHaveLength(2)
+    const granted = server.slotPuts.at(-1)!.slot
+    await tick()
+    expect(server.last().slots).toContain(granted)
+    expect(server.last().slots).not.toContain(server.slotPuts[0]!.slot)
+  })
+
+  test("an unhealthy machine with no assignment refuses the child until it is healthy", async () => {
+    const { server, plugin, tick, task } = await world()
+    await task("ses_hunter", PROGRAM, "login")
+    server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    await tick()
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
+    await until("the unhealthy refusal", () => plugin.errors.find((error) => /no assignment/.test(error)))
+    expect(memoryChild(plugin)).toBeUndefined()
+    expect(server.slotPuts).toEqual([])
+
+    server.mode.campaign = CAMPAIGN
+    await tick()
+    await plugin.idle("ses_hunter")
+    await until("a memory summary child once healthy", () => memoryChild(plugin))
+    expect(server.slotPuts).toHaveLength(1)
+  })
+
+  test("the slot is freed when the memory child ends", async () => {
+    const { server, plugin, tick, task } = await world()
+    await task("ses_hunter", PROGRAM, "login")
+    await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
+    await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
+    const created = await until("a memory summary child", () => memoryChild(plugin))
+    const slot = server.slotPuts.at(-1)!.slot
+    await flush()
+    await flush()
+    plugin.emitData("session.execution.succeeded", { sessionID: String(created.id) })
+    await until("the slot delete", () => server.slotDeletes.includes(slot))
+    await tick()
+    expect(server.last().slots).not.toContain(slot)
   })
 })
 

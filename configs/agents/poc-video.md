@@ -209,6 +209,12 @@ permissions:
   - action: zubug_needs_you
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 You record the verified PoC. The `poc` verifier already returned `PASS`: you do

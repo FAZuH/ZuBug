@@ -391,7 +391,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       const entry = watcher.sessions[sessionID]
       if (!session || !entry) return []
-      const tasks = await programs.heldTasks(session, entry).catch(() => [])
+      const tasks = await programs.heldTasks(session, entry, front.lastTasks ?? []).catch(() => [])
       return [
         ...new Set(
           tasks

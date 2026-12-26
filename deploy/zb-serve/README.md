@@ -13,7 +13,8 @@ memory at `/memory/` through the same proxy. See
 [OptMem memory service](#optmem-memory-service).
 
 The `zb-serve` image alone still works without the other two. It then has no
-board and answers `/memory/` with `502` unless optmem is running.
+board, and nothing serves `/memory/` unless the proxy is running; with the proxy
+but no optmem, the proxy answers `/memory/` with `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -385,8 +386,8 @@ On a hunting machine, configure the plugin with `ZUBUG_MEMORY_URL` (the
 `ZUBUG_MEMORY_TOKEN` (the `agent` token) and optionally
 `ZUBUG_MEMORY_SUMMARIZER_TOKEN` (the `summarizer` token). The plugin settings
 are in [configs/plugins/zubug/README.md](../../configs/plugins/zubug/README.md).
-When optmem is not running, the `/memory/` path answers `502`; agents keep
-working without memory.
+When optmem is not running, the proxy answers `/memory/` with `502`; agents
+keep working without memory.
 
 Back up the `optmem-data` volume (token file and database) with the service
 stopped, so the WAL is flushed:

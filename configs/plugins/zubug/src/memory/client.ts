@@ -7,7 +7,7 @@ export const TOOL_TIMEOUT_MS = 5_000
 export const SUMMARY_TIMEOUT_MS = 10_000
 export const MEMORY_VIEW_LINES = 96
 
-const STORE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+const STORE = /^(?!\.\.?\/)[A-Za-z0-9._-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/
 const UNSAFE_TOKEN = /[\s\u0000-\u001f\u007f-\u009f]/
 
 export type MemoryFetch = (input: string, init: RequestInit) => Promise<Response>

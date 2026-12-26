@@ -822,6 +822,7 @@ const server = {
       memory = await startMemory(ctx, {
         projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
         board,
+        campaigns,
         log,
         seams: ctx.options?._memory as MemorySeams | undefined,
       })
