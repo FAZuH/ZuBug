@@ -1,0 +1,38 @@
+%% Planned design (#381). Not built yet.
+sequenceDiagram
+  participant A as Agent
+  participant P as Plugin
+  participant S as Server
+  participant D as Discord
+  actor U as You
+  alt Permission request ("ask")
+    A->>P: Tool call needs permission
+    alt Auto accept is on for this machine (set on the web, off by default)
+      P->>A: Accepted on the machine, nothing sent to the server
+    else Already allowed for this campaign
+      P->>A: Accepted, you are not asked again
+    else Ask you
+      P->>S: Post as a permission, with secrets removed (agent waits)
+      S->>D: Message with a link, no request details
+      D->>U: Notification
+      alt You answer within 30 min (default)
+        U->>S: Approve once, allow for this campaign, or refuse
+        P->>S: Poll for the answer
+        P->>A: Apply it
+      else Timeout
+        P->>A: Refuse, with the reason
+      end
+    end
+  else Agent question
+    A->>P: Asks you a question
+    P->>S: Post as a question, with secrets removed (agent waits)
+    S->>D: Message with a link, no request details
+    D->>U: Notification
+    alt You answer within 30 min (default)
+      U->>S: Write or pick an answer
+      P->>S: Poll for the answer
+      P->>A: Pass the answer on
+    else Timeout
+      P->>A: Cancel, the agent decides for itself
+    end
+  end

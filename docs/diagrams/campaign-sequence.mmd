@@ -1,0 +1,22 @@
+%% Planned design (#381). Not built yet.
+sequenceDiagram
+  actor U as You
+  participant S as Server
+  participant P as Plugins
+  participant C as Coordinator
+  participant O as Orchestrator
+  U->>S: Set fleet and machine budgets, stop modes and subagent caps
+  U->>S: Create campaign (programs, instructions, targets)
+  S->>P: Pick coordinator machine (your choice or random)
+  P->>C: Start coordinator with instructions
+  C->>S: Create board tasks
+  P->>O: Start one on each healthy machine
+  loop Until a fleet budget is reached (a machine budget stops only that machine)
+    O->>S: Claim a task and get a subagent slot
+    O->>O: Hunt with subagents
+    P->>S: Report tokens and findings
+    S->>C: Tasks running low
+    C->>S: Add more tasks
+  end
+  S->>P: Budget reached
+  P->>O: Apply stop mode

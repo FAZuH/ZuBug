@@ -1,0 +1,10 @@
+%% Planned design (#381). Not built yet.
+stateDiagram-v2
+  state "Waiting for quota" as Quota
+  [*] --> Running: you start it
+  Running --> Quota: quota runs out
+  Quota --> Running: quota resets
+  Running --> Stopping: budget reached or you stop it
+  Quota --> Stopping: budget reached or you stop it
+  Stopping --> Stopped: work has ended
+  Stopped --> Running: you raise the budget

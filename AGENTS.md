@@ -17,6 +17,7 @@ the `zb` CLI. It is not the data store and it is not installed.
   Mermaid-only, and no PNG, SVG or other images belong anywhere else.
   Rendered PNGs under `docs/` generated from their `.mmd` sources are
   exempt (`docs/` is human-facing; `configs/` stays Mermaid-only).
+- Keep `docs/diagrams/*.mmd` current when what they show changes, and re-render its PNG with `opencode-diagram.sh docs/diagrams/<name>.mmd` after any edit.
 - `configs/` ships as-is: skills in `configs/skills/` link to
   `<ws>/.agents/skills/`, slash commands in `configs/commands/` to
   `<ws>/.opencode/commands/`.

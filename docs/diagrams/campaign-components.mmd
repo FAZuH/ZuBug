@@ -1,0 +1,24 @@
+%% Planned design (#381). Not built yet.
+flowchart TD
+  U([You]) -->|"set fleet and machine budgets, create campaign, instruct, stop"| S["zb server + web + board<br/>fleet and machine budgets and counts, campaigns,<br/>subagent slots, machine health, permissions"]
+  subgraph M1[Machine 1]
+    P1["Plugin<br/>enforces fleet and machine limits"]
+    C[Coordinator]
+    O1[Orchestrator]
+    H1["Hunters, PoC, ..."]
+    P1 --> C
+    P1 --> O1
+    O1 --> H1
+  end
+  subgraph M2[Machine 2]
+    P2["Plugin<br/>enforces fleet and machine limits"]
+    O2[Orchestrator]
+    H2["Hunters, PoC, ..."]
+    P2 --> O2
+    O2 --> H2
+  end
+  P1 <-->|checks in| S
+  P2 <-->|checks in| S
+  C -->|adds tasks| B[(Board)]
+  O1 -->|claims tasks| B
+  O2 -->|claims tasks| B
