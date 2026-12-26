@@ -1041,6 +1041,9 @@ fn plan_import(
                     }
                 }
             };
+            if kind == "finding" && status == "created" {
+                plan.events_appended += 1;
+            }
             action.status = Some(status);
             if !item.events.is_empty() {
                 match record

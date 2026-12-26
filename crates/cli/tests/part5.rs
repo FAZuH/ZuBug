@@ -95,7 +95,7 @@ fn test_import_records_happy_path_every_kind_with_files() {
     assert_eq!(code, 0, "{}", err);
     assert!(out.contains("program: 1 created"), "{}", out);
     assert!(out.contains("files: 5 copied"), "{}", out);
-    assert!(out.contains("events: 1 appended"), "{}", out);
+    assert!(out.contains("events: 2 appended"), "{}", out);
     assert!(t.record_exists(&t.root.join("platforms/hackerone.json")));
     assert!(t.record_exists(&t.root.join("vendors/acme.json")));
     let program_dir = t.root.join("programs/hackerone/acme");
