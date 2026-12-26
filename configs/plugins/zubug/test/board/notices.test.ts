@@ -146,7 +146,7 @@ describe("claim warning", () => {
 describe("subagents", () => {
   const family = () =>
     new Map<string, { agent?: string; parentID?: string }>([
-      ["ses_parent", { agent: "orchestrator" }],
+      ["ses_parent", { agent: "foreman" }],
       ["ses_child", { agent: "hunter", parentID: "ses_parent" }],
     ])
 

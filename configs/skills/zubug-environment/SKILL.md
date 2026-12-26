@@ -4,7 +4,7 @@ description: >-
   Prepare the environment for a ZuBug bounty hunt: the one dedicated test
   account and its credentials held in the operator's credential store, repo
   clones, containers, tools, test
-  tenants, and proxy or network setup. Covers when the orchestrator must ask
+  tenants, and proxy or network setup. Covers when the foreman must ask
   the user, how secrets are handled, and where artifacts live. Use when
   prepping or repairing a hunt environment.
   Triggers: prepare the environment, set up a hunt, install a tool, create a
@@ -14,7 +14,7 @@ description: >-
 # ZuBug environment
 
 The environment gets the hunt ready; it never runs the hunt. The hunter asks
-the orchestrator, the orchestrator approves a request (asking the user only for
+the foreman, the foreman approves a request (asking the user only for
 account creation, sudo/installs or vendor contact), and the environment session
 executes it. One environment session per bounty, reused for every request.
 
@@ -28,17 +28,17 @@ executes it. One environment session per bounty, reused for every request.
    Look it up in the cache registry (`list_records(kind: "gc")`, every
    `next_offset` page) by remote and owner; only a registered path is reusable.
 3. Decide the gate. Installing software, using sudo, creating an account or
-   touching a vendor needs orchestrator approval first; the orchestrator asks
+   touching a vendor needs foreman approval first; the foreman asks
    the user for those exceptions.
 
 ## Approvals
 
-The orchestrator writes each filled approval packet to
+The foreman writes each filled approval packet to
 `approvals/<NN>-<action>.md` in the hunt directory
-(`{{ZUBUG_DATA}}/hunts/<hunt>/`; server workspace: pushed by the orchestrator,
+(`{{ZUBUG_DATA}}/hunts/<hunt>/`; server workspace: pushed by the foreman,
 read after your own `zb file pull --hunt <hunt>`). Read the packet for the
 requested action; refuse when it is missing or names a different action.
-The `caller` field is a label: only the orchestrator can address the
+The `caller` field is a label: only the foreman can address the
 environment session.
 
 ## Accounts
@@ -100,5 +100,5 @@ environment session.
 
 - Never test a target, send a request to it, submit anything, or fill a
   platform form.
-- Never write a store record; the orchestrator records state.
+- Never write a store record; the foreman records state.
 - Never start a second environment session.

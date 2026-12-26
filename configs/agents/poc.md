@@ -268,7 +268,7 @@ allowed set, stop before running it.
 2. Fill `.agents/skills/zubug-workflow/templates/approval-packet.md` into the
    finding's `.scratch/approval-packet.md` with the exact scope, limits, stop
    conditions, and what only the user can provide, and hand it to the
-   orchestrator.
+   foreman.
 3. Never improvise around a rule. Never submit, never fill a platform form,
    never contact a vendor. The user performs the final submit.
 

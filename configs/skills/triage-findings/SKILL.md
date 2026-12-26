@@ -43,7 +43,7 @@ Each list is one page: follow `next_offset` until it is gone before ranking.
 `duplicate` and `resolved` are history. `stats` counts every finding into
 exactly one bucket, so the totals are the honest picture of the pipeline.
 
-State is the orchestrator's claim, not proof the artifacts exist. For the
+State is the foreman's claim, not proof the artifacts exist. For the
 winner, confirm the package on disk: `get_path(finding: <ref>)` (server
 workspace: `zb file pull --finding <ref>`),
 `read_artifact(ref: <ref>)` (for `FORM.md` and `NOTES.md`, with

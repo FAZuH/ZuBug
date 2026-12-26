@@ -1,6 +1,6 @@
 # Handoff: <hunt> / <finding>
 
-A context packet for a fresh agent. The orchestrator reads this, not `REPORT.md`.
+A context packet for a fresh agent. The foreman reads this, not `REPORT.md`.
 
 - State: `positive` | `provisional` | `negative-with-evidence` | `blocked`
 - One line:

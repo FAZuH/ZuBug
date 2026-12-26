@@ -21,7 +21,7 @@ function entry(id: string, task: Task = {}, labels: Record<string, string> = {},
       text,
       createdAt: at(-90),
       labels: { hunt: "2026-12-24-example", program: "hackerone/example", kind: "poc-video", ...labels },
-      task: { state: "ready", by: who("orchestrator-1"), needs: [] as string[], epoch: 0, claim: null, blocked: null, result: null, reason: null, ...task },
+      task: { state: "ready", by: who("foreman-1"), needs: [] as string[], epoch: 0, claim: null, blocked: null, result: null, reason: null, ...task },
     },
     replies: 0,
     last: null,
@@ -226,7 +226,7 @@ describe("claimHistory with board tasks", () => {
   });
 
   test("a task canceled while nobody held it was never claimed", () => {
-    const task = entry("5", { state: "canceled" }, { "ended-by": "orchestrator-1", "ended-at": at(-10) });
+    const task = entry("5", { state: "canceled" }, { "ended-by": "foreman-1", "ended-at": at(-10) });
     expect(spans(read([task]))).toEqual([]);
   });
 

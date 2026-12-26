@@ -5,7 +5,7 @@ sequenceDiagram
   participant P as Plugin
   participant B as Board
   participant C as Coordinator
-  participant O as Orchestrator
+  participant O as Foreman
   Note over P,S: Budgets and stop state are durable server state the plugin reads on every check-in
   U->>S: Set fleet and machine budgets, stop modes and subagent caps
   U->>S: Create campaign (programs, instructions, targets)

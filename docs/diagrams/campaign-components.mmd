@@ -4,7 +4,7 @@ flowchart TD
   subgraph M1[Machine 1]
     P1["Plugin<br/>enforces fleet and machine limits"]
     C[Coordinator]
-    O1[Orchestrator]
+    O1[Foreman]
     H1["Hunters, PoC, ..."]
     P1 --> C
     P1 --> O1
@@ -12,7 +12,7 @@ flowchart TD
   end
   subgraph M2[Machine 2]
     P2["Plugin<br/>enforces fleet and machine limits"]
-    O2[Orchestrator]
+    O2[Foreman]
     H2["Hunters, PoC, ..."]
     P2 --> O2
     O2 --> H2

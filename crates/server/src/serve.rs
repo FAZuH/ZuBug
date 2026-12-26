@@ -1,19 +1,37 @@
-use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufReader, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+use std::time::Duration;
+use std::time::Instant;
 
-use crate::committer::{self, Written};
+use serde_json::json;
+use serde_json::Value;
 use zb_core::git::Repo;
 use zb_core::record_files::require_own_git_dir;
 use zb_core::record_files::GIT_DIR_NOT_OWN;
+
 use crate::access;
 use crate::auth;
+use crate::committer::Written;
+use crate::committer::{self};
 use crate::httpd;
 use crate::util::*;
 
@@ -62,6 +80,10 @@ pub struct ServeConfig {
     pub bind_addr: IpAddr,
     pub port: u16,
     pub token_path: PathBuf,
+    /// Optional 0600 file holding the Discord webhook URL.
+    pub webhook_file: Option<PathBuf>,
+    /// Optional public origin (`server.origin`) for the request link.
+    pub public_url: Option<String>,
 }
 
 pub fn cmd_serve(
@@ -70,6 +92,8 @@ pub fn cmd_serve(
     executor: Arc<dyn crate::mcp::ToolExecutor>,
 ) -> Res<i32> {
     let token = auth::load_server_token(&config.token_path)?;
+    let discord =
+        crate::discord::load_notifier(config.webhook_file.as_deref(), config.public_url.as_deref());
     run(
         store,
         config.bind_addr,
@@ -77,6 +101,7 @@ pub fn cmd_serve(
         token,
         config.token_path,
         executor,
+        discord,
     )
 }
 
@@ -307,6 +332,7 @@ fn run(
     token: String,
     token_path: PathBuf,
     executor: Arc<dyn crate::mcp::ToolExecutor>,
+    discord: Option<Arc<crate::discord::DiscordNotifier>>,
 ) -> Res<i32> {
     install_signal_handlers();
     let (web_data_dir, web_data_override) = zb_core::dirs::web_data_dir(&store.root);
@@ -330,7 +356,9 @@ fn run(
             e
         )
     })?;
-    let web = Arc::new(crate::web::WebState::new(store.root.clone(), executor.clone()));
+    let mut web_state = crate::web::WebState::new(store.root.clone(), executor.clone());
+    web_state.discord = discord;
+    let web = Arc::new(web_state);
     let listener = TcpListener::bind(SocketAddr::new(bind, port))
         .map_err(|e| format!("cannot bind {}:{}: {}", bind, port, os_error_text(&e)))?;
     listener
@@ -585,8 +613,12 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
             let _ = httpd::write_response(&mut writer, &response);
             return;
         }
-        let response =
-            crate::campaigns::plugin_dispatch(&state.web, &request.method, request.path(), &request.body);
+        let response = crate::campaigns::plugin_dispatch(
+            &state.web,
+            &request.method,
+            request.path(),
+            &request.body,
+        );
         let _ = httpd::write_response(&mut writer, &response);
         return;
     }
@@ -864,9 +896,7 @@ fn accounts_and_assignments(
         // an intended assignment route that decodes to the wrong shape is a
         // malformed ref (404), not a method error on the finding route.
         let mentions_assignments = seg.iter().any(|part| {
-            *part == "assignments"
-                || part.contains("/assignments")
-                || part.contains("assignments/")
+            *part == "assignments" || part.contains("/assignments") || part.contains("assignments/")
         });
         if seg.len() >= 2
             && seg[0] == "api"
@@ -892,16 +922,12 @@ fn accounts_and_assignments(
         },
         ("POST", ["api", "accounts"]) => {
             let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let name = parsed
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let password = parsed
-                .get("password")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let name = parsed.get("name").and_then(Value::as_str).unwrap_or("");
+            let password = parsed.get("password").and_then(Value::as_str).unwrap_or("");
             match state.auth.create_reviewer(name, password) {
-                Ok(created) => httpd::Response::json(201, &json!({"account": account_json(&created)})),
+                Ok(created) => {
+                    httpd::Response::json(201, &json!({"account": account_json(&created)}))
+                }
                 Err(e) => auth_fail(e, "account create failed"),
             }
         }
@@ -914,16 +940,15 @@ fn accounts_and_assignments(
                 ));
             };
             match state.auth.set_disabled(name, disabled) {
-                Ok(updated) => httpd::Response::json(200, &json!({"account": account_json(&updated)})),
+                Ok(updated) => {
+                    httpd::Response::json(200, &json!({"account": account_json(&updated)}))
+                }
                 Err(e) => auth_fail(e, "account disable failed"),
             }
         }
         ("POST", ["api", "accounts", name, "password"]) => {
             let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-            let password = parsed
-                .get("password")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let password = parsed.get("password").and_then(Value::as_str).unwrap_or("");
             match state.auth.account_by_name(name) {
                 Ok(Some(existing)) if existing.role == Role::Admin => crate::web::err_response(
                     400,
@@ -984,7 +1009,10 @@ fn accounts_and_assignments(
                 return Some(crate::web::err_response(404, "finding not found"));
             }
             let reference = format!("{platform}/{handle}/{slug}");
-            match state.auth.remove_assignment(&reference, name, &account.name) {
+            match state
+                .auth
+                .remove_assignment(&reference, name, &account.name)
+            {
                 Ok(list) => httpd::Response::json(200, &assignments_json(list)),
                 Err(crate::webauth::AuthErr::NotFound) => {
                     crate::web::err_response(404, "not assigned")
@@ -992,11 +1020,13 @@ fn accounts_and_assignments(
                 Err(e) => auth_fail(e, "assignment removal failed"),
             }
         }
-        _ => allowed(if matches!(seg, ["api", "findings", _, _, _, "assignments"]) {
-            "GET, POST"
-        } else {
-            "POST"
-        }),
+        _ => allowed(
+            if matches!(seg, ["api", "findings", _, _, _, "assignments"]) {
+                "GET, POST"
+            } else {
+                "POST"
+            },
+        ),
     };
     Some(response)
 }
@@ -1085,21 +1115,25 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
     }
     if method == "POST" && path == "/api/auth/password" {
         let response = match json_body_own_password(request) {
-            Some((current, new)) => match state.auth.change_own_password(&account, &current, &new) {
-                Ok(token) => httpd::Response::json(200, &json!({"ok": true}))
-                    .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
-                Err(crate::webauth::AuthErr::InvalidCredentials) => {
-                    crate::web::err_response(403, "wrong current password")
-                }
-                Err(crate::webauth::AuthErr::TooShort) => crate::web::err_response(
-                    400,
-                    format!(
-                        "password must be at least {} characters",
-                        crate::webauth::MIN_PASSWORD_LEN
+            Some((current, new)) => {
+                match state.auth.change_own_password(&account, &current, &new) {
+                    Ok(token) => httpd::Response::json(200, &json!({"ok": true}))
+                        .with_header("Set-Cookie", &crate::webauth::session_cookie_header(&token)),
+                    Err(crate::webauth::AuthErr::InvalidCredentials) => {
+                        crate::web::err_response(403, "wrong current password")
+                    }
+                    Err(crate::webauth::AuthErr::TooShort) => crate::web::err_response(
+                        400,
+                        format!(
+                            "password must be at least {} characters",
+                            crate::webauth::MIN_PASSWORD_LEN
+                        ),
                     ),
-                ),
-                Err(e) => auth_error_response(e, "password change failed", "account already exists"),
-            },
+                    Err(e) => {
+                        auth_error_response(e, "password change failed", "account already exists")
+                    }
+                }
+            }
             None => crate::web::err_response(400, "current_password and new_password are required"),
         };
         let _ = httpd::write_response(stream, &response);
@@ -1148,8 +1182,7 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
 /// the token-file write and the in-memory hash swap until released, so a
 /// test can force write-A, write-B, swap-B, swap-A ordering deterministically.
 #[cfg(test)]
-static RESET_PAUSE_ARMED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static RESET_PAUSE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(test)]
 static RESET_PAUSE_RELEASED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1659,7 +1692,11 @@ mod tests {
     struct NoopExecutor;
 
     impl crate::mcp::ToolExecutor for NoopExecutor {
-        fn run(&self, _tool_name: &str, _argv: &[String]) -> Result<crate::mcp::ToolOutcome, String> {
+        fn run(
+            &self,
+            _tool_name: &str,
+            _argv: &[String],
+        ) -> Result<crate::mcp::ToolOutcome, String> {
             Ok(crate::mcp::ToolOutcome {
                 code: 0,
                 stdout: String::new(),
@@ -1853,10 +1890,7 @@ mod tests {
                 body: vec![],
             };
             match mode % 3 {
-                0 => prop_assert!(
-                    origin_matches_host(&make(None)),
-                    "origin-absent-passes"
-                ),
+                0 => prop_assert!(origin_matches_host(&make(None)), "origin-absent-passes"),
                 1 => prop_assert!(
                     origin_matches_host(&make(Some(format!("http://{host}/login")))),
                     "origin-same-host-passes"
@@ -1872,7 +1906,6 @@ mod tests {
         .example(("abc".to_string(), 2u8))
         .check();
     }
-
 
     #[tear_pbt::test]
     fn route_realm_reservation_for_generated_paths() {
@@ -1943,7 +1976,10 @@ mod tests {
                 }
                 if !reserved && path != "/mcp" && !has_git {
                     prop_assert!(realm != RouteRealm::GatedFiles, "files-gate-only-for-files");
-                    prop_assert!(realm != RouteRealm::GatedPlugin, "plugin-gate-only-for-plugin");
+                    prop_assert!(
+                        realm != RouteRealm::GatedPlugin,
+                        "plugin-gate-only-for-plugin"
+                    );
                     prop_assert_eq!(realm, RouteRealm::Static, "unknown-path-classifies-static");
                 }
                 prop_assert!(
@@ -1967,11 +2003,12 @@ mod tests {
         .check();
     }
 
-
     #[test]
     fn concurrent_resets_forced_reorder_settles_file_and_memory() {
         use std::io::Read;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
 
         static CTR: AtomicUsize = AtomicUsize::new(0);
         let n = CTR.fetch_add(1, Ordering::SeqCst);
@@ -1989,7 +2026,10 @@ mod tests {
             token_reset_lock: Mutex::new(()),
             token_path: token_path.clone(),
             root: Some(root.display().to_string()),
-            web: Arc::new(crate::web::WebState::new(root.clone(), Arc::new(NoopExecutor))),
+            web: Arc::new(crate::web::WebState::new(
+                root.clone(),
+                Arc::new(NoopExecutor),
+            )),
             auth: crate::webauth::AuthDb::open(&root).unwrap(),
             stop: Arc::new(AtomicBool::new(false)),
             conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

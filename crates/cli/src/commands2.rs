@@ -2710,7 +2710,7 @@ fn notify_eligibility(
 ) -> (Vec<String>, Option<u64>) {
     let mut blockers: Vec<String> = Vec::new();
     // The workflow can notify right after the video PASS, before the
-    // orchestrator records `verified`; any post-PoC state is eligible.
+    // foreman records `verified`; any post-PoC state is eligible.
     const NOTIFY_STATES: &[&str] = &["poc_verified", "verified", "draft", "reportable"];
     let state = get_str_or_empty(record, "state");
     if !NOTIFY_STATES.contains(&state.as_str()) {

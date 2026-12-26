@@ -7,7 +7,7 @@ pane is a real terminal or browser and `style.md` holds.
 
 - **Roles.** One local account per role. The environment session creates
   and removes the role accounts, any scoped sudo rule that starts a pane as
-  a role, and the shared work directory. The request goes orchestrator ->
+  a role, and the shared work directory. The request goes foreman ->
   environment -> user. Never run `sudo` from the video agent.
 - **Shared directory.** World-writable and sticky (mode 1777). It holds the
   payload, the files the service writes, and the prompt sentinels when a
@@ -176,7 +176,7 @@ on-camera step. The results are recorded in `CAPTURE-NOTES.md`.
 `docker ps -a --filter 'name=^/?<container>$'` and check that it lists the
 test container, so an empty result later is not a wrong name. Stop the
 service and the container, and ask the environment session (through the
-orchestrator) to remove the role accounts and the shared directory. Check
+foreman) to remove the role accounts and the shared directory. Check
 with `pgrep -x Xvfb`, `pgrep -x xterm`, the same filtered `docker ps -a`,
 `ss -ltun 'sport = :<port>'`, `id attacker`, `id victim` and `ls -ld <shared>`,
 and record the results in `CAPTURE-NOTES.md`. `pgrep -af <pattern>` matches

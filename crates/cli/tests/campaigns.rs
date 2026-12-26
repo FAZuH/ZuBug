@@ -28,6 +28,8 @@ const CAMPAIGN_TABLES: &[&str] = &[
     "campaign_reported_findings",
     "campaign_stops",
     "campaign_slots",
+    "campaign_requests",
+    "campaign_grants",
 ];
 const TOKEN: &str = "campaigns-test-token-0123456789";
 const PASSWORD: &str = "correct horse battery staple";
@@ -224,7 +226,12 @@ struct Web {
 
 impl Web {
     fn start(t: &T) -> Web {
+        Web::start_with(t, |_| {})
+    }
+
+    fn start_with(t: &T, setup: impl FnOnce(&T)) -> Web {
         t.init();
+        setup(t);
         let serve = Serve::start(t);
         let port = serve.port;
         let origin = format!("http://127.0.0.1:{port}");
@@ -412,6 +419,45 @@ fn init_migrates_a_v4_store_with_existing_data_to_the_campaign_schema() {
         [],
     )
     .unwrap();
+}
+
+#[test]
+fn init_migrates_a_v5_store_to_requests_and_grants_preserving_campaigns() {
+    let t = T::new();
+    t.init();
+    let conn = t.db();
+    conn.execute(
+        "INSERT INTO campaigns (id, status, data) VALUES ('c-1', 'running', '{\"id\":\"c-1\",\"status\":\"running\"}')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS campaign_requests;
+         DROP TABLE IF EXISTS campaign_grants;
+         UPDATE schema_version SET version = 5;",
+    )
+    .unwrap();
+    drop(conn);
+    t.zb_ok(&["init"]);
+    let conn = t.db();
+    let version: i64 = conn
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, zb_core::store::SCHEMA_VERSION);
+    for table in ["campaign_requests", "campaign_grants"] {
+        let present: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(present, 1, "migration created {table}");
+    }
+    let campaigns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM campaigns", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(campaigns, 1, "existing campaign survives migration");
 }
 
 #[test]
@@ -1143,4 +1189,617 @@ fn finding_created_by_cli_during_campaign_moves_the_count() {
         .json();
     assert_eq!(detail["campaign"]["status"], json!("stopped"));
     assert_eq!(detail["stops"][0]["budget"], json!("findings"));
+}
+
+fn permission_request(
+    campaign: &str,
+    session: &str,
+    tool: &str,
+    target: &str,
+    detail: &str,
+) -> Value {
+    json!({
+        "campaign": campaign,
+        "machine": "hunt-box-1",
+        "boot_id": "b-1",
+        "session": session,
+        "kind": "permission",
+        "tool": tool,
+        "target": target,
+        "detail": detail,
+    })
+}
+
+#[test]
+fn web_and_plugin_request_routes_follow_the_contract_and_admin_gates() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let idle = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)));
+    assert_eq!(idle.status, 200, "{}", idle.text());
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Look at the export features.",
+            "targets": ["app.example.com"],
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+
+    let mut with_session = checkin_body(Some(&id));
+    with_session["sessions"] = json!([{
+        "session": "ses_a1",
+        "parent": null,
+        "role": "hunter",
+        "state": "running",
+        "counts": true,
+        "tokens": {"input": 1, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
+    }]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&with_session));
+    assert_eq!(response.status, 200, "{}", response.text());
+
+    let target = "curl https://app.example.com/export";
+    let request = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        Some(&permission_request(
+            &id,
+            "ses_a1",
+            "shell",
+            target,
+            "Fetch the export file.",
+        )),
+    );
+    assert_eq!(request.status, 200, "{}", request.text());
+    let request = request.json();
+    assert_eq!(request["id"], json!("r-hunt-box-1-per_1"));
+    assert_eq!(request["status"], json!("pending"));
+    assert_eq!(request["role"], json!("hunter"));
+    assert!(request["deadline"].is_string());
+    assert_eq!(request["target"], json!(target));
+    assert_eq!(request["target_truncated"], json!(false));
+    assert_eq!(request["target_redacted"], json!(false));
+    assert_eq!(request["detail"], json!("Fetch the export file."));
+    assert_eq!(request["questions"], json!([]));
+    assert_eq!(request["task"], Value::Null);
+
+    let repeated = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        Some(&permission_request(
+            &id,
+            "ses_a1",
+            "shell",
+            target,
+            "Fetch the export file.",
+        )),
+    );
+    assert_eq!(repeated.status, 200, "{}", repeated.text());
+    assert_eq!(repeated.json()["status"], json!("pending"));
+
+    let listing = web.admin("GET", "/api/requests?status=pending", None);
+    assert_eq!(listing.status, 200, "{}", listing.text());
+    let listing = listing.json();
+    assert_eq!(listing["count"], json!(1));
+    assert_eq!(listing["total"], json!(1));
+    let listed = &listing["requests"][0];
+    assert_eq!(listed["id"], json!("r-hunt-box-1-per_1"));
+    assert_eq!(listed["campaign"], json!(id));
+    assert_eq!(listed["machine"], json!("hunt-box-1"));
+    assert_eq!(listed["session"], json!("ses_a1"));
+    assert_eq!(listed["kind"], json!("permission"));
+    assert_eq!(listed["tool"], json!("shell"));
+    assert_eq!(listed["status"], json!("pending"));
+    assert_eq!(listed["outcome"], Value::Null);
+    let limited = web.admin("GET", "/api/requests?status=pending&limit=nope", None);
+    assert_eq!(limited.status, 400, "{}", limited.text());
+    let bad_status = web.admin("GET", "/api/requests?status=nope", None);
+    assert_eq!(bad_status.status, 400, "{}", bad_status.text());
+
+    // Admin gate for the new web routes and bearer-only for the plugin routes.
+    for (method, path) in [
+        ("GET", "/api/requests?status=pending".to_string()),
+        (
+            "POST",
+            "/api/requests/r-hunt-box-1-per_1/decision".to_string(),
+        ),
+        ("POST", format!("/api/campaigns/{id}/grants/g-1/revoke")),
+    ] {
+        let unauth = web.request(method, &path, None, None, &[]);
+        assert_eq!(unauth.status, 401, "{method} {path}: {}", unauth.text());
+        let denied = web.reviewer(method, &path, None);
+        assert_eq!(denied.status, 403, "{method} {path}: {}", denied.text());
+    }
+    let no_token = http_request(
+        web.serve.port,
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        &[("Content-Type", "application/json")],
+        Some(
+            permission_request(&id, "ses_a1", "shell", target, "")
+                .to_string()
+                .as_bytes(),
+        ),
+    );
+    assert_eq!(no_token.status, 401);
+    let cookie = web.request(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        Some(&web.admin),
+        Some(&permission_request(&id, "ses_a1", "shell", target, "")),
+        &[],
+    );
+    assert_eq!(cookie.status, 401);
+    let origin = http_request(
+        web.serve.port,
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {TOKEN}")),
+            ("Origin", "http://elsewhere.example"),
+        ],
+        Some(
+            permission_request(&id, "ses_a1", "shell", target, "")
+                .to_string()
+                .as_bytes(),
+        ),
+    );
+    assert_eq!(origin.status, 403, "{}", origin.text());
+
+    let decided = web.admin(
+        "POST",
+        "/api/requests/r-hunt-box-1-per_1/decision",
+        Some(&json!({"decision": "approve_campaign"})),
+    );
+    assert_eq!(decided.status, 200, "{}", decided.text());
+    let decided = decided.json();
+    assert_eq!(decided["status"], json!("decided"));
+    assert_eq!(decided["outcome"], json!("approved_campaign"));
+    let duplicate = web.admin(
+        "POST",
+        "/api/requests/r-hunt-box-1-per_1/decision",
+        Some(&json!({"decision": "approve_campaign"})),
+    );
+    assert_eq!(duplicate.status, 200, "{}", duplicate.text());
+    assert_eq!(duplicate.json()["deduplicated"], json!(true));
+    let different = web.admin(
+        "POST",
+        "/api/requests/r-hunt-box-1-per_1/decision",
+        Some(&json!({"decision": "refuse"})),
+    );
+    assert_eq!(different.status, 409, "{}", different.text());
+    let bad_decision = web.admin(
+        "POST",
+        "/api/requests/r-hunt-box-1-per_1/decision",
+        Some(&json!({"decision": "answer", "answers": [["x"]]})),
+    );
+    assert_eq!(bad_decision.status, 409, "{}", bad_decision.text());
+
+    let detail = web
+        .admin("GET", &format!("/api/campaigns/{id}"), None)
+        .json();
+    assert_eq!(detail["grants"][0]["id"], json!("g-1"));
+    assert_eq!(detail["grants"][0]["tool"], json!("shell"));
+    assert_eq!(detail["grants"][0]["target"], json!(target));
+    let revoked = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/grants/g-1/revoke"),
+        None,
+    );
+    assert_eq!(revoked.status, 204, "{}", revoked.text());
+    let gone = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/grants/g-1/revoke"),
+        None,
+    );
+    assert_eq!(gone.status, 404, "{}", gone.text());
+
+    let response = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(Some(&id))));
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.json()["decisions"],
+        json!([{"id": "r-hunt-box-1-per_1", "outcome": "approved_campaign"}])
+    );
+    let mut applied = checkin_body(Some(&id));
+    applied["applied"] = json!(["r-hunt-box-1-per_1"]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&applied));
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["decisions"], json!([]));
+
+    let needs = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-neu_1",
+        Some(&json!({
+            "campaign": id,
+            "machine": "hunt-box-1",
+            "boot_id": "b-1",
+            "session": "ses_a1",
+            "kind": "needs_you",
+            "detail": "Needs a second account to continue.",
+            "task": "41"
+        })),
+    );
+    assert_eq!(needs.status, 200, "{}", needs.text());
+    assert_eq!(needs.json()["deadline"], Value::Null);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(Some(&id))));
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.json()["open_requests"],
+        json!([{"id": "r-hunt-box-1-neu_1", "kind": "needs_you", "task": "41"}])
+    );
+    let done = web.admin(
+        "POST",
+        "/api/requests/r-hunt-box-1-neu_1/decision",
+        Some(&json!({"decision": "done", "message": "Account created: deadbolt://example-vault/example-item/password"})),
+    );
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(done.json()["outcome"], json!("done"));
+    let response = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(Some(&id))));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let decisions = response.json()["decisions"].clone();
+    let needs = decisions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == json!("r-hunt-box-1-neu_1"))
+        .unwrap();
+    assert_eq!(needs["outcome"], json!("done"));
+    assert_eq!(needs["task"], json!("41"));
+    assert_eq!(
+        needs["message"],
+        json!("Account created: deadbolt://example-vault/example-item/password")
+    );
+
+    let pending = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_2",
+        Some(&permission_request(&id, "ses_a1", "shell", target, "")),
+    );
+    assert_eq!(pending.status, 200, "{}", pending.text());
+    assert_eq!(pending.json()["status"], json!("pending"));
+    let withdrawn = web.plugin("DELETE", "/plugin/requests/r-hunt-box-1-per_2", None);
+    assert_eq!(withdrawn.status, 204, "{}", withdrawn.text());
+    let withdrawn = web.plugin("DELETE", "/plugin/requests/r-hunt-box-1-per_2", None);
+    assert_eq!(withdrawn.status, 204, "{}", withdrawn.text());
+    let gone_list = web
+        .admin("GET", "/api/requests?status=withdrawn", None)
+        .json();
+    assert_eq!(gone_list["total"], json!(1));
+}
+
+#[test]
+fn new_pending_request_notifies_discord_in_the_background_without_leaking_the_webhook() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let fake_port = listener.local_addr().unwrap().port();
+    let (sender, receiver) = std::sync::mpsc::channel::<(String, Vec<u8>)>();
+    let fake = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let head_end = loop {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "connection closed before request head");
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position;
+            }
+        };
+        let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+        let length: usize = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while buffer.len() < head_end + 4 + length {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "connection closed before request body");
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+        let body = buffer[head_end + 4..head_end + 4 + length].to_vec();
+        let _ = sender.send((head, body));
+        // Chunked response: exchange() refuses this shape, read_head() accepts it.
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+            )
+            .unwrap();
+        stream.flush().unwrap();
+    });
+
+    let t = T::new();
+    let secret_url = format!("http://127.0.0.1:{fake_port}/api/webhooks/1/secret-webhook-token");
+    let webhook_file = t.tmp.join("discord-webhook");
+    let web = Web::start_with(&t, |t| {
+        std::fs::write(&webhook_file, format!("{secret_url}\n")).unwrap();
+        std::fs::set_permissions(&webhook_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        t.write_json(
+            &t.root.join("config.json"),
+            &json!({
+                "server": {
+                    "origin": "http://public.example/zb",
+                    "webhook_file": webhook_file.display().to_string(),
+                }
+            }),
+        );
+    });
+    let idle = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)));
+    assert_eq!(idle.status, 200, "{}", idle.text());
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Notify once.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+
+    let response = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        Some(&permission_request(
+            &id,
+            "ses_a1",
+            "shell",
+            "echo request-target-marker",
+            "request-detail-marker",
+        )),
+    );
+    assert_eq!(response.status, 200, "{}", response.text());
+    let (head, body) = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("discord webhook was not called");
+    assert!(
+        head.starts_with("POST /api/webhooks/1/secret-webhook-token HTTP/1.1"),
+        "{head}"
+    );
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let content = payload["content"].as_str().unwrap();
+    assert!(content.contains("A request is waiting"), "{content}");
+    assert!(
+        content.contains("http://public.example/zb/permissions"),
+        "{content}"
+    );
+    assert!(!content.contains("request-target-marker"), "{content}");
+    assert!(!content.contains("request-detail-marker"), "{content}");
+    fake.join().unwrap();
+
+    let log = web.serve.log.lock().unwrap().clone();
+    assert!(
+        !log.contains("secret-webhook-token"),
+        "webhook leaked: {log}"
+    );
+    assert!(!log.contains(&secret_url), "webhook leaked: {log}");
+}
+
+#[test]
+fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
+    let t = T::new();
+    let web = Web::start(&t);
+    assert_eq!(
+        web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)))
+            .status,
+        200
+    );
+    assert_eq!(
+        web.plugin(
+            "POST",
+            "/plugin/check-in",
+            Some(&checkin_for("hunt-box-2", None)),
+        )
+        .status,
+        200
+    );
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Exclude a machine.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        web.admin("POST", &format!("/api/campaigns/{id}/start"), None)
+            .status,
+        200
+    );
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let slot = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
+    assert_eq!(slot.json()["granted"], json!(true));
+
+    let no_auth = web.request(
+        "POST",
+        "/api/machines/hunt-box-1",
+        None,
+        Some(&json!({"excluded": true})),
+        &[],
+    );
+    assert_eq!(no_auth.status, 401);
+    let reviewer = web.reviewer(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"excluded": true})),
+    );
+    assert_eq!(reviewer.status, 403);
+    let excluded = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"excluded": true})),
+    );
+    assert_eq!(excluded.status, 200, "{}", excluded.text());
+    assert_eq!(excluded.json()["excluded"], json!(true));
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["excluded"], json!(true));
+
+    let mut joined = checkin_body(Some(&id));
+    joined["slots"] = json!(["s-1"]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&joined));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    assert!(response["limits"].is_array());
+    let slots: i64 = t
+        .db()
+        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(slots, 1, "an excluded machine keeps its held slot");
+
+    let fresh = web.plugin(
+        "PUT",
+        "/plugin/slots/s-2",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"})),
+    );
+    assert_eq!(fresh.status, 200, "{}", fresh.text());
+    assert_eq!(fresh.json(), json!({"granted": false, "reason": "excluded"}));
+
+    // Excluded wins over unhealthy for held slots and for the new-slot reason.
+    let mut excluded_unhealthy = checkin_body(Some(&id));
+    excluded_unhealthy["ready"]["workspace"] = json!(false);
+    excluded_unhealthy["slots"] = json!(["s-1"]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&excluded_unhealthy));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let held: i64 = t
+        .db()
+        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(held, 1, "excluded keeps a held slot even when unhealthy");
+    let repeated = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
+    assert_eq!(repeated.status, 200, "{}", repeated.text());
+    assert_eq!(repeated.json()["granted"], json!(true));
+    let excluded_new = web.plugin(
+        "PUT",
+        "/plugin/slots/s-excluded-new",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a5"})),
+    );
+    assert_eq!(excluded_new.status, 200, "{}", excluded_new.text());
+    assert_eq!(
+        excluded_new.json(),
+        json!({"granted": false, "reason": "excluded"}),
+        "excluded wins over unhealthy for a new slot"
+    );
+
+    let stopped = web.admin(
+        "POST",
+        &format!("/api/campaigns/{id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped.status, 200, "{}", stopped.text());
+    let response = web.plugin("POST", "/plugin/check-in", Some(&joined));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["campaign"]["status"], json!("stopped"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["cause"], json!("admin"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert_eq!(response["gone_slots"], json!([]));
+    let after_stop = web.plugin(
+        "PUT",
+        "/plugin/slots/s-3",
+        Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a3"})),
+    );
+    assert_eq!(
+        after_stop.json(),
+        json!({"granted": false, "reason": "stopped"}),
+        "stopped wins over excluded"
+    );
+
+    let next = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Another campaign.",
+            "coordinator_machine": null
+        })),
+    );
+    assert_eq!(next.status, 201, "{}", next.text());
+    let next_id = next.json()["id"].as_str().unwrap().to_string();
+    let started = web.admin("POST", &format!("/api/campaigns/{next_id}/start"), None);
+    assert_eq!(started.status, 200, "{}", started.text());
+    assert_eq!(
+        started.json()["coordinator_machine"],
+        json!("hunt-box-2"),
+        "an excluded machine is never picked"
+    );
+    let response = web.plugin(
+        "POST",
+        "/plugin/check-in",
+        Some(&checkin_body(Some(&next_id))),
+    );
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["campaign"], Value::Null);
+    let still_excluded = web.admin("GET", "/api/machines", None).json();
+    let machine = still_excluded["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["excluded"], json!(true), "setting survives campaigns");
+    let fresh_next = web.plugin(
+        "PUT",
+        "/plugin/slots/s-4",
+        Some(&json!({"campaign": next_id, "machine": "hunt-box-1", "session": "ses_a4"})),
+    );
+    assert_eq!(fresh_next.json(), json!({"granted": false, "reason": "excluded"}));
+
+    let stopped_next = web.admin(
+        "POST",
+        &format!("/api/campaigns/{next_id}/stop"),
+        Some(&json!({"mode": "force"})),
+    );
+    assert_eq!(stopped_next.status, 200, "{}", stopped_next.text());
+    let named = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Named excluded coordinator.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(named.status, 201, "{}", named.text());
+    let named_id = named.json()["id"].as_str().unwrap().to_string();
+    let refused = web.admin("POST", &format!("/api/campaigns/{named_id}/start"), None);
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    assert!(refused.text().contains("excluded"), "{}", refused.text());
 }
