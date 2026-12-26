@@ -2732,15 +2732,17 @@ fn request_expiry_cascades_questions_cancel_and_web_reads_expire() {
     );
     assert_eq!(find("que_1").unwrap()["outcome"], json!("expired"));
     assert!(find("neu_1").is_none());
-    assert!(matches!(
-        decide_request(
-            store,
-            "r-hunt-box-1-per_1",
-            &json!({"decision": "refuse"}),
-            due
-        ),
-        Err(CampaignError::Conflict(_))
-    ));
+    let late = decide_request(
+        store,
+        "r-hunt-box-1-per_1",
+        &json!({"decision": "refuse"}),
+        due,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&late, CampaignError::Conflict(msg) if msg == "request ran out"),
+        "{late:?}"
+    );
     let listings = list_requests(store, Some("pending"), 50, 0, due).unwrap();
     let ids: Vec<&str> = listings["requests"]
         .as_array()

@@ -922,7 +922,7 @@ pub fn decide_request(
                 return Ok(value);
             }
             return Err(super::conflict(match row.status.as_str() {
-                "expired" => "request has expired",
+                "expired" => "request ran out",
                 "withdrawn" => "request was withdrawn",
                 "stale" => "request is stale",
                 "decided" => "request is already decided",
