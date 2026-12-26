@@ -87,12 +87,26 @@ export function parseRequest(value: unknown): PendingRequest | null {
   };
 }
 
+/** One page of pending requests, with the server's page count and total. */
+export function parseRequestPage(
+  body: unknown,
+): { items: PendingRequest[]; count: number; total: number } | null {
+  const raw = rec(body);
+  if (!raw || !Array.isArray(raw.requests) || typeof raw.total !== "number" || !Number.isFinite(raw.total)) {
+    return null;
+  }
+  const requests = raw.requests.map(parseRequest).filter((r): r is PendingRequest => r !== null);
+  return {
+    items: requests,
+    count: typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : requests.length,
+    total: raw.total,
+  };
+}
+
 /** Pending requests in the server's order. */
 export function parseRequestList(body: unknown): RequestList | null {
-  const raw = rec(body);
-  if (!raw || !Array.isArray(raw.requests) || typeof raw.total !== "number") return null;
-  const requests = raw.requests.map(parseRequest).filter((r): r is PendingRequest => r !== null);
-  return { total: raw.total, requests };
+  const page = parseRequestPage(body);
+  return page ? { total: page.total, requests: page.items } : null;
 }
 
 /** What became of it; another's refusal is never shown as the admin's. */

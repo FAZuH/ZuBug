@@ -145,7 +145,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/budgets | admin | Replace the whole budget settings object |
 | GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings, auto accept and excluded |
 | POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} and/or excluded {excluded: true\|false} |
-| GET /api/requests?status=pending | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
+| GET /api/requests?status=pending&limit=&offset= | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
 | POST /api/requests/{id}/decision | admin | Decide one (approve_once, approve_campaign, answer, done, refuse with an optional message); 409 with the reason when late |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in

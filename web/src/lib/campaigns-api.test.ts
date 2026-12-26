@@ -252,3 +252,19 @@ test("excluded posts only its own field and keeps the server's error", async () 
   });
   expect(calls[0].init.body).toBe(JSON.stringify({ excluded: false }));
 });
+
+test("a non-JSON refusal of a machine switch says the change failed", async () => {
+  globalThis.fetch = (async () =>
+    new Response("<html>bad gateway</html>", {
+      status: 502,
+      headers: { "content-type": "text/html" },
+    })) as unknown as typeof fetch;
+  expect(await setExcluded("hunt-box-1", true)).toEqual({
+    kind: "failed",
+    message: "Could not change excluded.",
+  });
+  expect(await setAutoAccept("hunt-box-1", true)).toEqual({
+    kind: "failed",
+    message: "Could not change auto accept.",
+  });
+});

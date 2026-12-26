@@ -56,33 +56,63 @@ export async function load<T>(
   return parsed;
 }
 
-const CAMPAIGN_PAGE = 500;
+const LIST_PAGE = 500;
 
-export async function loadCampaigns(signal?: AbortSignal): Promise<Campaign[]> {
-  const out: Campaign[] = [];
+export interface PagedPage<T> {
+  items: T[];
+  count: number;
+  total: number | null;
+}
+
+export async function loadPaged<T>(
+  baseUrl: string,
+  signal: AbortSignal | undefined,
+  what: string,
+  parse: (body: unknown) => PagedPage<T> | null,
+  keyOf: (item: T) => string,
+): Promise<{ items: T[]; total: number }> {
+  const out: T[] = [];
   const seen = new Set<string>();
+  const separator = baseUrl.includes("?") ? "&" : "?";
   let offset = 0;
+  let total: number | null = null;
   for (;;) {
     const page = await load(
-      campaignsUrl + "?limit=" + CAMPAIGN_PAGE + "&offset=" + offset,
+      baseUrl + separator + "limit=" + LIST_PAGE + "&offset=" + offset,
       signal,
-      "campaigns",
-      parseCampaignPage,
+      what,
+      parse,
     );
-    const fresh = page.campaigns.filter((campaign) => !seen.has(campaign.id));
-    for (const campaign of page.campaigns) {
-      if (!seen.has(campaign.id)) {
-        seen.add(campaign.id);
-        out.push(campaign);
+    total = page.total;
+    const fresh = page.items.filter((item) => !seen.has(keyOf(item)));
+    for (const item of page.items) {
+      const key = keyOf(item);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
       }
     }
-    const count = page.count > 0 ? page.count : page.campaigns.length;
+    const count = page.count > 0 ? page.count : page.items.length;
     if (page.total === null || out.length >= page.total) break;
     if (count <= 0 || fresh.length === 0) break;
     offset += count;
     if (offset >= page.total) break;
   }
-  return out;
+  return { items: out, total: total ?? out.length };
+}
+
+export async function loadCampaigns(signal?: AbortSignal): Promise<Campaign[]> {
+  const page = await loadPaged(
+    campaignsUrl,
+    signal,
+    "campaigns",
+    (body) => {
+      const parsed = parseCampaignPage(body);
+      return parsed ? { items: parsed.campaigns, count: parsed.count, total: parsed.total } : null;
+    },
+    (campaign) => campaign.id,
+  );
+  return page.items;
 }
 export const loadCampaignDetail = (id: string, signal?: AbortSignal): Promise<CampaignDetail> =>
   load(campaignUrl(id), signal, "the campaign", parseCampaignDetail);
@@ -155,4 +185,4 @@ export async function saveBudgets(
 export const setAutoAccept = (name: string, autoAccept: boolean) =>
   send("POST", machineUrl(name), { auto_accept: autoAccept }, "Could not change auto accept.");
 export const setExcluded = (name: string, excluded: boolean) =>
-  send("POST", machineUrl(name), { excluded }, NOT_UNDERSTOOD);
+  send("POST", machineUrl(name), { excluded }, "Could not change excluded.");
