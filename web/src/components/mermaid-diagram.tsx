@@ -3,7 +3,15 @@
 // an inert SVG image: hostile diagrams cannot run scripts, add links or load URLs.
 import { useEffect, useState, type ReactNode } from "react";
 
-import { MERMAID_CONFIG, mermaidDataUrl, mermaidSourceAllowed, mermaidSvgSize, sanitizeMermaidSvg } from "@/lib/mermaid";
+import {
+  MERMAID_CONFIG,
+  mermaidDataUrl,
+  mermaidModelLoadsResource,
+  mermaidSourceAllowed,
+  mermaidSourceLoadsResource,
+  mermaidSvgSize,
+  sanitizeMermaidSvg,
+} from "@/lib/mermaid";
 
 let mermaidLoader: Promise<typeof import("mermaid").default> | null = null;
 let renderCounter = 0;
@@ -36,6 +44,13 @@ export function MermaidDiagram({ source, fallback }: { source: string; fallback:
       try {
         const mermaid = await loadMermaid();
         if (cancelled) return;
+        const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
+        if (cancelled) return;
+        if (
+          mermaidModelLoadsResource(diagram.db) ||
+          (diagram.type === "eventmodeling" && mermaidSourceLoadsResource(source))
+        )
+          return;
         const id = `md-mermaid-${++renderCounter}`;
         const { svg } = await mermaid.render(id, source);
         if (cancelled) return;
@@ -56,5 +71,13 @@ export function MermaidDiagram({ source, fallback }: { source: string; fallback:
   }, [source]);
 
   if (diagram === null) return <>{fallback}</>;
-  return <img src={diagram.src} width={diagram.width} height={diagram.height} alt="" className="markdown-diagram" />;
+  return (
+    <img
+      src={diagram.src}
+      width={diagram.width}
+      height={diagram.height}
+      alt={source}
+      className="markdown-diagram"
+    />
+  );
 }

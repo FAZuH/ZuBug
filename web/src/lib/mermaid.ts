@@ -48,16 +48,11 @@ export const MERMAID_CONFIG: MermaidConfig = {
   secure: [...MERMAID_SECURE_KEYS],
 };
 
-export function hasMermaidImageShape(source: string): boolean {
-  for (const block of source.matchAll(/@\{[^}]*\}/g)) {
-    if (/\bimg\s*:/i.test(block[0])) return true;
-  }
-  return false;
+export function mermaidSourceAllowed(source: string): boolean {
+  return source.length <= MAX_MERMAID_SOURCE;
 }
 
-export function mermaidSourceAllowed(source: string): boolean {
-  return source.length <= MAX_MERMAID_SOURCE && !hasMermaidImageShape(source);
-}
+/** The root guard runs after mermaid parses the diagram and before any render call. */
 
 const SVG_TAGS = new Set([
   "svg",
@@ -149,19 +144,107 @@ function escapeAttr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
+const ENTITY_VALUES: Record<string, string> = {
+  lt: "<",
+  gt: ">",
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  colon: ":",
+  lpar: "(",
+  rpar: ")",
+  sol: "/",
+  bsol: "\\",
+  period: ".",
+  comma: ",",
+  percnt: "%",
+  num: "#",
+  tab: "\t",
+  newline: "\n",
+};
+
+function decodeForCheck(input: string): string {
+  let current = input;
+  for (let round = 0; round < 3; round++) {
+    const next = current
+      .replace(/&#x([0-9a-f]+);?/gi, (_all, hex: string) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)))
+      .replace(/&#(\d+);?/g, (_all, dec: string) => String.fromCodePoint(Math.min(parseInt(dec, 10), 0x10ffff)))
+      .replace(/&([a-z]+);?/gi, (all, name: string) => ENTITY_VALUES[name.toLowerCase()] ?? all)
+      .replace(/\\([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?/gi, (_all, hex: string) =>
+        String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)),
+      )
+      .replace(/\\(.)/gs, "$1");
+    if (next === current) return current;
+    current = next;
+  }
+  return current;
+}
+
+const CSS_UNSAFE =
+  /(?:url\s*\(\s*(['"]?)(?!#)|(?:-webkit-)?image-set\s*\(|@import\b|@charset\b|@namespace\b|expression\s*\(|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|behavior\s*:|-moz-binding\s*:)/i;
+
+const LOADING_TAG =
+  /<\s*(?:img|image|picture|video|audio|source|track|iframe|frame|frameset|embed|object|applet|link|style|script|svg|use|input|portal|mglyph|base|meta)\b/i;
+const RESOURCE_ATTR = /<[^>]*\b(?:src|srcset|poster|background|srcdoc|data)\s*=/i;
+const NON_ANCHOR_HREF = /<\s*(?!\/)(?!a\b)[^>]*\b(?:href|xlink:href)\s*=/i;
+
+/** HTML or CSS that can make Mermaid load a resource when a label is inserted as HTML. */
+export function mermaidTextLoadsResource(text: string): boolean {
+  const decoded = decodeForCheck(text).replace(/\/\*[\s\S]*?\*\//g, "");
+  return LOADING_TAG.test(decoded) || RESOURCE_ATTR.test(decoded) || NON_ANCHOR_HREF.test(decoded) || CSS_UNSAFE.test(decoded);
+}
+
+export function mermaidSourceLoadsResource(source: string): boolean {
+  return mermaidTextLoadsResource(source);
+}
+
+/** Refuse any parsed model that carries an image field, a remote participant icon or loading label HTML. */
+export function mermaidModelLoadsResource(db: unknown): boolean {
+  const seen = new WeakSet<object>();
+  const visit = (value: unknown, key: string | undefined, parentKey: string | undefined): boolean => {
+    if (typeof value === "string") {
+      if ((key === "img" || key === "image") && value.trim().length > 0) return true;
+      if (key === "icon" && parentKey === "properties" && value.trim().length > 0 && !value.trim().startsWith("@")) return true;
+      return mermaidTextLoadsResource(value);
+    }
+    if (typeof value !== "object" || value === null) {
+      if ((key === "img" || key === "image") && value !== undefined && value !== null && value !== "") return true;
+      return false;
+    }
+    if (seen.has(value)) return false;
+    seen.add(value);
+    if (value instanceof Map) {
+      for (const [entryKey, entryValue] of value) {
+        if (visit(entryValue, String(entryKey), key)) return true;
+      }
+      return false;
+    }
+    if (value instanceof Set) {
+      for (const entryValue of value) {
+        if (visit(entryValue, undefined, key)) return true;
+      }
+      return false;
+    }
+    if (Array.isArray(value)) {
+      for (const entryValue of value) {
+        if (visit(entryValue, key, parentKey)) return true;
+      }
+      return false;
+    }
+    for (const [property, propertyValue] of Object.entries(value)) {
+      if (typeof propertyValue === "function") continue;
+      if (visit(propertyValue, property, key)) return true;
+    }
+    return false;
+  };
+  return visit(db, undefined, undefined);
+}
+
 function sanitizeCss(css: string): string {
-  let out = css
-    .replace(/@import[^;]*;?/gi, "")
-    .replace(/@charset[^;]*;?/gi, "")
-    .replace(/@namespace[^;]*;?/gi, "")
-    .replace(/expression\s*\(/gi, "(")
-    .replace(/behavior\s*:/gi, "")
-    .replace(/-moz-binding\s*:/gi, "")
-    .replace(/javascript\s*:/gi, "");
-  out = out.replace(/url\s*\(\s*(['"]?)([^)]*?)\1\s*\)/gi, (whole, _quote: string, target: string) =>
-    target.trim().startsWith("#") ? whole : "none",
-  );
-  return out.replace(/<\s*\/\s*style/gi, "").replace(/</g, "");
+  const normalized = decodeForCheck(css).replace(/\/\*[\s\S]*?\*\//g, "");
+  if (CSS_UNSAFE.test(normalized)) return "";
+  return css.replace(/<\s*\/\s*style/gi, "").replace(/</g, "");
 }
 
 const UNSAFE_VALUE = /(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|expression\s*\(|url\s*\(\s*['"]?(?!#))/i;
@@ -190,16 +273,18 @@ function cleanAttributes(raw: string, unwrapLink = false): string {
     const name = match[1];
     const value = match[2] ?? match[3] ?? match[4] ?? "";
     const lower = name.toLowerCase();
-    if (lower.startsWith("on")) continue;
-    if (unwrapLink && LINK_ATTRIBUTES.has(lower)) continue;
-    if (["src", "srcset", "action", "formaction", "dynsrc", "lowsrc", "ping", "background"].includes(lower)) continue;
-    if (lower === "href" || lower === "xlink:href") {
-      if (!value.trim().startsWith("#")) continue;
-    } else if (lower === "style") {
+    const local = lower.slice(lower.lastIndexOf(":") + 1);
+    if (local.startsWith("on")) continue;
+    if (unwrapLink && (LINK_ATTRIBUTES.has(lower) || LINK_ATTRIBUTES.has(local))) continue;
+    if (["src", "srcset", "action", "formaction", "dynsrc", "lowsrc", "ping", "background", "poster", "srcdoc", "data"].includes(lower)) continue;
+    if (["src", "srcset", "action", "formaction", "dynsrc", "lowsrc", "ping", "background", "poster", "srcdoc", "data"].includes(local)) continue;
+    if (local === "href") {
+      if (unwrapLink || !value.trim().startsWith("#")) continue;
+    } else if (local === "style") {
       const cleaned = sanitizeCss(value).trim();
       if (cleaned) out += ` ${name}="${escapeAttr(cleaned)}"`;
       continue;
-    } else if (UNSAFE_VALUE.test(value)) {
+    } else if (UNSAFE_VALUE.test(value) || UNSAFE_VALUE.test(decodeForCheck(value))) {
       continue;
     }
     out += ` ${name}="${escapeAttr(value)}"`;
