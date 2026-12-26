@@ -1,7 +1,9 @@
 // Slots, stops and what survives a restart or a lost server.
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
-import { cleanupAll, flush, memoryStorage, registerCleanup } from "../harness.ts"
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { cleanupAll, flush, memoryStorage, registerCleanup, scratchDir } from "../harness.ts"
 import { CAMPAIGN, fakeCampaignServer, startCampaign } from "./fake.ts"
 
 afterEach(cleanupAll)
@@ -14,6 +16,42 @@ function backgroundShell() {
   return { pid: child.pid!, ended }
 }
 
+/** A group leader that exits on SIGTERM while its child ignores SIGTERM. */
+function stubbornShell() {
+  const dir = scratchDir("stubborn")
+  const pidfile = join(dir, "child.pid")
+  const script = `trap 'exit 0' TERM; (trap '' TERM; sleep 30) & echo $! > '${pidfile}'; wait`
+  const leader = spawn("bash", ["-c", script], { detached: true, stdio: "ignore" })
+  const leaderEnded = new Promise<void>((resolve) => leader.once("exit", () => resolve()))
+  registerCleanup(() => {
+    try {
+      leader.kill("SIGKILL")
+    } catch {}
+    try {
+      const pid = Number(readFileSync(pidfile, "utf8"))
+      process.kill(-pid, "SIGKILL")
+    } catch {}
+  })
+  const childPid = async (): Promise<number> => {
+    for (let i = 0; i < 100; i++) {
+      if (existsSync(pidfile)) {
+        const pid = Number(readFileSync(pidfile, "utf8"))
+        if (pid > 1) return pid
+      }
+      await Bun.sleep(10)
+    }
+    throw new Error("stubborn child did not start")
+  }
+  const childGone = async (pid: number): Promise<boolean> => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
+  return { pid: leader.pid!, leaderEnded, childPid, childGone }
+}
 const shellCreated = (id: string, pid: number, sessionID: string) => ({ info: { id, pid, status: "running", metadata: { sessionID, background: true } } })
 
 async function hunting(options: Parameters<typeof startCampaign>[1] = {}) {
@@ -339,7 +377,7 @@ describe("restart", () => {
 describe("a readiness blip", () => {
   test("the same campaign returning leaves its sessions working", async () => {
     const harness = await hunting()
-    harness.server.mode.campaign = null
+    harness.server.mode.campaign = { ...CAMPAIGN, assignment: null }
     await harness.tick()
 
     harness.server.mode.campaign = CAMPAIGN
@@ -349,12 +387,12 @@ describe("a readiness blip", () => {
     await harness.before("ses_orc", "subagent", { agent: "hunter" })
   })
 
-  test.each(["model", "contextWatch"] as const)("a transient %s failure does not end or interrupt campaign sessions", async (probe) => {
+  test.each(["model", "contextWatch"] as const)("an unhealthy joined answer (%s probe failed) keeps sessions working but starts nothing new", async (probe) => {
     const harness = await hunting()
     const shell = backgroundShell()
     await harness.event("shell.created", shellCreated("sh_1", shell.pid, "ses_hunter"))
     harness.readiness[probe] = false
-    harness.server.mode.campaign = null
+    harness.server.mode.campaign = { ...CAMPAIGN, assignment: null }
 
     await harness.tick()
 
@@ -362,7 +400,8 @@ describe("a readiness blip", () => {
     expect(harness.interrupts).toEqual([])
     expect(await Promise.race([shell.ended, Bun.sleep(200).then(() => "running")])).toBe("running")
     await harness.context("ses_hunter")
-    await expect(harness.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("ZuBug campaign")
+    await expect(harness.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("no assignment")
+    await expect(harness.before("ses_orc", "zboard_task", { action: "claim", kind: "poc" })).rejects.toThrow("no assignment")
 
     harness.readiness[probe] = true
     harness.server.mode.campaign = CAMPAIGN
@@ -370,6 +409,99 @@ describe("a readiness blip", () => {
 
     await harness.context("ses_hunter")
     await harness.before("ses_orc", "subagent", { agent: "hunter" })
+  })
+
+  test("a null campaign ends its sessions even when the machine reported not ready", async () => {
+    const harness = await hunting()
+    harness.readiness.model = false
+    harness.server.mode.campaign = null
+
+    await harness.tick()
+
+    expect(harness.interrupts).toContain("ses_hunter")
+    await expect(harness.context("ses_hunter")).rejects.toThrow("stopped")
+    await expect(harness.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("ZuBug campaign")
+  })
+
+  test("an unhealthy joined answer still applies its force stop, limits and grace", async () => {
+    const harness = await hunting()
+    const shell = backgroundShell()
+    await harness.event("shell.created", shellCreated("sh_1", shell.pid, "ses_hunter"))
+    harness.readiness.model = false
+    harness.server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    harness.server.stop({ mode: "force", interrupt: true })
+
+    await harness.tick()
+
+    expect(harness.interrupts).toContain("ses_hunter")
+    expect(await shell.ended).toBe("SIGTERM")
+    await expect(harness.context("ses_hunter")).rejects.toThrow("stopped")
+
+    const limits = await hunting()
+    limits.server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    limits.server.mode.limits = [{ scope: "fleet", budget: "time_seconds", limit: 100, used: 99, mode: "force" }]
+    await limits.tick()
+    limits.server.mode.status = "down"
+    limits.clock.now += 2_000
+    await limits.tick()
+    expect(limits.interrupts).toContain("ses_hunter")
+
+    const grace = await hunting()
+    grace.server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    grace.server.mode.limits = [{ scope: "fleet", budget: "time_seconds", limit: 100, used: 99, mode: "warn" }]
+    grace.server.mode.warnGrace = { percent: 120, seconds: 5 }
+    await grace.tick()
+    grace.server.mode.status = "down"
+    grace.clock.now += 2_000
+    await grace.tick()
+    await expect(grace.before("ses_orc", "subagent", { agent: "hunter" })).rejects.toThrow("a stop applies")
+    grace.clock.now += 6_000
+    await grace.tick()
+    expect(grace.interrupts).toContain("ses_hunter")
+    await expect(grace.context("ses_hunter")).rejects.toThrow("stopped")
+  })
+
+  test("a slot freed on an unhealthy machine is kept and taken again when healthy", async () => {
+    const harness = await hunting()
+    const slot = "s-ses_orc-call_ses_hunter"
+    harness.server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    harness.server.mode.slot = { granted: false, reason: "unhealthy" }
+    harness.server.mode.goneSlots = [slot]
+
+    await harness.tick()
+    await harness.tick()
+
+    expect(harness.server.slotPuts.filter((put) => put.slot === slot).length).toBeGreaterThanOrEqual(2)
+    expect(harness.server.last().slots).toContain(slot)
+    await harness.context("ses_hunter")
+
+    harness.server.mode.campaign = CAMPAIGN
+    harness.server.mode.slot = { granted: true }
+    const attempts = harness.server.slotPuts.filter((put) => put.slot === slot).length
+    await harness.tick()
+
+    expect(harness.server.slotPuts.filter((put) => put.slot === slot).length).toBeGreaterThan(attempts)
+    expect(harness.server.last().slots).toContain(slot)
+    harness.server.mode.goneSlots = []
+    await harness.tick()
+    expect(harness.server.last().slots).toContain(slot)
+  })
+})
+
+describe("shells", () => {
+  test("the SIGKILL still reaches the group after its leader exited on SIGTERM", async () => {
+    const harness = await hunting()
+    const shell = stubbornShell()
+    const child = await shell.childPid()
+    await harness.event("shell.created", shellCreated("sh_1", shell.pid, "ses_hunter"))
+    harness.server.stop({ mode: "force", interrupt: true })
+
+    await harness.tick()
+    await shell.leaderEnded
+    await harness.event("shell.exited", { id: "sh_1" })
+    await Bun.sleep(3_400)
+
+    expect(await shell.childGone(child)).toBe(true)
   })
 })
 

@@ -5,7 +5,7 @@ import type { CampaignClient } from "./client.js"
 import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
 import { raiseTokens, type Answer, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
-import { hasShells, killShells, type CampaignRuntime, type Run } from "./runtime.js"
+import { hasShells, killShells, shellStart, type CampaignRuntime, type Run } from "./runtime.js"
 import type { CampaignSession, CampaignState } from "./state.js"
 
 const WARN_REPEAT_MS = 60_000
@@ -98,6 +98,7 @@ export function createController(deps: ControllerDeps) {
     if (active) return `a stop applies: ${describe(active)}. Finish or hand off what you have; do not retry.`
     if (campaign.status !== "running") return `campaign ${campaign.id} is not running.`
     if (!online) return "the ZuBug server is unreachable or this machine is not ready, so nothing new starts. Try again later."
+    if (!campaign.assignment) return `this machine has no assignment for campaign ${campaign.id}, so nothing new starts until it is healthy.`
     return undefined
   }
 
@@ -223,7 +224,8 @@ export function createController(deps: ControllerDeps) {
       const info = asRecord(data.info)
       const owner = asRecord(info?.metadata)?.sessionID
       if (typeof info?.id !== "string" || typeof info.pid !== "number" || info.pid <= 1 || typeof owner !== "string") return
-      runtime.shells.set(info.id, { session: owner, pid: info.pid })
+      const start = shellStart(info.pid)
+      runtime.shells.set(info.id, { session: owner, pid: info.pid, ...(start ? { start } : {}) })
       const entry = await registry.resolve(owner)
       if (entry && latched(entry)) killShells(runtime, owner)
       return
@@ -362,13 +364,26 @@ export function createController(deps: ControllerDeps) {
     for (const id of gone) {
       const slot = state.slots[id]
       if (!slot) continue
-      delete state.slots[id]
       const child = slot.child
-      if (!child || slot.campaign !== state.campaign?.id) continue
-      if (run(child).ends > slot.ends && !run(child).running && !outstanding(child)) continue
+      if (!child || slot.campaign !== state.campaign?.id) {
+        delete state.slots[id]
+        continue
+      }
+      if (run(child).ends > slot.ends && !run(child).running && !outstanding(child)) {
+        delete state.slots[id]
+        continue
+      }
       try {
         const body = { campaign: slot.campaign, machine: deps.machine, session: slot.session }
-        if ((await client.putSlot(id, body)).granted) state.slots[id] = slot
+        const outcome = await client.putSlot(id, body)
+        if (outcome.granted) {
+          state.slots[id] = slot
+          continue
+        }
+        // An unhealthy machine has its slots freed and refused: keep this
+        // child's slot listed so the next healthy check-in takes it again.
+        if (outcome.reason === "unhealthy") continue
+        delete state.slots[id]
       } catch (error) {
         deps.log(new Error(`campaign slot: ${words(error)}`))
       }
@@ -415,18 +430,7 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
-  const healthy = (sent: CheckIn): boolean =>
-    sent.ready.workspace && sent.ready.model && sent.ready.context_watch && sent.zb_version.trim() !== ""
-
   const accept = (answer: Answer, sent: CheckIn): void => {
-    // An unhealthy machine gets no campaign from the server; that is not the
-    // campaign ending. Keep the last known campaign and limits, start nothing
-    // new (offline), and leave its sessions working for when it returns.
-    if (answer.campaign === null && !healthy(sent)) {
-      online = false
-      failing = false
-      return
-    }
     online = true
     failing = false
     for (const entry of Object.values(state.sessions)) {
