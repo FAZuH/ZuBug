@@ -425,7 +425,7 @@ describe("dayLabel", () => {
 });
 
 describe("waitingItems", () => {
-  const nothing = { ready: 0, blockedFindings: 0, blockedHunts: 0, blockedWork: 0, agents: 0 };
+  const nothing = { requests: 0, ready: 0, blockedFindings: 0, blockedHunts: 0, blockedWork: 0, agents: 0 };
 
   test("leaves zero entries out and keeps the order", () => {
     const items = waitingItems({ ...nothing, ready: 5, blockedHunts: 1, agents: 2 });
@@ -449,6 +449,13 @@ describe("waitingItems", () => {
 
   test("blocked work and agents are named when nothing else waits", () => {
     expect(summarySentence({ ...nothing, blockedWork: 2, agents: 1 })).toBe("2 pieces of work are blocked. 1 agent needs a look.");
+  });
+
+  test("requests for the admin come first and lead to the permissions page", () => {
+    const waiting = { ...nothing, requests: 2, ready: 1 };
+
+    expect(waitingItems(waiting)[0]).toMatchObject({ n: 2, words: "requests waiting for you", to: "/permissions" });
+    expect(summarySentence(waiting)).toBe("2 requests are waiting for you. 1 finding is ready to submit.");
   });
 
   test("says so when nothing waits", () => {

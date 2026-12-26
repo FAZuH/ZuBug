@@ -28,6 +28,22 @@ export function ViewTitle({ children }: { children: ReactNode }) {
   );
 }
 
+export function ErrorText({
+  children,
+  id,
+  className,
+}: {
+  children: ReactNode;
+  id?: string;
+  className?: string;
+}) {
+  return (
+    <p id={id} role="alert" className={cn("min-w-0 text-sm text-destructive [overflow-wrap:anywhere]", className)}>
+      {children}
+    </p>
+  );
+}
+
 export function ErrorAlert({
   title,
   children,

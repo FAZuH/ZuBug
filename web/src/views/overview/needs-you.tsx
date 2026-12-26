@@ -8,6 +8,7 @@ import { useLive } from "@/lib/live";
 import { summarySentence, waitingItems, type Waiting } from "@/lib/overview";
 import { Link } from "@/lib/router";
 import { useNow } from "@/lib/use-now";
+import { useWaitingCount } from "@/views/permissions/data";
 
 export interface FindingCounts {
   /** null while unknown. */
@@ -26,6 +27,7 @@ interface NeedsYouProps {
 
 export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProps) {
   const { agents, work, noBoard, workError, agentsError } = useLive();
+  const requests = useWaitingCount();
   const now = useNow(10_000);
   const live = useMemo(() => {
     const items = needsYou(agents, work, now);
@@ -39,6 +41,7 @@ export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProp
   }, [agents, work, now]);
 
   const waiting: Waiting = {
+    requests: requests ?? 0,
     ready: counts.ready ?? 0,
     blockedFindings: counts.blockedFindings ?? 0,
     blockedHunts: counts.blockedHunts ?? 0,
@@ -46,7 +49,8 @@ export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProp
   };
   const items = waitingItems(waiting);
   const loading = !settled || (work === null && !workError && !noBoard) || (agents === null && !agentsError);
-  const unknown = Object.values(counts).includes(null) || work === null || agents === null;
+  const unknown =
+    Object.values(counts).includes(null) || requests === null || work === null || agents === null;
   // "Nothing is waiting" is only said when everything has been counted.
   const sentence = loading ? "Loading overview." : items.length || !unknown ? summarySentence(waiting) : "";
 

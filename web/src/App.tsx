@@ -44,13 +44,16 @@ import { NavDrawer } from "@/components/nav-drawer";
 import {
   ActiveIcon,
   AgentsIcon,
+  CampaignsIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   EventsIcon,
   FindingsIcon,
   HuntsIcon,
+  MachinesIcon,
   OverviewIcon,
+  PermissionsIcon,
   ProgramsIcon,
   SettingsIcon,
   type IconProps,
@@ -102,6 +105,13 @@ import { ActiveView } from "@/views/active/active-view";
 import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
+import { CampaignsView } from "@/views/campaigns/campaigns-view";
+import { NewCampaignView } from "@/views/campaigns/new-campaign-view";
+import { CampaignDetailView } from "@/views/campaigns/campaign-detail-view";
+import { BudgetsView } from "@/views/campaigns/budgets-view";
+import { MachinesView } from "@/views/machines/machines-view";
+import { useWaitingCount } from "@/views/permissions/data";
+import { PermissionsView } from "@/views/permissions/permissions-view";
 import { QUEUE_STATE, reviewPath } from "@/lib/review";
 import { FINDING_UNASSIGNED_MESSAGE, isFindingUnavailableError } from "@/lib/review-api";
 import { BoardTimesSection } from "@/views/settings/board-times";
@@ -1980,6 +1990,9 @@ function SettingsView({ session, onLoggedOut }: { session: Session; onLoggedOut:
 const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) => ReactNode }[] = [
   { id: "overview", label: "Overview", to: "/", Icon: OverviewIcon },
   { id: "active", label: "Active", to: "/active", Icon: ActiveIcon },
+  { id: "permissions", label: "Permissions", to: "/permissions", Icon: PermissionsIcon },
+  { id: "campaigns", label: "Campaigns", to: "/campaigns", Icon: CampaignsIcon },
+  { id: "machines", label: "Machines", to: "/machines", Icon: MachinesIcon },
   { id: "agents", label: "Agents", to: "/agents", Icon: AgentsIcon },
   { id: "programs", label: "Programs", to: "/programs", Icon: ProgramsIcon },
   { id: "findings", label: "Findings", to: "/findings", Icon: FindingsIcon },
@@ -1989,6 +2002,8 @@ const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) 
 ];
 
 function navMatches(id: RouteName, route: RouteName): boolean {
+  if (id === "campaigns")
+    return route === "campaigns" || route === "campaignNew" || route === "campaignDetail" || route === "campaignBudgets";
   if (id === "programs") return route === "programs" || route === "programDetail";
   if (id === "findings")
     return route === "findings" || route === "findingDetail" || route === "findingReview" || route === "findingById";
@@ -2062,8 +2077,20 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   findingById: "Finding · zb web",
   hunts: "Hunts · zb web",
   events: "Events · zb web",
+  campaigns: "Campaigns · zb web",
+  campaignNew: "New campaign · zb web",
+  campaignDetail: "Campaign · zb web",
+  campaignBudgets: "Budgets · zb web",
+  machines: "Machines · zb web",
+  permissions: "Permissions · zb web",
   settings: "Settings · zb web",
 };
+
+// Only the admin has this link, so only the admin asks for the count.
+function WaitingCount() {
+  const count = useWaitingCount();
+  return count ? <span className="ml-auto tabular-nums">{count}</span> : null;
+}
 
 function NavLinks({ route, role, onChoose }: { route: RouteName; role: Role; onChoose?: () => void }) {
   const shown = new Set(visibleNavIds(role));
@@ -2086,6 +2113,7 @@ function NavLinks({ route, role, onChoose }: { route: RouteName; role: Role; onC
           >
             <Icon className="size-4" />
             {navLabel(role, id, label)}
+            {id === "permissions" && <WaitingCount />}
           </Link>
         );
       })}
@@ -2318,6 +2346,12 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
         )}
         {route.name === "hunts" && <HuntsView search={loc.search} />}
         {route.name === "events" && <EventsView search={loc.search} />}
+        {route.name === "campaigns" && <CampaignsView />}
+        {route.name === "campaignNew" && <NewCampaignView />}
+        {route.name === "campaignDetail" && <CampaignDetailView key={route.id} id={route.id ?? ""} />}
+        {route.name === "campaignBudgets" && <BudgetsView />}
+        {route.name === "machines" && <MachinesView />}
+        {route.name === "permissions" && <PermissionsView />}
         {route.name === "settings" && <SettingsView session={session} onLoggedOut={onLoggedOut} />}
       </main>
     </div>

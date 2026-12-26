@@ -71,6 +71,12 @@ test.each([
   ["findingById", false, "/findings"],
   ["hunts", false, "/findings"],
   ["events", false, "/findings"],
+  ["campaigns", false, "/findings"],
+  ["campaignNew", false, "/findings"],
+  ["campaignDetail", false, "/findings"],
+  ["campaignBudgets", false, "/findings"],
+  ["machines", false, "/findings"],
+  ["permissions", false, "/findings"],
   ["settings", true, null],
 ] as [RouteName, boolean, string | null][])(
   "reviewer route %s: allowed=%s redirect=%s",
@@ -92,6 +98,12 @@ test.each<RouteName>([
   "findingById",
   "hunts",
   "events",
+  "campaigns",
+  "campaignNew",
+  "campaignDetail",
+  "campaignBudgets",
+  "machines",
+  "permissions",
   "settings",
 ])("admin may visit %s and never redirects", (route) => {
   expect(canVisit("admin", route)).toBe(true);
@@ -108,6 +120,9 @@ test("the admin navigation keeps every page and its labels", () => {
   expect(visibleNavIds("admin")).toEqual([
     "overview",
     "active",
+    "permissions",
+    "campaigns",
+    "machines",
     "agents",
     "programs",
     "findings",

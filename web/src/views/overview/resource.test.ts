@@ -41,6 +41,21 @@ describe("ResourceStore", () => {
     stop();
   });
 
+  test("asks again after the given interval", async () => {
+    const clock = fakeHost();
+    const request = answering("first", "second");
+    const store = new ResourceStore(clock.host, request.load, 10_000);
+    const stop = store.subscribe(() => {});
+    await flush();
+
+    await clock.advance(9_000);
+    const early = request.asked();
+    await clock.advance(1_000);
+
+    expect([early, request.asked(), store.getSnapshot().data]).toEqual([1, 2, "second"]);
+    stop();
+  });
+
   test("keeps the last data when a later request fails, and says why", async () => {
     const clock = fakeHost();
     const store = new ResourceStore(clock.host, answering("first", new Error("500 /api/overview")).load);

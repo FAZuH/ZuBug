@@ -148,3 +148,32 @@ export function EventsIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function PermissionsIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <rect x="4" y="11" width="16" height="10" rx="1.5" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+export function CampaignsIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <path d="M5 21V4" />
+      <path d="M5 4h12l-2 4 2 4H5" />
+    </svg>
+  );
+}
+
+export function MachinesIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props)}>
+      <rect x="3" y="4" width="18" height="7" rx="1.5" />
+      <rect x="3" y="13" width="18" height="7" rx="1.5" />
+      <path d="M7 7.5h.01M7 16.5h.01" />
+      <path d="M11 7.5h6M11 16.5h6" />
+    </svg>
+  );
+}
