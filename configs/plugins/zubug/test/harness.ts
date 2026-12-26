@@ -119,6 +119,11 @@ export interface HarnessOptions {
   sessionDirectory?: string
   locationDirectory?: string
   storage?: MemoryStorage
+  // Session ids that session.get reports as missing ("Session not found").
+  sessionNotFound?: ReadonlySet<string>
+  // Prefix for ids session.create answers, so a restarted harness cannot reuse
+  // an id the previous instance handed out.
+  createdSessionPrefix?: string
   sessionGetFails?: boolean
   env?: Record<string, string | undefined>
   // Plugin options, for the private test seams (_mcpFetch, _log).
@@ -166,6 +171,14 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   // injections reject (a session that refuses to wake).
   const syntheticCalls: Array<Record<string, unknown>> = []
   let syntheticFailures = 0
+  // Sessions created and user prompts sent by the plugin, with failure switches.
+  const createdSessions: Array<{ id: string; input: Record<string, unknown> }> = []
+  const userPrompts: Array<Record<string, unknown>> = []
+  let createFailures = 0
+  let promptFailures = 0
+  let switchFailures = 0
+  let createdCount = 0
+  const switchCalls: Array<Record<string, unknown>> = []
   // Pending permissions and question forms by session, and the plugin's answers.
   const permissions = new Map<string, Array<Record<string, unknown>>>(
     Object.entries(options.permissions ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
@@ -192,6 +205,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     session: {
       get: async (input?: { sessionID: string }) => {
         if (options.sessionGetFails) throw new Error("session unavailable")
+        if (options.sessionNotFound?.has(input?.sessionID ?? "")) throw new Error("Session not found")
         const facts = options.sessions?.get(input?.sessionID ?? "")
         return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },
@@ -207,7 +221,41 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         }
         syntheticCalls.push(input)
       },
-      prompt: async () => void sessionCalls.push("prompt"),
+      create: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("create")
+        if (createFailures > 0) {
+          createFailures -= 1
+          throw new Error("create rejected")
+        }
+        const args = input ?? {}
+        const id = `${options.createdSessionPrefix ?? ""}ses_created_${++createdCount}`
+        const agent = typeof args.agent === "string" ? args.agent : "build"
+        options.sessions?.set(id, { agent })
+        createdSessions.push({ id, input: args })
+        return { id }
+      },
+      prompt: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("prompt")
+        if (promptFailures > 0) {
+          promptFailures -= 1
+          throw new Error("prompt rejected")
+        }
+        userPrompts.push(input ?? {})
+        return { id: "msg_created" }
+      },
+      switchAgent: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("switchAgent")
+        if (switchFailures > 0) {
+          switchFailures -= 1
+          throw new Error("switch rejected")
+        }
+        switchCalls.push(input ?? {})
+        const sessionID = String(input?.sessionID ?? "")
+        const agent = String(input?.agent ?? "")
+        const facts = options.sessions?.get(sessionID)
+        if (facts) facts.agent = agent
+        else options.sessions?.set(sessionID, { agent })
+      },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
         interrupts.push(input?.sessionID ?? "")
@@ -315,6 +363,18 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     failSynthetic: (times = 1) => {
       syntheticFailures = times
     },
+    createdSessions,
+    userPrompts,
+    switchCalls,
+    failSwitchAgent: (times = 1) => {
+      switchFailures = times
+    },
+    failCreate: (times = 1) => {
+      createFailures = times
+    },
+    failPrompt: (times = 1) => {
+      promptFailures = times
+    },
     permissions,
     forms,
     permissionLists,
@@ -351,9 +411,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     // The execute.after hook, as the host would call it once a tool ran.
     executeAfter: (event: Record<string, unknown>): Promise<void> =>
       toolHook("execute.after", event as unknown as ExecuteBeforeEventLike),
-    callTool: async (name: string, sessionID: string): Promise<ToolResultLike> =>
+    callTool: async (name: string, sessionID: string, input: unknown = {}): Promise<ToolResultLike> =>
       tools.get(name)!.execute(
-        {},
+        input,
         {
           sessionID,
           agent: "build",

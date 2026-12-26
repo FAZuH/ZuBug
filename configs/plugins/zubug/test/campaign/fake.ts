@@ -17,7 +17,8 @@ export const CAMPAIGN = {
   programs: ["example-platform/example-program"],
   instruction: "Look at the export features.",
   targets: ["app.example.com"],
-  assignment: { coordinator: true, orchestrator: true },
+  // Healthy machine with no session roles assigned; tests that create sessions set the roles.
+  assignment: { coordinator: false, orchestrator: false },
   task_label: "campaign=c-3",
   joined_at: "2026-01-05T10:00:00Z",
   permission_timeout_minutes: 30,
@@ -252,6 +253,9 @@ export interface PluginOptions {
   permissions?: Record<string, Array<Record<string, unknown>>>
   forms?: Record<string, Array<Record<string, unknown>>>
   onInterrupt?: (sessionID: string) => Promise<void>
+  sessionNotFound?: ReadonlySet<string>
+  createdSessionPrefix?: string
+  sessionGetFails?: boolean
   seams?: Record<string, unknown>
 }
 
@@ -262,7 +266,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
   const errors: string[] = []
   const clock = { now: Date.parse("2026-01-05T12:00:00Z") }
   // A test can fail one readiness probe without changing the rest.
-  const readiness = { model: true, contextWatch: true }
+  const readiness = { model: true, contextWatch: true, foreman: true, coordinator: true }
   let api: CampaignApi | undefined
   // Each instance stands for a fresh process: the runtime a hot reload would keep goes.
   forgetProcess()
@@ -272,11 +276,23 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     sessionDirectory: project,
     storage,
     sessions,
+    ...(options.sessionNotFound ? { sessionNotFound: options.sessionNotFound } : {}),
+    ...(options.createdSessionPrefix ? { createdSessionPrefix: options.createdSessionPrefix } : {}),
+    ...(options.sessionGetFails ? { sessionGetFails: options.sessionGetFails } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.forms ? { forms: options.forms } : {}),
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {
+      agent: {
+        list: async () => ({
+          location: { directory: project },
+          data: [
+            ...(readiness.coordinator ? [{ id: "coordinator" }] : []),
+            ...(readiness.foreman ? [{ id: "foreman" }] : []),
+          ],
+        }),
+      },
       model: {
         default: async () => {
           if (!readiness.model) throw new Error("model unavailable")

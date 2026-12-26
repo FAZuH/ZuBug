@@ -333,24 +333,26 @@ do not record it. After verifying a receipt, run the matching command:
 | Stage outcome / receipt | Foreman command |
 |---|---|
 | Hunt starts or resumes | `update_hunt(ref: <hunt>, set: ["state=open"])` |
-| hunter hands off a candidate | `update_finding(ref: <finding>, set: ["state=poc"])` |
-| poc `PASS` | `update_finding(ref: <finding>, set: ["state=poc_verified"])` |
+| hunter hands off a candidate | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=poc"])` |
+| poc `PASS` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=poc_verified"])` |
 | poc `NEGATIVE` | `update_hunt(ref: <hunt>, set: ["state=closed-negative"])` |
 | poc `BLOCKED` / `NEEDS_APPROVAL` | `update_hunt(ref: <hunt>, set: ["state=blocked", "summary=<gate>"])` |
-| video-review `PASS` | `update_finding(ref: <finding>, set: ["state=verified"])` |
-| drafter packet written | `update_finding(ref: <finding>, set: ["state=draft"])` |
-| critic `READY` | `update_finding(ref: <finding>, set: ["state=reportable"])` |
-| user submits | `update_finding(ref: <finding>, set: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
-| platform closes as duplicate | `update_finding(ref: <finding>, set: ["state=duplicate", "duplicate_of=<id>"])` |
-| platform closes with no pay | `update_finding(ref: <finding>, set: ["state=informative"])` (or `not_applicable`) |
-| platform pays | `update_finding(ref: <finding>, set: ["state=resolved", "payout=<amount>"])` |
-| release fixes it | `update_finding(ref: <finding>, set: ["state=stale"])` |
+| video-review `PASS` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=verified"])` |
+| drafter packet written | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=draft"])` |
+| critic `READY` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=reportable"])` |
+| user submits | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
+| platform closes as duplicate | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=duplicate", "duplicate_of=<id>"])` |
+| platform closes with no pay | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=informative"])` (or `not_applicable`) |
+| platform pays | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=resolved", "payout=<amount>"])` |
+| release fixes it | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=stale"])` |
 | hunt ends positive / duplicate | `update_hunt(ref: <hunt>, set: ["state=closed-positive"])` (or `closed-duplicate`) |
-| finding attached to its hunt | `update_hunt(ref: <hunt>, finding: <finding>)` |
+| finding attached to its hunt | `update_hunt(ref: <hunt>, finding: <platform>/<handle>/<slug>)` |
 | prior work recorded | `add_ledger_entry(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated|not_escalated>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
-an event to the program's event log in `store.db`.
+an event to the program's event log in `store.db`. The finding ref in every
+`update_finding` state change is the full `<platform>/<handle>/<slug>`, never a
+bare slug; campaign budgets count a state change by that ref.
 
 #### Close-out at a terminal transition
 
