@@ -52,7 +52,7 @@ zb doctor
 - [Agent workflow](configs/skills/zubug-workflow/SKILL.md): waves, tasks, claims, review.
 - [Workflow diagrams](docs/diagrams/bounty-workflow.mmd): bounty workflow flowchart, scout discovery to submission.
 - [Campaign diagrams](docs/diagrams/campaign-components.mmd): planned design (#381): [components](docs/diagrams/campaign-components.mmd), [sequence](docs/diagrams/campaign-sequence.mmd), [structure](docs/diagrams/campaign-structure.mmd), [fleet status](docs/diagrams/campaign-fleet-status.mmd), [permissions](docs/diagrams/campaign-permissions.mmd), [build order](docs/diagrams/campaign-build-order.mmd).
-- [Memory diagram](docs/diagrams/memory.mmd): planned design (#382): program memory added to each model call by the plugin, stored in optmem.
+- [Memory diagram](docs/diagrams/memory.mmd): program memory (#382) added to each model call by the plugin, stored in optmem.
 - [Draft guidelines](configs/skills/submit-report/DRAFT_GUIDELINES.md): rules for writing and validating submission text (`FORM.md`).
 - [Changelog guide](docs/dev/commit-changelog.md): commit message format and automated changelog generation.
 

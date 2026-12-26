@@ -191,6 +191,8 @@ export interface AgentOptions {
   sessionGetFails?: boolean
   /** The machine takes campaign work; these are the plugin's `_campaign` seams. */
   campaign?: Record<string, unknown>
+  /** The plugin's `_memory` test seams. */
+  memory?: Record<string, unknown>
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -219,6 +221,7 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     ...(options.campaign ? { locationDirectory: project } : {}),
     options: {
       ...(options.campaign ? { _campaign: options.campaign } : {}),
+      ...(options.memory ? { _memory: options.memory } : {}),
       _board: { pollMs: 20, retryMs: 0, now: () => Date.now() + (options.skew?.ms ?? 0) },
       _log: (error: unknown) => errors.push(String(error)),
     },

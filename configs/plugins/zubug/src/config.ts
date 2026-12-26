@@ -49,7 +49,7 @@ export interface DiscoveryInput {
   env?: Record<string, string | undefined>
 }
 
-function clean(value: unknown): string | undefined {
+export function clean(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : undefined

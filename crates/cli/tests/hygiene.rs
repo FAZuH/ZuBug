@@ -725,6 +725,10 @@ zb*_package_evidence | * | allow
 zb*_read_wiki | * | allow
 zb*_add_wiki_note | * | allow
 zb*_plan_gc | * | allow
+# memory.md
+* | * | deny
+zmemory_due | * | allow
+zmemory_summary | * | allow
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
