@@ -105,6 +105,11 @@ export function MachineRow({
               {badge}
             </Badge>
           ))}
+          {machine.work_blocked === "no_subagent_cap" && (
+            <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", BADGE_BAD)}>
+              no subagent cap
+            </Badge>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
           <Switch

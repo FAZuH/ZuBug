@@ -23,8 +23,10 @@ test("reads the machine list and keeps the words the server sent", () => {
         excluded: false,
         assignment: { coordinator: true, orchestrator: true },
         warnings: [{ kind: "woken_without_work", session: "ses_a1", at: "2026-01-05T11:00:00Z" }],
+        subagent_cap: 2,
+        work_blocked: null,
       },
-      { name: "hunt-box-2", healthy: true, excluded: true },
+      { name: "hunt-box-2", healthy: true, excluded: true, subagent_cap: null, work_blocked: "no_subagent_cap" },
       { healthy: true },
       null,
     ],
@@ -40,6 +42,8 @@ test("reads the machine list and keeps the words the server sent", () => {
       excluded: false,
       assignment: { coordinator: true, orchestrator: true },
       warnings: [{ kind: "woken_without_work", session: "ses_a1", at: "2026-01-05T11:00:00Z" }],
+      subagent_cap: 2,
+      work_blocked: null,
     },
     {
       name: "hunt-box-2",
@@ -51,8 +55,15 @@ test("reads the machine list and keeps the words the server sent", () => {
       excluded: true,
       assignment: { coordinator: false, orchestrator: false },
       warnings: [],
+      subagent_cap: null,
+      work_blocked: "no_subagent_cap",
     },
   ]);
+});
+
+test("subagent_cap and work_blocked read as null when absent or malformed", () => {
+  const list = parseMachines({ machines: [{ name: "hunt-box-1", subagent_cap: "2", work_blocked: 5 }] }) ?? [];
+  expect(list[0]).toMatchObject({ subagent_cap: null, work_blocked: null });
 });
 
 test.each([[{}], [null], [{ machines: "" }]])("%p is not a machine list", (body) => {

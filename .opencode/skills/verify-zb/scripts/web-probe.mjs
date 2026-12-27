@@ -899,11 +899,21 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       );
       const initial = await adminPage.valueOf({ selector: "#fleet-tokens" });
       expect(initial === "", `expected empty initial fleet tokens, got ${JSON.stringify(initial)}`);
+      expect(!(await adminPage.isVisible({ selector: "#fleet-subagents" })), "fleet subagents field shown");
       return "Budgets page loaded at 1280x800";
     });
 
     await step("budgets_save", async () => {
       await adminPage.fill({ selector: "#fleet-tokens" }, "2");
+      await adminPage.click({ selector: 'button[aria-label="Machine to add"]' });
+      await adminPage.click({ selector: '[role="option"]', text: "hunt-box-1", exact: true });
+      await adminPage.click({ selector: "button", text: "Add machine", exact: true });
+      await adminPage.waitFor(
+        () => Boolean(document.getElementById("machines.hunt-box-1-subagents")),
+        [],
+        "machine subagents field",
+      );
+      await adminPage.fill({ selector: "#machines.hunt-box-1-subagents" }, "2");
       await adminPage.click({ selector: "button", text: "Save budgets", exact: true });
       await adminPage.waitFor(
         () => {
@@ -916,18 +926,33 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       await waitUntil(async () => {
         const res = await api("/api/budgets");
         const fleet = res.data && res.data.fleet;
-        return fleet && fleet.tokens && fleet.tokens.limit === 2000000 && fleet.tokens.mode === "warn";
-      }, "stored fleet tokens budget");
+        const machine = res.data && res.data.machines && res.data.machines["hunt-box-1"];
+        return (
+          fleet &&
+          fleet.tokens &&
+          fleet.tokens.limit === 2000000 &&
+          fleet.tokens.mode === "warn" &&
+          !("subagents" in fleet) &&
+          machine &&
+          machine.subagents &&
+          machine.subagents.limit === 2
+        );
+      }, "stored fleet tokens and machine subagents budgets");
       await adminPage.navigate(base + "/campaigns/budgets");
       await adminPage.waitHeading("Budgets");
       await adminPage.waitFor(
-        () => Boolean(document.getElementById("fleet-tokens")),
+        () => Boolean(document.getElementById("fleet-tokens") && document.getElementById("machines.hunt-box-1-subagents")),
         [],
-        "fleet tokens field after reload",
+        "budget fields after reload",
       );
       const reloaded = await adminPage.valueOf({ selector: "#fleet-tokens" });
       expect(reloaded === "2", `expected fleet tokens 2 after reload, got ${JSON.stringify(reloaded)}`);
-      return "fleet tokens 2M saved and reloaded";
+      const reloadedSubagents = await adminPage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      expect(
+        reloadedSubagents === "2",
+        `expected machine subagents 2 after reload, got ${JSON.stringify(reloadedSubagents)}`,
+      );
+      return "fleet tokens 2M and hunt-box-1 subagents 2 saved and reloaded";
     });
 
     await step("machines_page", async () => {
@@ -951,7 +976,17 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
           "excluded switch missing for " + name,
         );
       }
-      return "3 healthy machine rows with both switches";
+      const noCap = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-2");
+        return Boolean(article && __text(article).includes("no subagent cap"));
+      });
+      expect(noCap, "hunt-box-2 missing no subagent cap badge");
+      const capped = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+        return Boolean(article && __text(article).includes("no subagent cap"));
+      });
+      expect(!capped, "hunt-box-1 has a cap but shows no subagent cap");
+      return "3 healthy machine rows with both switches and no subagent cap badge";
     });
 
     await step("machines_auto_accept", async () => {
@@ -1308,6 +1343,19 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         [],
         "campaign detail status",
       );
+      const detail = await api("/api/campaigns/c-1");
+      const limits = detail.data && Array.isArray(detail.data.limits) ? detail.data.limits : [];
+      expect(
+        !limits.some((item) => item.scope === "fleet" && item.budget === "subagents"),
+        "fleet subagents limit present",
+      );
+      const fleetSubagents = await phonePage.eval(() => {
+        const list = document.querySelector('ul[aria-label="Limits"]');
+        if (!list) return false;
+        const fleet = [...list.children].find((li) => __text(li).startsWith("Fleet"));
+        return Boolean(fleet && __text(fleet).includes("subagents"));
+      });
+      expect(!fleetSubagents, "fleet subagents meter shown");
       const detailLayout = await assertNoSideScroll(phonePage, "phone campaign detail");
       return listLayout + ", " + detailLayout;
     });
@@ -1316,12 +1364,15 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       await phonePage.navigate(base + "/campaigns/budgets");
       await phonePage.waitHeading("Budgets");
       await phonePage.waitFor(
-        () => Boolean(document.getElementById("fleet-tokens")),
+        () => Boolean(document.getElementById("fleet-tokens") && document.getElementById("machines.hunt-box-1-subagents")),
         [],
-        "phone fleet tokens field",
+        "phone budget fields",
       );
       const value = await phonePage.valueOf({ selector: "#fleet-tokens" });
       expect(value === "2", `phone fleet tokens=${JSON.stringify(value)}`);
+      expect(!(await phonePage.isVisible({ selector: "#fleet-subagents" })), "phone fleet subagents field shown");
+      const subagents = await phonePage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      expect(subagents === "2", `phone machine subagents=${JSON.stringify(subagents)}`);
       const layout = await assertNoSideScroll(phonePage, "phone budgets");
       return layout;
     });
@@ -1339,6 +1390,11 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
           "phone machine " + name,
         );
       }
+      const noCap = await phonePage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-2");
+        return Boolean(article && __text(article).includes("no subagent cap"));
+      });
+      expect(noCap, "phone hunt-box-2 missing no subagent cap badge");
       const layout = await assertNoSideScroll(phonePage, "phone machines");
       return layout;
     });
