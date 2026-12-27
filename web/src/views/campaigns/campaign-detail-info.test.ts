@@ -112,8 +112,8 @@ describe("CampaignDetailInfo", () => {
     expect(html).not.toContain("Machine stops");
   });
 
-  test("ended and prepared campaigns show no machine stops", () => {
-    for (const status of ["ended", "prepared"] as const) {
+  test("stopped, ended and prepared campaigns show no machine stops", () => {
+    for (const status of ["stopped", "ended", "prepared"] as const) {
       const html = render({ campaign: { ...detail.campaign, status } });
       expect(html).not.toContain("Machine stops");
       expect(html).not.toContain("model stopped working");

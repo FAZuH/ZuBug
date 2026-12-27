@@ -34,7 +34,11 @@ const DEFAULT_MODEL = "__default__";
 /** "5 min ago", the full time on hover. */
 function Ago({ ts, now }: { ts: string; now: number }) {
   const at = Date.parse(ts);
-  return <time title={ts}>{Number.isNaN(at) ? ts : ago(now - at) + " ago"}</time>;
+  return (
+    <time title={visibleText(ts)}>
+      {Number.isNaN(at) ? <Visible text={ts} /> : ago(now - at) + " ago"}
+    </time>
+  );
 }
 
 function ModelPicker({
@@ -48,6 +52,7 @@ function ModelPicker({
 }) {
   const options = modelOptions(machine);
   const value = machine.model ? modelLabel(machine.model) : DEFAULT_MODEL;
+  const shown = machine.model ? modelLabel(machine.model) : "Machine default";
   return (
     <Select
       value={value}
@@ -63,18 +68,20 @@ function ModelPicker({
     >
       <SelectTrigger
         aria-label={"Model for " + visibleText(machine.name)}
-        title={value === DEFAULT_MODEL ? "Machine default" : value}
+        title={visibleText(shown)}
         className="w-full min-w-0 pointer-coarse:min-h-11"
       >
         <span className="min-w-0 flex-1 truncate text-left">
-          <SelectValue />
+          <SelectValue>
+            <Visible text={shown} />
+          </SelectValue>
         </span>
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={DEFAULT_MODEL}>Machine default</SelectItem>
         {options.map((option) => (
           <SelectItem key={modelLabel(option)} value={modelLabel(option)}>
-            {modelLabel(option)}
+            <Visible text={modelLabel(option)} />
           </SelectItem>
         ))}
       </SelectContent>
@@ -135,8 +142,8 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
   const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
     <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex items-start justify-between gap-x-4">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <h2 className="min-w-0 font-mono text-sm font-semibold break-all">
             <Visible text={machine.name} />
           </h2>
@@ -146,7 +153,7 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
               variant="outline"
               className={cn("font-mono text-[11px] whitespace-normal", machine.healthy ? BADGE_OK : BADGE_BAD)}
             >
-              {badge}
+              <Visible text={badge} />
             </Badge>
           ))}
           {machine.work_blocked === "no_subagent_cap" && (
@@ -161,7 +168,7 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
           size="sm"
           aria-label={"Configure " + visibleText(machine.name)}
           onClick={(event) => onOpen(event.currentTarget)}
-          className="pointer-coarse:min-h-11"
+          className="shrink-0 pointer-coarse:min-h-11"
         >
           Configure
         </Button>
@@ -173,7 +180,11 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
             checked in <Ago ts={machine.last_check_in} now={now} />
           </span>
         )}
-        {machine.zb_version && <span>zb {machine.zb_version}</span>}
+        {machine.zb_version && (
+          <span>
+            zb <Visible text={machine.zb_version} />
+          </span>
+        )}
         {work && <span className="text-foreground">{work}</span>}
       </p>
 
@@ -218,7 +229,10 @@ export function MachineDialogBody({
         </div>
         {current && (
           <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            in use: <span className="font-mono">{modelLabel(current)}</span>
+            in use:{" "}
+            <span className="font-mono">
+              <Visible text={modelLabel(current)} />
+            </span>
           </span>
         )}
       </div>
@@ -284,7 +298,9 @@ export function MachineDialogBody({
         <ul aria-label="Warnings" className="space-y-1">
           {machine.warnings.map((warning, i) => (
             <li key={i} className="flex flex-wrap items-baseline gap-x-3 text-sm [overflow-wrap:anywhere]">
-              <span className="text-amber-300">{warningWords(warning.kind)}</span>
+              <span className="text-amber-300">
+                <Visible text={warningWords(warning.kind)} />
+              </span>
               <span className="font-mono text-[11px] break-all text-muted-foreground">
                 <Visible text={warning.session} />
               </span>
@@ -417,23 +433,24 @@ export function MachinesView() {
     setConfirming(null);
   }
 
-  async function run(name: string, action: () => Promise<ActionResult>) {
+  async function run(name: string, action: () => Promise<ActionResult>, done?: () => void) {
     setBusy((old) => new Set(old).add(name));
     setErrors((old) => new Map(old).set(name, ""));
     const result = await action();
     // Busy until the dialog shows the server's answer.
     await machinesStore.refresh();
     if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
+    done?.();
     setBusy((old) => new Set([...old].filter((other) => other !== name)));
     return result;
   }
 
   async function change(name: string, field: "auto_accept" | "excluded", next: boolean) {
-    const result = await run(name, () =>
-      field === "auto_accept" ? setAutoAccept(name, next) : setExcluded(name, next),
+    return run(
+      name,
+      () => (field === "auto_accept" ? setAutoAccept(name, next) : setExcluded(name, next)),
+      field === "auto_accept" ? () => setConfirming((old) => (old === name ? null : old)) : undefined,
     );
-    if (field === "auto_accept") setConfirming((old) => (old === name ? null : old));
-    return result;
   }
 
   return (
