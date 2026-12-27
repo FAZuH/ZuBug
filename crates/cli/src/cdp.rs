@@ -11,7 +11,7 @@ use tungstenite::client::client_with_config;
 use tungstenite::http::Request;
 use tungstenite::{Message, WebSocket};
 
-use crate::net::redirected_to_login_wall;
+use crate::net::{decode_entities, redirected_to_login_wall};
 use crate::store::Store;
 use crate::util::*;
 
@@ -852,6 +852,23 @@ fn settle(
     }
 }
 
+fn check_status(state: &NavState) -> Res<()> {
+    let Some(status) = state.status else {
+        return zb_err(format!(
+            "snapshot fetch refused: no HTTP status for {}",
+            url_text(&state.final_url)
+        ));
+    };
+    if !(200..300).contains(&status) {
+        return zb_err(format!(
+            "snapshot fetch refused: HTTP {} from {}",
+            status,
+            url_text(&state.final_url)
+        ));
+    }
+    Ok(())
+}
+
 fn capture_session(
     cdp: &mut Cdp,
     config: &LoginConfig,
@@ -884,21 +901,10 @@ fn capture_session(
         .map(str::to_string);
     state.final_url = url.to_string();
     wait_for_load(cdp, &mut state, &config.hosts)?;
-    let Some(status) = state.status else {
-        return zb_err(format!(
-            "snapshot fetch refused: no HTTP status for {}",
-            url_text(&state.final_url)
-        ));
-    };
-    if !(200..300).contains(&status) {
-        return zb_err(format!(
-            "snapshot fetch refused: HTTP {} from {}",
-            status,
-            url_text(&state.final_url)
-        ));
-    }
+    check_status(&state)?;
     check_url(&config.hosts, &state.final_url)?;
     let text = settle(cdp, &mut state, &config.hosts, session, settle_window)?;
+    check_status(&state)?;
     check_url(&config.hosts, &state.final_url)?;
     if redirected_to_login_wall(url, &state.final_url) {
         return zb_err(format!(
@@ -1022,7 +1028,27 @@ fn parse_attrs(inner: &str) -> Vec<(String, String)> {
     attrs
 }
 
-fn rebuild_tag_without_attr(tag: &str, attr_name: &str) -> String {
+enum AttrChange {
+    Keep,
+    Drop,
+    Set(String),
+}
+
+fn escape_attr_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn rewrite_tag(tag: &str, rewrite: &dyn Fn(&str, &str) -> AttrChange) -> String {
     let inner = &tag[1..tag.len() - 1];
     let trimmed = inner.trim_end();
     let self_closing = trimmed.ends_with('/');
@@ -1058,6 +1084,7 @@ fn rebuild_tag_without_attr(tag: &str, attr_name: &str) -> String {
         let trimmed_after = after_key.trim_start();
         let mut consumed = key_len;
         let mut value_part = String::new();
+        let mut raw_value = String::new();
         if let Some(after_eq) = trimmed_after.strip_prefix('=') {
             let ws_before_eq = after_key.len() - trimmed_after.len();
             let after_eq_trim = after_eq.trim_start();
@@ -1087,13 +1114,30 @@ fn rebuild_tag_without_attr(tag: &str, attr_name: &str) -> String {
                     .sum();
                 (after_eq_trim[..val_len].to_string(), val_len)
             };
+            raw_value = if let Some(quote) = val.chars().next().filter(|c| *c == '"' || *c == '\'')
+            {
+                let body = &val[quote.len_utf8()..];
+                body.strip_suffix(quote).unwrap_or(body).to_string()
+            } else {
+                val.clone()
+            };
             value_part = format!("={}", val);
             consumed = key_len + ws_before_eq + 1 + ws_after_eq + val_len;
         }
-        if !key.eq_ignore_ascii_case(attr_name) {
-            out.push(' ');
-            out.push_str(key);
-            out.push_str(&value_part);
+        match rewrite(key, &raw_value) {
+            AttrChange::Keep => {
+                out.push(' ');
+                out.push_str(key);
+                out.push_str(&value_part);
+            }
+            AttrChange::Drop => {}
+            AttrChange::Set(value) => {
+                out.push(' ');
+                out.push_str(key);
+                out.push_str("=\"");
+                out.push_str(&escape_attr_value(&value));
+                out.push('"');
+            }
         }
         rest = &rest[consumed..];
     }
@@ -1103,6 +1147,25 @@ fn rebuild_tag_without_attr(tag: &str, attr_name: &str) -> String {
         out.push('>');
     }
     out
+}
+
+fn find_close_tag(html: &str, tag: &str) -> Option<usize> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("</{}", tag);
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find(&needle) {
+        let pos = from + rel;
+        let after = pos + needle.len();
+        match lower[after..].chars().next() {
+            Some(c) if c == '>' || c == '/' || c.is_whitespace() => return Some(pos),
+            _ => from = after,
+        }
+    }
+    None
+}
+
+fn sanitize_srcdoc(value: &str) -> String {
+    sanitize_login_html(&decode_entities(value))
 }
 
 fn sanitize_login_html(html: &str) -> String {
@@ -1146,13 +1209,8 @@ fn sanitize_login_html(html: &str) -> String {
             .collect::<String>()
             .to_ascii_lowercase();
         if !closing && name == "script" {
-            if tag.trim_end().ends_with("/>") {
-                rest = &tail[gt + 1..];
-                continue;
-            }
             let after_open = &tail[gt + 1..];
-            let lower = after_open.to_ascii_lowercase();
-            if let Some(pos) = lower.find("</script") {
+            if let Some(pos) = find_close_tag(after_open, "script") {
                 let close_tail = &after_open[pos..];
                 if let Some(close_gt) = find_tag_end(close_tail) {
                     rest = &close_tail[close_gt + 1..];
@@ -1180,18 +1238,43 @@ fn sanitize_login_html(html: &str) -> String {
                 continue;
             }
         }
-        if !closing && name == "input" {
-            let attrs = parse_attrs(inner);
-            let is_hidden = attrs
+        let drop_value = !closing
+            && name == "input"
+            && parse_attrs(inner)
                 .iter()
                 .any(|(k, v)| k == "type" && v.trim().eq_ignore_ascii_case("hidden"));
-            if is_hidden {
-                out.push_str(&rebuild_tag_without_attr(tag, "value"));
-                rest = &tail[gt + 1..];
-                continue;
-            }
+        if closing || name.is_empty() {
+            out.push_str(tag);
+        } else {
+            let rewritten = rewrite_tag(tag, &|key, value| {
+                let lower = key.to_ascii_lowercase();
+                if lower.starts_with("on") {
+                    AttrChange::Drop
+                } else if lower == "srcdoc" {
+                    AttrChange::Set(sanitize_srcdoc(value))
+                } else if drop_value && lower == "value" {
+                    AttrChange::Drop
+                } else {
+                    AttrChange::Keep
+                }
+            });
+            out.push_str(&rewritten);
         }
-        out.push_str(tag);
+        if !closing && name == "textarea" {
+            let after_open = &tail[gt + 1..];
+            if let Some(pos) = find_close_tag(after_open, "textarea") {
+                let close_tail = &after_open[pos..];
+                if let Some(close_gt) = find_tag_end(close_tail) {
+                    out.push_str(&close_tail[..=close_gt]);
+                    rest = &close_tail[close_gt + 1..];
+                } else {
+                    rest = "";
+                }
+            } else {
+                rest = "";
+            }
+            continue;
+        }
         rest = &tail[gt + 1..];
     }
     out.push_str(rest);
@@ -1296,5 +1379,37 @@ mod tests {
         assert!(!clean.contains("a>b"), "{}", clean);
         assert!(!clean.contains("<script"), "{}", clean);
         assert!(clean.contains("<p>Text</p>"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_drops_tokens_in_srcdoc_textarea_and_event_handlers() {
+        let html = "<html><body><iframe srcdoc=\"<script>srcdocScript</script><input type='hidden' value='srcdocHidden'><p>Frame text</p>\"></iframe><textarea name=\"csrf\">textareaSecret</textarea><button onclick=\"steal('handlerSecret')\">Go</button><img src=\"x\" onerror=\"handlerSecret2\"><p>Visible</p></body></html>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("srcdocScript"), "{}", clean);
+        assert!(!clean.contains("srcdocHidden"), "{}", clean);
+        assert!(!clean.contains("textareaSecret"), "{}", clean);
+        assert!(!clean.contains("handlerSecret"), "{}", clean);
+        assert!(!clean.contains("handlerSecret2"), "{}", clean);
+        assert!(!clean.contains("onclick"), "{}", clean);
+        assert!(!clean.contains("onerror"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
+        assert!(clean.contains("Frame text"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_does_not_close_script_on_scriptx() {
+        let html =
+            "<script>var a = '</scriptx>'; var token = 'scriptSecret';</script><p>Visible</p>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("scriptSecret"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_drops_self_closing_script_content() {
+        let html = "<script/>scriptSecret</script><p>Visible</p>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("scriptSecret"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
     }
 }

@@ -1370,6 +1370,22 @@ fn set_poc_lists_the_section_names() {
 }
 
 #[test]
+fn fetch_snapshot_description_names_all_login_wall_refusals() {
+    let tools = tools_json(&all());
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!("fetch_snapshot"))
+        .unwrap();
+    let description = tool["description"].as_str().unwrap();
+    assert!(description.contains("login walls"), "{}", description);
+    assert!(description.contains("password"), "{}", description);
+    assert!(description.contains("username-first"), "{}", description);
+    assert!(description.contains("redirect"), "{}", description);
+}
+
+#[test]
 fn set_poc_describes_the_two_record_files() {
     assert_eq!(
         property("set_poc", "sectionsFile")["description"],

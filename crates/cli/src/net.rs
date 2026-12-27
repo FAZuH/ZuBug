@@ -748,7 +748,7 @@ const BLOCK_TAGS: &[&str] = &[
     "hr",
 ];
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(idx) = rest.find('&') {
@@ -830,14 +830,7 @@ pub fn html_to_text(html: &str) -> String {
             continue;
         }
         let Some(gt_rel) = tail.find('>') else {
-            let looks_like_tag = tail[1..]
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_alphabetic() || c == '/' || c == '!')
-                .unwrap_or(false);
-            if !looks_like_tag {
-                push_text(&mut parts, &mut hidden, tail);
-            }
+            push_text(&mut parts, &mut hidden, tail);
             rest = "";
             break;
         };
@@ -867,6 +860,9 @@ pub fn html_to_text(html: &str) -> String {
                     hidden.truncate(pos);
                 }
             }
+            if BLOCK_TAGS.contains(&name.as_str()) && hidden.is_empty() {
+                parts.push("\n".to_string());
+            }
             continue;
         }
 
@@ -894,7 +890,7 @@ pub fn html_to_text(html: &str) -> String {
                 hidden.last().copied(),
                 Some("title") | Some("script") | Some("style")
             );
-            if !self_closing && !top_is_raw {
+            if !top_is_raw {
                 hidden.push(tag);
             }
         } else if BLOCK_TAGS.contains(&name.as_str()) && hidden.is_empty() {
@@ -3241,6 +3237,36 @@ mod tests {
             html_to_text("<html><head><title>Just a moment...</title><body>Real body text</body>"),
             "Real body text"
         );
+    }
+
+    #[test]
+    fn html_to_text_treats_self_closing_script_as_open() {
+        assert_eq!(
+            html_to_text("<html><body><script/>alert('secret')</script><p>Body</p></body></html>"),
+            "Body"
+        );
+        assert_eq!(
+            html_to_text("<html><body><script src=\"x\"/><p>Body</p></body></html>"),
+            ""
+        );
+    }
+
+    #[test]
+    fn html_to_text_keeps_newline_after_closing_block_tags() {
+        assert_eq!(
+            html_to_text("<html><body><div>First</div>Second</body></html>"),
+            "First\nSecond"
+        );
+        assert_eq!(
+            html_to_text("<html><body><p>First</p>Second</body></html>"),
+            "First\nSecond"
+        );
+    }
+
+    #[test]
+    fn html_to_text_keeps_unclosed_tag_text() {
+        assert_eq!(html_to_text("hello <x"), "hello <x");
+        assert_eq!(html_to_text("a < b"), "a < b");
     }
 
     #[test]
