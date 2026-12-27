@@ -54,13 +54,13 @@ pub(super) fn active_slot_count(
     }
 }
 
-#[derive(Debug, Clone)]
-struct ReachEvent {
-    state_to: String,
-    ts: Option<DateTime<Utc>>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReachEvent {
+    pub(super) state_to: String,
+    pub(super) ts: Option<DateTime<Utc>>,
 }
 
-fn load_reach_events(
+pub(super) fn load_reach_events(
     conn: &Connection,
     programs: &BTreeSet<String>,
 ) -> CampaignResult<(BTreeMap<String, Vec<ReachEvent>>, usize)> {
@@ -69,57 +69,35 @@ fn load_reach_events(
         return Ok((out, 0));
     }
     let placeholders = vec!["?"; programs.len()].join(", ");
-    let sql =
-        format!("SELECT program, data FROM events WHERE program IN ({placeholders}) ORDER BY seq");
+    let sql = format!(
+        "SELECT finding, state, ts FROM finding_reach WHERE program IN ({placeholders}) ORDER BY seq"
+    );
     let mut stmt = conn
         .prepare(&sql)
-        .map_err(|e| db_err("finding events", e))?;
+        .map_err(|e| db_err("finding reach", e))?;
     let rows = stmt
         .query_map(
             params_from_iter(programs.iter().map(String::as_str)),
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
-        .map_err(|e| db_err("finding events", e))?;
+        .map_err(|e| db_err("finding reach", e))?;
     let mut parsed_rows = 0usize;
     for row in rows {
-        let (program, text) = row.map_err(|e| db_err("finding events", e))?;
+        let (finding, state_to, ts_text) = row.map_err(|e| db_err("finding reach", e))?;
         parsed_rows += 1;
-        let Ok(event) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if event.get("event").and_then(Value::as_str) != Some("finding_set") {
-            continue;
-        }
-        let Some(raw) = event
-            .get("finding")
-            .and_then(Value::as_str)
-            .or_else(|| event.pointer("/data/finding").and_then(Value::as_str))
-        else {
-            continue;
-        };
-        let reference = if raw.contains('/') {
-            raw.to_string()
-        } else if program.is_empty() {
-            continue;
-        } else {
-            format!("{program}/{raw}")
-        };
-        let Some(state_to) = event.pointer("/data/state_to").and_then(Value::as_str) else {
-            continue;
-        };
-        let ts = event
-            .get("ts")
-            .and_then(Value::as_str)
-            .and_then(|text| parse_timestamp(text).ok());
-        out.entry(reference).or_default().push(ReachEvent {
-            state_to: state_to.to_string(),
-            ts,
-        });
+        let ts = ts_text.and_then(|text| parse_timestamp(&text).ok());
+        out.entry(finding).or_default().push(ReachEvent { state_to, ts });
     }
     Ok((out, parsed_rows))
 }
 
-fn first_reach_after(
+pub(super) fn first_reach_after(
     events: Option<&Vec<ReachEvent>>,
     counts_from: &str,
     started: DateTime<Utc>,

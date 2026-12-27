@@ -30,7 +30,75 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
+
+const EVENT_REACH_VIEW: &str = "CREATE VIEW IF NOT EXISTS event_reach AS
+SELECT program,
+       CASE WHEN instr(raw, '/') > 0 THEN raw ELSE program || '/' || raw END AS finding,
+       state_to AS state,
+       seq,
+       ts
+FROM (
+  SELECT program,
+         seq,
+         CASE WHEN valid THEN
+           CASE WHEN json_type(data, '$.finding') = 'text' THEN json_extract(data, '$.finding')
+                WHEN json_type(data, '$.data.finding') = 'text' THEN json_extract(data, '$.data.finding')
+           END
+         END AS raw,
+         CASE WHEN valid THEN
+           CASE WHEN json_type(data, '$.data.state_to') = 'text' THEN json_extract(data, '$.data.state_to') END
+         END AS state_to,
+         CASE WHEN valid THEN
+           CASE WHEN json_type(data, '$.ts') = 'text' THEN json_extract(data, '$.ts') END
+         END AS ts
+  FROM (
+    SELECT program,
+           seq,
+           data,
+           CASE WHEN json_valid(data) THEN json_extract(data, '$.event') = 'finding_set' ELSE 0 END AS valid
+    FROM events
+  )
+)
+WHERE raw IS NOT NULL
+  AND state_to IS NOT NULL
+  AND (instr(raw, '/') > 0 OR program <> '')";
+
+const FINDING_REACH_INSERT_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS events_finding_reach_insert AFTER INSERT ON events
+BEGIN
+  INSERT INTO finding_reach (program, finding, state, seq, ts)
+  SELECT program, finding, state, seq, ts FROM event_reach WHERE seq = NEW.seq
+  ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
+  WHERE excluded.seq < finding_reach.seq;
+END";
+
+const FINDING_REACH_DELETE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS events_finding_reach_delete AFTER DELETE ON events
+BEGIN
+  DELETE FROM finding_reach WHERE program = OLD.program;
+  INSERT INTO finding_reach (program, finding, state, seq, ts)
+  SELECT program, finding, state, seq, ts FROM event_reach WHERE program = OLD.program
+  ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
+  WHERE excluded.seq < finding_reach.seq;
+END";
+
+const FINDING_REACH_UPDATE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS events_finding_reach_update AFTER UPDATE ON events
+BEGIN
+  DELETE FROM finding_reach WHERE program = OLD.program;
+  INSERT INTO finding_reach (program, finding, state, seq, ts)
+  SELECT program, finding, state, seq, ts FROM event_reach WHERE program = OLD.program
+  ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
+  WHERE excluded.seq < finding_reach.seq;
+  DELETE FROM finding_reach WHERE program = NEW.program AND NEW.program <> OLD.program;
+  INSERT INTO finding_reach (program, finding, state, seq, ts)
+  SELECT program, finding, state, seq, ts FROM event_reach WHERE program = NEW.program AND NEW.program <> OLD.program
+  ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
+  WHERE excluded.seq < finding_reach.seq;
+END";
+
+const FINDING_REACH_BACKFILL: &str = "INSERT INTO finding_reach (program, finding, state, seq, ts)
+SELECT program, finding, state, seq, ts FROM event_reach WHERE true
+ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
+WHERE excluded.seq < finding_reach.seq";
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -147,6 +215,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
          ALTER TABLE snapshots_v8 RENAME TO snapshots;
          CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name);",
     ),
+    (9, FINDING_REACH_BACKFILL),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -158,6 +227,11 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS findings (platform TEXT NOT NULL, handle TEXT NOT NULL, slug TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (platform, handle, slug))",
     "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT NOT NULL, data TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS events_program_seq ON events (program, seq)",
+    "CREATE TABLE IF NOT EXISTS finding_reach (program TEXT NOT NULL, finding TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT, PRIMARY KEY (program, finding, state))",
+    EVENT_REACH_VIEW,
+    FINDING_REACH_INSERT_TRIGGER,
+    FINDING_REACH_DELETE_TRIGGER,
+    FINDING_REACH_UPDATE_TRIGGER,
     "CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS agent_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, kind TEXT NOT NULL, dedupe_key TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL, acked_at TEXT)",
