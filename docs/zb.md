@@ -484,7 +484,8 @@ subject must exist.
   without adding a version or changing its content, and refuses when no
   version exists. `list_snapshots` exposes `login_wall`; `read_snapshot` still
   reads the content. A later normal save of real content clears the mark
-  (including an identical-content save against the marked version).
+  (including an identical-content save against the marked version); a
+  `notStated` save of identical content also clears it.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a
@@ -534,12 +535,12 @@ fetch only `http`/`https` URLs, including after redirects (at most 10
 requests: the initial fetch plus up to 9 followed redirects; each hop
 revalidated and pinned to the checked address), and refuse a host
 resolving to loopback, private, link-local, unspecified, multicast or other
-local addresses.
+local addresses. `ZB_HTTP_ALLOW_PRIVATE=1` overrides that private-address
+refusal for local test servers only.
 `snapshot fetch`/`fetch_snapshot` also refuses, writing nothing, when a
 redirect lands on a login wall: the final URL has a path segment exactly
 `login`, `signin` or `sign-in` (case-insensitive) and the requested URL did
 not. There are no other URL or content heuristics.
-`ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
 fails the fetch before any snapshot or policy file is written; `policy fetch`
