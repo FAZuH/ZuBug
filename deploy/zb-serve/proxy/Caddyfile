@@ -1,5 +1,6 @@
-# The proxy of compose.yaml: /board/ goes to the board once `zb serve`
-# has let the caller in, everything else goes to `zb serve`.
+# The proxy of compose.yaml: /board/ goes to the board and /huntbrowser/ to the
+# clean browser once `zb serve` has let the caller in, everything else goes to
+# `zb serve`.
 {
 	admin off
 	auto_https off
@@ -51,11 +52,26 @@
 			}
 		}
 
+		# The clean browser for agents. It checks the same ZuBug login as the
+		# board; the browser never sees the ZuBug token or cookie.
+		@huntbrowser_bare path /huntbrowser
+		redir @huntbrowser_bare /huntbrowser/{?query} 308
+
+		handle_path /huntbrowser/* {
+			forward_auth {$ZB_UPSTREAM} {
+				uri /api/auth/check?
+			}
+			reverse_proxy huntbrowser:8931 {
+				header_up -Authorization
+				header_up -Cookie
+			}
+		}
+
 		# Optional per-program agent memory (#382). It checks its own bearer
 		# tokens; the running optmem service needs this public Host in its
 		# --allowed-host list. Without optmem running this path answers 502.
 		handle_path /memory/* {
-			reverse_proxy {$ZB_OPTMEM_UPSTREAM}
+			reverse_proxy {$ZB_OPTMEM_UPSTREAM:optmem:8787}
 		}
 
 		handle {

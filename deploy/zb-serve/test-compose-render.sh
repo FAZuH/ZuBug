@@ -29,6 +29,7 @@ HOSTILE_ENV=(
   "ZUBUG_MEMORY_URL=/host/memory"
   "ZUBUG_MEMORY_TOKEN=/host/memory-token"
   "ZUBUG_MEMORY_SUMMARIZER_TOKEN=/host/memory-summarizer-token"
+  "HUNTBROWSER_ALLOWED_HOST=/host/browser"
 )
 
 RELOCATED_ENV=(
@@ -49,6 +50,7 @@ RELOCATED_ENV=(
   "ZB_SERVE_OPTMEM_SHA256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   "ZB_SERVE_OPTMEM_ALLOWED_HOST=memory.example.test"
   "ZB_SERVE_OPTMEM_UPSTREAM=optmem:9000"
+  "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=browser.example.test"
 )
 
 check_config() {
@@ -87,6 +89,7 @@ if mode == "default":
         "OPTMEM_MEMORY_DIR": "/data/memory",
         "OPTMEM_ALLOWED_HOST": "",
     }
+    expected_huntbrowser_host = ""
 elif mode == "relocated":
     expected_env = {
         "ZUBUG_DATA": "/srv/zb-data",
@@ -111,6 +114,7 @@ elif mode == "relocated":
         "OPTMEM_MEMORY_DIR": "/data/memory",
         "OPTMEM_ALLOWED_HOST": "memory.example.test",
     }
+    expected_huntbrowser_host = "browser.example.test"
 else:
     raise SystemExit(f"unknown mode: {mode}")
 
@@ -147,6 +151,68 @@ assert proxy["environment"] == {
     "ZB_UPSTREAM": f"zb-serve:{published}",
     "ZB_OPTMEM_UPSTREAM": expected_optmem_upstream,
 }, f"{mode}: unexpected proxy environment {proxy['environment']!r}"
+assert set(proxy.get("networks", {})) == {"default", "huntbrowser-proxy"}, (
+    f"{mode}: proxy networks {proxy.get('networks')!r}"
+)
+assert set(svc.get("networks", {})) == {"default"}, f"{mode}: zb-serve networks {svc.get('networks')!r}"
+
+huntbrowser = cfg["services"]["huntbrowser"]
+assert huntbrowser.get("image") == f"zb-huntbrowser:{expected_image.split(':', 1)[1]}", (
+    f"{mode}: huntbrowser image {huntbrowser.get('image')!r}"
+)
+assert "profiles" not in huntbrowser, f"{mode}: huntbrowser is optional {huntbrowser.get('profiles')!r}"
+assert set(huntbrowser.get("networks", {})) == {"huntbrowser-proxy", "huntbrowser-egress"}, (
+    f"{mode}: huntbrowser networks {huntbrowser.get('networks')!r}"
+)
+assert "ports" not in huntbrowser, f"{mode}: huntbrowser publishes a port {huntbrowser['ports']!r}"
+assert huntbrowser.get("read_only") is True, f"{mode}: huntbrowser is writable"
+assert huntbrowser.get("cap_drop") == ["ALL"], f"{mode}: huntbrowser cap_drop {huntbrowser.get('cap_drop')!r}"
+assert huntbrowser.get("security_opt") == ["no-new-privileges:true"], (
+    f"{mode}: huntbrowser security_opt {huntbrowser.get('security_opt')!r}"
+)
+assert huntbrowser.get("mem_limit") == str(768 * 1024 * 1024), (
+    f"{mode}: huntbrowser mem_limit {huntbrowser.get('mem_limit')!r}"
+)
+assert huntbrowser.get("pids_limit") == 512, f"{mode}: huntbrowser pids_limit {huntbrowser.get('pids_limit')!r}"
+assert huntbrowser.get("shm_size") == str(512 * 1024 * 1024), (
+    f"{mode}: huntbrowser shm_size {huntbrowser.get('shm_size')!r}"
+)
+assert huntbrowser.get("environment") == {"HUNTBROWSER_ALLOWED_HOST": expected_huntbrowser_host}, (
+    f"{mode}: huntbrowser environment {huntbrowser.get('environment')!r}"
+)
+assert "volumes" not in huntbrowser, f"{mode}: huntbrowser mounts {huntbrowser.get('volumes')!r}"
+
+egress = cfg["services"]["egress-proxy"]
+assert egress.get("image") == f"zb-egress-proxy:{expected_image.split(':', 1)[1]}", (
+    f"{mode}: egress-proxy image {egress.get('image')!r}"
+)
+assert "profiles" not in egress, f"{mode}: egress-proxy is optional {egress.get('profiles')!r}"
+assert set(egress.get("networks", {})) == {"huntbrowser-egress", "egress"}, (
+    f"{mode}: egress-proxy networks {egress.get('networks')!r}"
+)
+assert "ports" not in egress, f"{mode}: egress-proxy publishes a port {egress['ports']!r}"
+assert egress.get("read_only") is True, f"{mode}: egress-proxy is writable"
+assert egress.get("cap_drop") == ["ALL"], f"{mode}: egress-proxy cap_drop {egress.get('cap_drop')!r}"
+assert egress.get("security_opt") == ["no-new-privileges:true"], (
+    f"{mode}: egress-proxy security_opt {egress.get('security_opt')!r}"
+)
+assert egress.get("mem_limit") == str(128 * 1024 * 1024), (
+    f"{mode}: egress-proxy mem_limit {egress.get('mem_limit')!r}"
+)
+assert egress.get("pids_limit") == 128, f"{mode}: egress-proxy pids_limit {egress.get('pids_limit')!r}"
+assert "volumes" not in egress, f"{mode}: egress-proxy mounts {egress.get('volumes')!r}"
+
+networks = cfg["networks"]
+for name in ("huntbrowser-proxy", "huntbrowser-egress"):
+    network = networks[name]
+    assert network.get("internal") is True, f"{mode}: {name} is not internal {network!r}"
+    assert network.get("driver_opts") == {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+    }, f"{mode}: {name} driver_opts {network.get('driver_opts')!r}"
+for name in ("default", "egress"):
+    assert not networks[name].get("internal"), f"{mode}: {name} is internal {networks[name]!r}"
+    assert "driver_opts" not in networks[name], f"{mode}: {name} driver_opts {networks[name].get('driver_opts')!r}"
 if mode == "relocated":
     optmem = cfg["services"]["optmem"]
     assert optmem.get("profiles") == ["optmem"], f"{mode}: optmem profile {optmem.get('profiles')!r}"
@@ -164,7 +230,7 @@ if mode == "relocated":
     )
     assert "optmem-data" in cfg.get("volumes", {}), f"{mode}: optmem-data volume missing"
 assert board.get("network_mode") == "none", f"{mode}: board has a network {board!r}"
-socket = [(name, v) for name, one in cfg["services"].items() for v in one["volumes"] if v["source"] == "board-socket"]
+socket = [(name, v) for name, one in cfg["services"].items() for v in one.get("volumes", []) if v["source"] == "board-socket"]
 assert sorted(name for name, _ in socket) == ["board", "proxy"], f"{mode}: who mounts the board socket {socket!r}"
 for name, one in cfg["services"].items():
     assert one.get("healthcheck", {}).get("test"), f"{mode}: {name} has no health check"

@@ -1,20 +1,25 @@
 # zb-serve deployment
 
-`compose.yaml` runs three containers by default:
+`compose.yaml` runs five containers by default:
 
 - `zb-serve` runs `zb serve`.
 - `board` runs the Agent Board (`board/`, `@vercel/board`) at `/board/`.
+- `huntbrowser` runs Playwright MCP with Chromium (`huntbrowser/`) at
+  `/huntbrowser/`.
+- `egress-proxy` runs the filtering forward proxy (`egress-proxy/`) that is
+  `huntbrowser`'s only way out.
 - `proxy` (`proxy/`, Caddy with its `Caddyfile` inside) holds the only published
   port.
 
-An optional fourth service, `optmem`, is off unless the `optmem` profile is
+An optional sixth service, `optmem`, is off unless the `optmem` profile is
 enabled (`docker compose --profile optmem up -d`); it serves per-program agent
 memory at `/memory/` through the same proxy. See
 [OptMem memory service](#optmem-memory-service).
 
-The `zb-serve` image alone still works without the other two. It then has no
-board, and nothing serves `/memory/` unless the proxy is running; with the proxy
-but no optmem, the proxy answers `/memory/` with `502`.
+The `zb-serve` image alone still works without the others. It then has no
+board, no clean browser, and nothing serves `/memory/` unless the proxy is
+running; with the proxy but no optmem, the proxy answers `/memory/` with `502`.
+With the proxy but no `huntbrowser`, `/huntbrowser/` answers `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -84,6 +89,7 @@ regardless of the host shell:
 | `ZB_SERVE_OPTMEM_SHA256` | n/a (optmem build arg) | `212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722` (v0.1.1 binary) |
 | `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
 | `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
+| `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (add the public Host behind the proxy) |
 
 Discord notifications use `server.origin` as the public link origin and a
 `0600` webhook file (`server.webhook_file`, `ZUBUG_SERVE_WEBHOOK_FILE`,
@@ -94,8 +100,8 @@ most four sends in flight and drops logged without the URL. Unset means no
 message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
-`zb-serve:<tag>`, `zb-board:<tag>` and `zb-proxy:<tag>` and is not passed into
-the containers.
+`zb-serve:<tag>`, `zb-board:<tag>`, `zb-proxy:<tag>`, `zb-huntbrowser:<tag>`
+and `zb-egress-proxy:<tag>` and is not passed into the containers.
 `ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
 the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
@@ -108,9 +114,9 @@ the container user `10001:10001`; the image only creates and chowns `/data`.
 reach `zb-serve`.
 `deploy/zb-serve/test-compose-render.sh` asserts the default,
 host-env-polluted, and relocated renders.
-`deploy/zb-serve/test-compose-up.sh` starts the three containers under its own
-project name, port and volumes, checks the board, and removes them again. It
-needs Docker, `curl`, `openssl` and `python3`.
+`deploy/zb-serve/test-compose-up.sh` starts the containers under its own
+project name, port and volumes, checks the board and the clean browser, and
+removes them again. It needs Docker, `curl`, `openssl` and `python3`.
 
 ## Build and run
 
@@ -141,23 +147,29 @@ this build.
 
 ## Your own compose file
 
-A release publishes three images. Always run all three at the same version:
+A release publishes five images. Always run all five at the same version:
 
 - `ghcr.io/fazuh/zubug-serve`
 - `ghcr.io/fazuh/zubug-board`
 - `ghcr.io/fazuh/zubug-proxy`
+- `ghcr.io/fazuh/zubug-huntbrowser`
+- `ghcr.io/fazuh/zubug-egress-proxy`
 
 | Container | Settings | Volumes | Network and port |
 |---|---|---|---|
 | `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
-| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve` |
+| `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (the public Host behind the proxy) | none | `huntbrowser-proxy` and `huntbrowser-egress` only; no published port |
+| `egress-proxy` | none | none | `huntbrowser-egress` and `egress`; no published port |
+| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve` and `huntbrowser` |
 
 A backup has to include the new volume `board-data`, and `optmem-data` when
-the optional OptMem service is enabled, see below.
+the optional OptMem service is enabled, see below. `huntbrowser` and
+`egress-proxy` keep no data.
 
-Add these two services to a file that has `zb-serve`, remove the `ports` of
-`zb-serve`, and set `ZUBUG_VERSION` to the release:
+Add these services to a file that has `zb-serve`, remove the `ports` of
+`zb-serve`, and set `ZUBUG_VERSION` to the release and `ZUBUG_HOST` to the
+public Host:
 
 ```yaml
 services:
@@ -185,6 +197,60 @@ services:
             .get({ socketPath: "/run/board/board.sock", path: "/healthz" }, (r) => process.exit(r.statusCode === 200 ? 0 : 1))
             .on("error", () => process.exit(1))
 
+  huntbrowser:
+    image: ghcr.io/fazuh/zubug-huntbrowser:${ZUBUG_VERSION:?set the release version}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HUNTBROWSER_ALLOWED_HOST: ${ZUBUG_HOST:?set the public host}
+    networks:
+      - huntbrowser-proxy
+      - huntbrowser-egress
+    mem_limit: 768m
+    pids_limit: 512
+    shm_size: 512m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("net")
+            .connect(8931, "127.0.0.1")
+            .on("connect", () => process.exit(0))
+            .on("error", () => process.exit(1))
+
+  egress-proxy:
+    image: ghcr.io/fazuh/zubug-egress-proxy:${ZUBUG_VERSION:?set the release version}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - huntbrowser-egress
+      - egress
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("http")
+            .get("http://127.0.0.1:3128/healthz", (r) => process.exit(r.statusCode === 200 ? 0 : 1))
+            .on("error", () => process.exit(1))
+
   proxy:
     image: ghcr.io/fazuh/zubug-proxy:${ZUBUG_VERSION:?set the release version}
     restart: unless-stopped
@@ -196,6 +262,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    networks:
+      - default
+      - huntbrowser-proxy
     ports:
       - "127.0.0.1:7700:7700"
     volumes:
@@ -205,10 +274,30 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$${PROXY_PORT}/api/health"]
 
+networks:
+  huntbrowser-proxy:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  huntbrowser-egress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  egress:
+
 volumes:
   board-data:
   board-socket:
 ```
+
+The internal networks need Docker Engine 28.0 or newer (`gateway_mode_*:
+isolated`). The browser's only egress is `egress-proxy` over
+`huntbrowser-egress`, and it has no route to the internet, private networks,
+the host, `zb-serve`, `board` or `proxy`. A process in the `huntbrowser`
+container can also reach `proxy` (Caddy) on `huntbrowser-proxy`; it has no
+direct route to `zb-serve`, `board`, the host or the internet.
 
 To enable optional agent memory, also copy the `optmem` service and
 `optmem-data` volume from `compose.yaml`, build `zb-optmem` locally from
@@ -482,6 +571,60 @@ and does not set `block-ended`.
 - An event stream ends after 30 s. A client opens a new one with
   `Last-Event-ID` and misses nothing.
 
+## The clean browser
+
+`huntbrowser` is a headless Chromium driven by Playwright MCP at
+`/huntbrowser/`. `proxy` asks `zb serve` (`GET /api/auth/check`) before it
+passes a request on, the same check `/board/` uses:
+
+| Caller | May |
+|---|---|
+| the ZuBug bearer token | use `/huntbrowser/mcp` |
+| the admin web login cookie | use `/huntbrowser/mcp` |
+| a reviewer web login cookie | nothing: `/api/auth/check` answers `403` |
+| neither | nothing: `401` |
+
+`proxy` strips `Authorization` and `Cookie` before the request reaches
+`huntbrowser`, so the browser never sees the ZuBug token or cookie. Set
+`ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public `Host` value clients and the
+proxy send (for example `zubug.example.test`) or Playwright MCP answers `403`
+to the host check.
+
+`huntbrowser` is attached only to the internal networks `huntbrowser-proxy`
+(with `proxy`) and `huntbrowser-egress` (with `egress-proxy`). It has no
+published port and no host mount. The browser itself reaches only
+`egress-proxy`: Playwright sends all browser traffic through it, and
+`egress-proxy` denies private destinations, so the browser cannot reach the
+internet, private networks, the host, `zb-serve`, `board` or `proxy`. Any
+process in the `huntbrowser` container can also reach `proxy` (Caddy) on
+`huntbrowser-proxy`; Caddy answers `/api/health` publicly and `401`/`403` for
+every other path without credentials. It has no direct route to `zb-serve`,
+`board`, the host or the internet.
+
+`egress-proxy` is a filtering forward proxy that resolves the target hostname,
+checks every resolved address, and connects to the checked IP (no re-resolve).
+It denies RFC1918 private, CGNAT, loopback, link-local, host/gateway,
+unspecified, multicast and non-global IPv6 addresses (including IPv4-mapped,
+IPv4-compatible, NAT64, Teredo and 6to4 forms), and allows only TCP 80 and
+443; UDP and QUIC cannot leave. DNS rebinding and hostname tricks do not
+bypass it.
+
+Each MCP HTTP session gets its own browser context (`--isolated`), so two
+agent sessions do not share cookies or storage. The browser is headless with
+`--no-sandbox`, `--disable-dev-shm-usage` and `--disable-quic`; the container
+is read-only with `/tmp` as tmpfs, `cap_drop: ALL`,
+`no-new-privileges:true`, `mem_limit: 768m`, `pids_limit: 512` and
+`shm_size: 512m`. `egress-proxy` has `mem_limit: 128m` and `pids_limit: 128`.
+
+On a hunting machine, configure the `huntbrowser` MCP entry with the same
+ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`:
+
+    http://<public-host>/huntbrowser/mcp
+
+with `Authorization: Bearer {file:<token>}` and `oauth: false`. No new token
+is needed. If `huntbrowser` is down, `/huntbrowser/` answers `502`; if
+`egress-proxy` is down, the browser cannot reach any site.
+
 ## Back up and restore the board
 
 The board's data is in the volume `board-data`: one SQLite file, the files
@@ -535,18 +678,20 @@ board is not started. Do not start it; fix the cause and run the restore again. 
     docker compose start board
 
 `docker compose down` keeps the volume. `docker compose down -v` deletes it,
-together with ZuBug's `data` volume.
+together with ZuBug's `data` volume. `huntbrowser` and `egress-proxy` keep no
+data, so there is nothing to back up or restore for them.
 
 ## Upgrade
 
-From a setup without the board, run from this directory after updating the
-checkout:
+From a setup without the board or the clean browser, run from this directory
+after updating the checkout:
 
     docker compose up -d --build
 
 The `data` volume, your `.env`, the published address and the token stay as
 they are. If an override file of yours publishes a port for `zb-serve`, move it
-to `proxy`.
+to `proxy`. Set `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public Host before
+starting `huntbrowser`.
 
 After replacing the binary, run `zb init` against the store once (for
 example `docker compose exec zb-serve zb init`) before serving it: the
@@ -556,9 +701,10 @@ reports the schema as behind and `/api/agents` cannot read the table.
 
 ## Rollback
 
-To go back to a version without the board, run `docker compose down` before you
-check out the old files, so that `proxy` frees the port. The `board-data`
-volume stays.
+To go back to a version without the board or the clean browser, run
+`docker compose down` before you check out the old files, so that `proxy`
+frees the port. The `board-data` volume stays; `huntbrowser` and
+`egress-proxy` keep no data.
 
 Stop the container (`docker compose down`, keep the volume) and restart
 the previous `zb serve` with the same root and token file (and any
@@ -595,8 +741,21 @@ binary ignores.
   `ZB_SERVE_OPTMEM_UPSTREAM`); nothing publishes an optmem port.
 - Only `proxy` publishes a port. `board` has no network; `board` and `proxy`
   share the volume `board-socket`.
-- Healthchecks of `board` (`/healthz`, inside the container) and `proxy`
-  (`/api/health` through itself, so it also needs `zb-serve`).
+- `huntbrowser` listens on `8931` inside the compose network only, on the
+  internal networks `huntbrowser-proxy` and `huntbrowser-egress`; `proxy`
+  exposes `/huntbrowser/*` to `huntbrowser:8931` after `/api/auth/check` and
+  strips `Authorization` and `Cookie`. The browser's only egress is
+  `egress-proxy`; a process in the container can also reach `proxy` on
+  `huntbrowser-proxy` (public `/api/health`, `401`/`403` elsewhere without
+  credentials). `egress-proxy` listens on `3128` on `huntbrowser-egress` and
+  `egress`; it denies private, CGNAT, loopback, link-local, host/gateway,
+  unspecified, multicast and non-global IPv6 destinations (including
+  IPv4-embedding forms) and allows only TCP 80/443. Neither publishes a port
+  or mounts a volume.
+- Healthchecks of `board` (`/healthz`, inside the container), `huntbrowser`
+  (TCP connect to `127.0.0.1:8931`), `egress-proxy` (`/healthz` on
+  `127.0.0.1:3128`) and `proxy` (`/api/health` through itself, so it also
+  needs `zb-serve`).
 - Healthcheck of `zb-serve`: authenticated MCP protocol probe (`initialize` with
   `zb_api.protocol=1`, requiring HTTP 200 and `Mcp-Session-Id`, then DELETE
   cleanup) using the resolved token file and port from env; protocol-only,
