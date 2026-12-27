@@ -1,8 +1,8 @@
-%% Planned design (#381). Not built yet.
+%% Design (#381).
 flowchart TD
-  U[You] -->|"set fleet and machine budgets, create campaign, instruct, stop"| S["zb server + web + board<br/>fleet and machine budgets and counts, campaigns,<br/>subagent slots, machine health, permissions"]
+  U[You] -->|"set fleet and machine budgets, per-machine subagent cap,<br/>create campaign, instruct, stop"| S["zb server + web + board<br/>fleet and machine budgets and counts, campaigns,<br/>per-machine subagent cap and slots, machine health, permissions"]
   subgraph M1[Machine 1]
-    P1["Plugin<br/>enforces fleet and machine limits"]
+    P1["Plugin<br/>enforces budgets and keeps<br/>the machine's subagent cap filled"]
     C[Coordinator]
     S1[Scout]
     O1[Foreman]
@@ -13,7 +13,7 @@ flowchart TD
     O1 --> H1
   end
   subgraph M2[Machine 2]
-    P2["Plugin<br/>enforces fleet and machine limits"]
+    P2["Plugin<br/>enforces budgets and keeps<br/>the machine's subagent cap filled"]
     O2[Foreman]
     H2["Hunters, PoC, ..."]
     P2 --> O2
