@@ -11,8 +11,12 @@ set -- \
   --proxy-server http://egress-proxy:3128 \
   --config /etc/playwright-mcp/config.json
 
+# The relay connects with Host huntbrowser:8931; the public Host stays allowed
+# for direct checks.
+allowed="huntbrowser:8931"
 if [ -n "${HUNTBROWSER_ALLOWED_HOST:-}" ]; then
-  set -- "$@" --allowed-hosts "$HUNTBROWSER_ALLOWED_HOST"
+  allowed="$allowed,$HUNTBROWSER_ALLOWED_HOST"
 fi
+set -- "$@" --allowed-hosts "$allowed"
 
 exec node /app/node_modules/@playwright/mcp/cli.js "$@"

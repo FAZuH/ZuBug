@@ -95,7 +95,7 @@ regardless of the host shell:
 | `ZB_SERVE_OPTMEM_SHA256` | n/a (optmem build arg) | `212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722` (v0.1.1 binary) |
 | `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
 | `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
-| `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (add the public Host behind the proxy) |
+| `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (optional extra allowed Host; the relay connects as `huntbrowser:8931`) |
 | `ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS` | `HUNTBROWSER_RELAY_IDLE_MS` (huntbrowser-relay) | `900000` (15 minutes) |
 | `ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS` | `HUNTBROWSER_RELAY_MAX_CONTEXTS` (huntbrowser-relay) | `8` |
 | `ZB_SERVE_LOGIN_BROWSER_CDP_URL` | `ZB_LOGIN_BROWSER_CDP_URL` (zb-serve) | `http://login-browser:9223` |
@@ -172,7 +172,7 @@ A release publishes seven images. Always run all seven at the same version:
 |---|---|---|---|
 | `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
-| `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (the public Host behind the proxy) | none | `huntbrowser-relay` and `huntbrowser-egress` only; no published port |
+| `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (optional extra allowed Host) | none | `huntbrowser-relay` and `huntbrowser-egress` only; no published port |
 | `huntbrowser-relay` | `HUNTBROWSER_URL`, `HUNTBROWSER_RELAY_PORT`, `HUNTBROWSER_RELAY_IDLE_MS`, `HUNTBROWSER_RELAY_MAX_CONTEXTS` | none | `huntbrowser-proxy` and `huntbrowser-relay` only; no published port |
 | `egress-proxy` | none | none | `huntbrowser-egress`, `login-egress` and `egress`; no published port |
 | `login-browser` | `ZB_LOGIN_BROWSER_HOSTS` on `zb-serve` (the allowlist) | `login-profile` at `/config` | `login-cdp`, `login-view` and `login-egress` only; no published port |
@@ -633,9 +633,9 @@ uses:
 
 `proxy` strips `Authorization` and `Cookie` before the request reaches
 `huntbrowser-relay`, so the relay and browser never see the ZuBug token or
-cookie. Set `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public `Host` value
-clients and the proxy send (for example `zubug.example.test`) or Playwright MCP
-answers `403` to the host check.
+cookie. `huntbrowser` always allows the relay's `Host` (`huntbrowser:8931`);
+`ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` adds an optional extra allowed `Host` for
+direct checks.
 
 `huntbrowser-relay` keeps one upstream Playwright MCP session, and so one
 browser context, per OpenCode session ID carried in
