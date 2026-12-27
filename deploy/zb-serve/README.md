@@ -186,8 +186,10 @@ service is enabled, see below. `huntbrowser`, `huntbrowser-relay` and
 `egress-proxy` keep no data.
 
 Add these services to a file that has `zb-serve`, remove the `ports` of
-`zb-serve`, and set `ZUBUG_VERSION` to the release and `ZUBUG_HOST` to the
-public Host. The snippet covers the default services; when you enable the
+`zb-serve`, and set `ZUBUG_VERSION` to the release. `ZUBUG_HOST` is optional:
+it adds an extra allowed `Host` for `huntbrowser`; the relay connects as
+`huntbrowser:8931`, which is always allowed. The snippet covers the default
+services; when you enable the
 login browser, also add `login-browser` with the `login-cdp`, `login-view` and
 `login-egress` networks and the `login-profile` volume (see
 [The login browser](#the-login-browser)):
@@ -229,7 +231,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      HUNTBROWSER_ALLOWED_HOST: ${ZUBUG_HOST:?set the public host}
+      HUNTBROWSER_ALLOWED_HOST: ${ZUBUG_HOST:-}
     networks:
       - huntbrowser-relay
       - huntbrowser-egress

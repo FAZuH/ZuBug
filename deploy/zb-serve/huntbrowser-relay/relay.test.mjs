@@ -418,6 +418,55 @@ test("close during a pending catalog open closes the catalog upstream", async ()
   assert.equal(opened[0].state.closed, 1, "catalog upstream opened during close is closed")
 })
 
+test("close bounds a hung upstream open and closes it when it resolves", async () => {
+  const gate = deferred()
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      await gate.promise
+      const upstream = fakeUpstream()
+      opened.push(upstream)
+      return upstream
+    },
+    closeTimeoutMs: 50,
+  })
+  const call = relay.callTool("ses_a", "browser_navigate", {})
+  await new Promise((resolve) => setImmediate(resolve))
+  const started = Date.now()
+  await relay.close()
+  assert.ok(Date.now() - started < 1000, "close returned without waiting for the open")
+  assert.equal(opened.length, 0)
+  gate.resolve()
+  const result = await call
+  assert.equal(result.isError, true)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].state.closed, 1, "upstream opened after close is closed")
+})
+
+test("close bounds a hung catalog open and closes it when it resolves", async () => {
+  const gate = deferred()
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      await gate.promise
+      const upstream = fakeUpstream()
+      opened.push(upstream)
+      return upstream
+    },
+    closeTimeoutMs: 50,
+  })
+  const listing = relay.listTools()
+  await new Promise((resolve) => setImmediate(resolve))
+  const started = Date.now()
+  await relay.close()
+  assert.ok(Date.now() - started < 1000, "close returned without waiting for the open")
+  assert.equal(opened.length, 0)
+  gate.resolve()
+  await assert.rejects(listing, /relay is closing/)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].state.closed, 1, "catalog upstream opened after close is closed")
+})
+
 test("a failing second listTools closes the fresh upstream", async () => {
   const opened = []
   const relay = new Relay({
@@ -455,19 +504,34 @@ test("parseConfig rejects non-numeric and non-positive values", () => {
     callTimeoutMs: 180000,
   })
   assert.equal(parseConfig({ HUNTBROWSER_RELAY_MAX_CONTEXTS: "4" }).maxContexts, 4)
+  assert.equal(parseConfig({ HUNTBROWSER_RELAY_IDLE_MS: "2147483647" }).idleMs, 2147483647)
   for (const [name, value] of [
     ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "abc"],
     ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "0"],
     ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "-1"],
     ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "1.5"],
+    ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "2147483648"],
     ["HUNTBROWSER_RELAY_IDLE_MS", "abc"],
     ["HUNTBROWSER_RELAY_IDLE_MS", "0"],
+    ["HUNTBROWSER_RELAY_IDLE_MS", "2147483648"],
     ["HUNTBROWSER_RELAY_CALL_TIMEOUT_MS", "abc"],
+    ["HUNTBROWSER_RELAY_CALL_TIMEOUT_MS", "2147483648"],
     ["HUNTBROWSER_RELAY_PORT", "abc"],
     ["HUNTBROWSER_RELAY_PORT", "70000"],
   ]) {
     assert.throws(() => parseConfig({ [name]: value }), new RegExp(name))
   }
+})
+
+test("the relay refuses to start with a timer value that overflows setTimeout", () => {
+  const result = spawnSync(process.execPath, ["relay.mjs"], {
+    cwd: fileURLToPath(new URL(".", import.meta.url)),
+    env: { ...process.env, HUNTBROWSER_RELAY_CALL_TIMEOUT_MS: "2147483648" },
+    encoding: "utf8",
+    timeout: 10000,
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /HUNTBROWSER_RELAY_CALL_TIMEOUT_MS must be at most 2147483647/)
 })
 
 test("the relay refuses to start with a bad numeric setting", () => {

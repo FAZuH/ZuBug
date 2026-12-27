@@ -1433,10 +1433,10 @@ mod tests {
 
     #[test]
     fn sanitize_login_html_decodes_entities_in_attribute_values() {
-        let html = "<html><head><meta name=\"cs&#114;f-token\" content=\"csrfSecret\"></head><body><input type=\"hid&#100;en\" name=\"authenticity_token\" value=\"hiddenSecret\"><p>Visible</p></body></html>";
+        let html = "<html><head><meta name=\"cs&#114;f\" content=\"csrfSecret\"></head><body><input type=\"hid&#100;en\" name=\"authenticity_token\" value=\"hiddenSecret\"><p>Visible</p></body></html>";
         let clean = sanitize_login_html(html);
         assert!(!clean.contains("csrfSecret"), "{}", clean);
-        assert!(!clean.contains("csrf-token"), "{}", clean);
+        assert!(!clean.contains("cs&#114;f"), "{}", clean);
         assert!(!clean.contains("hiddenSecret"), "{}", clean);
         assert!(clean.contains("Visible"), "{}", clean);
     }
