@@ -9,6 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_width::UnicodeWidthChar;
 
 const DEFAULT_CMD: &str = "bash --noprofile --rcfile {rc} -i";
+/// Tesseract page segmentation mode: a single block of text, so dense terminal
+/// frames are read line by line instead of split into columns.
+const OCR_PSM: &str = "6";
 const BG: &str = "#0b0e14";
 const FG: &str = "#c0caf5";
 /// xterm's internal border (`-b`) in pixels, on each side of a pane.
@@ -786,7 +789,7 @@ fn scan_filter(every: &str, scale: f64) -> String {
 }
 
 /// What the OCR output in one out-dir was made from: resuming is only safe
-/// while the video and the extraction parameters are unchanged.
+/// while the video, the extraction parameters and the OCR mode are unchanged.
 fn scan_fingerprint(video: &Path, every: &str, scale: f64) -> String {
     let (len, mtime) = match fs::metadata(video) {
         Ok(md) => (
@@ -800,13 +803,26 @@ fn scan_fingerprint(video: &Path, every: &str, scale: f64) -> String {
         Err(_) => (0, 0),
     };
     format!(
-        "v1|{}|{}|{}|{}|{}",
+        "v2|{}|{}|{}|{}|{}|psm={}",
         video.display(),
         len,
         mtime,
         every,
-        scale
+        scale,
+        OCR_PSM
     )
+}
+
+fn tesseract_command(png: &Path, out_base: &Path) -> Command {
+    let mut cmd = Command::new("tesseract");
+    cmd.arg(png)
+        .arg(out_base)
+        .args(["--psm", OCR_PSM])
+        .env("OMP_THREAD_LIMIT", "1")
+        .env("OMP_NUM_THREADS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
 }
 
 fn scan_inner(p: &ScanParams) -> Res<i32> {
@@ -903,14 +919,7 @@ fn scan_inner(p: &ScanParams) -> Res<i32> {
                 let mut last = String::new();
                 let mut done = false;
                 for attempt in 1..=3 {
-                    let status = Command::new("tesseract")
-                        .arg(png)
-                        .arg(&tmp)
-                        .env("OMP_THREAD_LIMIT", "1")
-                        .env("OMP_NUM_THREADS", "1")
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
+                    let status = tesseract_command(png, &tmp).status();
                     match status {
                         Ok(s) if s.success() => {
                             done = true;
