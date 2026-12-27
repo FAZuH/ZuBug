@@ -2249,10 +2249,13 @@ running or stopped one first, then the prepared one and past ones, with
 edits instruction, targets and permission timeout and, while prepared,
 programs and coordinator, and shows stops, limits, counted findings
 and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
-and warn grace as one object. **Machines** shows each machine's health,
-check-in, version, assigned work, warnings, **Auto accept** (which asks to
-confirm when turned on) and **Excluded** (which applies at once); each switch
-sends only its own field. **Permissions** lists the admin's waiting permissions,
+and warn grace as one object. **Machines** shows a card per machine with its
+name, health badges, check-in line, a one-line stop reason and **Configure**;
+the dialog has the model picker (the models it reported plus **Machine
+default**), the model in use when it differs from the chosen one, **Auto
+accept** (which asks to confirm when turned on), **Excluded** (which applies at
+once), the full switch and stop error text, and **Resume** when stopped; each
+switch sends only its own field. **Permissions** lists the admin's waiting permissions,
 questions and needs-you requests, with the pending count on its nav item and
 in the Overview strip; a decision disables its card, a 409 shows the server's
 error on that card, and request text is plain text with hidden characters

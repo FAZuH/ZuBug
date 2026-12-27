@@ -210,12 +210,13 @@ form holds only the fields the admin changed, so a refresh updates the others
 and never overwrites typed text. After an action its buttons stay disabled
 until the new state is on screen. Budgets are saved whole: every listed machine
 is sent until Remove, and a value the form does not offer is sent back as it
-was. Machines have an **Auto accept** switch (which asks to confirm when turned
-on) and an **Excluded** switch (which takes effect at once); each sends only its
-own field. Each machine also has a model picker offering the models it reported
-plus **Machine default**, shows the model in use when it differs from the chosen
-one, and shows a stop reason with its detail and **Resume** when stopped. Pure
-parsing, budget and campaign form round trips, and button rules live
+was. Each machine card shows its name, badges, check-in line, a one-line stop
+reason and **Configure**. The dialog has the model picker (the models it
+reported plus **Machine default**), the model in use when it differs from the
+chosen one, **Auto accept** (which asks to confirm when turned on), **Excluded**
+(which takes effect at once), the full switch and stop error text, and
+**Resume** when stopped; each switch sends only its own field. Pure parsing,
+budget and campaign form round trips, and button rules live
 in src/lib/campaigns.ts and src/lib/machines.ts.
 
 Permissions (/permissions) is admin only, with the waiting count on its nav

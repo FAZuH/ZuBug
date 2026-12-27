@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Machine, ModelRef } from "@/lib/machines";
 
-import { MachineDialogBody, MachineRow, MachinesList } from "./machines-view";
+import { MachineDialogBody, MachineRow, MachinesList, withoutError } from "./machines-view";
 
 const modelA: ModelRef = { providerID: "example-provider", id: "example-model-a" };
 const modelB: ModelRef = { providerID: "example-provider", id: "example-model-b", variant: "high" };
@@ -158,6 +158,13 @@ describe("MachineRow", () => {
     expect(quotaStop).not.toMatch(/lane|expired|lapsed/i);
   });
 
+  test("duplicate problem codes still render one badge each", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, { ...rowProps, machine: { ...machine, problems: ["model", "model"] } }),
+    );
+    expect(html.match(/no model/g)?.length).toBe(2);
+  });
+
   test("the machine name and its labels spell out hidden characters", () => {
     const html = renderToStaticMarkup(
       createElement(MachineRow, { ...rowProps, machine: { ...machine, name: "box\u202e-1" } }),
@@ -180,6 +187,20 @@ describe("MachineRow", () => {
     for (const name of names) expect(html).toContain(name);
     expect(html).toContain('aria-label="Configure __proto__"');
     expect(html).not.toContain("function");
+  });
+});
+
+describe("withoutError", () => {
+  test("drops only the closed machine's error and keeps the rest", () => {
+    const errors = new Map([
+      ["hunt-box-1", "Could not change auto accept."],
+      ["hunt-box-2", "Could not change excluded."],
+    ]);
+    const next = withoutError(errors, "hunt-box-1");
+    expect(next.has("hunt-box-1")).toBe(false);
+    expect(next.get("hunt-box-2")).toBe("Could not change excluded.");
+    expect(withoutError(next, "hunt-box-1")).toBe(next);
+    expect(withoutError(errors, null)).toBe(errors);
   });
 });
 

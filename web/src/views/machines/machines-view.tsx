@@ -147,9 +147,9 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
           <h2 className="min-w-0 font-mono text-sm font-semibold break-all">
             <Visible text={machine.name} />
           </h2>
-          {badges.map((badge) => (
+          {badges.map((badge, i) => (
             <Badge
-              key={badge}
+              key={badge + ":" + i}
               variant="outline"
               className={cn("font-mono text-[11px] whitespace-normal", machine.healthy ? BADGE_OK : BADGE_BAD)}
             >
@@ -341,6 +341,7 @@ export function MachineDialog({
   return (
     <Dialog open={machine !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        aria-describedby={undefined}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
         onCloseAutoFocus={onCloseAutoFocus}
       >
@@ -393,6 +394,16 @@ export function MachinesList({ machines, now, onOpen, listRef }: MachinesListPro
   );
 }
 
+export function withoutError(
+  errors: ReadonlyMap<string, string>,
+  name: string | null,
+): ReadonlyMap<string, string> {
+  if (!name || !errors.has(name)) return errors;
+  const next = new Map(errors);
+  next.delete(name);
+  return next;
+}
+
 export function MachinesView() {
   const machines = useMachines();
   const now = useNow(10_000);
@@ -408,6 +419,7 @@ export function MachinesView() {
 
   useEffect(() => {
     if (openName && machines.data && !machines.data.some((machine) => machine.name === openName)) {
+      setErrors((old) => withoutError(old, openName));
       setOpenName(null);
       setConfirming(null);
     }
@@ -429,6 +441,7 @@ export function MachinesView() {
   }
 
   function close() {
+    setErrors((old) => withoutError(old, openName));
     setOpenName(null);
     setConfirming(null);
   }
