@@ -60,6 +60,12 @@ export const assistantClaimEnding: Wording["claimEnding"] = (claim) => ({
   text: `You hold task #${claim.task} until ${when(claim.until)}. Finish it, or use zboard_task with action renew, release or fail. After that another agent may take it.`,
 })
 
+/** A subagent may renew or release its parent's claim, not block it. */
+export const childClaimEnding: Wording["claimEnding"] = (claim) => ({
+  description: `Claim on #${claim.task} is about to end`,
+  text: `You hold task #${claim.task} until ${when(claim.until)}. Renew it with zboard_task({"action":"renew","id":"${claim.task}","note":"..."}) while you work, or release it early with a handoff note. After that another agent may take it.`,
+})
+
 export const blockEnding = (id: string, until: string, paused: boolean) => ({
   description: `Block on #${id} is about to end`,
   text: paused

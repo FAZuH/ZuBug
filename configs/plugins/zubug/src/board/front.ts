@@ -4,6 +4,7 @@ import type { Claim } from "../../lib/state.js"
 import type { Notification, Storage } from "../../lib/host.js"
 import type { Message } from "../../lib/board.js"
 import { asRecord } from "../json.js"
+import { parsePendingClaims, parseTie, type PendingClaim, type Tie } from "./ties.js"
 import type { BoardTimes } from "./times.js"
 
 export interface Wait {
@@ -49,6 +50,18 @@ export interface FrontSession {
   /** Program messages already queued, and mentions already left to lib. */
   seen: string[]
   mentions: string[]
+  /** Claims this session made and has not tied to a subagent yet. */
+  pendingClaims?: PendingClaim[]
+  /** The parent's claim this subagent holds. */
+  claim?: Tie
+  /** The program this subagent was tied to; `null` for a task without one. */
+  tiedProgram?: string | null
+  /** The task thread this subagent follows because of its tie. */
+  tieFollow?: string
+  /** The first board call already waited for its tie. */
+  tieChecked?: boolean
+  /** The parent was told this subagent ended. */
+  ended?: boolean
 }
 
 export interface Snapshot {
@@ -80,6 +93,12 @@ export interface Front {
   turns: Map<string, Promise<unknown>>
   /** The board times, shared by every instance of this server in the process. */
   times?: { value: BoardTimes; at: number; loading?: Promise<void> }
+  /** Claim actions on one task, one at a time. */
+  claimLocks: Map<string, Promise<unknown>>
+  /** Children waiting for their tie to be stored. */
+  tieWaiters: Map<string, Set<() => void>>
+  /** Pending claims reserved by a subagent call, by call id. */
+  reservations: Map<string, string>
 }
 
 /** Agents the operator paused, by name, across every instance in the process. */
@@ -128,6 +147,16 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
       counted: entry.counted === true,
       seen: listOf<string>(entry.seen),
       mentions: listOf<string>(entry.mentions),
+      ...(entry.pendingClaims !== undefined ? { pendingClaims: parsePendingClaims(entry.pendingClaims) } : {}),
+      ...(entry.claim !== undefined ? { claim: parseTie(entry.claim) } : {}),
+      ...(entry.tiedProgram === null
+        ? { tiedProgram: null }
+        : typeof entry.tiedProgram === "string"
+          ? { tiedProgram: entry.tiedProgram }
+          : {}),
+      ...(typeof entry.tieFollow === "string" ? { tieFollow: entry.tieFollow } : {}),
+      ...(entry.tieChecked === true ? { tieChecked: true } : {}),
+      ...(entry.ended === true ? { ended: true } : {}),
     }
   }
   return sessions
@@ -146,12 +175,18 @@ export async function openFront(url: string, storage: Storage | undefined, now: 
     acting: new Map(),
     syncs: new Map(),
     turns: new Map(),
+    claimLocks: new Map(),
+    tieWaiters: new Map(),
+    reservations: new Map(),
   })
   front.users++
   // A hot reload keeps the object an older version made.
   front.acting ??= new Map()
   front.syncs ??= new Map()
   front.turns ??= new Map()
+  front.claimLocks ??= new Map()
+  front.tieWaiters ??= new Map()
+  front.reservations ??= new Map()
   for (const session of Object.values(front.sessions)) Object.assign(session, { ...programState(), ...session })
   await (front.loaded ??= (async () => {
     try {

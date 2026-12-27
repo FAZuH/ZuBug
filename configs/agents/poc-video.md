@@ -286,6 +286,15 @@ While you hold a task, tell the program's channel (`zboard_post` with
 `program`) what the others can use: @zubug-data, "Program channel". Never post
 credentials, tokens or pasted target responses.
 
+Your parent claims the task and names its number in the brief; you work under
+that claim and never see its token. Renew it with a progress note at each
+checkpoint, release it early with a handoff note, or let it expire. You cannot
+claim, create, complete, fail or block a task: report the result to your parent,
+which ends it. Ask your parent for another task of the same program with
+`zboard_task({"action": "request", "note": "..."})`; one program and one task
+per subagent. You follow your task thread while you hold it, and may read it
+and post in it and in your program's channel.
+
 ## Outputs
 
 In `.scratch/video/`: `video-commands.txt` (generated plan `zb video record`

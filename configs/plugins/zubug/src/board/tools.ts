@@ -5,7 +5,7 @@ import type { SessionState } from "../../lib/state.js"
 import { postMessage } from "../../lib/tasks.js"
 import type { Watcher } from "../../lib/watcher.js"
 import type { PluginContextLike, RegistrationLike } from "../server.js"
-import { act, claim } from "./actions.js"
+import { act, childAct, claim } from "./actions.js"
 import type { CampaignLabel } from "./board.js"
 import { waitedFor } from "./checks.js"
 import { channelOf, create } from "./create.js"
@@ -19,6 +19,7 @@ import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
 import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
+import { ensureTie, type Tie } from "./ties.js"
 
 export interface ToolContext {
   watcher: Watcher
@@ -35,12 +36,22 @@ export interface ToolContext {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Injects a message into a session, optionally steering a running turn. */
+  synthetic: (input: {
+    sessionID: string
+    description?: string
+    text: string
+    metadata?: Record<string, unknown>
+    resume?: boolean
+    delivery?: "steer" | "queue"
+  }) => Promise<unknown>
   /** Added below: the thread as text, marked read. */
   thread: (as: string, id: string, query?: { limit?: number; after?: string }) => Promise<string>
 }
 
 const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "block", "unblock", "reopen", "assign", "cancel"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
+const CHILD_ACTIONS = ["renew", "release", "request"]
 const COORDINATOR_ACTIONS = ["create"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
@@ -122,8 +133,26 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     }
   }
 
-  const task = async (sessionID: string, session: FrontSession, entry: SessionState, input: Input) => {
+  const task = async (
+    sessionID: string,
+    session: FrontSession,
+    entry: SessionState,
+    input: Input,
+    tie: Awaited<ReturnType<typeof ensureTie>>,
+  ) => {
     const action = optional(input.action) ?? ""
+    if (session.parent !== undefined) {
+      if (!CHILD_ACTIONS.includes(action))
+        throw new Error("A subagent may only renew or release its task, or request another from its parent.")
+      if (!tie) throw new Error("You have no task from your parent. Ask your parent for a task.")
+      const before =
+        TOLD[action]
+          ? await given.programs.holding(sessionID, entry, messageID(input.id), action).catch(() => undefined)
+          : undefined
+      const answer = await childAct(context, sessionID, session, entry, tie, action, input)
+      const more = await tellProgram(session, entry, action, answer.id, before)
+      return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
+    }
     if (!ACTIONS.includes(action)) throw new Error(`action must be one of: ${ACTIONS.join(", ")}`)
     const assistant = isReviewAssistant(session)
     if (assistant && !ASSISTANT_ACTIONS.includes(action))
@@ -149,7 +178,12 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
 
-  const tasks = async (session: FrontSession, entry: SessionState, input: Input) => {
+  const tasks = async (
+    session: FrontSession,
+    entry: SessionState,
+    input: Input,
+    tie: Awaited<ReturnType<typeof ensureTie>>,
+  ) => {
     const me = entry.name
     const kind = optional(input.kind)
     const state = optional(input.state) ?? "open"
@@ -159,8 +193,9 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (input.wake === true && !kind) throw new Error("wake needs a kind: the sort of task to be woken for")
     const hunt = optional(input.hunt) ? (await lookup(optional(input.hunt)!)).id : undefined
     const wantedMachine = optional(input.machine)?.toLowerCase()
+    const program = session.parent !== undefined ? tie?.tie.program : optional(input.program)
     const found = (
-      await listTasks(client, me, state === "open" ? undefined : state, { hunt, kind, program: optional(input.program) })
+      await listTasks(client, me, state === "open" ? undefined : state, { hunt, kind, program })
     )
       .filter((one) =>
         wantedMachine === undefined
@@ -172,6 +207,11 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
           input.mine !== true ||
           [one.task!.claim?.actor, one.task!.for, one.task!.by].some((actor) => actor && nameOf(actor) === me),
       )
+      .filter((one) => {
+        if (session.parent === undefined) return true
+        if (tie?.tie.program) return label(one, "program") === tie.tie.program
+        return tie ? one.id === tie.tie.task : true
+      })
       .sort(byUrgency)
     const limit = wholeNumber(input, "limit", 1, 500) ?? 50
     const lines = found.slice(0, limit).map(taskLine)
@@ -201,13 +241,33 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     }
   }
 
-  const write = async (session: FrontSession, entry: SessionState, input: Input) => {
+  const write = async (
+    session: FrontSession,
+    entry: SessionState,
+    input: Input,
+    tie: Awaited<ReturnType<typeof ensureTie>>,
+  ) => {
     const me = entry.name
     const assistant = isReviewAssistant(session)
     let body = required(input, "text", "what to say")
     const toInputs = listOf(input.to)
     const replyTo = optional(input.reply_to)
     const program = optional(input.program)
+    if (session.parent !== undefined) {
+      if (!tie) throw new Error("You have no task from your parent. Ask your parent for a task.")
+      if (optional(input.hunt) !== undefined)
+        throw new Error("A subagent may post only in its task thread or its program channel.")
+      if (program !== undefined && program !== tie.tie.program)
+        throw new Error("A subagent may post only in its task thread or its program channel.")
+      if (replyTo !== undefined) {
+        const id = messageID(replyTo)
+        const channel = (await readTask(client, me, id)).channel
+        const own = id === tie.tie.task
+        const inProgram = tie.tie.program !== undefined && channel === programChannel(tie.tie.program)
+        if (!own && !inProgram)
+          throw new Error("A subagent may post only in its task thread or its program channel.")
+      }
+    }
     if (assistant) {
       if (toInputs.length > 0 || optional(input.hunt) !== undefined || program !== undefined)
         throw new Error("The review assistant may post only a reply to a task it holds: no to, hunt or program.")
@@ -251,15 +311,23 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
 
   const show = async (name: string, sessionID: string, input: Input) => {
     const { session, entry } = await join(sessionID)
+    const tie = session.parent !== undefined ? await ensureTie(context, sessionID, session) : undefined
     if (isReviewAssistant(session) && name === "zboard_inbox")
       throw new Error("The review assistant has no inbox: read a thread with zboard_read, or wait for a review-ask wake.")
     if (isReviewAssistant(session) && name === "zboard_read" && input.follow !== undefined)
       throw new Error("The review assistant may not follow threads: it is woken only for review-ask tasks.")
-    if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input))
-    if (name === "zboard_tasks") return tasks(session, entry, input)
-    if (name === "zboard_post") return write(session, entry, input)
+    if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input, tie))
+    if (name === "zboard_tasks") return tasks(session, entry, input, tie)
+    if (name === "zboard_post") return write(session, entry, input, tie)
     if (name === "zboard_inbox") return inbox(entry, input)
     const id = messageID(input.id)
+    if (session.parent !== undefined && tie) {
+      const channel = (await readTask(client, entry.name, id)).channel
+      const own = id === tie.tie.task
+      const inProgram = tie.tie.program !== undefined && channel === programChannel(tie.tie.program)
+      if (!own && !inProgram)
+        throw new Error("A subagent may read only its task thread and its program channel.")
+    }
     // Before reading, so that nothing written in between goes unheard.
     if (typeof input.follow === "boolean")
       await client.post(entry.name, input.follow ? "/me/inbox/follow" : "/me/inbox/unfollow", { thread: id })

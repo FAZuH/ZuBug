@@ -9,6 +9,7 @@ import type { MoreNotice, Watcher } from "../../lib/watcher.js"
 import type { Front, FrontSession, ProgramPost } from "./front.js"
 import { fence, UNTRUSTED } from "./settings.js"
 import { holderOf, label, nameLabel, readTask } from "./tasks.js"
+import { isTied } from "./ties.js"
 
 export const PROGRAMS = "programs/"
 /** Program posts a session gets between two user prompts; the rest are counted. */
@@ -62,13 +63,25 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
   const heldTasks = async (session: FrontSession, entry: SessionState, tasks: Message[] = []) => {
     const found: Array<{ task: Message; channel: string }> = []
     if (!involved(session)) return found
+    const parentID = Object.entries(front.sessions).find(([, one]) => one === session)?.[0]
     for (const claim of [...entry.claims]) {
       if (claim.lapsed || Date.parse(claim.until) <= now()) continue
+      if (parentID && isTied(front, parentID, claim.task)) continue
       let task = tasks.find((one) => one.id === claim.task)
       // The list of this round may be older than the claim.
       if (!task || holderOf(task) !== entry.name) task = await readTask(client(), entry.name, claim.task)
       const program = holderOf(task) === entry.name ? label(task, "program") : undefined
       if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) found.push({ task, channel: programChannel(program) })
+    }
+    if (session.claim) {
+      const parentEntry = watcher().sessions[session.claim.parent]
+      const claim = parentEntry?.claims.find((one) => one.task === session.claim!.task)
+      if (parentEntry && claim && !claim.lapsed && Date.parse(claim.until) > now()) {
+        let task = tasks.find((one) => one.id === claim.task)
+        if (!task || holderOf(task) !== parentEntry.name) task = await readTask(client(), parentEntry.name, claim.task)
+        const program = holderOf(task) === parentEntry.name ? label(task, "program") : undefined
+        if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) found.push({ task, channel: programChannel(program) })
+      }
     }
     return found
   }
@@ -306,20 +319,27 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
 
     /** The task, when this session or its subagent holds it, to be told about after the action. */
     async holding(sessionID: string, entry: SessionState, id: string, action: string): Promise<Message | undefined> {
+      const session = front.sessions[sessionID]
       const child = Object.entries(front.sessions).filter(([other]) => {
         for (let parent = front.sessions[other]?.parent; parent; parent = front.sessions[parent]?.parent)
           if (parent === sessionID) return true
         return false
       })
       const claims = [entry.claims, ...child.flatMap(([other, one]) => [watcher().sessions[other]?.claims ?? [], one.stash])]
-      const claim = claims.flat().find((one) => one.task === id)
+      let claim = claims.flat().find((one) => one.task === id)
+      let holderName = entry.name
+      if (!claim && session?.claim?.task === id) {
+        const parentEntry = watcher().sessions[session.claim.parent]
+        claim = parentEntry?.claims.find((one) => one.task === id)
+        if (claim && parentEntry) holderName = parentEntry.name
+      }
       if (!claim) return undefined
       // A release after the lease ran out ends nothing this session holds.
       const release = action === "release"
       if (release && (claim.lapsed || Date.parse(claim.until) <= now())) return undefined
       const task = await readTask(client(), entry.name, id)
       const holder = holderOf(task)
-      const names = [entry.name, ...child.map(([, one]) => one.name)]
+      const names = [entry.name, ...(session?.claim ? [holderName] : []), ...child.map(([, one]) => one.name)]
       // A late complete or block claims again; until then only the name on the task says whose it was.
       return names.includes(holder ?? (release ? "" : nameOf(label(task, "claimed-by") ?? ""))) ? task : undefined
     },

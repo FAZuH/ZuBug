@@ -24,7 +24,7 @@ beforeAll(async () => {
   }
   plugin.emit("session.execution.started", "ses_child")
   ids.left = await plugin.create("ses_creator", { kind: "left" })
-  await plugin.task("ses_child", { action: "claim", id: ids.left, lease: 30 })
+  await plugin.startChild("ses_parent", "ses_child", ids.left, "call_left", 30)
   child = await plugin.nameOf("ses_child")
   plugin.emit("session.execution.succeeded", "ses_child")
   holder = await plugin.nameOf("ses_holder")
@@ -192,7 +192,7 @@ describe("a claim that ran out", () => {
     }
     await until("the subagent left", async () => !(await polled()), 10_000)
 
-    const answer = await plugin.task("ses_child", { action: "complete", id, note: "after leaving" })
+    const answer = await plugin.task("ses_parent", { action: "complete", id, note: "after leaving" })
 
     expect(answer).toContain(`Completed #${id}`)
     expect((await taskOf(board, id)).message.task).toMatchObject({ state: "completed", result: "after leaving" })

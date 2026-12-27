@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import { cleanupAll, flush } from "../harness.ts"
-import { boardTimeout, HUNT, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
+import { boardTimeout, HUNT, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN, until } from "../board/world.ts"
 import { CAMPAIGN, fakeCampaignServer, forgetProcess } from "./fake.ts"
 
 boardTimeout()
@@ -11,9 +11,16 @@ boardTimeout()
 afterEach(cleanupAll)
 afterEach(forgetProcess)
 
-async function campaign() {
+async function campaign(
+  options: {
+    skew?: { ms: number }
+    permissions?: Record<string, Array<Record<string, unknown>>>
+    times?: { claimMinutes: number; claimWarnMinutes: number; blockDays: number; blockWarnHours: number }
+  } = {},
+) {
   const board = await startBoard()
   const proxy = startProxy(board)
+  if (options.times) proxy.mode.times = options.times
   const server = fakeCampaignServer()
   // The campaign routes take the same token as the board.
   proxy.mode.campaigns = (request) => {
@@ -31,6 +38,8 @@ async function campaign() {
   ])
   const plugin = await startPlugin(proxy, {
     sessions,
+    ...(options.skew ? { skew: options.skew } : {}),
+    ...(options.permissions ? { permissions: options.permissions } : {}),
     campaign: { manual: true, zbVersion: async () => "0.7.0", onStart: (started: CampaignApi) => (api = started) },
   })
   const tick = async (): Promise<void> => {
@@ -54,7 +63,7 @@ describe("claims", () => {
   test("a task a campaign session creates carries the campaign label, and one from another session does not", async () => {
     const { board, plugin } = await campaign()
 
-    const mine = await plugin.create("ses_hunter", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
+    const mine = await plugin.create("ses_orc", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
     const own = await plugin.create("ses_mine", { text: "Own work\n\nDetails.", focus: "own-work" })
 
     expect((await taskOf(board, mine)).message.labels.campaign).toBe("c-3")
@@ -66,7 +75,7 @@ describe("claims", () => {
     server.mode.campaign = { ...CAMPAIGN, task_label: undefined }
     await tick()
 
-    const id = await plugin.create("ses_hunter", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
+    const id = await plugin.create("ses_orc", { text: "Campaign work\n\nDetails.", focus: "campaign-work" })
 
     expect((await taskOf(board, id)).message.labels.campaign).toBeUndefined()
   })
@@ -77,9 +86,9 @@ describe("claims", () => {
     const old = await taskFor("c-2", "Older campaign")
     const hand = await taskFor(undefined, "Hand made")
 
-    await expect(plugin.task("ses_hunter", { action: "claim", id: old })).rejects.toThrow("not a task of your campaign")
-    await expect(plugin.task("ses_hunter", { action: "claim", id: hand })).rejects.toThrow("not a task of your campaign")
-    expect(await plugin.task("ses_hunter", { action: "claim", id: mine })).toContain(`You hold task #${mine}`)
+    await expect(plugin.task("ses_orc", { action: "claim", id: old })).rejects.toThrow("not a task of your campaign")
+    await expect(plugin.task("ses_orc", { action: "claim", id: hand })).rejects.toThrow("not a task of your campaign")
+    expect(await plugin.task("ses_orc", { action: "claim", id: mine })).toContain(`You hold task #${mine}`)
   })
 
   test("a claim by kind takes the campaign's task only", async () => {
@@ -87,8 +96,8 @@ describe("claims", () => {
     await taskFor(undefined, "Hand made first")
     const mine = await taskFor("c-3", "Labelled")
 
-    expect(await plugin.task("ses_hunter", { action: "claim", kind: "poc-video" })).toContain(`You hold task #${mine}`)
-    expect(await plugin.task("ses_hunter", { action: "claim", kind: "poc-video" })).toContain("No poc-video task is left")
+    expect(await plugin.task("ses_orc", { action: "claim", kind: "poc-video" })).toContain(`You hold task #${mine}`)
+    expect(await plugin.task("ses_orc", { action: "claim", kind: "poc-video" })).toContain("No poc-video task is left")
   })
 
   test("an ordinary session on the same machine claims any task", async () => {
@@ -128,7 +137,17 @@ describe("a stop", () => {
     const { board, plugin, server, tick, taskFor } = await campaign()
     const mine = await taskFor("c-3", "Labelled")
     const own = await taskFor(undefined, "Hand made")
-    await plugin.task("ses_hunter", { action: "claim", id: mine })
+    await plugin.task("ses_orc", { action: "claim", id: mine })
+    const input = { agent: "hunter", prompt: `Take #${mine}` }
+    await plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input, id: "call_1" })
+    await plugin.executeAfter({
+      sessionID: "ses_orc",
+      tool: "subagent",
+      id: "call_1",
+      input,
+      status: "completed",
+      result: { output: { sessionID: "ses_hunter" } },
+    })
     await plugin.task("ses_mine", { action: "claim", id: own })
     server.stop({ mode: "force", interrupt: true })
 
@@ -165,5 +184,119 @@ describe("a stop", () => {
     const notice = await plugin.notice("ses_orc", /Look at this|mention|replied|new/i)
     expect(notice.text).toContain("which has stopped")
     expect(plugin.told("ses_hunter").filter((one) => one.resume)).toEqual([])
+  })
+})
+
+describe("a claim tied to a campaign subagent", () => {
+  const campaignState = (plugin: { storage: { data: Map<string, unknown> } }) => {
+    const key = [...plugin.storage.data.keys()].find((one) => one.startsWith("zubug.campaign.v1:"))!
+    return plugin.storage.data.get(key) as { slots: Record<string, { task?: string; child?: string }> }
+  }
+
+  test("a subagent call that names a claimed task records it on the slot, and the server never sees it", async () => {
+    const { plugin, server, tick, taskFor } = await campaign()
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.task("ses_orc", { action: "claim", id })
+    const input = { agent: "hunter", prompt: `Take #${id}` }
+    await plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input, id: "call_1" })
+    await plugin.executeAfter({
+      sessionID: "ses_orc",
+      tool: "subagent",
+      id: "call_1",
+      input,
+      status: "completed",
+      result: { output: { sessionID: "ses_hunter" } },
+    })
+    await tick()
+
+    expect(campaignState(plugin).slots["s-ses_orc-call_1"]?.task).toBe(id)
+    expect(server.slotPuts[0]!.body).not.toHaveProperty("task")
+  })
+
+  test("a refused slot releases the pending claim quietly", async () => {
+    const { board, plugin, server, taskFor } = await campaign()
+    server.mode.slot = { granted: false, reason: "machine_cap" }
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.task("ses_orc", { action: "claim", id })
+    const input = { agent: "hunter", prompt: `Take #${id}` }
+
+    await expect(
+      plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input, id: "call_1" }),
+    ).rejects.toThrow("machine_cap")
+
+    const { message, replies } = await taskOf(board, id)
+    expect(message.task.state).toBe("ready")
+    expect(message.labels["claimed-by"]).toBeUndefined()
+    expect(replies).toEqual([])
+    await expect(plugin.task("ses_orc", { action: "renew", id })).rejects.toThrow(`does not hold task #${id}`)
+  })
+
+  test("the slot is freed when the child ends, and the parent keeps the claim", async () => {
+    const { board, plugin, server, tick, taskFor } = await campaign()
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+    await tick()
+
+    plugin.emit("session.execution.succeeded", "ses_hunter")
+    await tick()
+
+    expect(server.slotDeletes).toContain("s-ses_orc-call_ses_hunter")
+    expect((await taskOf(board, id)).message.task.state).toBe("claimed")
+    expect(await plugin.task("ses_orc", { action: "complete", id, note: "done" })).toContain(`Completed #${id}`)
+  })
+
+  test("a tied claim is renewed while the child runs, and not while it is idle", async () => {
+    const skew = { ms: 0 }
+    const { board, plugin, proxy, taskFor } = await campaign({
+      skew,
+      times: { claimMinutes: 10, claimWarnMinutes: 5, blockDays: 3, blockWarnHours: 24 },
+    })
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.startChild("ses_orc", "ses_hunter", id, "call_hunter", 600)
+    const hunter = await plugin.nameOf("ses_hunter")
+    const polls = () =>
+      proxy.requests.filter((one) => one.profile === hunter && one.path.startsWith("/me/inbox/events")).length
+    const rounds = async (count = 3) => {
+      const start = polls()
+      await until(`${count} polls of ${hunter}`, () => polls() >= start + count)
+    }
+    const before = (await taskOf(board, id)).message.task.claim.until as string
+
+    skew.ms = 6 * 60_000
+    await rounds()
+    expect((await taskOf(board, id)).message.task.claim.until).toBe(before)
+
+    plugin.emit("session.execution.started", "ses_hunter")
+    await until("the claim renewed while running", async () => {
+      const now = (await taskOf(board, id)).message.task.claim.until as string
+      return Date.parse(now) > Date.parse(before)
+    })
+  })
+
+  test("a tied claim is renewed while the child waits for an operator answer", async () => {
+    const skew = { ms: 0 }
+    const { board, plugin, taskFor } = await campaign({
+      skew,
+      times: { claimMinutes: 10, claimWarnMinutes: 5, blockDays: 3, blockWarnHours: 24 },
+    })
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.startChild("ses_orc", "ses_hunter", id, "call_hunter", 600)
+    const before = (await taskOf(board, id)).message.task.claim.until as string
+
+    skew.ms = 6 * 60_000
+    plugin.emitData("permission.asked", {
+      id: "per_1",
+      sessionID: "ses_hunter",
+      action: "shell",
+      resources: ["curl", "https://app.example.com/export"],
+      source: { type: "tool", messageID: "msg_1", id: "call_1" },
+      metadata: {},
+    })
+    await flush()
+
+    await until("the claim renewed while waiting", async () => {
+      const now = (await taskOf(board, id)).message.task.claim.until as string
+      return Date.parse(now) > Date.parse(before)
+    })
   })
 })

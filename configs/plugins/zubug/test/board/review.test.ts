@@ -146,15 +146,15 @@ describe("create with parts", () => {
 describe("a parent and its subagent", () => {
   test("a failed action of the parent leaves the running subagent its claim", async () => {
     const { proxy, plugin } = await world({ sessions: family() })
-    plugin.emit("session.execution.started", "ses_child")
     const id = await plugin.create("ses_parent")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
+    plugin.emit("session.execution.started", "ses_child")
 
     proxy.mode.failing = /POST \/board\/api\/tasks\/\d+\/complete$/
     await expect(plugin.task("ses_parent", { action: "complete", id, note: "early" })).rejects.toThrow(/down or restarting/)
     proxy.mode.failing = undefined
 
-    expect(await plugin.task("ses_child", { action: "complete", id, note: "mine" })).toContain(`Completed #${id}`)
+    expect(await plugin.task("ses_child", { action: "renew", id, note: "still here" })).toContain(`You hold task #${id}`)
   })
 
   test.each([
@@ -162,10 +162,10 @@ describe("a parent and its subagent", () => {
     ["the subagent", "ses_child"],
   ])("a reply in a thread both follow reaches the parent once, when %s joined first", async (_, firstToJoin) => {
     const { plugin } = await world({ sessions: family() })
-    plugin.emit("session.execution.started", "ses_child")
     await plugin.nameOf(firstToJoin)
     const id = await plugin.create("ses_other")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
+    plugin.emit("session.execution.started", "ses_child")
     await plugin.call("ses_parent", "zboard_read", { id, follow: true })
     plugin.emit("session.execution.succeeded", "ses_child")
 
@@ -186,9 +186,9 @@ describe("a parent and its subagent", () => {
       return set(key, value)
     }
     const { plugin } = await world({ sessions: family(), storage })
-    plugin.emit("session.execution.started", "ses_child")
     const id = await plugin.create("ses_other")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
+    plugin.emit("session.execution.started", "ses_child")
     const parent = await plugin.nameOf("ses_parent")
     plugin.emit("session.execution.succeeded", "ses_child")
     pausedNames().add(parent)

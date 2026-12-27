@@ -14,8 +14,18 @@ const stateKey = (storage: ReturnType<typeof memoryStorage>): string =>
     throw new Error("campaign state not found")
   })()
 
-// With a server the board is on too: its tools and its `execute.after` hook.
-const BASE_REGISTRATIONS = ["context", "experimental.idle", "prompt", "tool", "tool", "tool.execute.after", "tool.execute.before"]
+// With a server the board is on too: its tools and its `execute.before`/`execute.after` hooks.
+const BASE_REGISTRATIONS = [
+  "context",
+  "experimental.idle",
+  "prompt",
+  "tool",
+  "tool",
+  "tool.execute.after",
+  "tool.execute.after",
+  "tool.execute.before",
+  "tool.execute.before",
+]
 
 describe("enrolment", () => {
   test("a machine that is not enrolled sends nothing and gates nothing", async () => {

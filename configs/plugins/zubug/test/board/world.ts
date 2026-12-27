@@ -193,6 +193,8 @@ export interface AgentOptions {
   project?: string
   failingTransform?: number
   sessionGetFails?: boolean
+  /** Pending permissions and question forms OpenCode already holds. */
+  permissions?: HarnessOptions["permissions"]
   /** The machine takes campaign work; these are the plugin's `_campaign` seams. */
   campaign?: Record<string, unknown>
   /** The plugin's `_memory` test seams. */
@@ -223,6 +225,7 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     events: options.events,
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
+    ...(options.permissions ? { permissions: options.permissions } : {}),
     context: options.context,
     env: { HOSTNAME: "box-a", ...options.env },
     ...(options.campaign ? { locationDirectory: project } : {}),
@@ -256,7 +259,27 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     const answer = await task(sessionID, { action: "create", hunt: HUNT, kind: "poc-video", text: "Record the proof\n\nDetails.", ...input })
     return /#(\d+)/.exec(answer)![1]!
   }
-  return { ...plugin, project, sessions, errors, call, told, notice, nameOf, task, create }
+  /** Parent claims `id`, then starts `childID` on it, as the subagent tool does. */
+  const startChild = async (
+    parentID: string,
+    childID: string,
+    id: string,
+    callID = `call_${childID}`,
+    lease?: number,
+  ): Promise<void> => {
+    await task(parentID, { action: "claim", id, ...(lease ? { lease } : {}) })
+    const input = { agent: "hunter", prompt: `Take #${id}` }
+    await plugin.executeBefore({ sessionID: parentID, tool: "subagent", input, id: callID })
+    await plugin.executeAfter({
+      sessionID: parentID,
+      tool: "subagent",
+      id: callID,
+      input,
+      status: "completed",
+      result: { output: { sessionID: childID } },
+    })
+  }
+  return { ...plugin, project, sessions, errors, call, told, notice, nameOf, task, create, startChild }
 }
 
 export type Plugin = Awaited<ReturnType<typeof startPlugin>>

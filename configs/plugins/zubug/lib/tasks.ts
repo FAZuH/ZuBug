@@ -172,6 +172,13 @@ export function taskActions({ client, save, wording, hooks }: TaskContext, entry
       return tell(id, `Released.${note ? ` ${note}` : ""}`, maker(task))
     },
 
+    /** Releases the claim without posting a note; the caller posts it. */
+    async releaseOnly(id: string): Promise<{ task: Message }> {
+      const { task } = await asHolder(id, "release")
+      await finish(id)
+      return { task }
+    },
+
     async complete(id: string, result: string): Promise<Told> {
       const { task } = await asHolder(id, "complete", { result: result.slice(0, 1000) })
       await finish(id)

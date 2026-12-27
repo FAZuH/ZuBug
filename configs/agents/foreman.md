@@ -43,6 +43,10 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   hunter -> foreman -> environment.
 - Only the foreman records stage state, after verifying the receipt against
   the artifacts.
+- Claim a task before starting the subagent that works it, and name its number
+  in the brief. The subagent renews or releases it and asks you for another;
+  only you complete, fail or block it. One program and one task per subagent:
+  a second program needs a new subagent.
 - In a campaign, the plugin keeps this machine's subagent cap filled. When
   fewer subagent slots are held than the cap, it sends you a synthetic message
   to start more; if you are idle, it tells you to continue. Claim tasks and
